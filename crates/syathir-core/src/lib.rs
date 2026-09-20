@@ -15,7 +15,7 @@ pub use container::ServiceContainer;
 pub use error::{Result, SyathirError};
 pub use events::EventBus;
 
-/// Core tenant identifier for multi-tenant PBF / Fail-Closed RLS scoping.
+/// Core tenant identifier for multi-tenant applications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TenantId(pub i64);
 
@@ -31,7 +31,7 @@ impl std::fmt::Display for TenantId {
     }
 }
 
-/// Core location / branch identifier for multi-branch applications.
+/// Core location or branch identifier for multi-branch applications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct LocationId(pub i64);
 
