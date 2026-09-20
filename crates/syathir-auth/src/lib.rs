@@ -286,8 +286,8 @@ impl Auth {
         remember_me: bool,
     ) -> Result<(String, User)> {
         // 1. Check brute-force lockout
-        if self.throttler.check(&creds.email).await.is_err() {
-            return Err(SyathirError::Forbidden);
+        if let Err(retry_after) = self.throttler.check(&creds.email).await {
+            return Err(SyathirError::TooManyRequests(retry_after));
         }
 
         // 2. Find user

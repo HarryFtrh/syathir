@@ -21,6 +21,9 @@ pub enum SyathirError {
     #[error("forbidden")]
     Forbidden,
 
+    #[error("too many requests, retry after {0} seconds")]
+    TooManyRequests(u64),
+
     #[error("conflict: {0}")]
     Conflict(String),
 

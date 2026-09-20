@@ -31,15 +31,20 @@ pub fn build_clear_session_cookie() -> String {
 }
 
 /// Extract session token from `Cookie` request headers.
+/// Inspects all incoming cookie headers to support HTTP/1.1, HTTP/2, and HTTP/3.
 pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
-    let cookie_header = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
-    for cookie in cookie_header.split(';') {
-        let cookie = cookie.trim();
-        if let Some(val) = cookie.strip_prefix(SESSION_COOKIE_NAME) {
-            if let Some(val) = val.strip_prefix('=') {
-                let val = val.trim();
-                if !val.is_empty() {
-                    return Some(val.to_string());
+    for cookie_header in headers.get_all(axum::http::header::COOKIE) {
+        let Ok(cookie_str) = cookie_header.to_str() else {
+            continue;
+        };
+        for cookie in cookie_str.split(';') {
+            let cookie = cookie.trim();
+            if let Some(val) = cookie.strip_prefix(SESSION_COOKIE_NAME) {
+                if let Some(val) = val.strip_prefix('=') {
+                    let val = val.trim();
+                    if !val.is_empty() {
+                        return Some(val.to_string());
+                    }
                 }
             }
         }

@@ -93,7 +93,16 @@ impl TokenStore for MemoryTokenStore {
         let effective_ttl = ttl.or(self.ttl);
         let expires_at = effective_ttl.map(|d| Instant::now() + d);
 
-        self.inner.write().await.insert(
+        let mut map = self.inner.write().await;
+        // Bounded garbage collection: prune expired sessions when map size exceeds threshold
+        if map.len() > 10_000 {
+            let now = Instant::now();
+            map.retain(|_, entry| {
+                entry.expires_at.map(|exp| exp > now).unwrap_or(true)
+            });
+        }
+
+        map.insert(
             hashed,
             Entry {
                 subject: subject.to_string(),

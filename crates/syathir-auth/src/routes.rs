@@ -112,6 +112,18 @@ pub async fn login(
 
             res
         }
+        Err(syathir_core::SyathirError::TooManyRequests(retry_after)) => {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+                Json(json!({
+                    "success": false,
+                    "error": "Too many failed login attempts. Please try again later.",
+                    "retry_after": retry_after
+                })),
+            )
+                .into_response()
+        }
         Err(syathir_core::SyathirError::Forbidden) => {
             if let Some(ref ip) = client_ip {
                 auth.throttler().record_failure(ip).await;
@@ -187,54 +199,66 @@ pub async fn logout_all(
 }
 
 /// `POST /auth/forgot-password` body: `{ "email": "..." }`.
+/// Emits uniform response message to prevent email enumeration.
 pub async fn forgot_password(
     Extension(auth): Extension<Auth>,
     Json(body): Json<ForgotPasswordRequest>,
-) -> std::result::Result<Json<Value>, StatusCode> {
-    let user = auth
-        .users()
-        .find_by_email(&body.email)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let Some(_) = user else {
-        // Return generic message to prevent email enumeration attacks
-        return Ok(Json(json!({
-            "ok": true,
-            "message": "If an account with that email exists, reset instructions have been generated."
-        })));
+) -> Response {
+    let user = match auth.users().find_by_email(&body.email).await {
+        Ok(u) => u,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
 
-    let token = crate::reset::generate_reset_token(&body.email, auth.secret(), 3600)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let is_prod = std::env::var("APP_ENV")
+        .map(|v| v.eq_ignore_ascii_case("production"))
+        .unwrap_or(false);
 
-    Ok(Json(json!({
-        "ok": true,
-        "message": "Password reset token generated.",
-        "reset_token": token
-    })))
+    let mut res_data = serde_json::Map::new();
+    res_data.insert("ok".into(), json!(true));
+    res_data.insert(
+        "message".into(),
+        json!("If an account with that email exists, reset instructions have been generated."),
+    );
+
+    if user.is_some() {
+        if let Ok(token) = crate::reset::generate_reset_token(&body.email, auth.secret(), 3600) {
+            // In non-production environments, expose token for automated API/CLI testing
+            if !is_prod {
+                res_data.insert("reset_token".into(), json!(token));
+            }
+        }
+    }
+
+    (StatusCode::OK, Json(Value::Object(res_data))).into_response()
 }
 
 /// `POST /auth/reset-password` body: `{ "token": "...", "password": "..." }`.
 pub async fn reset_password(
     Extension(auth): Extension<Auth>,
     Json(body): Json<ResetPasswordRequest>,
-) -> std::result::Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let email = crate::reset::verify_reset_token(&body.token, auth.secret())
-        .map_err(|_| {
-            (
+) -> Response {
+    let email = match crate::reset::verify_reset_token(&body.token, auth.secret()) {
+        Ok(email) => email,
+        Err(_) => {
+            return (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({ "error": "Invalid or expired password reset token" })),
             )
-        })?;
+                .into_response();
+        }
+    };
 
     // Hash new password with Argon2id + salt
-    let hashed = crate::hasher::hash_password(&body.password).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("Hashing failure: {e}") })),
-        )
-    })?;
+    let hashed = match crate::hasher::hash_password(&body.password) {
+        Ok(h) => h,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("Hashing failure: {e}") })),
+            )
+                .into_response();
+        }
+    };
 
     let updated = auth
         .users()
@@ -243,10 +267,11 @@ pub async fn reset_password(
         .unwrap_or(false);
 
     if !updated {
-        return Err((
+        return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "Unable to update password for specified account" })),
-        ));
+        )
+            .into_response();
     }
 
     // Revoke all existing sessions for this user so old sessions cannot be hijacked
@@ -254,8 +279,18 @@ pub async fn reset_password(
         let _ = auth.logout_all(&record.user).await;
     }
 
-    Ok(Json(json!({
-        "ok": true,
-        "message": "Password has been successfully reset. Please log in with your new password."
-    })))
+    let mut res = (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "message": "Password has been successfully reset. Please log in with your new password."
+        })),
+    )
+        .into_response();
+
+    if let Ok(clear_cookie) = HeaderValue::from_str(&build_clear_session_cookie()) {
+        res.headers_mut().append(header::SET_COOKIE, clear_cookie);
+    }
+
+    res
 }

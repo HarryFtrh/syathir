@@ -76,10 +76,30 @@ impl LoginThrottler {
     pub async fn record_failure(&self, key: &str) -> bool {
         let now = Instant::now();
         let mut records = self.records.write().await;
+
+        // Bounded memory protection: prune expired entries when map exceeds threshold
+        if records.len() > 10_000 {
+            let window = self.config.window;
+            records.retain(|_, rec| {
+                if let Some(locked) = rec.locked_until {
+                    now < locked
+                } else {
+                    rec.attempts.iter().any(|&t| now.duration_since(t) <= window)
+                }
+            });
+        }
+
         let entry = records.entry(key.to_string()).or_insert_with(|| AttemptRecord {
             attempts: Vec::new(),
             locked_until: None,
         });
+
+        // Clear expired lockout if past expiry
+        if let Some(locked) = entry.locked_until {
+            if now >= locked {
+                entry.locked_until = None;
+            }
+        }
 
         // Clean up attempts outside the sliding window
         entry.attempts.retain(|&t| now.duration_since(t) <= self.config.window);

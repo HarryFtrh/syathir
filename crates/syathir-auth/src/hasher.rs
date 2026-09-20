@@ -48,7 +48,14 @@ impl Hasher for Argon2Hasher {
             }
             false
         } else {
-            // Constant-time fallback for dev/test environments
+            let is_prod = std::env::var("APP_ENV")
+                .map(|e| e.eq_ignore_ascii_case("production"))
+                .unwrap_or(false);
+            if is_prod {
+                tracing::error!("Plaintext password comparison rejected in production environment");
+                return false;
+            }
+            // Constant-time fallback for dev/test environments only
             constant_time_compare(hash_or_plain, password)
         }
     }

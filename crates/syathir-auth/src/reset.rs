@@ -44,15 +44,10 @@ pub fn verify_reset_token(token: &str, secret: &str) -> Result<String> {
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
         .map_err(|e| SyathirError::Config(format!("Invalid HMAC secret: {e}")))?;
     mac.update(payload.as_bytes());
-    let expected_sig = mac.finalize().into_bytes();
     let provided_sig = hex::decode(sig_hex).map_err(|_| SyathirError::Unauthorized)?;
 
-    if !crate::provider::constant_time_compare(
-        &hex::encode(expected_sig),
-        &hex::encode(provided_sig),
-    ) {
-        return Err(SyathirError::Unauthorized);
-    }
+    mac.verify_slice(&provided_sig)
+        .map_err(|_| SyathirError::Unauthorized)?;
 
     let email_bytes = hex::decode(email_hex).map_err(|_| SyathirError::Unauthorized)?;
     let email = String::from_utf8(email_bytes).map_err(|_| SyathirError::Unauthorized)?;
