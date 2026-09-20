@@ -1,0 +1,170 @@
+//! Syathir Inertia — Production-Grade Inertia.js protocol adapter for Rust on Axum.
+//!
+//! Conforms strictly to the modern Inertia.js protocol specification:
+//! - Full initial browser requests return HTML bootstraps with `<div id="app" data-page="...">`.
+//! - Subsequent navigation returns JSON with `X-Inertia: true`, `X-Inertia-Version`, and `Vary: X-Inertia`.
+//! - Stale client asset versions on GET requests automatically trigger `409 Conflict` with `X-Inertia-Location`.
+//! - Mutating operations (`POST`, `PUT`, `PATCH`, `DELETE`) redirect using `303 See Other`.
+//! - Hard window reload and external boundaries handled via `Inertia::location(...)`.
+//! - Serialization failures cleanly propagated without silent `null` coercions.
+
+#![forbid(unsafe_code)]
+
+pub mod config;
+pub mod error;
+pub mod extractor;
+pub mod headers;
+pub mod page;
+pub mod redirect;
+pub mod response;
+
+pub use config::InertiaConfig;
+pub use error::InertiaError;
+pub use extractor::Inertia;
+pub use headers::*;
+pub use page::InertiaPage;
+pub use response::InertiaResponse;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::FromRequestParts;
+    use axum::http::{header, Method, Request, StatusCode};
+    use axum::response::IntoResponse;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn test_cold_browser_html_bootstrap() {
+        let inertia = Inertia {
+            is_inertia: false,
+            url: "/orders".into(),
+            request_version: None,
+            method: Method::GET,
+            config: Arc::new(InertiaConfig::new("v2.1")),
+        };
+
+        let resp = inertia
+            .render("Order/Index", json!({ "total": 10 }))
+            .unwrap()
+            .into_response();
+
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+
+        let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
+        assert!(body_str.contains(r#"<div id="app" data-page='"#));
+        assert!(body_str.contains("Order/Index"));
+    }
+
+    #[tokio::test]
+    async fn test_spa_json_response_with_version_header() {
+        let inertia = Inertia {
+            is_inertia: true,
+            url: "/orders".into(),
+            request_version: Some("v2.1".into()),
+            method: Method::GET,
+            config: Arc::new(InertiaConfig::new("v2.1")),
+        };
+
+        let resp = inertia
+            .render("Order/Index", json!({ "total": 10 }))
+            .unwrap()
+            .into_response();
+
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers().get(&X_INERTIA).unwrap(), "true");
+        assert_eq!(resp.headers().get(&X_INERTIA_VERSION).unwrap(), "v2.1");
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_version_mismatch_409_conflict() {
+        let inertia = Inertia {
+            is_inertia: true,
+            url: "/orders".into(),
+            request_version: Some("v1.0".into()), // Stale version
+            method: Method::GET,
+            config: Arc::new(InertiaConfig::new("v2.0")), // Current server version
+        };
+
+        assert!(inertia.is_version_mismatch());
+
+        let resp = inertia
+            .render("Order/Index", json!({ "orders": [] }))
+            .unwrap()
+            .into_response();
+
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(resp.headers().get(&X_INERTIA).unwrap(), "true");
+        assert_eq!(resp.headers().get(&X_INERTIA_LOCATION).unwrap(), "/orders");
+    }
+
+    #[test]
+    fn test_location_abstraction() {
+        let inertia = Inertia {
+            is_inertia: true,
+            url: "/profile".into(),
+            request_version: Some("1.0".into()),
+            method: Method::GET,
+            config: Arc::new(InertiaConfig::default()),
+        };
+
+        let resp = inertia.location("https://auth.syathir.test/login");
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(resp.headers().get(&X_INERTIA).unwrap(), "true");
+        assert_eq!(
+            resp.headers().get(&X_INERTIA_LOCATION).unwrap(),
+            "https://auth.syathir.test/login"
+        );
+
+        let non_inertia = Inertia::default();
+        let resp_browser = non_inertia.location("/login");
+        assert_eq!(resp_browser.status(), StatusCode::FOUND);
+        assert_eq!(resp_browser.headers().get(header::LOCATION).unwrap(), "/login");
+    }
+
+    #[test]
+    fn test_smart_redirect_mutations_303() {
+        let inertia_post = Inertia {
+            is_inertia: true,
+            url: "/orders".into(),
+            request_version: Some("1.0".into()),
+            method: Method::POST,
+            config: Arc::new(InertiaConfig::default()),
+        };
+
+        let resp = inertia_post.redirect("/orders/42");
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER); // 303 See Other required by Inertia
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/orders/42");
+        assert_eq!(resp.headers().get(&X_INERTIA).unwrap(), "true");
+    }
+
+    #[tokio::test]
+    async fn test_extractor_populates_context() {
+        let req = Request::builder()
+            .uri("/orders?sort=desc")
+            .method(Method::GET)
+            .header(&X_INERTIA, "true")
+            .header(&X_INERTIA_VERSION, "hash-12345")
+            .body(())
+            .unwrap();
+
+        let (mut parts, _) = req.into_parts();
+        let inertia = Inertia::from_request_parts(&mut parts, &()).await.unwrap();
+
+        assert!(inertia.is_inertia);
+        assert_eq!(inertia.url, "/orders?sort=desc");
+        assert_eq!(inertia.request_version.as_deref(), Some("hash-12345"));
+        assert_eq!(inertia.method, Method::GET);
+    }
+}

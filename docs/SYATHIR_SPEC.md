@@ -171,12 +171,15 @@ When running `syathir generate` (or `syathir schema generate`), Syathir automati
 
 ## 11. Full-Stack Inertia.js Protocol & Vue 3 Code Generation
 
-Syathir provides first-class full-stack DX via the Inertia.js protocol (`syathir-view::Inertia`) and automated Vue 3 Single File Component (SFC) generation (`syathir generate --inertia`):
+Syathir provides first-class full-stack DX via the dedicated protocol adapter crate `syathir-inertia` (re-exported in `syathir::inertia` and `syathir-view`) and automated Vue 3 Single File Component (SFC) generation (`syathir generate --inertia`):
 
 ### Protocol Details:
-- **Axum Extractor**: Handlers extract `Inertia` from incoming request headers (`X-Inertia: true`).
-- **SPA Routing**: Subsequent Inertia visits receive JSON `{ "component": "...", "props": { ... }, "url": "...", "version": "..." }` with headers `X-Inertia: true` and `Vary: X-Inertia`.
-- **Initial HTML Bootstrap**: Cold browser loads automatically render standard HTML with `<div id="app" data-page="..."></div>`.
+- **Server Asset Versioning**: Controlled via `InertiaConfig::new(version)`. Every Inertia response automatically sends the current version in the `X-Inertia-Version` header.
+- **Automated 409 Conflict Hard Reload**: When an Inertia `GET` request contains a stale `X-Inertia-Version`, the adapter automatically aborts execution and returns HTTP `409 Conflict` with `X-Inertia-Location: <current_url>` and `X-Inertia: true`, instructing the browser to execute a clean full window reload.
+- **Smart Mutation Redirects**: Handlers calling `inertia.redirect(url)` automatically emit HTTP `303 See Other` for mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`), ensuring the frontend client transitions to `GET`.
+- **Location Abstraction**: `inertia.location(url)` seamlessly emits HTTP `409 Conflict` + `X-Inertia-Location` for Inertia visits and standard HTTP redirects for cold browsers.
+- **Fail-Safe Serialization**: `inertia.render(component, props)` returns `Result<InertiaResponse, InertiaError>`, propagating serialization failures explicitly to HTTP 500 with zero silent `null` conversions.
+- **Cold Browser Bootstrap**: Cold initial page requests automatically render HTML templates containing `<div id="app" data-page='...'></div>`.
 
 ### Generated Vue 3 Artifacts (`resources/js/`):
 - `types/<model>.ts`: Full TypeScript interfaces (`<Model>`, `Create<Model>Input`, `Update<Model>Input`, and Enum unions).
@@ -184,6 +187,7 @@ Syathir provides first-class full-stack DX via the Inertia.js protocol (`syathir
 - `Pages/<Model>/Show.vue`: Structured detail card displaying record properties and relations with back navigation.
 - `Pages/<Model>/Form.vue`: Unified reactive Create & Edit form using `@inertiajs/vue3` `useForm()`. Automatically creates typed HTML inputs (`text`, `textarea`, `number`, `checkbox`, `datetime-local`, `<select>` for Enums) and binds server validation errors (`form.errors.<field>`).
 - **Rule 3 Compliance**: Strictly ZERO dummy fallback mocks (`.catch(() => ({ data: ... }))`). Every page consumes real server props.
+
 
 ---
 

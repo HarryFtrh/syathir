@@ -7,7 +7,7 @@ description = "Syathir — opinionated app kit for Rust on Axum"
 readme = "../../README.md"
 
 [features]
-default = ["http", "auth", "orm", "validation", "module", "view", "resource"]
+default = ["http", "auth", "orm", "validation", "module", "view", "inertia", "resource"]
 full = [
     "default",
     "mail",
@@ -31,6 +31,7 @@ schedule = ["dep:syathir-schedule"]
 storage = ["dep:syathir-storage"]
 sign = ["dep:syathir-sign"]
 view = ["dep:syathir-view"]
+inertia = ["dep:syathir-inertia", "view"]
 resource = ["dep:syathir-resource"]
 pipeline = ["dep:syathir-pipeline"]
 
@@ -40,6 +41,8 @@ syathir-http = { workspace = true, optional = true }
 syathir-validation = { workspace = true, optional = true }
 syathir-orm = { workspace = true, optional = true }
 syathir-view = { workspace = true, optional = true }
+syathir-inertia = { workspace = true, optional = true }
+
 syathir-auth = { workspace = true, optional = true }
 syathir-queue = { workspace = true, optional = true }
 syathir-resource = { workspace = true, optional = true }

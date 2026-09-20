@@ -2064,6 +2064,7 @@ dependencies = [
  "syathir-auth",
  "syathir-core",
  "syathir-http",
+ "syathir-inertia",
  "syathir-mail",
  "syathir-module",
  "syathir-notify",
@@ -2137,6 +2138,20 @@ dependencies = [
  "tokio",
  "tower",
  "tower-http",
+ "tracing",
+]
+
+[[package]]
+name = "syathir-inertia"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "serde",
+ "serde_json",
+ "syathir-core",
+ "thiserror",
+ "tokio",
+ "tower",
  "tracing",
 ]
 
@@ -2298,6 +2313,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syathir-core",
+ "syathir-inertia",
  "tokio",
 ]
 

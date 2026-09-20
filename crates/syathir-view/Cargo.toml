@@ -10,6 +10,8 @@ syathir-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 axum = { workspace = true }
+syathir-inertia = { workspace = true }
+
 
 [dev-dependencies]
 tokio = { workspace = true }

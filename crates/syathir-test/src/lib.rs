@@ -132,6 +132,11 @@ impl TestResponse {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).to_string()
+    }
+
+
     pub fn assert_ok(&self) -> &Self {
         assert!(
             self.status.is_success(),

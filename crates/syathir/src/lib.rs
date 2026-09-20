@@ -38,6 +38,9 @@ pub use syathir_storage as storage;
 pub use syathir_validation as validation;
 #[cfg(feature = "view")]
 pub use syathir_view as view;
+#[cfg(feature = "inertia")]
+pub use syathir_inertia as inertia;
+
 
 #[cfg(all(feature = "auth", feature = "http"))]
 pub use boot::AppAuth;
@@ -86,6 +89,9 @@ pub mod prelude {
     #[cfg(feature = "validation")]
     pub use syathir_validation::{FormReq, FormRequest, Validate, Validated};
     #[cfg(feature = "view")]
-    pub use syathir_view::{Inertia, InertiaPage, InertiaResponse};
+    pub use syathir_view::{render, render_template, ViewEngine};
+    #[cfg(feature = "inertia")]
+    pub use syathir_inertia::{Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse};
 }
+
 

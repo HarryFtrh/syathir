@@ -19,8 +19,10 @@ members = [
     "crates/syathir-notify",
     "crates/syathir-module",
     "crates/syathir-cli",
+    "crates/syathir-inertia",
     "examples/shop",
 ]
+
 
 [workspace.package]
 version = "0.1.0"
@@ -42,7 +44,9 @@ syathir-core = { path = "crates/syathir-core" }
 syathir-http = { path = "crates/syathir-http" }
 syathir-orm = { path = "crates/syathir-orm" }
 syathir-view = { path = "crates/syathir-view" }
+syathir-inertia = { path = "crates/syathir-inertia" }
 syathir-auth = { path = "crates/syathir-auth" }
+
 syathir-queue = { path = "crates/syathir-queue" }
 syathir-validation = { path = "crates/syathir-validation" }
 syathir-resource = { path = "crates/syathir-resource" }
