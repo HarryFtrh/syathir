@@ -94,12 +94,19 @@ impl CsrfProtection {
     }
 
     fn extract_cookie_token(&self, headers: &HeaderMap) -> Option<String> {
-        let cookie_header = headers.get("cookie")?.to_str().ok()?;
-        for pair in cookie_header.split(';') {
-            let mut parts = pair.trim().splitn(2, '=');
-            if let (Some(name), Some(val)) = (parts.next(), parts.next()) {
-                if name.trim() == self.config.cookie_name {
-                    return Some(val.trim().to_string());
+        for cookie_header in headers.get_all(axum::http::header::COOKIE) {
+            let Ok(cookie_str) = cookie_header.to_str() else {
+                continue;
+            };
+            for pair in cookie_str.split(';') {
+                let mut parts = pair.trim().splitn(2, '=');
+                if let (Some(name), Some(val)) = (parts.next(), parts.next()) {
+                    if name.trim() == self.config.cookie_name {
+                        let val = val.trim();
+                        if !val.is_empty() {
+                            return Some(val.to_string());
+                        }
+                    }
                 }
             }
         }

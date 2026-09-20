@@ -164,30 +164,56 @@ pub async fn idempotency_middleware(
 
     // Construct isolated scope key: {tenant}:{location}:{auth}:{method}:{path}:{key}
     let tenant_scope = req
-        .headers()
-        .get("X-Tenant-ID")
-        .or_else(|| req.headers().get("tenant-id"))
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim())
+        .extensions()
+        .get::<syathir_core::TenantId>()
+        .map(|t| t.0.to_string())
+        .or_else(|| {
+            req.headers()
+                .get("X-Tenant-ID")
+                .or_else(|| req.headers().get("tenant-id"))
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+        })
         .filter(|s| !s.is_empty())
-        .unwrap_or("global");
+        .unwrap_or_else(|| "global".to_string());
 
     let location_scope = req
-        .headers()
-        .get("X-Location-ID")
-        .or_else(|| req.headers().get("location-id"))
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim())
+        .extensions()
+        .get::<syathir_core::LocationId>()
+        .map(|l| l.0.to_string())
+        .or_else(|| {
+            req.headers()
+                .get("X-Location-ID")
+                .or_else(|| req.headers().get("location-id"))
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+        })
         .filter(|s| !s.is_empty())
-        .unwrap_or("global");
+        .unwrap_or_else(|| "global".to_string());
 
     let auth_scope = req
         .headers()
         .get("Authorization")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim())
+        .map(|s| s.trim().to_string())
+        .or_else(|| {
+            for cookie_header in req.headers().get_all(axum::http::header::COOKIE) {
+                if let Ok(cookie_str) = cookie_header.to_str() {
+                    for cookie in cookie_str.split(';') {
+                        let cookie = cookie.trim();
+                        if let Some(val) = cookie.strip_prefix("_syathir_session=") {
+                            let val = val.trim();
+                            if !val.is_empty() {
+                                return Some(format!("session:{val}"));
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        })
         .filter(|s| !s.is_empty())
-        .unwrap_or("anon");
+        .unwrap_or_else(|| "anon".to_string());
 
     let method = req.method().as_str();
     let path = req.uri().path();
