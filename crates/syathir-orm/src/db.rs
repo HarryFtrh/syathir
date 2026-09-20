@@ -215,7 +215,7 @@ impl Db {
         if self.backend() == Backend::Postgres {
             let stmt = Statement::from_sql_and_values(
                 sea_orm::DatabaseBackend::Postgres,
-                "SET LOCAL app.current_tenant_id = $1",
+                "SELECT set_config('app.current_tenant_id', $1, true)",
                 [tenant_id.into()],
             );
             txn.execute(stmt)
@@ -238,7 +238,7 @@ impl Db {
     }
 
     /// Execute closure inside a tenant- and location-scoped transaction.
-    /// Sets `SET LOCAL app.current_tenant_id = $1` and optionally `SET LOCAL app.current_location_id = $2`
+    /// Sets `set_config('app.current_tenant_id', $1, true)` and optionally `set_config('app.current_location_id', $1, true)`
     /// on PostgreSQL to enforce Fail-Closed RLS across tenant and branch boundaries.
     pub async fn with_tenant_location_transaction<F, T>(
         &self,
@@ -270,7 +270,7 @@ impl Db {
         if self.backend() == Backend::Postgres {
             let stmt = Statement::from_sql_and_values(
                 sea_orm::DatabaseBackend::Postgres,
-                "SET LOCAL app.current_tenant_id = $1",
+                "SELECT set_config('app.current_tenant_id', $1, true)",
                 [tenant_id.into()],
             );
             txn.execute(stmt)
@@ -282,7 +282,7 @@ impl Db {
                 if !loc.is_empty() {
                     let loc_stmt = Statement::from_sql_and_values(
                         sea_orm::DatabaseBackend::Postgres,
-                        "SET LOCAL app.current_location_id = $1",
+                        "SELECT set_config('app.current_location_id', $1, true)",
                         [loc.into()],
                     );
                     txn.execute(loc_stmt)

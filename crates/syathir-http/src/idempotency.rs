@@ -80,26 +80,64 @@ impl IdempotencyStore {
     }
 }
 
+impl<S> axum::extract::FromRequestParts<S> for IdempotencyStore
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        Ok(parts.extensions.get::<IdempotencyStore>().cloned().unwrap_or_default())
+    }
+}
+
 /// Middleware that inspects `Idempotency-Key` or `X-Idempotency-Key` headers.
+/// Scopes keys per-tenant, per-subject, and per-endpoint to completely prevent cross-tenant cache pollution.
 pub async fn idempotency_middleware(
-    store: IdempotencyStore,
     req: Request,
     next: Next,
 ) -> Response {
+    let store = req.extensions().get::<IdempotencyStore>().cloned().unwrap_or_default();
     let key = req
         .headers()
         .get("Idempotency-Key")
         .or_else(|| req.headers().get("X-Idempotency-Key"))
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let Some(idempotency_key) = key else {
         // No idempotency header present; pass through normally
         return next.run(req).await;
     };
 
+    // Construct isolated scope key: {tenant_scope}:{auth_scope}:{method}:{path}:{idempotency_key}
+    let tenant_scope = req
+        .headers()
+        .get("X-Tenant-ID")
+        .or_else(|| req.headers().get("tenant-id"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("global");
+
+    let auth_scope = req
+        .headers()
+        .get("Authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("anon");
+
+    let method = req.method().as_str();
+    let path = req.uri().path();
+    let scoped_key = format!("{tenant_scope}:{auth_scope}:{method}:{path}:{idempotency_key}");
+
     // Check existing state
-    if let Some(existing) = store.get(&idempotency_key).await {
+    if let Some(existing) = store.get(&scoped_key).await {
         match existing {
             IdempotencyRecord::Processing => {
                 // In flight: return 409 Conflict to prevent concurrent duplicate execution
@@ -144,7 +182,7 @@ pub async fn idempotency_middleware(
     }
 
     // Try to acquire the processing lock
-    if !store.acquire(&idempotency_key).await {
+    if !store.acquire(&scoped_key).await {
         return (
             StatusCode::CONFLICT,
             axum::Json(serde_json::json!({
@@ -172,7 +210,7 @@ pub async fn idempotency_middleware(
     let body_bytes = match axum::body::to_bytes(body, 10 * 1024 * 1024).await {
         Ok(b) => b,
         Err(_) => {
-            store.clear(&idempotency_key).await;
+            store.clear(&scoped_key).await;
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to buffer response body for idempotency",
@@ -183,7 +221,7 @@ pub async fn idempotency_middleware(
 
     // Do not cache transient server errors (5xx); clear the key so client can retry
     if (500..=599).contains(&status_code) {
-        store.clear(&idempotency_key).await;
+        store.clear(&scoped_key).await;
         let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
         final_resp.headers_mut().insert(
             "X-Idempotency-Status",
@@ -195,7 +233,7 @@ pub async fn idempotency_middleware(
     // Store completed result for non-5xx responses (2xx, 3xx, 4xx)
     store
         .complete(
-            &idempotency_key,
+            &scoped_key,
             status_code,
             cached_headers,
             body_bytes.clone(),
@@ -247,5 +285,64 @@ mod tests {
         // 4. Clear key allows re-acquiring
         store.clear("key-1").await;
         assert!(store.acquire("key-1").await);
+    }
+
+    #[tokio::test]
+    async fn test_idempotency_cross_tenant_isolation() {
+        use axum::body::Body;
+        use axum::routing::post;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        let store = IdempotencyStore::new();
+        let counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let c_clone = counter.clone();
+
+        let app = Router::new()
+            .route(
+                "/pay",
+                post(move || {
+                    let c = c_clone.clone();
+                    async move {
+                        let count = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        axum::Json(serde_json::json!({ "count": count }))
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(idempotency_middleware))
+            .layer(axum::Extension(store));
+
+        // 1. Tenant 1 makes request with key "tx-123"
+        let req1 = Request::builder()
+            .uri("/pay")
+            .method("POST")
+            .header("Idempotency-Key", "tx-123")
+            .header("X-Tenant-ID", "tenant-1")
+            .body(Body::empty())
+            .unwrap();
+        let resp1 = app.clone().oneshot(req1).await.unwrap();
+        assert_eq!(resp1.status(), StatusCode::OK);
+        assert_eq!(
+            resp1.headers().get("X-Idempotency-Status").unwrap(),
+            "saved"
+        );
+
+        // 2. Tenant 2 makes request with SAME key "tx-123"
+        // Under cross-tenant isolation, Tenant 2 MUST NOT receive Tenant 1's cached response!
+        let req2 = Request::builder()
+            .uri("/pay")
+            .method("POST")
+            .header("Idempotency-Key", "tx-123")
+            .header("X-Tenant-ID", "tenant-2")
+            .body(Body::empty())
+            .unwrap();
+        let resp2 = app.clone().oneshot(req2).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        // It was processed independently (saved, not cached from tenant 1)
+        assert_eq!(
+            resp2.headers().get("X-Idempotency-Status").unwrap(),
+            "saved"
+        );
+        assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

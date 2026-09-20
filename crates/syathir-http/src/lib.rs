@@ -24,6 +24,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::Request;
+use axum::http::HeaderValue;
 use axum::middleware::from_fn;
 use axum::response::IntoResponse;
 use axum::routing::MethodRouter;
@@ -229,10 +230,8 @@ async fn readyz_handler(
 impl App {
     /// Enable request idempotency tracking for `Idempotency-Key` or `X-Idempotency-Key` headers.
     pub fn with_idempotency(self, store: IdempotencyStore) -> Self {
-        self.layer(axum::middleware::from_fn(move |req, next| {
-            let store = store.clone();
-            async move { idempotency_middleware(store, req, next).await }
-        }))
+        self.layer(axum::middleware::from_fn(idempotency_middleware))
+            .layer(axum::Extension(store))
     }
 
     /// Register liveness probe (`/healthz`) and default readiness probe (`/readyz`).
@@ -270,8 +269,36 @@ impl App {
 
     /// Attach default middleware stack (CORS + HTTP tracing).
     pub fn with_defaults(self) -> Self {
+        let is_prod = self.state.config.env.is_production();
+        let cors = if is_prod {
+            let allowed = std::env::var("CORS_ALLOWED_ORIGINS")
+                .ok()
+                .map(|s| {
+                    s.split(',')
+                        .map(|o| o.trim().to_string())
+                        .filter(|o| !o.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+
+            if allowed.is_empty() {
+                CorsLayer::new()
+            } else {
+                let origins: Vec<HeaderValue> = allowed
+                    .into_iter()
+                    .filter_map(|o| HeaderValue::from_str(&o).ok())
+                    .collect();
+                CorsLayer::new()
+                    .allow_origin(origins)
+                    .allow_methods(tower_http::cors::Any)
+                    .allow_headers(tower_http::cors::Any)
+            }
+        } else {
+            CorsLayer::permissive()
+        };
+
         self.layer(TraceLayer::new_for_http())
-            .layer(CorsLayer::permissive())
+            .layer(cors)
     }
 
     /// Finalize router and inject shared `AppState` (extract with `Extension<Arc<AppState>>`).
@@ -307,9 +334,12 @@ impl Default for App {
 pub async fn serve_router(app_name: String, addr: SocketAddr, router: Router) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     info!("{app_name} listening on http://{addr}");
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     info!("{app_name} stopped");
     Ok(())
 }
@@ -324,9 +354,12 @@ where
     } else {
         info!("{app_name} listening on http://{addr}");
     }
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     info!("{app_name} stopped");
     Ok(())
 }

@@ -72,7 +72,17 @@ impl Task {
                     Some(inst) => Ok(inst.elapsed() >= *duration),
                 }
             }
-            Trigger::Cron(expr) => cron_matches_current_minute(expr),
+            Trigger::Cron(expr) => {
+                if !cron_matches_current_minute(expr)? {
+                    return Ok(false);
+                }
+                // Ensure a cron job executes at most once per matching minute
+                let last = *self.last_run.read().await;
+                match last {
+                    None => Ok(true),
+                    Some(inst) => Ok(inst.elapsed() >= Duration::from_secs(60)),
+                }
+            }
         }
     }
 
@@ -155,16 +165,21 @@ impl Schedule {
         Ok(ran)
     }
 
-    /// Sleep-loop for interval tasks (runs due tasks and calculates optimal sleep time).
+    /// Sleep-loop for scheduled tasks (evaluates interval and cron tasks, calculating optimal sleep wait).
     pub async fn spin_intervals(&self) -> Result<()> {
         loop {
             let mut min_wait = Duration::from_secs(1);
             for task in &self.tasks {
-                if let Trigger::Every(d) = task.trigger {
-                    min_wait = min_wait.min(d);
-                    if task.is_due().await? {
-                        task.fire().await?;
+                match &task.trigger {
+                    Trigger::Every(d) => {
+                        min_wait = min_wait.min(*d);
                     }
+                    Trigger::Cron(_) => {
+                        min_wait = min_wait.min(Duration::from_secs(1));
+                    }
+                }
+                if task.is_due().await? {
+                    task.fire().await?;
                 }
             }
             sleep(min_wait).await;

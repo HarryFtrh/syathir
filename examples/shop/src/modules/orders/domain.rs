@@ -24,9 +24,17 @@ pub(crate) async fn insert(
 ) -> Result<Order> {
     let created_at = Utc::now().to_rfc3339();
     let backend = db.conn.get_database_backend();
+    let sql = match backend {
+        DatabaseBackend::Postgres => {
+            "INSERT INTO orders (user_id, sku, amount_cents, status, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id"
+        }
+        _ => {
+            "INSERT INTO orders (user_id, sku, amount_cents, status, created_at) VALUES (?, ?, ?, ?, ?)"
+        }
+    };
     let stmt = Statement::from_sql_and_values(
         backend,
-        "INSERT INTO orders (user_id, sku, amount_cents, status, created_at) VALUES (?, ?, ?, ?, ?)",
+        sql,
         [
             Value::from(user_id),
             Value::from(sku.to_string()),
@@ -35,12 +43,23 @@ pub(crate) async fn insert(
             Value::from(created_at.clone()),
         ],
     );
-    let res = db
-        .conn
-        .execute(stmt)
-        .await
-        .map_err(|e| SyathirError::Database(e.to_string()))?;
-    let id = res.last_insert_id() as i64;
+    let id = if backend == DatabaseBackend::Postgres {
+        let row = db
+            .conn
+            .query_one(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?
+            .ok_or_else(|| SyathirError::Database("Insert failed".into()))?;
+        row.try_get::<i64>("", "id")
+            .map_err(|e| SyathirError::Database(e.to_string()))?
+    } else {
+        let res = db
+            .conn
+            .execute(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        res.last_insert_id() as i64
+    };
     Ok(Order {
         id,
         user_id,
@@ -53,11 +72,15 @@ pub(crate) async fn insert(
 
 pub(crate) async fn find(db: &Db, id: i64) -> Result<Option<Order>> {
     let backend = db.conn.get_database_backend();
-    let stmt = Statement::from_sql_and_values(
-        backend,
-        "SELECT id, user_id, sku, amount_cents, status, created_at FROM orders WHERE id = ?",
-        [Value::from(id)],
-    );
+    let sql = match backend {
+        DatabaseBackend::Postgres => {
+            "SELECT id, user_id, sku, amount_cents, status, created_at FROM orders WHERE id = $1"
+        }
+        _ => {
+            "SELECT id, user_id, sku, amount_cents, status, created_at FROM orders WHERE id = ?"
+        }
+    };
+    let stmt = Statement::from_sql_and_values(backend, sql, [Value::from(id)]);
     let row = db
         .conn
         .query_one(stmt)
@@ -68,11 +91,15 @@ pub(crate) async fn find(db: &Db, id: i64) -> Result<Option<Order>> {
 
 pub(crate) async fn list_for_user(db: &Db, user_id: i64) -> Result<Vec<Order>> {
     let backend = db.conn.get_database_backend();
-    let stmt = Statement::from_sql_and_values(
-        backend,
-        "SELECT id, user_id, sku, amount_cents, status, created_at FROM orders WHERE user_id = ? ORDER BY id DESC",
-        [Value::from(user_id)],
-    );
+    let sql = match backend {
+        DatabaseBackend::Postgres => {
+            "SELECT id, user_id, sku, amount_cents, status, created_at FROM orders WHERE user_id = $1 ORDER BY id DESC"
+        }
+        _ => {
+            "SELECT id, user_id, sku, amount_cents, status, created_at FROM orders WHERE user_id = ? ORDER BY id DESC"
+        }
+    };
+    let stmt = Statement::from_sql_and_values(backend, sql, [Value::from(user_id)]);
     let rows = db
         .conn
         .query_all(stmt)
@@ -85,9 +112,13 @@ pub(crate) async fn list_for_user(db: &Db, user_id: i64) -> Result<Vec<Order>> {
 
 pub(crate) async fn mark_paid(db: &Db, id: i64) -> Result<()> {
     let backend = db.conn.get_database_backend();
+    let sql = match backend {
+        DatabaseBackend::Postgres => "UPDATE orders SET status = $1 WHERE id = $2",
+        _ => "UPDATE orders SET status = ? WHERE id = ?",
+    };
     let stmt = Statement::from_sql_and_values(
         backend,
-        "UPDATE orders SET status = ? WHERE id = ?",
+        sql,
         [Value::from("paid".to_string()), Value::from(id)],
     );
     db.conn

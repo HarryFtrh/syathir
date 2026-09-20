@@ -151,7 +151,8 @@ fn test_diff_tenant_model_generates_postgres_rls() {
     assert!(sql.contains("ALTER TABLE tenant_products ENABLE ROW LEVEL SECURITY;"));
     assert!(sql.contains("ALTER TABLE tenant_products FORCE ROW LEVEL SECURITY;"));
     assert!(sql.contains("CREATE POLICY tenant_products_tenant_isolation_policy ON tenant_products"));
-    assert!(sql.contains("USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint);"));
+    assert!(sql.contains("tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"));
+    assert!(sql.contains("location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint);"));
 }
 
 #[test]

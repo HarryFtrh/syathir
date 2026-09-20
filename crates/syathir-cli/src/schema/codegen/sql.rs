@@ -189,10 +189,7 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
         let has_location = model.fields.iter().any(|f| f.name == "location_id");
         let policy_expr = if has_location {
             "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
-                AND (\n\
-                    NULLIF(current_setting('app.current_location_id', true), '') IS NULL\n\
-                    OR location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint\n\
-                )"
+                AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint"
         } else {
             "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
         };

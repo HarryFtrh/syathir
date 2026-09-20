@@ -57,12 +57,19 @@ pub fn generate_diff_migration_sql(
 
         // Fail-Closed PostgreSQL Row Level Security (RLS)
         if model.is_tenant_scoped && dialect.name() == "postgres" {
+            let has_location = model.fields.iter().any(|f| f.name == "location_id");
+            let policy_expr = if has_location {
+                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
+                AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint"
+            } else {
+                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
+            };
             up_lines.push(format!(
                 "-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\
                 ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
                 ALTER TABLE {table_name} FORCE ROW LEVEL SECURITY;\n\
                 CREATE POLICY {table_name}_tenant_isolation_policy ON {table_name}\n\
-                    FOR ALL USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint);"
+                    FOR ALL USING ({policy_expr});"
             ));
         }
     }
@@ -108,11 +115,18 @@ pub fn generate_diff_migration_sql(
         }
 
         if model.is_tenant_scoped && dialect.name() == "postgres" {
+            let has_location = model.fields.iter().any(|f| f.name == "location_id");
+            let policy_expr = if has_location {
+                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
+                AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint"
+            } else {
+                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
+            };
             down_lines.push(format!(
                 "ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
                 ALTER TABLE {table_name} FORCE ROW LEVEL SECURITY;\n\
                 CREATE POLICY {table_name}_tenant_isolation_policy ON {table_name}\n\
-                    FOR ALL USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint);"
+                    FOR ALL USING ({policy_expr});"
             ));
         }
     }
