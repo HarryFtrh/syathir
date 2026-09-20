@@ -1,17 +1,26 @@
-//! Auth — bearer login, extractors, Gate/Policy (familiar web-app conventions).
+//! Auth — bearer and cookie sessions, extractors, Gate/Policy (familiar web-app conventions).
 
 #![forbid(unsafe_code)]
 
-mod extract;
+pub mod extract;
 pub mod hasher;
+pub mod provider;
+pub mod reset;
 pub mod routes;
-mod provider;
-mod token;
+pub mod session;
+pub mod throttle;
+pub mod token;
 
 pub use extract::{bearer_auth, AuthUser, CurrentUser, MaybeUser};
 pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
-pub use routes::router as auth_router;
 pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
+pub use reset::{generate_reset_token, verify_reset_token};
+pub use routes::router as auth_router;
+pub use session::{
+    build_clear_session_cookie, build_session_cookie, extract_session_token,
+    SESSION_COOKIE_NAME,
+};
+pub use throttle::{LoginThrottler, ThrottleConfig};
 pub use token::{MemoryTokenStore, TokenStore};
 
 use std::collections::HashMap;
@@ -21,18 +30,73 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use syathir_core::{Result, SyathirError};
 
-/// Default authenticatable principal for API apps.
+fn default_role() -> String {
+    "user".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Enterprise authenticatable principal for Syathir applications.
 ///
-/// Apps map this from their own models; the token layer only stores [`User::id`]
+/// Apps map this from their own database models; the token layer stores [`User::id`]
 /// as a subject string via [`TokenStore`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct User {
     pub id: i64,
     pub email: String,
     pub name: String,
+    #[serde(default = "default_role")]
+    pub role: String,
+    #[serde(default)]
+    pub tenant_id: Option<i64>,
+    #[serde(default = "default_true")]
+    pub is_active: bool,
+    #[serde(default)]
+    pub email_verified_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Default for User {
+    fn default() -> Self {
+        Self::new(0, "", "")
+    }
 }
 
 impl User {
+    /// Create a new user with standard defaults (`role = "user"`, `is_active = true`).
+    pub fn new(id: i64, email: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            email: email.into(),
+            name: name.into(),
+            role: default_role(),
+            tenant_id: None,
+            is_active: true,
+            email_verified_at: None,
+        }
+    }
+
+    pub fn with_role(mut self, role: impl Into<String>) -> Self {
+        self.role = role.into();
+        self
+    }
+
+    pub fn with_tenant(mut self, tenant_id: Option<i64>) -> Self {
+        self.tenant_id = tenant_id;
+        self
+    }
+
+    pub fn with_active(mut self, is_active: bool) -> Self {
+        self.is_active = is_active;
+        self
+    }
+
+    pub fn with_verified(mut self, verified_at: Option<chrono::DateTime<chrono::Utc>>) -> Self {
+        self.email_verified_at = verified_at;
+        self
+    }
+
     /// Stable token subject (`id` as decimal string).
     pub fn subject(&self) -> String {
         self.id.to_string()
@@ -120,15 +184,16 @@ pub trait Policy<T: Send + Sync>: Send + Sync {
     }
 }
 
-/// Auth manager — `attempt` / `login` / `logout` / resolve bearer token.
+/// Auth manager — `attempt` / `login` / `logout` / resolve token / session throttling.
 ///
-/// Holds a [`UserProvider`] (who can log in) and a [`TokenStore`] (where
-/// opaque tokens live). Default store is in-memory; pass Redis/DB via
-/// [`Auth::with_store`] for multi-instance deploys.
+/// Holds a [`UserProvider`] (who can log in), a [`TokenStore`] (where
+/// hashed tokens live), and a [`LoginThrottler`] (brute force protection).
 #[derive(Clone)]
 pub struct Auth {
     users: Arc<dyn UserProvider>,
     tokens: Arc<dyn TokenStore>,
+    throttler: Arc<LoginThrottler>,
+    secret: String,
 }
 
 impl Auth {
@@ -139,7 +204,31 @@ impl Auth {
 
     /// Full control — swap token driver without changing login flow.
     pub fn with_store(users: Arc<dyn UserProvider>, tokens: Arc<dyn TokenStore>) -> Self {
-        Self { users, tokens }
+        let secret = syathir_core::env_or(
+            "APP_KEY",
+            "syathir-enterprise-secret-key-must-change-in-production-32bytes",
+        );
+        Self {
+            users,
+            tokens,
+            throttler: Arc::new(LoginThrottler::default()),
+            secret,
+        }
+    }
+
+    /// Create auth instance with custom throttler and HMAC secret.
+    pub fn with_all(
+        users: Arc<dyn UserProvider>,
+        tokens: Arc<dyn TokenStore>,
+        throttler: Arc<LoginThrottler>,
+        secret: impl Into<String>,
+    ) -> Self {
+        Self {
+            users,
+            tokens,
+            throttler,
+            secret: secret.into(),
+        }
     }
 
     pub fn memory(users: MemoryUserProvider) -> Self {
@@ -153,11 +242,7 @@ impl Auth {
         password: impl Into<String>,
     ) -> Self {
         Self::memory(MemoryUserProvider::from_users([(
-            User {
-                id: 1,
-                email: email.into(),
-                name: name.into(),
-            },
+            User::new(1, email, name),
             password,
         )]))
     }
@@ -170,21 +255,81 @@ impl Auth {
         self.users.as_ref()
     }
 
-    /// Validate credentials and issue an opaque bearer token.
+    pub fn throttler(&self) -> &LoginThrottler {
+        self.throttler.as_ref()
+    }
+
+    pub fn secret(&self) -> &str {
+        &self.secret
+    }
+
+    pub fn with_secret(mut self, secret: impl Into<String>) -> Self {
+        self.secret = secret.into();
+        self
+    }
+
+    pub fn with_throttler(mut self, throttler: Arc<LoginThrottler>) -> Self {
+        self.throttler = throttler;
+        self
+    }
+
+    /// Validate credentials and issue an opaque token with standard 24h expiration.
     pub async fn attempt(&self, creds: &Credentials) -> Result<(String, User)> {
+        self.attempt_with_remember(creds, false).await
+    }
+
+    /// Validate credentials and issue an opaque token with optional remember-me (30-day) TTL.
+    /// Checks and updates brute-force throttling counters.
+    pub async fn attempt_with_remember(
+        &self,
+        creds: &Credentials,
+        remember_me: bool,
+    ) -> Result<(String, User)> {
+        // 1. Check brute-force lockout
+        if self.throttler.check(&creds.email).await.is_err() {
+            return Err(SyathirError::Forbidden);
+        }
+
+        // 2. Find user
         let Some(record) = self.users.find_by_email(&creds.email).await? else {
+            self.throttler.record_failure(&creds.email).await;
             return Err(SyathirError::Unauthorized);
         };
+
+        // 3. Verify password
         if !self.users.verify_password(&record, &creds.password).await? {
+            self.throttler.record_failure(&creds.email).await;
             return Err(SyathirError::Unauthorized);
         }
+
+        // 4. Verify account is active
+        if !record.user.is_active {
+            self.throttler.record_failure(&creds.email).await;
+            return Err(SyathirError::Forbidden);
+        }
+
+        // 5. Clear throttle on success
+        self.throttler.clear(&creds.email).await;
+
+        // 6. Issue token
         let user = record.user;
-        let token = self.tokens.issue(&user.subject()).await?;
+        let ttl = if remember_me {
+            Some(std::time::Duration::from_secs(30 * 86400))
+        } else {
+            None
+        };
+
+        let token = self.tokens.issue_with_ttl(&user.subject(), ttl).await?;
         Ok((token, user))
     }
 
     pub async fn logout(&self, token: &str) -> Result<()> {
         self.tokens.revoke(token).await
+    }
+
+    /// Revoke all active sessions for the given user (multi-device logout).
+    pub async fn logout_all(&self, user: &User) -> Result<usize> {
+        self.tokens.revoke_all_for_subject(&user.subject()).await
     }
 
     /// Resolve token → subject → user via [`UserProvider`].
@@ -225,11 +370,7 @@ mod tests {
     #[tokio::test]
     async fn login_and_me_roundtrip() {
         let auth = Auth::memory(MemoryUserProvider::from_users([(
-            User {
-                id: 1,
-                email: "a@b.c".into(),
-                name: "Ada".into(),
-            },
+            User::new(1, "a@b.c", "Ada"),
             "secret",
         )]));
 
@@ -277,11 +418,7 @@ mod tests {
     #[tokio::test]
     async fn token_store_subject_resolved_via_provider() {
         let users = Arc::new(MemoryUserProvider::from_users([(
-            User {
-                id: 42,
-                email: "x@y.z".into(),
-                name: "X".into(),
-            },
+            User::new(42, "x@y.z", "X"),
             "pw",
         )])) as Arc<dyn UserProvider>;
         let store = Arc::new(MemoryTokenStore::new()) as Arc<dyn TokenStore>;
@@ -307,11 +444,7 @@ mod tests {
     #[tokio::test]
     async fn memory_token_ttl_expires() {
         let users = Arc::new(MemoryUserProvider::from_users([(
-            User {
-                id: 7,
-                email: "t@t.t".into(),
-                name: "T".into(),
-            },
+            User::new(7, "t@t.t", "T"),
             "pw",
         )])) as Arc<dyn UserProvider>;
         let store = Arc::new(MemoryTokenStore::with_ttl(std::time::Duration::from_millis(30)))
@@ -328,5 +461,51 @@ mod tests {
         assert!(auth.user_from_token(&token).await.unwrap().is_some());
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(auth.user_from_token(&token).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn inactive_account_login_rejected() {
+        let mut user = User::new(10, "banned@example.com", "Banned");
+        user.is_active = false;
+
+        let auth = Auth::memory(MemoryUserProvider::from_users([(user, "secret")]));
+        let res = auth
+            .attempt(&Credentials {
+                email: "banned@example.com".into(),
+                password: "secret".into(),
+            })
+            .await;
+
+        assert!(matches!(res, Err(SyathirError::Forbidden)));
+    }
+
+    #[tokio::test]
+    async fn logout_all_sessions_revoked() {
+        let user = User::new(99, "multi@example.com", "Multi");
+        let auth = Auth::memory(MemoryUserProvider::from_users([(user.clone(), "pass")]));
+
+        let (t1, _) = auth
+            .attempt(&Credentials {
+                email: "multi@example.com".into(),
+                password: "pass".into(),
+            })
+            .await
+            .unwrap();
+        let (t2, _) = auth
+            .attempt(&Credentials {
+                email: "multi@example.com".into(),
+                password: "pass".into(),
+            })
+            .await
+            .unwrap();
+
+        assert!(auth.user_from_token(&t1).await.unwrap().is_some());
+        assert!(auth.user_from_token(&t2).await.unwrap().is_some());
+
+        let count = auth.logout_all(&user).await.unwrap();
+        assert_eq!(count, 2);
+
+        assert!(auth.user_from_token(&t1).await.unwrap().is_none());
+        assert!(auth.user_from_token(&t2).await.unwrap().is_none());
     }
 }

@@ -1,42 +1,150 @@
 //! Built-in auth HTTP routes — nest under `/auth`.
 
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::session::{build_clear_session_cookie, build_session_cookie, extract_session_token};
 use crate::{Auth, AuthUser, Credentials, User};
 
-/// Router to nest at `/auth` → `/auth/login`, `/auth/me`, `/auth/logout`.
+/// Router to nest at `/auth` →
+/// - `POST /auth/login`
+/// - `GET /auth/me`
+/// - `POST /auth/logout`
+/// - `POST /auth/logout-all`
+/// - `POST /auth/forgot-password`
+/// - `POST /auth/reset-password`
 pub fn router() -> Router {
     Router::new()
         .route("/login", post(login))
         .route("/me", get(me))
         .route("/logout", post(logout))
+        .route("/logout-all", post(logout_all))
+        .route("/forgot-password", post(forgot_password))
+        .route("/reset-password", post(reset_password))
 }
 
-/// `POST /auth/login` body: `{ "email", "password" }` → `{ "token", "user" }`.
+#[derive(Debug, Deserialize)]
+pub struct LoginRequest {
+    pub email: String,
+    pub password: String,
+    #[serde(default)]
+    pub remember_me: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ForgotPasswordRequest {
+    pub email: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResetPasswordRequest {
+    pub token: String,
+    pub password: String,
+}
+
+/// `POST /auth/login` body: `{ "email", "password", "remember_me"?: bool }`.
+///
+/// Sets `Set-Cookie: _syathir_session=...` and returns `{ "token": "...", "user": {...} }`.
+/// If rate-limited / locked out, returns 429 Too Many Requests with `Retry-After`.
 pub async fn login(
     Extension(auth): Extension<Auth>,
-    Json(body): Json<Credentials>,
-) -> std::result::Result<Json<Value>, StatusCode> {
-    let (token, user) = auth
-        .attempt(&body)
-        .await
-        .map_err(|_| StatusCode::UNAUTHORIZED)?;
-    Ok(Json(json!({ "token": token, "user": user })))
+    headers: HeaderMap,
+    Json(body): Json<LoginRequest>,
+) -> Response {
+    let client_ip = headers
+        .get("x-forwarded-for")
+        .or_else(|| headers.get("x-real-ip"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(|s| s.trim().to_string());
+
+    let throttle_key = client_ip.as_deref().unwrap_or(&body.email);
+
+    if let Err(retry_after) = auth.throttler().check(throttle_key).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+            Json(json!({
+                "success": false,
+                "error": "Too many failed login attempts. Please try again later.",
+                "retry_after": retry_after
+            })),
+        )
+            .into_response();
+    }
+
+    let creds = Credentials {
+        email: body.email,
+        password: body.password,
+    };
+
+    match auth.attempt_with_remember(&creds, body.remember_me).await {
+        Ok((token, user)) => {
+            if let Some(ref ip) = client_ip {
+                auth.throttler().clear(ip).await;
+            }
+
+            let is_prod = std::env::var("APP_ENV")
+                .map(|v| v.eq_ignore_ascii_case("production"))
+                .unwrap_or(false);
+
+            let max_age = if body.remember_me {
+                Some(30 * 86400)
+            } else {
+                Some(86400)
+            };
+
+            let cookie = build_session_cookie(&token, max_age, is_prod);
+
+            let mut res = (
+                StatusCode::OK,
+                Json(json!({ "token": token, "user": user })),
+            )
+                .into_response();
+
+            if let Ok(cookie_val) = HeaderValue::from_str(&cookie) {
+                res.headers_mut().append(header::SET_COOKIE, cookie_val);
+            }
+
+            res
+        }
+        Err(syathir_core::SyathirError::Forbidden) => {
+            if let Some(ref ip) = client_ip {
+                auth.throttler().record_failure(ip).await;
+            }
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "success": false, "error": "Account is inactive or suspended" })),
+            )
+                .into_response()
+        }
+        Err(_) => {
+            if let Some(ref ip) = client_ip {
+                auth.throttler().record_failure(ip).await;
+            }
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "success": false, "error": "Invalid email or password" })),
+            )
+                .into_response()
+        }
+    }
 }
 
-/// `GET /auth/me` — requires `Authorization: Bearer …`.
+/// `GET /auth/me` — requires active authentication (Bearer token or session cookie).
 pub async fn me(AuthUser(user): AuthUser) -> Json<User> {
     Json(user)
 }
 
-/// `POST /auth/logout` — revokes the active bearer token (requires valid Authorization header).
+/// `POST /auth/logout` — revokes the active token and clears session cookie.
 pub async fn logout(
     Extension(auth): Extension<Auth>,
     req: axum::extract::Request,
-) -> std::result::Result<Json<Value>, StatusCode> {
+) -> Response {
     let token = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -46,8 +154,108 @@ pub async fn logout(
                 .or_else(|| v.strip_prefix("bearer "))
         })
         .map(|s| s.trim().to_string())
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+        .or_else(|| extract_session_token(req.headers()));
 
-    let _ = auth.logout(&token).await;
-    Ok(Json(json!({ "ok": true })))
+    if let Some(token) = token {
+        let _ = auth.logout(&token).await;
+    }
+
+    let mut res = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+    if let Ok(clear_cookie) = HeaderValue::from_str(&build_clear_session_cookie()) {
+        res.headers_mut().append(header::SET_COOKIE, clear_cookie);
+    }
+    res
+}
+
+/// `POST /auth/logout-all` — revokes all active sessions for the authenticated user and clears cookie.
+pub async fn logout_all(
+    AuthUser(user): AuthUser,
+    Extension(auth): Extension<Auth>,
+) -> Response {
+    let revoked = auth.logout_all(&user).await.unwrap_or(0);
+
+    let mut res = (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "revoked_sessions": revoked })),
+    )
+        .into_response();
+
+    if let Ok(clear_cookie) = HeaderValue::from_str(&build_clear_session_cookie()) {
+        res.headers_mut().append(header::SET_COOKIE, clear_cookie);
+    }
+    res
+}
+
+/// `POST /auth/forgot-password` body: `{ "email": "..." }`.
+pub async fn forgot_password(
+    Extension(auth): Extension<Auth>,
+    Json(body): Json<ForgotPasswordRequest>,
+) -> std::result::Result<Json<Value>, StatusCode> {
+    let user = auth
+        .users()
+        .find_by_email(&body.email)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let Some(_) = user else {
+        // Return generic message to prevent email enumeration attacks
+        return Ok(Json(json!({
+            "ok": true,
+            "message": "If an account with that email exists, reset instructions have been generated."
+        })));
+    };
+
+    let token = crate::reset::generate_reset_token(&body.email, auth.secret(), 3600)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "message": "Password reset token generated.",
+        "reset_token": token
+    })))
+}
+
+/// `POST /auth/reset-password` body: `{ "token": "...", "password": "..." }`.
+pub async fn reset_password(
+    Extension(auth): Extension<Auth>,
+    Json(body): Json<ResetPasswordRequest>,
+) -> std::result::Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let email = crate::reset::verify_reset_token(&body.token, auth.secret())
+        .map_err(|_| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Invalid or expired password reset token" })),
+            )
+        })?;
+
+    // Hash new password with Argon2id + salt
+    let hashed = crate::hasher::hash_password(&body.password).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Hashing failure: {e}") })),
+        )
+    })?;
+
+    let updated = auth
+        .users()
+        .update_password(&email, &hashed)
+        .await
+        .unwrap_or(false);
+
+    if !updated {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Unable to update password for specified account" })),
+        ));
+    }
+
+    // Revoke all existing sessions for this user so old sessions cannot be hijacked
+    if let Ok(Some(record)) = auth.users().find_by_email(&email).await {
+        let _ = auth.logout_all(&record.user).await;
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "message": "Password has been successfully reset. Please log in with your new password."
+    })))
 }

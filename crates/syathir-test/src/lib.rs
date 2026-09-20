@@ -207,11 +207,7 @@ mod tests {
             .layer(axum::middleware::from_fn(bearer_auth));
         // Note: without Auth extension, bearer won't resolve; acting_as sets CurrentUser
         // before middleware — middleware preserves injected CurrentUser when no Bearer.
-        let client = TestClient::new(router).acting_as(User {
-            id: 9,
-            email: "t@x.com".into(),
-            name: "T".into(),
-        });
+        let client = TestClient::new(router).acting_as(User::new(9, "t@x.com", "T"));
         client
             .get("/me")
             .await

@@ -64,7 +64,7 @@ enum Commands {
         #[arg(long, default_value = ".")]
         path: PathBuf,
         /// Database dialect (sqlite or postgres)
-        #[arg(long, default_value = "sqlite")]
+        #[arg(long, default_value = "postgres")]
         dialect: String,
         /// Generate Inertia.js Vue 3 pages and TypeScript types
         #[arg(long)]
@@ -116,7 +116,7 @@ enum Commands {
         #[arg(long, default_value = ".")]
         path: PathBuf,
         /// Database dialect (sqlite or postgres)
-        #[arg(long, default_value = "sqlite")]
+        #[arg(long, default_value = "postgres")]
         dialect: String,
     },
 
@@ -202,7 +202,7 @@ enum SchemaCmd {
         #[arg(long, default_value = ".")]
         path: PathBuf,
         /// Database dialect (sqlite or postgres)
-        #[arg(long, default_value = "sqlite")]
+        #[arg(long, default_value = "postgres")]
         dialect: String,
         /// Generate Inertia.js Vue 3 pages and TypeScript types
         #[arg(long)]
@@ -239,7 +239,7 @@ enum SchemaCmd {
         #[arg(long, default_value = ".")]
         path: PathBuf,
         /// Database dialect (sqlite or postgres)
-        #[arg(long, default_value = "sqlite")]
+        #[arg(long, default_value = "postgres")]
         dialect: String,
     },
 }
@@ -515,7 +515,7 @@ validator = {{ version = "0.19", features = ["derive"] }}
     fs::write(
         root.join(".env"),
         format!(
-            "APP_NAME={slug}\nAPP_ENV=local\nAPP_DEBUG=true\nAPP_HOST=127.0.0.1\nAPP_PORT=8000\nLOG_LEVEL=info,syathir=debug\n"
+            "APP_NAME={slug}\nAPP_ENV=local\nAPP_DEBUG=true\nAPP_HOST=127.0.0.1\nAPP_PORT=8000\nLOG_LEVEL=info,syathir=debug\nDATABASE_URL=postgres://postgres:postgres@localhost:5432/{crate_name}\n"
         ),
     )?;
 

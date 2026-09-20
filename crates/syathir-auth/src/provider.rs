@@ -45,6 +45,12 @@ pub trait UserProvider: Send + Sync {
     async fn verify_password(&self, record: &UserRecord, password: &str) -> Result<bool> {
         Ok(crate::hasher::verify_password(&record.password, password))
     }
+
+    /// Update user password hash. Default returns false (unsupported).
+    async fn update_password(&self, email: &str, new_password_hash: &str) -> Result<bool> {
+        let _ = (email, new_password_hash);
+        Ok(false)
+    }
 }
 
 /// Constant-time byte slice comparison to mitigate timing side-channel attacks.
@@ -117,5 +123,15 @@ impl UserProvider for MemoryUserProvider {
 
     async fn find_by_id(&self, id: i64) -> Result<Option<User>> {
         Ok(self.by_id.read().await.get(&id).cloned())
+    }
+
+    async fn update_password(&self, email: &str, new_password_hash: &str) -> Result<bool> {
+        let mut by_email = self.by_email.write().await;
+        if let Some(record) = by_email.get_mut(email) {
+            record.password = new_password_hash.to_string();
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 }

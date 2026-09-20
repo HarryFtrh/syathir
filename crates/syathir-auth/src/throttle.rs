@@ -1,0 +1,135 @@
+//! Brute-force login protection — rate-limiting and lockout per key (IP / Email).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
+
+/// Configuration for login rate-limiting and lockout.
+#[derive(Debug, Clone)]
+pub struct ThrottleConfig {
+    /// Maximum allowed failed attempts within `window` before lockout (default: 5).
+    pub max_attempts: u32,
+    /// Observation window (default: 60 seconds).
+    pub window: Duration,
+    /// Lockout duration once max attempts is exceeded (default: 900s / 15 minutes).
+    pub lockout: Duration,
+}
+
+impl Default for ThrottleConfig {
+    fn default() -> Self {
+        Self {
+            max_attempts: 5,
+            window: Duration::from_secs(60),
+            lockout: Duration::from_secs(900),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct AttemptRecord {
+    attempts: Vec<Instant>,
+    locked_until: Option<Instant>,
+}
+
+/// In-memory sliding window login throttler.
+#[derive(Debug, Clone)]
+pub struct LoginThrottler {
+    config: ThrottleConfig,
+    records: Arc<RwLock<HashMap<String, AttemptRecord>>>,
+}
+
+impl Default for LoginThrottler {
+    fn default() -> Self {
+        Self::new(ThrottleConfig::default())
+    }
+}
+
+impl LoginThrottler {
+    pub fn new(config: ThrottleConfig) -> Self {
+        Self {
+            config,
+            records: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Check if a key (e.g. IP or email) is currently locked out.
+    ///
+    /// Returns `Ok(())` if allowed, or `Err(remaining_seconds)` if locked out.
+    pub async fn check(&self, key: &str) -> std::result::Result<(), u64> {
+        let now = Instant::now();
+        let records = self.records.read().await;
+        if let Some(record) = records.get(key) {
+            if let Some(locked_until) = record.locked_until {
+                if now < locked_until {
+                    let remaining = locked_until.duration_since(now).as_secs();
+                    return Err(remaining.max(1));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Record a failed attempt for `key`.
+    ///
+    /// Returns `true` if this failure triggered a lockout.
+    pub async fn record_failure(&self, key: &str) -> bool {
+        let now = Instant::now();
+        let mut records = self.records.write().await;
+        let entry = records.entry(key.to_string()).or_insert_with(|| AttemptRecord {
+            attempts: Vec::new(),
+            locked_until: None,
+        });
+
+        // Clean up attempts outside the sliding window
+        entry.attempts.retain(|&t| now.duration_since(t) <= self.config.window);
+        entry.attempts.push(now);
+
+        if entry.attempts.len() as u32 >= self.config.max_attempts {
+            entry.locked_until = Some(now + self.config.lockout);
+            entry.attempts.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clear failed attempts upon successful login.
+    pub async fn clear(&self, key: &str) {
+        let mut records = self.records.write().await;
+        records.remove(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn throttler_locks_out_after_max_attempts() {
+        let throttler = LoginThrottler::new(ThrottleConfig {
+            max_attempts: 3,
+            window: Duration::from_secs(10),
+            lockout: Duration::from_secs(60),
+        });
+
+        let key = "user@example.com";
+        assert!(throttler.check(key).await.is_ok());
+
+        assert!(!throttler.record_failure(key).await);
+        assert!(throttler.check(key).await.is_ok());
+
+        assert!(!throttler.record_failure(key).await);
+        assert!(throttler.check(key).await.is_ok());
+
+        // 3rd failure triggers lockout
+        assert!(throttler.record_failure(key).await);
+        let res = throttler.check(key).await;
+        assert!(res.is_err());
+        assert!(res.unwrap_err() <= 60);
+
+        // Clear resets the lockout
+        throttler.clear(key).await;
+        assert!(throttler.check(key).await.is_ok());
+    }
+}

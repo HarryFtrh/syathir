@@ -55,7 +55,10 @@ impl Default for Config {
             host: "127.0.0.1".into(),
             port: 8000,
             log_level: "info,syathir=debug".into(),
-            database_url: None,
+            database_url: Some(env_or(
+                "DATABASE_URL",
+                "postgres://postgres:postgres@localhost:5432/syathir",
+            )),
         }
     }
 }
@@ -198,7 +201,10 @@ pub struct DatabaseConfig {
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
-            url: None,
+            url: Some(env_or(
+                "DATABASE_URL",
+                "postgres://postgres:postgres@localhost:5432/syathir",
+            )),
             max_connections: 10,
             min_connections: 1,
             connect_timeout_secs: 8,

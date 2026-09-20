@@ -9,10 +9,15 @@ description = "Auth for Syathir — bearer tokens, extractors, Gate/Policy"
 argon2 = { version = "0.6.0", features = ["password-hash", "rand_core"] }
 async-trait = { workspace = true }
 axum = { workspace = true }
+chrono = { workspace = true }
+hex = "0.4"
+hmac = "0.12"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.10"
 syathir-core = { workspace = true }
 tokio = { workspace = true }
+tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]

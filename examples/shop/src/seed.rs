@@ -54,22 +54,18 @@ pub async fn seed_users(users: &MemoryUserProvider) -> Result<()> {
     let hashed_password = hash_password(DEMO_PASSWORD)?;
     users
         .insert(
-            User {
-                id: 1,
-                email: DEMO_EMAIL.into(),
-                name: "Demo Buyer".into(),
-            },
+            User::new(1, DEMO_EMAIL, "Demo Buyer")
+                .with_role("buyer")
+                .with_tenant(Some(1)),
             hashed_password.clone(),
         )
         .await;
 
     users
         .insert(
-            User {
-                id: 2,
-                email: BUYER2_EMAIL.into(),
-                name: "Second Buyer".into(),
-            },
+            User::new(2, BUYER2_EMAIL, "Second Buyer")
+                .with_role("buyer")
+                .with_tenant(Some(1)),
             hashed_password,
         )
         .await;

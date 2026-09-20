@@ -57,7 +57,7 @@ fn unauthorized_response() -> Response {
         .into_response()
 }
 
-/// Resolve `Authorization: Bearer <token>` into [`CurrentUser`].
+/// Resolve `Authorization: Bearer <token>` or `_syathir_session` cookie into [`CurrentUser`].
 ///
 /// Requires `Extension<Auth>` on the router (outer layer).
 pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
@@ -69,7 +69,8 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
             v.strip_prefix("Bearer ")
                 .or_else(|| v.strip_prefix("bearer "))
         })
-        .map(|s| s.trim().to_string());
+        .map(|s| s.trim().to_string())
+        .or_else(|| crate::session::extract_session_token(req.headers()));
 
     let injected = req
         .extensions()

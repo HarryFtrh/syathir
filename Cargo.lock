@@ -2201,12 +2201,17 @@ dependencies = [
  "argon2",
  "async-trait",
  "axum",
+ "chrono",
+ "hex",
+ "hmac",
  "serde",
  "serde_json",
+ "sha2",
  "syathir-core",
  "syathir-http",
  "tokio",
  "tower",
+ "tracing",
  "uuid",
 ]
 
