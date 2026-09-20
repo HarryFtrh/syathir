@@ -181,7 +181,18 @@ pub async fn idempotency_middleware(
         }
     };
 
-    // Store completed result
+    // Do not cache transient server errors (5xx); clear the key so client can retry
+    if (500..=599).contains(&status_code) {
+        store.clear(&idempotency_key).await;
+        let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
+        final_resp.headers_mut().insert(
+            "X-Idempotency-Status",
+            HeaderValue::from_static("bypassed"),
+        );
+        return final_resp;
+    }
+
+    // Store completed result for non-5xx responses (2xx, 3xx, 4xx)
     store
         .complete(
             &idempotency_key,
@@ -198,4 +209,43 @@ pub async fn idempotency_middleware(
         HeaderValue::from_static("saved"),
     );
     final_resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_idempotency_store_lifecycle() {
+        let store = IdempotencyStore::new();
+
+        // 1. Initial acquire succeeds
+        assert!(store.acquire("key-1").await);
+
+        // 2. Concurrent acquire fails
+        assert!(!store.acquire("key-1").await);
+
+        // 3. Complete stores result
+        store
+            .complete(
+                "key-1",
+                StatusCode::OK.as_u16(),
+                vec![("content-type".into(), "application/json".into())],
+                Bytes::from_static(b"{\"status\":\"ok\"}"),
+            )
+            .await;
+
+        let rec = store.get("key-1").await.unwrap();
+        match rec {
+            IdempotencyRecord::Completed { status_code, body, .. } => {
+                assert_eq!(status_code, 200);
+                assert_eq!(body, Bytes::from_static(b"{\"status\":\"ok\"}"));
+            }
+            _ => panic!("Expected Completed record"),
+        }
+
+        // 4. Clear key allows re-acquiring
+        store.clear("key-1").await;
+        assert!(store.acquire("key-1").await);
+    }
 }

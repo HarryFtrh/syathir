@@ -28,15 +28,32 @@ impl LocalDisk {
         Self { root: root.into() }
     }
 
-    fn resolve(&self, path: &str) -> PathBuf {
-        self.root.join(path.trim_start_matches(['/', '\\']))
+    fn resolve(&self, path: &str) -> Result<PathBuf> {
+        let clean = path.trim_start_matches(['/', '\\']);
+        let rel = Path::new(clean);
+        for c in rel.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    return Err(SyathirError::Validation(format!(
+                        "Path traversal attempt detected in storage path '{path}'"
+                    )));
+                }
+                std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                    return Err(SyathirError::Validation(format!(
+                        "Absolute path is forbidden in storage path '{path}'"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        Ok(self.root.join(rel))
     }
 }
 
 #[async_trait]
 impl Driver for LocalDisk {
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        let full = self.resolve(path);
+        let full = self.resolve(path)?;
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent).await?;
         }
@@ -45,12 +62,12 @@ impl Driver for LocalDisk {
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
-        let full = self.resolve(path);
+        let full = self.resolve(path)?;
         Ok(fs::read(full).await?)
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
-        let full = self.resolve(path);
+        let full = self.resolve(path)?;
         if full.exists() {
             fs::remove_file(full).await?;
         }
@@ -58,7 +75,8 @@ impl Driver for LocalDisk {
     }
 
     async fn exists(&self, path: &str) -> Result<bool> {
-        Ok(self.resolve(path).exists())
+        let full = self.resolve(path)?;
+        Ok(full.exists())
     }
 }
 
@@ -173,3 +191,27 @@ impl Storage {
         self.default_disk()?.get(path).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_local_disk_prevents_path_traversal() {
+        let temp = tempfile::tempdir().unwrap();
+        let disk = LocalDisk::new(temp.path());
+
+        // Normal file
+        assert!(disk.put("documents/hello.txt", b"world").await.is_ok());
+        assert!(disk.exists("documents/hello.txt").await.unwrap());
+        let content = disk.get("documents/hello.txt").await.unwrap();
+        assert_eq!(content, b"world");
+
+        // Traversal attempts
+        assert!(disk.get("../secret.txt").await.is_err());
+        assert!(disk.put("../secret.txt", b"evil").await.is_err());
+        assert!(disk.delete("../secret.txt").await.is_err());
+        assert!(disk.get("docs/../../secret.txt").await.is_err());
+    }
+}
+

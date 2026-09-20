@@ -5,11 +5,12 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Local;
 use cron::Schedule as CronSchedule;
 use syathir_core::{Result, SyathirError};
+use tokio::sync::{Mutex, RwLock};
 use tokio::time::sleep;
 
 pub type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -29,6 +30,8 @@ pub struct Task {
     pub trigger: Trigger,
     job: JobFn,
     pub without_overlapping: bool,
+    running: Arc<Mutex<()>>,
+    last_run: Arc<RwLock<Option<Instant>>>,
 }
 
 impl Task {
@@ -38,6 +41,8 @@ impl Task {
             trigger: Trigger::Cron(expr.into()),
             job,
             without_overlapping: false,
+            running: Arc::new(Mutex::new(())),
+            last_run: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -47,6 +52,8 @@ impl Task {
             trigger: Trigger::Every(every),
             job,
             without_overlapping: false,
+            running: Arc::new(Mutex::new(())),
+            last_run: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -55,8 +62,35 @@ impl Task {
         self
     }
 
+    /// Check if this task is due to run right now.
+    pub async fn is_due(&self) -> Result<bool> {
+        match &self.trigger {
+            Trigger::Every(duration) => {
+                let last = *self.last_run.read().await;
+                match last {
+                    None => Ok(true),
+                    Some(inst) => Ok(inst.elapsed() >= *duration),
+                }
+            }
+            Trigger::Cron(expr) => cron_matches_current_minute(expr),
+        }
+    }
+
     pub async fn fire(&self) -> Result<()> {
-        (self.job)().await
+        if self.without_overlapping {
+            let Ok(_guard) = self.running.try_lock() else {
+                tracing::warn!(task = %self.name, "task execution skipped: previous run still active");
+                return Ok(());
+            };
+            let res = (self.job)().await;
+            *self.last_run.write().await = Some(Instant::now());
+            res
+        } else {
+            let _guard = self.running.lock().await;
+            let res = (self.job)().await;
+            *self.last_run.write().await = Some(Instant::now());
+            res
+        }
     }
 }
 
@@ -100,11 +134,11 @@ impl Schedule {
             .collect()
     }
 
-    /// Run tasks that are due right now (cron minute match / every).
+    /// Run tasks that are due right now (cron minute match / interval elapsed).
     pub async fn run_due(&self) -> Result<Vec<String>> {
         let mut ran = Vec::new();
         for task in &self.tasks {
-            if is_due(task)? {
+            if task.is_due().await? {
                 task.fire().await?;
                 ran.push(task.name.clone());
             }
@@ -121,25 +155,20 @@ impl Schedule {
         Ok(ran)
     }
 
-    /// Sleep-loop for interval tasks (use alongside periodic `run_due` for cron).
+    /// Sleep-loop for interval tasks (runs due tasks and calculates optimal sleep time).
     pub async fn spin_intervals(&self) -> Result<()> {
         loop {
-            let mut min_wait = Duration::from_secs(60);
+            let mut min_wait = Duration::from_secs(1);
             for task in &self.tasks {
                 if let Trigger::Every(d) = task.trigger {
                     min_wait = min_wait.min(d);
-                    task.fire().await?;
+                    if task.is_due().await? {
+                        task.fire().await?;
+                    }
                 }
             }
             sleep(min_wait).await;
         }
-    }
-}
-
-fn is_due(task: &Task) -> Result<bool> {
-    match &task.trigger {
-        Trigger::Every(_) => Ok(true),
-        Trigger::Cron(expr) => cron_matches_current_minute(expr),
     }
 }
 
@@ -196,6 +225,69 @@ mod tests {
             }),
         ));
         assert_eq!(schedule.run_all().await.unwrap(), vec!["tick"]);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_run_due_respects_interval() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        let schedule = Schedule::new().task(Task::every(
+            "hourly_job",
+            Duration::from_secs(3600),
+            job(move || {
+                let h = h.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            }),
+        ));
+
+        // First run is due
+        let ran1 = schedule.run_due().await.unwrap();
+        assert_eq!(ran1, vec!["hourly_job"]);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Immediate subsequent check is NOT due
+        let ran2 = schedule.run_due().await.unwrap();
+        assert!(ran2.is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_without_overlapping_skips_concurrent_run() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        let task = Task::every(
+            "slow_job",
+            Duration::from_secs(1),
+            job(move || {
+                let h = h.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Ok(())
+                }
+            }),
+        )
+        .without_overlapping();
+
+        // Spawn first task which sleeps 100ms
+        let task_clone = task.clone();
+        let handle = tokio::spawn(async move {
+            task_clone.fire().await.unwrap();
+        });
+
+        // Wait a tiny bit to ensure the first task has acquired the lock
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        // Try to fire while first run is still in progress
+        task.fire().await.unwrap();
+
+        handle.await.unwrap();
+
+        // Hits should only be 1 because the second run was skipped
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 

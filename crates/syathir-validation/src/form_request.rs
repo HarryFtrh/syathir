@@ -38,6 +38,19 @@ pub trait FormRequest: DeserializeOwned + Validate + Send + Sync {
 /// Extractor: JSON → authorize → validate → `FormReq(T)`.
 pub struct FormReq<T>(pub T);
 
+impl<T> std::ops::Deref for FormReq<T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for FormReq<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 #[derive(Debug)]
 pub enum FormRequestRejection {
     Forbidden,

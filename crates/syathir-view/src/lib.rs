@@ -71,19 +71,45 @@ pub fn render<T: Serialize>(name: &str, data: &T) -> Result<String> {
     engine.render(name, data)
 }
 
+/// Escape HTML special characters to prevent XSS.
+pub fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
+}
+
 /// Render a raw template string with JSON value interpolation.
+///
+/// - `{{ key }}`: Safely HTML-escaped output (XSS-safe).
+/// - `{{{ key }}}` or `{!! key !!}`: Raw unescaped HTML output.
 pub fn render_template(template: &str, data: &serde_json::Value) -> String {
     let mut out = template.to_string();
     if let serde_json::Value::Object(map) = data {
         for (key, val) in map {
-            let placeholder_double = format!("{{{{ {key} }}}}");
-            let placeholder_single = format!("{{{{{key}}}}}");
-            let val_str = match val {
+            let raw_val_str = match val {
                 serde_json::Value::String(s) => s.clone(),
                 _ => val.to_string(),
             };
-            out = out.replace(&placeholder_double, &val_str);
-            out = out.replace(&placeholder_single, &val_str);
+            let escaped_val_str = escape_html(&raw_val_str);
+
+            // Raw unescaped replacement: {{{ key }}} or {!! key !!}
+            let raw_triple = format!("{{{{{{ {key} }}}}}}");
+            let raw_triple_tight = format!("{{{{{{{key}}}}}}}");
+            let raw_bang = format!("{{!! {key} !!}}");
+            let raw_bang_tight = format!("{{!!{key}!!}}");
+
+            out = out.replace(&raw_triple, &raw_val_str);
+            out = out.replace(&raw_triple_tight, &raw_val_str);
+            out = out.replace(&raw_bang, &raw_val_str);
+            out = out.replace(&raw_bang_tight, &raw_val_str);
+
+            // Escaped replacement: {{ key }}
+            let placeholder_double = format!("{{{{ {key} }}}}");
+            let placeholder_single = format!("{{{{{key}}}}}");
+            out = out.replace(&placeholder_double, &escaped_val_str);
+            out = out.replace(&placeholder_single, &escaped_val_str);
         }
     }
     out
@@ -127,5 +153,24 @@ mod tests {
     fn test_view_not_found_error() {
         let res = render("non_existent", &json!({}));
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_view_xss_escaping_and_raw_rendering() {
+        let data = json!({
+            "bio": "<script>alert('xss')</script>",
+            "raw_html": "<strong>safe badge</strong>"
+        });
+
+        let template = "Escaped: {{ bio }} | Raw: {{{ raw_html }}} | Bang: {!! raw_html !!}";
+        let rendered = render_template(template, &data);
+
+        // Assert escaped
+        assert!(rendered.contains("&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;"));
+        assert!(!rendered.contains("<script>"));
+
+        // Assert raw
+        assert!(rendered.contains("Raw: <strong>safe badge</strong>"));
+        assert!(rendered.contains("Bang: <strong>safe badge</strong>"));
     }
 }

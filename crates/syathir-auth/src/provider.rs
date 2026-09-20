@@ -20,8 +20,21 @@ pub struct Credentials {
 #[derive(Clone)]
 pub struct UserRecord {
     pub user: User,
-    /// Dev/test: plaintext. Production providers should store a proper hash.
+    /// Dev/test: plaintext or password hash string.
     pub(crate) password: String,
+}
+
+impl UserRecord {
+    pub fn new(user: User, password: impl Into<String>) -> Self {
+        Self {
+            user,
+            password: password.into(),
+        }
+    }
+
+    pub fn password(&self) -> &str {
+        &self.password
+    }
 }
 
 #[async_trait]

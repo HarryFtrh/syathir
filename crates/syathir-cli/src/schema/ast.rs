@@ -136,18 +136,10 @@ impl FieldDef {
         self.attributes.iter().any(|a| matches!(a.node, Attribute::Index))
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn references(&self) -> Option<&ForeignKeyRef> {
         self.attributes.iter().find_map(|a| match &a.node {
             Attribute::References(fk) => Some(fk),
-            _ => None,
-        })
-    }
-
-    #[allow(dead_code)]
-    pub fn default_value(&self) -> Option<&DefaultValue> {
-        self.attributes.iter().find_map(|a| match &a.node {
-            Attribute::Default(val) => Some(val),
             _ => None,
         })
     }

@@ -1,0 +1,167 @@
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use syathir_core::Config;
+use syathir_http::{delete, get, post, ApiResponse, App, CsrfConfig};
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn test_rate_limiter_e2e_via_app() {
+    let app = App::with_config(Config::default())
+        .route("/ping", get(|| async { ApiResponse::ok("pong") }))
+        .with_rate_limit(3, Duration::from_millis(200));
+
+    let router = app.into_router();
+
+    // 1st request - allowed (remaining: 2)
+    let req = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("x-real-ip", "192.168.1.100")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get("x-ratelimit-remaining").unwrap().to_str().unwrap(),
+        "2"
+    );
+
+    // 2nd request - allowed (remaining: 1)
+    let req = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("x-real-ip", "192.168.1.100")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get("x-ratelimit-remaining").unwrap().to_str().unwrap(),
+        "1"
+    );
+
+    // 3rd request - allowed (remaining: 0)
+    let req = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("x-real-ip", "192.168.1.100")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get("x-ratelimit-remaining").unwrap().to_str().unwrap(),
+        "0"
+    );
+
+    // 4th request - throttled (HTTP 429)
+    let req = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("x-real-ip", "192.168.1.100")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(resp.headers().contains_key("retry-after"));
+
+    // Distinct client IP is NOT blocked
+    let req_other = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("x-real-ip", "192.168.1.101")
+        .body(Body::empty())
+        .unwrap();
+    let resp_other = router.clone().oneshot(req_other).await.unwrap();
+    assert_eq!(resp_other.status(), StatusCode::OK);
+
+    // After window expiration, client is allowed again
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let req_reset = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("x-real-ip", "192.168.1.100")
+        .body(Body::empty())
+        .unwrap();
+    let resp_reset = router.oneshot(req_reset).await.unwrap();
+    assert_eq!(resp_reset.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_csrf_protection_e2e_via_app() {
+    let app = App::with_config(Config::default())
+        .route("/form", get(|| async { ApiResponse::ok("view form") }))
+        .route("/submit", post(|| async { ApiResponse::ok("submitted") }))
+        .route("/delete", delete(|| async { ApiResponse::ok("deleted") }))
+        .with_csrf(CsrfConfig::default());
+
+    let router = app.into_router();
+
+    // 1. GET request receives CSRF token in Set-Cookie
+    let req_get = Request::builder()
+        .uri("/form")
+        .method("GET")
+        .body(Body::empty())
+        .unwrap();
+    let resp_get = router.clone().oneshot(req_get).await.unwrap();
+    assert_eq!(resp_get.status(), StatusCode::OK);
+
+    let cookie_header = resp_get
+        .headers()
+        .get("set-cookie")
+        .expect("CSRF cookie must be set on safe GET")
+        .to_str()
+        .unwrap();
+    assert!(cookie_header.contains("_syathir_csrf="));
+
+    // Extract cookie value
+    let token = cookie_header
+        .split(';')
+        .next()
+        .unwrap()
+        .trim_start_matches("_syathir_csrf=");
+
+    // 2. POST without cookie or token header -> 403 Forbidden
+    let req_no_csrf = Request::builder()
+        .uri("/submit")
+        .method("POST")
+        .body(Body::empty())
+        .unwrap();
+    let resp_no_csrf = router.clone().oneshot(req_no_csrf).await.unwrap();
+    assert_eq!(resp_no_csrf.status(), StatusCode::FORBIDDEN);
+
+    // 3. POST with cookie but mismatched token header -> 403 Forbidden
+    let req_bad_token = Request::builder()
+        .uri("/submit")
+        .method("POST")
+        .header("cookie", format!("_syathir_csrf={token}"))
+        .header("x-csrf-token", "wrong_token_attacker")
+        .body(Body::empty())
+        .unwrap();
+    let resp_bad_token = router.clone().oneshot(req_bad_token).await.unwrap();
+    assert_eq!(resp_bad_token.status(), StatusCode::FORBIDDEN);
+
+    // 4. POST with matching cookie and X-CSRF-Token -> 200 OK
+    let req_valid = Request::builder()
+        .uri("/submit")
+        .method("POST")
+        .header("cookie", format!("_syathir_csrf={token}"))
+        .header("x-csrf-token", token)
+        .body(Body::empty())
+        .unwrap();
+    let resp_valid = router.clone().oneshot(req_valid).await.unwrap();
+    assert_eq!(resp_valid.status(), StatusCode::OK);
+
+    // 5. DELETE with matching token also succeeds
+    let req_delete = Request::builder()
+        .uri("/delete")
+        .method("DELETE")
+        .header("cookie", format!("_syathir_csrf={token}"))
+        .header("x-csrf-token", token)
+        .body(Body::empty())
+        .unwrap();
+    let resp_delete = router.oneshot(req_delete).await.unwrap();
+    assert_eq!(resp_delete.status(), StatusCode::OK);
+}

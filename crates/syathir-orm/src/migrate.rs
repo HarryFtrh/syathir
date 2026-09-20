@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 use syathir_core::{Result, SyathirError};
 
 use crate::db::{Backend, Db};
@@ -169,8 +169,7 @@ impl Migrator {
                 )));
             }
             tracing::info!("Migrating: {}", file.name);
-            exec_script(db, &file.up).await?;
-            record(db, &file.name, batch).await?;
+            exec_migration_up(db, &file.name, &file.up, batch).await?;
             ran.push(file.name);
         }
         Ok(ran)
@@ -210,8 +209,7 @@ impl Migrator {
                 )));
             }
             tracing::info!("Rolling back: {name}");
-            exec_script(db, &file.down).await?;
-            unrecord(db, &name).await?;
+            exec_migration_down(db, &name, &file.down).await?;
             rolled.push(name);
         }
         Ok(rolled)
@@ -302,19 +300,15 @@ async fn exec(db: &Db, sql: &str) -> Result<()> {
     Ok(())
 }
 
-async fn exec_script(db: &Db, script: &str) -> Result<()> {
-    let script = script.trim();
-    if script.is_empty() {
-        return Ok(());
+async fn exec_migration_up(db: &Db, name: &str, up_sql: &str, batch: i32) -> Result<()> {
+    let txn = db.conn.begin().await.map_err(db_err)?;
+    let script = up_sql.trim();
+    if !script.is_empty() {
+        txn.execute_unprepared(script).await.map_err(db_err)?;
     }
-    // Prefer whole-script for SQLite; split on `;` for multi-statement safety when needed.
-    // SeaORM execute_unprepared accepts multiple statements on sqlite/postgres via sqlx.
-    exec(db, script).await
-}
 
-async fn record(db: &Db, name: &str, batch: i32) -> Result<()> {
     let now = Utc::now().to_rfc3339();
-    let backend = db.conn.get_database_backend();
+    let backend = txn.get_database_backend();
     let stmt = match backend {
         DatabaseBackend::Postgres => Statement::from_sql_and_values(
             backend,
@@ -327,12 +321,19 @@ async fn record(db: &Db, name: &str, batch: i32) -> Result<()> {
             [name.into(), batch.into(), now.into()],
         ),
     };
-    db.conn.execute(stmt).await.map_err(db_err)?;
+    txn.execute(stmt).await.map_err(db_err)?;
+    txn.commit().await.map_err(db_err)?;
     Ok(())
 }
 
-async fn unrecord(db: &Db, name: &str) -> Result<()> {
-    let backend = db.conn.get_database_backend();
+async fn exec_migration_down(db: &Db, name: &str, down_sql: &str) -> Result<()> {
+    let txn = db.conn.begin().await.map_err(db_err)?;
+    let script = down_sql.trim();
+    if !script.is_empty() {
+        txn.execute_unprepared(script).await.map_err(db_err)?;
+    }
+
+    let backend = txn.get_database_backend();
     let stmt = match backend {
         DatabaseBackend::Postgres => Statement::from_sql_and_values(
             backend,
@@ -345,7 +346,8 @@ async fn unrecord(db: &Db, name: &str) -> Result<()> {
             [name.into()],
         ),
     };
-    db.conn.execute(stmt).await.map_err(db_err)?;
+    txn.execute(stmt).await.map_err(db_err)?;
+    txn.commit().await.map_err(db_err)?;
     Ok(())
 }
 

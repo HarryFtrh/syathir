@@ -33,22 +33,16 @@ pub async fn build_app_with_url(root: &Path, db_url: &str) -> Result<(Router, Sh
 fn build_from_state(shop: ShopState) -> Result<(Router, ShopState)> {
     let auth = shop.auth.clone();
     let state = shop.clone();
-    let db_for_probe = shop.db.clone();
-    let idempotency = IdempotencyStore::new();
-
     let app = App::new()
         .with_health_checks()
-        .with_readiness_probe(move || {
-            let db = db_for_probe.clone();
-            async move { db.ping().await.map_err(|e| e.to_string()) }
-        })
+        .with_database(shop.db.clone())
         .route("/", get(home))
         .module(&UsersModule)
         .module(&CatalogModule)
         .module(&InventoryModule)
         .module(&OrdersModule)
         .module(&PaymentsModule)
-        .with_idempotency(idempotency)
+        .with_idempotency(IdempotencyStore::new())
         .with_extension(shop)
         .with_auth(auth);
 

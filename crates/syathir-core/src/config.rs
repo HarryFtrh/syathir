@@ -121,3 +121,299 @@ fn parse_bool(v: &str) -> bool {
         "1" | "true" | "yes" | "on"
     )
 }
+
+/// Read environment variable or return default string.
+pub fn env_or(key: &str, default: &str) -> String {
+    env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+/// Read and parse environment variable or return default value.
+/// Returns error if key is present but cannot be parsed (Fail-Fast).
+pub fn env_parse<T>(key: &str, default: T) -> Result<T>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    match env::var(key) {
+        Ok(v) => v.parse::<T>().map_err(|e| {
+            SyathirError::Config(format!("Invalid environment variable `{key}={v}`: {e}"))
+        }),
+        Err(_) => Ok(default),
+    }
+}
+
+/// Read required environment variable.
+/// Returns descriptive error if missing or empty (Fail-Fast).
+pub fn env_required(key: &str) -> Result<String> {
+    match env::var(key) {
+        Ok(v) if !v.trim().is_empty() => Ok(v),
+        _ => Err(SyathirError::Config(format!(
+            "Missing required environment variable `{key}`"
+        ))),
+    }
+}
+
+/// Parse boolean environment variable ("1", "true", "yes", "on").
+pub fn env_bool(key: &str, default: bool) -> bool {
+    match env::var(key) {
+        Ok(v) => parse_bool(&v),
+        Err(_) => default,
+    }
+}
+
+/// Server and application runtime configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerConfig {
+    pub name: String,
+    pub env: Env,
+    pub debug: bool,
+    pub host: String,
+    pub port: u16,
+    pub log_level: String,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            name: "Syathir".into(),
+            env: Env::Local,
+            debug: true,
+            host: "127.0.0.1".into(),
+            port: 8000,
+            log_level: "info,syathir=debug".into(),
+        }
+    }
+}
+
+/// Database connection pool and driver configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatabaseConfig {
+    pub url: Option<String>,
+    pub max_connections: u32,
+    pub min_connections: u32,
+    pub connect_timeout_secs: u64,
+    pub sqlx_logging: bool,
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            url: None,
+            max_connections: 10,
+            min_connections: 1,
+            connect_timeout_secs: 8,
+            sqlx_logging: false,
+        }
+    }
+}
+
+/// Authentication and token session configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthConfig {
+    pub token_ttl_secs: Option<u64>,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            token_ttl_secs: Some(86400 * 30), // 30 days
+        }
+    }
+}
+
+/// Background queue worker configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueueConfig {
+    pub default_queue: String,
+    pub max_retries: u32,
+    pub base_backoff_ms: u64,
+}
+
+impl Default for QueueConfig {
+    fn default() -> Self {
+        Self {
+            default_queue: "default".into(),
+            max_retries: 3,
+            base_backoff_ms: 100,
+        }
+    }
+}
+
+/// File storage and disks configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageConfig {
+    pub default_disk: String,
+    pub local_root: String,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            default_disk: "local".into(),
+            local_root: "storage/app".into(),
+        }
+    }
+}
+
+/// Outgoing mail configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MailConfig {
+    pub driver: String,
+    pub from_address: String,
+    pub from_name: String,
+}
+
+impl Default for MailConfig {
+    fn default() -> Self {
+        Self {
+            driver: "log".into(),
+            from_address: "no-reply@localhost".into(),
+            from_name: "Syathir Application".into(),
+        }
+    }
+}
+
+/// Unified application configuration schema (Zod / Next.js inspired).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AppConfig {
+    pub server: ServerConfig,
+    pub database: DatabaseConfig,
+    pub auth: AuthConfig,
+    pub queue: QueueConfig,
+    pub storage: StorageConfig,
+    pub mail: MailConfig,
+}
+
+impl AppConfig {
+    /// Load `.env` file (if present) and build typed configuration with Fail-Fast validation.
+    pub fn from_env() -> Result<Self> {
+        let _ = dotenvy::dotenv();
+        Self::from_process_env()
+    }
+
+    pub fn from_process_env() -> Result<Self> {
+        let env_type = match env::var("APP_ENV") {
+            Ok(v) => Env::parse(&v),
+            Err(_) => Env::Local,
+        };
+
+        let is_prod = env_type.is_production();
+
+        let server = ServerConfig {
+            name: env_or("APP_NAME", "Syathir"),
+            env: env_type,
+            debug: if is_prod { false } else { env_bool("APP_DEBUG", true) },
+            host: env_or("APP_HOST", "127.0.0.1"),
+            port: env_parse("APP_PORT", 8000)?,
+            log_level: env_or("LOG_LEVEL", "info,syathir=debug"),
+        };
+
+        let database = DatabaseConfig {
+            url: env::var("DATABASE_URL").ok().filter(|s| !s.trim().is_empty()),
+            max_connections: env_parse("DB_MAX_CONNECTIONS", 10)?,
+            min_connections: env_parse("DB_MIN_CONNECTIONS", 1)?,
+            connect_timeout_secs: env_parse("DB_CONNECT_TIMEOUT", 8)?,
+            sqlx_logging: env_bool("DB_LOGGING", false),
+        };
+
+        let auth = AuthConfig {
+            token_ttl_secs: env_parse::<u64>("AUTH_TOKEN_TTL_SECS", 86400 * 30).ok(),
+        };
+
+        let queue = QueueConfig {
+            default_queue: env_or("QUEUE_NAME", "default"),
+            max_retries: env_parse("QUEUE_MAX_RETRIES", 3)?,
+            base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", 100)?,
+        };
+
+        let storage = StorageConfig {
+            default_disk: env_or("STORAGE_DISK", "local"),
+            local_root: env_or("STORAGE_ROOT", "storage/app"),
+        };
+
+        let mail = MailConfig {
+            driver: env_or("MAIL_DRIVER", "log"),
+            from_address: env_or("MAIL_FROM_ADDRESS", "no-reply@localhost"),
+            from_name: env_or("MAIL_FROM_NAME", &server.name),
+        };
+
+        Ok(Self {
+            server,
+            database,
+            auth,
+            queue,
+            storage,
+            mail,
+        })
+    }
+}
+
+impl From<AppConfig> for Config {
+    fn from(app: AppConfig) -> Self {
+        Self {
+            app_name: app.server.name,
+            env: app.server.env,
+            debug: app.server.debug,
+            host: app.server.host,
+            port: app.server.port,
+            log_level: app.server.log_level,
+            database_url: app.database.url,
+        }
+    }
+}
+
+impl From<Config> for AppConfig {
+    fn from(cfg: Config) -> Self {
+        Self {
+            server: ServerConfig {
+                name: cfg.app_name,
+                env: cfg.env,
+                debug: cfg.debug,
+                host: cfg.host,
+                port: cfg.port,
+                log_level: cfg.log_level,
+            },
+            database: DatabaseConfig {
+                url: cfg.database_url,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_app_config_defaults() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.server.name, "Syathir");
+        assert_eq!(cfg.server.port, 8000);
+        assert_eq!(cfg.database.max_connections, 10);
+        assert_eq!(cfg.queue.default_queue, "default");
+        assert_eq!(cfg.storage.default_disk, "local");
+        assert_eq!(cfg.mail.driver, "log");
+    }
+
+    #[test]
+    fn test_env_helpers() {
+        assert_eq!(env_or("NON_EXISTENT_KEY_XYZ", "fallback"), "fallback");
+        assert_eq!(env_parse("NON_EXISTENT_PORT_XYZ", 3000).unwrap(), 3000);
+        assert!(env_required("NON_EXISTENT_REQUIRED_KEY_XYZ").is_err());
+    }
+
+    #[test]
+    fn test_config_roundtrip_conversion() {
+        let app = AppConfig::default();
+        let legacy: Config = app.clone().into();
+        assert_eq!(legacy.app_name, app.server.name);
+        assert_eq!(legacy.port, app.server.port);
+
+        let roundtrip: AppConfig = legacy.into();
+        assert_eq!(roundtrip.server.name, app.server.name);
+        assert_eq!(roundtrip.server.port, app.server.port);
+    }
+}
+

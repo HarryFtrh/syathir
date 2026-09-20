@@ -63,43 +63,11 @@ impl SymbolTable {
         self.models_by_id.push(symbol);
     }
 
-    #[allow(dead_code)]
-    pub fn contains_model(&self, name: &str) -> bool {
-        self.models.contains_key(name)
-    }
-
     pub fn resolve_model(&self, name: &str) -> Option<&ModelSymbol> {
         self.models.get(name)
     }
 
-    #[allow(dead_code)]
-    pub fn resolve_model_by_id(&self, id: ModelId) -> Option<&ModelSymbol> {
-        self.models_by_id.get(id.0)
-    }
-
     pub fn resolve_field<'a>(&'a self, model: &'a ModelSymbol, field_name: &str) -> Option<&'a FieldSymbol> {
         model.fields.get(field_name)
-    }
-
-    #[allow(dead_code)]
-    pub fn resolve_field_by_name(&self, model_name: &str, field_name: &str) -> Option<&FieldSymbol> {
-        self.resolve_model(model_name)
-            .and_then(|m| self.resolve_field(m, field_name))
-    }
-
-    // Compatibility aliases for find_*
-    #[allow(dead_code)]
-    pub fn find_model(&self, name: &str) -> Option<&ModelSymbol> {
-        self.resolve_model(name)
-    }
-
-    #[allow(dead_code)]
-    pub fn find_model_by_id(&self, id: ModelId) -> Option<&ModelSymbol> {
-        self.resolve_model_by_id(id)
-    }
-
-    #[allow(dead_code)]
-    pub fn find_field(&self, model_name: &str, field_name: &str) -> Option<&FieldSymbol> {
-        self.resolve_field_by_name(model_name, field_name)
     }
 }

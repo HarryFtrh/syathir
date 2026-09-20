@@ -9,3 +9,6 @@ description = "Multi-disk storage for Syathir"
 async-trait = { workspace = true }
 syathir-core = { workspace = true }
 tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

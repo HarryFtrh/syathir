@@ -26,28 +26,7 @@ pub trait Model: Serialize + DeserializeOwned + Clone + Send + Sync + Sized {
     fn key(&self) -> Self::Key;
 }
 
-/// Fluent query placeholder (app crates use SeaORM entities directly).
-pub struct Query<T> {
-    _marker: std::marker::PhantomData<T>,
-}
 
-impl<T> Query<T> {
-    pub fn new() -> Self {
-        Self {
-            _marker: std::marker::PhantomData,
-        }
-    }
-
-    pub fn where_eq(self, _column: &str, _value: impl ToString) -> Self {
-        self
-    }
-}
-
-impl<T> Default for Query<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// ergonomic model factory.
 #[async_trait]
@@ -143,6 +122,38 @@ impl<T: Model> MemoryStore<T> {
     pub async fn count(&self) -> usize {
         self.rows.read().await.len()
     }
+
+    /// Find the first model matching the given predicate.
+    pub async fn find_by<F>(&self, predicate: F) -> Option<T>
+    where
+        F: Fn(&T) -> bool,
+    {
+        self.rows
+            .read()
+            .await
+            .values()
+            .find(|item| predicate(item))
+            .cloned()
+    }
+
+    /// Filter all models matching the given predicate.
+    pub async fn filter<F>(&self, predicate: F) -> Vec<T>
+    where
+        F: Fn(&T) -> bool,
+    {
+        self.rows
+            .read()
+            .await
+            .values()
+            .filter(|item| predicate(item))
+            .cloned()
+            .collect()
+    }
+
+    /// Clear all models from the in-memory store.
+    pub async fn clear(&self) {
+        self.rows.write().await.clear();
+    }
 }
 
 /// Simple auto-increment for factory keys.
@@ -217,5 +228,17 @@ mod tests {
         let u = UserFactory.create(&store).await.unwrap();
         assert_eq!(store.count().await, 1);
         assert!(store.find(&u.id).await.unwrap().is_some());
+
+        // Test find_by and filter
+        let found = store.find_by(|usr| usr.email == u.email).await;
+        assert!(found.is_some());
+        assert_eq!(found.unwrap().id, u.id);
+
+        let filtered = store.filter(|usr| usr.email.contains("@example.com")).await;
+        assert_eq!(filtered.len(), 1);
+
+        // Test clear
+        store.clear().await;
+        assert_eq!(store.count().await, 0);
     }
 }

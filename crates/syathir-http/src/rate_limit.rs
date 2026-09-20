@@ -1,0 +1,257 @@
+//! In-memory sliding window Rate Limiting middleware.
+//!
+//! Protects endpoints against brute-force attacks and volumetric flood.
+//! Sets standard `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `Retry-After` headers.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::extract::{FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use tokio::sync::Mutex;
+
+use crate::response::ApiError;
+
+#[derive(Debug, Clone)]
+pub struct RateLimiterConfig {
+    /// Maximum number of requests allowed within the window duration.
+    pub max_requests: u32,
+    /// Duration of the sliding rate-limit window.
+    pub window: Duration,
+    /// Whether to trust `X-Forwarded-For` and `X-Real-IP` headers.
+    /// Default is `true` for applications deployed behind reverse proxies (Caddy, K8s).
+    /// Set to `false` when directly exposed to prevent client IP spoofing attacks.
+    pub trust_forwarded_headers: bool,
+}
+
+impl Default for RateLimiterConfig {
+    fn default() -> Self {
+        Self {
+            max_requests: 60,
+            window: Duration::from_secs(60),
+            trust_forwarded_headers: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ClientBucket {
+    count: u32,
+    window_start: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct RateLimitDecision {
+    pub allowed: bool,
+    pub limit: u32,
+    pub remaining: u32,
+    pub retry_after_secs: u64,
+}
+
+/// Thread-safe in-memory rate limiter.
+#[derive(Clone)]
+pub struct RateLimiter {
+    config: RateLimiterConfig,
+    buckets: Arc<Mutex<HashMap<String, ClientBucket>>>,
+}
+
+impl RateLimiter {
+    pub fn new(max_requests: u32, window: Duration) -> Self {
+        Self {
+            config: RateLimiterConfig {
+                max_requests,
+                window,
+                trust_forwarded_headers: true,
+            },
+            buckets: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn with_config(config: RateLimiterConfig) -> Self {
+        Self {
+            config,
+            buckets: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Check if a request for `key` is permitted under the current rate limit.
+    pub async fn check(&self, key: &str) -> RateLimitDecision {
+        let mut map = self.buckets.lock().await;
+        let now = Instant::now();
+
+        // Prevent memory leak by pruning expired keys when map grows large
+        if map.len() > 5000 {
+            let window = self.config.window;
+            map.retain(|_, b| now.duration_since(b.window_start) < window);
+        }
+
+        let bucket = map.entry(key.to_string()).or_insert_with(|| ClientBucket {
+            count: 0,
+            window_start: now,
+        });
+
+        let elapsed = now.duration_since(bucket.window_start);
+
+        if elapsed >= self.config.window {
+            bucket.count = 1;
+            bucket.window_start = now;
+            RateLimitDecision {
+                allowed: true,
+                limit: self.config.max_requests,
+                remaining: self.config.max_requests.saturating_sub(1),
+                retry_after_secs: 0,
+            }
+        } else if bucket.count < self.config.max_requests {
+            bucket.count += 1;
+            RateLimitDecision {
+                allowed: true,
+                limit: self.config.max_requests,
+                remaining: self.config.max_requests.saturating_sub(bucket.count),
+                retry_after_secs: 0,
+            }
+        } else {
+            let retry_after = self.config.window.saturating_sub(elapsed).as_secs().max(1);
+            RateLimitDecision {
+                allowed: false,
+                limit: self.config.max_requests,
+                remaining: 0,
+                retry_after_secs: retry_after,
+            }
+        }
+    }
+
+    /// Helper to resolve client key from request headers (`X-Forwarded-For`, `X-Real-IP`, or fallback).
+    pub fn extract_client_key(req: &Request) -> String {
+        if let Some(forwarded) = req.headers().get("x-forwarded-for") {
+            if let Ok(val) = forwarded.to_str() {
+                if let Some(first_ip) = val.split(',').next() {
+                    let trimmed = first_ip.trim();
+                    if !trimmed.is_empty() {
+                        return trimmed.to_string();
+                    }
+                }
+            }
+        }
+
+        if let Some(real_ip) = req.headers().get("x-real-ip") {
+            if let Ok(val) = real_ip.to_str() {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+
+        "127.0.0.1".to_string()
+    }
+
+    /// Resolve client key for rate-limiting, honoring trust_forwarded_headers configuration.
+    pub fn resolve_key(&self, req: &Request) -> String {
+        if self.config.trust_forwarded_headers {
+            Self::extract_client_key(req)
+        } else {
+            // When proxy headers are untrusted, fall back to peer socket address or loopback default
+            req.extensions()
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .map(|ci| ci.0.ip().to_string())
+                .unwrap_or_else(|| "127.0.0.1".to_string())
+        }
+    }
+}
+
+impl Default for RateLimiter {
+    fn default() -> Self {
+        Self::with_config(RateLimiterConfig::default())
+    }
+}
+
+impl<S> FromRequestParts<S> for RateLimiter
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
+        Ok(parts.extensions.get::<RateLimiter>().cloned().unwrap_or_default())
+    }
+}
+
+/// Axum middleware function for enforcing rate limits.
+pub async fn rate_limit_middleware(
+    req: Request,
+    next: Next,
+) -> Response {
+    let limiter = req.extensions().get::<RateLimiter>().cloned().unwrap_or_default();
+    let key = limiter.resolve_key(&req);
+    let decision = limiter.check(&key).await;
+
+    if !decision.allowed {
+        let mut resp = ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too many requests. Please retry after {}s.", decision.retry_after_secs),
+        )
+        .into_response();
+
+        let headers = resp.headers_mut();
+        if let Ok(val) = HeaderValue::from_str(&decision.retry_after_secs.to_string()) {
+            headers.insert(HeaderName::from_static("retry-after"), val);
+        }
+        if let Ok(val) = HeaderValue::from_str(&decision.limit.to_string()) {
+            headers.insert(HeaderName::from_static("x-ratelimit-limit"), val);
+        }
+        headers.insert(
+            HeaderName::from_static("x-ratelimit-remaining"),
+            HeaderValue::from_static("0"),
+        );
+
+        return resp;
+    }
+
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+
+    if let Ok(val) = HeaderValue::from_str(&decision.limit.to_string()) {
+        headers.insert(HeaderName::from_static("x-ratelimit-limit"), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&decision.remaining.to_string()) {
+        headers.insert(HeaderName::from_static("x-ratelimit-remaining"), val);
+    }
+
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_rate_limiter_allows_and_throttles() {
+        let limiter = RateLimiter::new(2, Duration::from_millis(100));
+
+        let d1 = limiter.check("client_a").await;
+        assert!(d1.allowed);
+        assert_eq!(d1.remaining, 1);
+
+        let d2 = limiter.check("client_a").await;
+        assert!(d2.allowed);
+        assert_eq!(d2.remaining, 0);
+
+        let d3 = limiter.check("client_a").await;
+        assert!(!d3.allowed);
+        assert_eq!(d3.remaining, 0);
+        assert!(d3.retry_after_secs >= 1);
+
+        // Different client is not blocked
+        let d_b = limiter.check("client_b").await;
+        assert!(d_b.allowed);
+
+        // Wait for window reset
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let d4 = limiter.check("client_a").await;
+        assert!(d4.allowed);
+    }
+}

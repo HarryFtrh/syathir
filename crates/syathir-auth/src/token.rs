@@ -93,7 +93,3 @@ impl TokenStore for MemoryTokenStore {
         Ok(())
     }
 }
-
-/// Old name — prefer [`MemoryTokenStore`].
-#[deprecated(note = "renamed to MemoryTokenStore")]
-pub type TokenBag = MemoryTokenStore;

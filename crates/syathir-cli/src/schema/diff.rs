@@ -9,7 +9,7 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SchemaDiff {
     pub created_models: Vec<Model>,
-    pub dropped_models: Vec<String>,
+    pub dropped_models: Vec<Model>,
     pub altered_models: Vec<ModelDiff>,
 }
 
@@ -25,16 +25,26 @@ impl SchemaDiff {
 pub struct ModelDiff {
     pub model_name: String,
     pub added_fields: Vec<Field>,
-    pub dropped_fields: Vec<String>,
+    pub dropped_fields: Vec<Field>,
+    pub altered_fields: Vec<FieldAlterDiff>,
     pub added_indexes: Vec<IndexDiff>,
+    pub dropped_indexes: Vec<IndexDiff>,
 }
 
 impl ModelDiff {
     pub fn is_empty(&self) -> bool {
         self.added_fields.is_empty()
             && self.dropped_fields.is_empty()
+            && self.altered_fields.is_empty()
             && self.added_indexes.is_empty()
+            && self.dropped_indexes.is_empty()
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldAlterDiff {
+    pub old_field: Field,
+    pub new_field: Field,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,10 +81,10 @@ pub fn diff_schemas(old: &Schema, new: &Schema) -> SchemaDiff {
         }
     }
 
-    // 2. Detect dropped models
+    // 2. Detect dropped models (preserving old model definitions for reversible down-migration)
     for old_m in &old.models {
         if !new_models.contains_key(old_m.name.as_str()) {
-            dropped_models.push(old_m.name.clone());
+            dropped_models.push((*old_m).clone());
         }
     }
 
@@ -91,14 +101,35 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
 
     let mut added_fields = Vec::new();
     let mut dropped_fields = Vec::new();
+    let mut altered_fields = Vec::new();
     let mut added_indexes = Vec::new();
+    let mut dropped_indexes = Vec::new();
 
     for new_f in &new.fields {
         if let Some(old_f) = old_fields.get(new_f.name.as_str()) {
+            // Check index additions
             if (new_f.is_unique && !old_f.is_unique) || (new_f.is_indexed && !old_f.is_indexed) {
                 added_indexes.push(IndexDiff {
                     column_name: new_f.name.clone(),
                     is_unique: new_f.is_unique,
+                });
+            }
+            // Check index removals
+            if (!new_f.is_unique && old_f.is_unique) || (!new_f.is_indexed && old_f.is_indexed) {
+                dropped_indexes.push(IndexDiff {
+                    column_name: new_f.name.clone(),
+                    is_unique: old_f.is_unique,
+                });
+            }
+
+            // Check field alteration: type, nullability, or default value change
+            if new_f.field_type != old_f.field_type
+                || new_f.optional != old_f.optional
+                || new_f.default_value != old_f.default_value
+            {
+                altered_fields.push(FieldAlterDiff {
+                    old_field: (*old_f).clone(),
+                    new_field: (*new_f).clone(),
                 });
             }
         } else {
@@ -108,7 +139,7 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
 
     for old_f in &old.fields {
         if !new_fields.contains_key(old_f.name.as_str()) {
-            dropped_fields.push(old_f.name.clone());
+            dropped_fields.push((*old_f).clone());
         }
     }
 
@@ -116,6 +147,8 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
         model_name: new.name.clone(),
         added_fields,
         dropped_fields,
+        altered_fields,
         added_indexes,
+        dropped_indexes,
     }
 }

@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(all(feature = "auth", feature = "http"))]
+#[cfg(feature = "http")]
 mod boot;
 #[cfg(all(feature = "queue", feature = "schedule"))]
 mod jobs;
@@ -42,11 +42,15 @@ pub use syathir_view as view;
 pub use syathir_inertia as inertia;
 
 
-#[cfg(all(feature = "auth", feature = "http"))]
-pub use boot::AppAuth;
+#[cfg(feature = "http")]
+pub use boot::{AppAuth, AppFramework};
 #[cfg(all(feature = "queue", feature = "schedule"))]
 pub use jobs::enqueue;
-pub use syathir_core::{AppState, Config, EventBus, Result, ServiceContainer, SyathirError};
+pub use syathir_core::{
+    env_bool, env_or, env_parse, env_required, AppConfig, AppState, AuthConfig, Config,
+    DatabaseConfig, EventBus, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer,
+    StorageConfig, SyathirError,
+};
 #[cfg(feature = "http")]
 pub use syathir_http::{serve_router, serve_router_on, App, Extension, HttpResult, Json, Router, State};
 #[cfg(feature = "module")]
@@ -55,12 +59,14 @@ pub use syathir_module::{AppModules, Module};
 /// Prelude for application crates — import everything common in one go.
 pub mod prelude {
     pub use crate::{
-        Config, EventBus, Result, ServiceContainer, SyathirError,
+        env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, Config, DatabaseConfig,
+        EventBus, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer, StorageConfig,
+        SyathirError,
     };
     #[cfg(feature = "http")]
     pub use crate::{serve_router, serve_router_on, App, Extension, HttpResult, Json, Router, State};
-    #[cfg(all(feature = "auth", feature = "http"))]
-    pub use crate::AppAuth;
+    #[cfg(feature = "http")]
+    pub use crate::{AppAuth, AppFramework};
     #[cfg(feature = "module")]
     pub use crate::{AppModules, Module};
     #[cfg(all(feature = "queue", feature = "schedule"))]
@@ -69,11 +75,15 @@ pub mod prelude {
     #[cfg(feature = "auth")]
     pub use syathir_auth::{
         bearer_auth, Auth, AuthUser, Credentials, CurrentUser, MaybeUser, MemoryTokenStore,
-        MemoryUserProvider, TokenStore, User,
+        MemoryUserProvider, TokenStore, User, UserRecord,
     };
     pub use syathir_core::config::Env;
     #[cfg(feature = "http")]
-    pub use syathir_http::{ApiError, ApiResponse, IdempotencyStore, OptionalTenantContext, TenantContext};
+    pub use syathir_http::{
+        ApiError, ApiResponse, CsrfConfig, CsrfProtection, CsrfToken, IdempotencyStore,
+        LocationContext, OptionalLocationContext, OptionalTenantContext, RateLimiter,
+        RateLimiterConfig, TenantContext,
+    };
     #[cfg(feature = "http")]
     pub use syathir_http::routing::{delete, get, patch, post, put};
     #[cfg(feature = "mail")]

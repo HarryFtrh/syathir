@@ -53,9 +53,14 @@ pub fn generate_model_rs(model: &Model) -> String {
             let target_mod = to_snake(target);
             let fk_field = &f.name;
             relations.push(format!(
-                r#"    /// Belongs-to relation to [`{target}`].
-    pub async fn {rel_fn}(&self, db: &syathir::db::Database) -> Result<crate::models::{target_mod}::{target}, syathir::db::DbError> {{
-        crate::models::{target_mod}::{target}::find(db, self.{fk_field}).await
+                r#"    /// Belongs-to relation to [`{target}`] via `{fk_field}` foreign key.
+    pub fn {rel_fn}_id(&self) -> i64 {{
+        self.{fk_field}
+    }}
+
+    /// Resolve belongs-to relation model from a memory store.
+    pub async fn {rel_fn}(&self, store: &syathir::orm::MemoryStore<crate::models::{target_mod}::{target}>) -> syathir::core::Result<Option<crate::models::{target_mod}::{target}>> {{
+        store.find(&self.{fk_field}).await
     }}"#
             ));
         }
@@ -189,23 +194,32 @@ pub fn generate_resource_rs(model: &Model) -> String {
     let res_name = format!("{name}Resource");
     let model_module = to_snake(name);
 
+    let mut puts = Vec::new();
+    for f in &model.fields {
+        if f.name == "deleted_at" {
+            continue;
+        }
+        let f_name = &f.name;
+        puts.push(format!(
+            r#"            .put("{f_name}", &model.{f_name})"#
+        ));
+    }
+    let puts_str = puts.join("\n");
+
     format!(
         r#"//! `{res_name}` API response transformer generated from `schema.syathir`.
 
-use serde::Serialize;
-use syathir::resource::Resource;
+use syathir::resource::{{Resource, ResourceObject}};
 use crate::models::{model_module}::{name};
 
-#[derive(Debug, Clone, Serialize)]
-pub struct {res_name} {{
-    pub data: {name},
-}}
+pub struct {res_name};
 
 impl Resource for {res_name} {{
     type Model = {name};
 
-    fn make(model: Self::Model) -> Self {{
-        Self {{ data: model }}
+    fn to_object(model: &Self::Model) -> ResourceObject {{
+        ResourceObject::new()
+{puts_str}
     }}
 }}
 "#
@@ -227,6 +241,7 @@ use axum::{{
     routing::get,
     Json, Router,
 }};
+use syathir::validation::FormReq;
 use crate::models::{model_module}::{name};
 use crate::http::requests::create_{model_module}_request::Create{name}Request;
 use crate::http::requests::update_{model_module}_request::Update{name}Request;
@@ -245,7 +260,7 @@ impl {ctrl_name} {{
     }}
 
     /// `POST /` — Create a new record with validated input.
-    pub async fn store(Json(_payload): Json<Create{name}Request>) -> impl IntoResponse {{
+    pub async fn store(FormReq(_payload): FormReq<Create{name}Request>) -> impl IntoResponse {{
         (
             StatusCode::CREATED,
             Json(serde_json::json!({{ "message": "Record created successfully" }})),
@@ -255,7 +270,7 @@ impl {ctrl_name} {{
     /// `PATCH /:id` — Partial update existing record.
     pub async fn update(
         Path(_id): Path<i64>,
-        Json(_payload): Json<Update{name}Request>,
+        FormReq(_payload): FormReq<Update{name}Request>,
     ) -> impl IntoResponse {{
         (
             StatusCode::OK,

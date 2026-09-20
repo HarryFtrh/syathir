@@ -18,6 +18,19 @@ use validator::ValidationErrors;
 /// Extractor that deserializes JSON and runs `Validate` (no authorize step).
 pub struct Validated<T>(pub T);
 
+impl<T> std::ops::Deref for Validated<T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Validated<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 #[derive(Debug)]
 pub struct ValidationRejection {
     pub message: String,

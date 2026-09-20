@@ -2,18 +2,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod csrf;
 pub mod idempotency;
 pub mod middleware;
+pub mod rate_limit;
 pub mod response;
 pub mod routing;
 pub mod tenant;
 
 pub use axum::extract::{Extension, State};
 pub use axum::{Json, Router};
+pub use csrf::{csrf_middleware, CsrfConfig, CsrfProtection, CsrfToken};
 pub use idempotency::{IdempotencyRecord, IdempotencyStore, idempotency_middleware};
+pub use rate_limit::{rate_limit_middleware, RateLimitDecision, RateLimiter, RateLimiterConfig};
 pub use response::{ApiError, ApiResponse, HttpResult};
 pub use routing::{delete, get, patch, post, put};
-pub use tenant::{OptionalTenantContext, TenantContext};
+pub use tenant::{LocationContext, OptionalLocationContext, OptionalTenantContext, TenantContext};
 
 
 use std::net::SocketAddr;
@@ -55,6 +59,19 @@ impl App {
             state,
             router: Router::new(),
         }
+    }
+
+    pub fn with_app_config(config: syathir_core::config::AppConfig) -> Self {
+        let state = Arc::new(AppState::with_app_config(config));
+        state.boot_logging();
+        Self {
+            state,
+            router: Router::new(),
+        }
+    }
+
+    pub fn app_config(&self) -> &syathir_core::config::AppConfig {
+        &self.state.app_config
     }
 
     pub fn state(&self) -> &AppState {
@@ -146,6 +163,27 @@ impl App {
     /// Log each HTTP request (method, path, status).
     pub fn with_request_log(self) -> Self {
         self.layer(from_fn(log_request))
+    }
+
+    /// Apply in-memory sliding-window rate limiting with standard defaults.
+    pub fn with_rate_limit(self, max_requests: u32, window: std::time::Duration) -> Self {
+        let limiter = RateLimiter::new(max_requests, window);
+        self.layer(axum::middleware::from_fn(rate_limit_middleware))
+            .layer(axum::Extension(limiter))
+    }
+
+    /// Apply in-memory sliding-window rate limiting with custom configuration.
+    pub fn with_rate_limit_config(self, config: RateLimiterConfig) -> Self {
+        let limiter = RateLimiter::with_config(config);
+        self.layer(axum::middleware::from_fn(rate_limit_middleware))
+            .layer(axum::Extension(limiter))
+    }
+
+    /// Apply Double-Submit Cookie CSRF protection.
+    pub fn with_csrf(self, config: CsrfConfig) -> Self {
+        let csrf = CsrfProtection::with_config(config);
+        self.layer(axum::middleware::from_fn(csrf_middleware))
+            .layer(axum::Extension(csrf))
     }
 }
 

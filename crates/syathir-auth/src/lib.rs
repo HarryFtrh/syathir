@@ -9,10 +9,8 @@ mod token;
 
 pub use extract::{bearer_auth, AuthUser, CurrentUser, MaybeUser};
 pub use routes::router as auth_router;
-pub use provider::{Credentials, MemoryUserProvider, UserProvider};
+pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
 pub use token::{MemoryTokenStore, TokenStore};
-#[allow(deprecated)]
-pub use token::TokenBag;
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};

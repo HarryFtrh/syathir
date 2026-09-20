@@ -84,8 +84,73 @@ fn test_diff_drop_model() {
 
     let diff = diff_schemas(&v1_schema, &v2_schema);
     assert_eq!(diff.dropped_models.len(), 1);
-    assert_eq!(diff.dropped_models[0], "Obsolete");
+    assert_eq!(diff.dropped_models[0].name, "Obsolete");
 
     let sql = generate_diff_migration_sql(&diff, "drop_obsolete", &PostgresDialect);
     assert!(sql.contains("DROP TABLE IF EXISTS obsoletes;"));
+    // Truly reversible: down migration recreates the dropped table!
+    assert!(sql.contains("CREATE TABLE obsoletes ("));
 }
+
+#[test]
+fn test_diff_altered_field_type_and_dropped_index() {
+    let v1_source = r#"
+        model Item {
+            id id @primary
+            description string(100) @unique
+            notes string?
+        }
+    "#;
+    let v2_source = r#"
+        model Item {
+            id id @primary
+            description text
+            notes text
+        }
+    "#;
+
+    let v1_ast = parse_str(v1_source).unwrap();
+    let v1_schema = validate_schema(&v1_ast).unwrap();
+
+    let v2_ast = parse_str(v2_source).unwrap();
+    let v2_schema = validate_schema(&v2_ast).unwrap();
+
+    let diff = diff_schemas(&v1_schema, &v2_schema);
+    assert_eq!(diff.altered_models.len(), 1);
+    let m_diff = &diff.altered_models[0];
+    assert_eq!(m_diff.altered_fields.len(), 2);
+    assert_eq!(m_diff.dropped_indexes.len(), 1);
+
+    let pg_sql = generate_diff_migration_sql(&diff, "alter_item_fields", &PostgresDialect);
+    // Up migration alters column type and drops unique index
+    assert!(pg_sql.contains("ALTER TABLE items ALTER COLUMN description TYPE TEXT;"));
+    assert!(pg_sql.contains("DROP INDEX IF EXISTS idx_items_description;"));
+    // Truly reversible down migration alters type back and restores index
+    assert!(pg_sql.contains("ALTER TABLE items ALTER COLUMN description TYPE VARCHAR(100);"));
+    assert!(pg_sql.contains("CREATE UNIQUE INDEX idx_items_description ON items (description);"));
+}
+
+#[test]
+fn test_diff_tenant_model_generates_postgres_rls() {
+    let source = r#"
+        model TenantProduct {
+            @tenant
+            id id @primary
+            name string
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let new_schema = validate_schema(&ast).unwrap();
+    let old_schema = super::super::ir::Schema::default();
+
+    let diff = diff_schemas(&old_schema, &new_schema);
+    assert_eq!(diff.created_models.len(), 1);
+
+    let sql = generate_diff_migration_sql(&diff, "create_tenant_products", &PostgresDialect);
+    assert!(sql.contains("CREATE TABLE tenant_products"));
+    assert!(sql.contains("ALTER TABLE tenant_products ENABLE ROW LEVEL SECURITY;"));
+    assert!(sql.contains("ALTER TABLE tenant_products FORCE ROW LEVEL SECURITY;"));
+    assert!(sql.contains("CREATE POLICY tenant_products_tenant_isolation_policy ON tenant_products"));
+    assert!(sql.contains("USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint);"));
+}
+

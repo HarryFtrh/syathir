@@ -335,17 +335,12 @@ fn work_cmd(queue: &str, path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    println!("syathir work — listening on queue `{queue}` (in-memory worker loop)");
-    println!("Press Ctrl+C to stop.");
-
-    pollster_run(async move {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                println!("\nWorker shutting down gracefully.");
-            }
-        }
-        Ok::<(), anyhow::Error>(())
-    })
+    println!("syathir work — queue `{queue}`");
+    println!("No src/bin/worker.rs or src/bin/work.rs found in {}.", root.display());
+    println!("To process queued jobs with your application's registered jobs, create `src/bin/worker.rs`");
+    println!("or start your queue worker from your application entrypoint.");
+    println!("Hint: see `syathir::queue::Queue` and `syathir_queue::MemoryQueue`.");
+    Ok(())
 }
 
 fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()> {
@@ -486,10 +481,12 @@ fn new_app(name: &str, parent: &Path) -> Result<()> {
             }
         }
         if let Some(path) = found {
-            let abs_path = path.canonicalize().unwrap_or(path).to_string_lossy().replace('\\', "/");
-            format!(r#"syathir = {{ path = "{abs_path}" }}"#)
+            let abs = path.canonicalize().unwrap_or(path);
+            let s = abs.to_string_lossy();
+            let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
+            format!(r#"syathir = {{ path = "{clean}", features = ["full"] }}"#)
         } else {
-            r#"syathir = "0.1""#.to_string()
+            r#"syathir = { version = "0.1", features = ["full"] }"#.to_string()
         }
     };
 
@@ -501,6 +498,8 @@ fn new_app(name: &str, parent: &Path) -> Result<()> {
 name = "{crate_name}"
 version = "0.1.0"
 edition = "2021"
+
+[workspace]
 
 [dependencies]
 {syathir_dep}
@@ -521,17 +520,53 @@ validator = {{ version = "0.19", features = ["derive"] }}
     )?;
 
     fs::write(
+        src.join("config.rs"),
+        r#"//! Schema-validated application configuration.
+//!
+//! Strongly typed, fail-fast at boot, fully extensible with custom app-specific fields.
+
+use serde::{Deserialize, Serialize};
+use syathir::prelude::*;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(flatten)]
+    pub app: AppConfig,
+
+    // Define project-specific configuration variables below:
+    // pub external_api_key: Option<String>,
+}
+
+impl Config {
+    pub fn load() -> Result<Self> {
+        // Automatically reads and validates standard environment variables (.env)
+        let app = AppConfig::from_env()?;
+
+        Ok(Self {
+            app,
+            // external_api_key: env_or("EXTERNAL_API_KEY", None),
+        })
+    }
+}
+"#,
+    )?;
+
+    fs::write(
         src.join("main.rs"),
-        r#"mod modules;
+        r#"mod config;
+mod modules;
 
 use syathir::prelude::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Fail-fast schema validation of all required environment variables
+    let config = config::Config::load()?;
+
     // docs/GUIDE.md — framework mounts /auth/login + /auth/me for you.
     let auth = Auth::memory_user("dev@localhost", "Dev", "password");
 
-    App::new()
+    App::with_app_config(config.app)
         .route("/", get(|| async {
             Json(serde_json::json!({
                 "framework": "Syathir",
@@ -558,6 +593,8 @@ async fn main() -> Result<()> {
         "services",
         "storage/app",
         "database",
+        "public",
+        "deploy/k8s",
     ] {
         fs::create_dir_all(root.join(dir))?;
         fs::write(root.join(dir).join(".gitkeep"), "")?;
@@ -588,6 +625,208 @@ model User {
 "#,
     )?;
 
+    // Production Deployment & Anti-Downtime Scaffolding
+    fs::write(
+        root.join("Dockerfile"),
+        format!(
+            r#"# Multi-stage minimal Dockerfile for Syathir (~30MB runtime)
+# Stage 1: Build binary
+FROM rust:1.85-bookworm AS builder
+WORKDIR /app
+COPY . .
+RUN cargo build --release
+
+# Stage 2: Minimal runtime image
+FROM debian:bookworm-slim AS runner
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 wget && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -u 1001 -s /bin/sh syathir
+WORKDIR /app
+
+COPY --from=builder --chown=syathir:syathir /app/target/release/{crate_name} /app/server
+COPY --chown=syathir:syathir .env /app/.env
+COPY --chown=syathir:syathir migrations /app/migrations
+
+USER syathir
+EXPOSE 8000
+HEALTHCHECK --interval=5s --timeout=3s --retries=3 CMD wget -qO- http://127.0.0.1:8000/readyz || exit 1
+
+CMD ["/app/server"]
+"#
+        ),
+    )?;
+
+    fs::write(
+        root.join("Caddyfile"),
+        r#":80, :443 {
+    # Modern Zstandard & Gzip compression
+    encode zstd gzip
+
+    # Offload static assets directly from disk
+    root * /var/www/public
+    file_server
+
+    # Anti-downtime reverse proxy with active health check
+    try_files {path} @backend
+    @backend {
+        reverse_proxy app:8000 {
+            # Active probe checking Syathir /readyz
+            health_uri /readyz
+            health_interval 3s
+            health_timeout 2s
+            health_status 200
+            fail_duration 5s
+        }
+    }
+}
+"#,
+    )?;
+
+    fs::write(
+        root.join("docker-compose.yml"),
+        format!(
+            r#"# Production Stack — Anti-Downtime Deployment
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - APP_ENV=production
+      - DATABASE_URL=postgres://syathir:secret@db:5432/{crate_name}
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+      update_config:
+        order: start-first
+        failure_action: rollback
+        delay: 5s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./public:/var/www/public:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: {crate_name}
+      POSTGRES_USER: syathir
+      POSTGRES_PASSWORD: secret
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U syathir -d {crate_name}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
+"#
+        ),
+    )?;
+
+    fs::write(
+        root.join("deploy/k8s/app.yaml"),
+        format!(
+            r#"# Kubernetes Zero-Downtime Rolling Update Architecture
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {slug}-app
+  labels:
+    app: {slug}
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: {slug}
+  template:
+    metadata:
+      labels:
+        app: {slug}
+    spec:
+      containers:
+        - name: app
+          image: {crate_name}:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+            initialDelaySeconds: 2
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {slug}-service
+spec:
+  selector:
+    app: {slug}
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {slug}-ingress
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {slug}-service
+                port:
+                  number: 80
+"#
+        ),
+    )?;
+
     println!(
         r#"
   ███████╗██╗   ██╗ █████╗ ████████╗██╗  ██╗██╗██████╗ 
@@ -600,12 +839,15 @@ model User {
 "#
     );
     println!(" [✓] Created Syathir application `{}` at {}", slug, root.display());
+    println!(" [✓] Initialized `src/config.rs` with fail-fast typed configuration");
     println!(" [✓] Initialized `schema.syathir` with `@tenant` Fail-Closed RLS & `@timestamps`");
+    println!(" [✓] Initialized Caddyfile, Dockerfile, docker-compose.yml & Kubernetes manifests");
     println!(" [✓] Scaffolded modular architecture skeleton\n");
     println!("Next steps:");
     println!("  1. cd {}", slug);
     println!("  2. syathir schema generate   # Compile schema into models, DTOs & migrations");
-    println!("  3. cargo run                 # Launch HTTP server\n");
+    println!("  3. cargo run                 # Launch HTTP server");
+    println!("  4. docker compose up -d      # Launch anti-downtime stack (App + Caddy + PostgreSQL)\n");
     Ok(())
 }
 
@@ -903,18 +1145,20 @@ fn migrate_diff_cmd(
     if !diff.dropped_models.is_empty() {
         println!("  - Dropped {} model(s):", diff.dropped_models.len());
         for m in &diff.dropped_models {
-            println!("    - `{m}`");
+            println!("    - `{}`", m.name);
         }
     }
     if !diff.altered_models.is_empty() {
         println!("  ~ Altered {} model(s):", diff.altered_models.len());
         for m in &diff.altered_models {
             println!(
-                "    - `{}` (added {} cols, dropped {} cols, added {} idx)",
+                "    - `{}` (added {} cols, dropped {} cols, altered {} cols, added {} idx, dropped {} idx)",
                 m.model_name,
                 m.added_fields.len(),
                 m.dropped_fields.len(),
-                m.added_indexes.len()
+                m.altered_fields.len(),
+                m.added_indexes.len(),
+                m.dropped_indexes.len()
             );
         }
     }

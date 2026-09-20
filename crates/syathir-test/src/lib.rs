@@ -74,6 +74,11 @@ impl TestClient {
         self.request(Method::PUT, path, Some(bytes)).await
     }
 
+    pub async fn patch_json(&self, path: &str, body: &impl Serialize) -> TestResponse {
+        let bytes = serde_json::to_vec(body).expect("serialize body");
+        self.request(Method::PATCH, path, Some(bytes)).await
+    }
+
     pub async fn delete(&self, path: &str) -> TestResponse {
         self.request(Method::DELETE, path, None).await
     }
@@ -223,6 +228,18 @@ mod tests {
             .await
             .assert_ok()
             .assert_json(json!({ "a": 1 }));
+    }
+
+    #[tokio::test]
+    async fn patch_json_roundtrip() {
+        use axum::routing::patch;
+        let router = Router::new().route("/echo", patch(echo));
+        let client = TestClient::new(router);
+        client
+            .patch_json("/echo", &json!({ "patched": true }))
+            .await
+            .assert_ok()
+            .assert_json(json!({ "patched": true }));
     }
 
     #[tokio::test]

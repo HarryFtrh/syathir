@@ -14,6 +14,19 @@ pub trait SqlDialect {
     fn boolean_type(&self) -> &str;
     fn datetime_type(&self) -> &str;
     fn default_now_clause(&self) -> &str;
+
+    fn sql_type(&self, ty: &ResolvedType) -> String {
+        match ty {
+            ResolvedType::Id => self.id_column("", false, false).trim().to_string(),
+            ResolvedType::String(len) => self.string_type(*len),
+            ResolvedType::Text => self.text_type().to_string(),
+            ResolvedType::Int => self.int_type().to_string(),
+            ResolvedType::Decimal(precision) => self.decimal_type(*precision),
+            ResolvedType::Boolean => self.boolean_type().to_string(),
+            ResolvedType::DateTime => self.datetime_type().to_string(),
+            ResolvedType::Enum { .. } => "VARCHAR(50)".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -173,12 +186,22 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
     }
 
     if model.is_tenant_scoped && dialect.name() == "postgres" {
+        let has_location = model.fields.iter().any(|f| f.name == "location_id");
+        let policy_expr = if has_location {
+            "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
+                AND (\n\
+                    NULLIF(current_setting('app.current_location_id', true), '') IS NULL\n\
+                    OR location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint\n\
+                )"
+        } else {
+            "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
+        };
         up_sql.push_str(&format!(
             "\n\n-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\
             ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
             ALTER TABLE {table_name} FORCE ROW LEVEL SECURITY;\n\
             CREATE POLICY {table_name}_tenant_isolation_policy ON {table_name}\n\
-                FOR ALL USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint);"
+                FOR ALL USING ({policy_expr});"
         ));
     }
 

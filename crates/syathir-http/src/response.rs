@@ -24,15 +24,22 @@ impl<T: Serialize> ApiResponse<T> {
     }
 }
 
+impl<T: Serialize> IntoResponse for ApiResponse<T> {
+    fn into_response(self) -> Response {
+        Json(self).into_response()
+    }
+}
+
 #[derive(Serialize)]
 pub struct ApiErrorBody {
     pub success: bool,
     pub message: String,
 }
 
+#[derive(Debug, Clone)]
 pub struct ApiError {
-    status: StatusCode,
-    message: String,
+    pub status: StatusCode,
+    pub message: String,
 }
 
 impl ApiError {
@@ -41,6 +48,23 @@ impl ApiError {
             status,
             message: message.into(),
         }
+    }
+
+    /// Build an `ApiError` with a custom HTTP status code and message.
+    pub fn status(status: StatusCode, message: impl Into<String>) -> Self {
+        Self::new(status, message)
+    }
+
+    pub fn status_code(&self) -> StatusCode {
+        self.status
+    }
+
+    pub fn code(&self) -> StatusCode {
+        self.status
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
     }
 
     pub fn not_found(message: impl Into<String>) -> Self {
@@ -93,3 +117,12 @@ impl IntoResponse for ApiError {
         (self.status, Json(body)).into_response()
     }
 }
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.status, self.message)
+    }
+}
+
+impl std::error::Error for ApiError {}
+

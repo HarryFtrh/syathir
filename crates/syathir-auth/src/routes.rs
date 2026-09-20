@@ -32,12 +32,12 @@ pub async fn me(AuthUser(user): AuthUser) -> Json<User> {
     Json(user)
 }
 
-/// `POST /auth/logout` — revokes the bearer token (idempotent).
+/// `POST /auth/logout` — revokes the active bearer token (requires valid Authorization header).
 pub async fn logout(
     Extension(auth): Extension<Auth>,
     req: axum::extract::Request,
-) -> Json<Value> {
-    if let Some(token) = req
+) -> std::result::Result<Json<Value>, StatusCode> {
+    let token = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -46,8 +46,8 @@ pub async fn logout(
                 .or_else(|| v.strip_prefix("bearer "))
         })
         .map(|s| s.trim().to_string())
-    {
-        let _ = auth.logout(&token).await;
-    }
-    Json(json!({ "ok": true }))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+
+    let _ = auth.logout(&token).await;
+    Ok(Json(json!({ "ok": true })))
 }

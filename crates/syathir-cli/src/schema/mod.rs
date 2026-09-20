@@ -54,16 +54,6 @@ pub fn check_schema(schema_path: &Path) -> Result<Schema> {
     Ok(ir_schema)
 }
 
-/// Parse, validate, and generate SQL migrations and Rust files from `schema.syathir`.
-#[allow(dead_code)]
-pub fn generate_from_schema(
-
-    schema_path: &Path,
-    project_root: &Path,
-    dialect_name: &str,
-) -> Result<Vec<PathBuf>> {
-    generate_from_schema_with_options(schema_path, project_root, dialect_name, false, true)
-}
 
 /// Advanced schema generator supporting optional Vue 3 / Inertia SFCs and Model factories.
 pub fn generate_from_schema_with_options(
@@ -257,7 +247,12 @@ pub fn generate_migration_diff(
     let old_schema: Schema = if lock_path.exists() {
         let lock_data = fs::read_to_string(&lock_path)
             .with_context(|| format!("reading lock file {}", lock_path.display()))?;
-        serde_json::from_str(&lock_data).unwrap_or_default()
+        serde_json::from_str(&lock_data).with_context(|| {
+            format!(
+                "Corrupted `.syathir.lock` at {}: invalid JSON. Refusing to fallback to empty schema to prevent destructive migrations. Please restore from git or delete lockfile if intentionally resetting.",
+                lock_path.display()
+            )
+        })?
     } else {
         Schema::default()
     };

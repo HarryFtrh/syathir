@@ -6,11 +6,9 @@
 use super::ast::Span;
 use std::fmt;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Error,
-    Warning,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +77,6 @@ impl Diagnostic {
         let file_name = self.file.as_deref().unwrap_or("schema.syathir");
         let level_name = match self.severity {
             Severity::Error => "error",
-            Severity::Warning => "warning",
         };
 
         let mut out = format!("{level_name}[{}]: {}\n", self.code, self.message);
@@ -163,7 +160,6 @@ impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let level_str = match self.severity {
             Severity::Error => "error",
-            Severity::Warning => "warning",
         };
         if let Some(span) = self.primary_span {
             write!(

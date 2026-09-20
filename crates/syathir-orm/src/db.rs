@@ -236,6 +236,75 @@ impl Db {
             }
         }
     }
+
+    /// Execute closure inside a tenant- and location-scoped transaction.
+    /// Sets `SET LOCAL app.current_tenant_id = $1` and optionally `SET LOCAL app.current_location_id = $2`
+    /// on PostgreSQL to enforce Fail-Closed RLS across tenant and branch boundaries.
+    pub async fn with_tenant_location_transaction<F, T>(
+        &self,
+        tenant_id: &str,
+        location_id: Option<&str>,
+        f: F,
+    ) -> Result<T>
+    where
+        F: for<'c> FnOnce(
+            &'c sea_orm::DatabaseTransaction,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
+        let tenant_id = tenant_id.trim();
+        if tenant_id.is_empty() {
+            return Err(SyathirError::Validation(
+                "Tenant ID cannot be empty (fail-closed multi-tenancy enforced)".into(),
+            ));
+        }
+
+        use sea_orm::{Statement, TransactionTrait};
+        let txn = self
+            .conn
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+
+        if self.backend() == Backend::Postgres {
+            let stmt = Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Postgres,
+                "SET LOCAL app.current_tenant_id = $1",
+                [tenant_id.into()],
+            );
+            txn.execute(stmt)
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+
+            if let Some(loc) = location_id {
+                let loc = loc.trim();
+                if !loc.is_empty() {
+                    let loc_stmt = Statement::from_sql_and_values(
+                        sea_orm::DatabaseBackend::Postgres,
+                        "SET LOCAL app.current_location_id = $1",
+                        [loc.into()],
+                    );
+                    txn.execute(loc_stmt)
+                        .await
+                        .map_err(|e| SyathirError::Database(e.to_string()))?;
+                }
+            }
+        }
+
+        match f(&txn).await {
+            Ok(val) => {
+                txn.commit()
+                    .await
+                    .map_err(|e| SyathirError::Database(e.to_string()))?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = txn.rollback().await;
+                Err(err)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

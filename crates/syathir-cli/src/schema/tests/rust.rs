@@ -49,8 +49,9 @@ fn test_rust_code_generation() {
 
     // 4. Resource Transformer
     let resource_code = generate_resource_rs(model);
-    assert!(resource_code.contains("pub struct ProductResource {"));
+    assert!(resource_code.contains("pub struct ProductResource;"));
     assert!(resource_code.contains("impl Resource for ProductResource {"));
+    assert!(resource_code.contains("fn to_object(model: &Self::Model) -> ResourceObject {"));
 }
 
 #[test]
