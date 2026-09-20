@@ -54,3 +54,45 @@ fn test_parser_syntax_error() {
     let err = parse_str(source).unwrap_err();
     assert!(err.message.contains("Expected"));
 }
+
+#[test]
+fn test_parser_ergonomic_sugars() {
+    let source = r#"
+        model Article {
+            id
+            title string(100)
+            content text
+            @timestamps
+            @soft_deletes
+        }
+    "#;
+
+    let schema = parse_str(source).expect("parsing ergonomic schema should succeed");
+    assert_eq!(schema.models.len(), 1);
+
+    let article = &schema.models[0];
+    assert_eq!(article.name, "Article");
+    // Fields: id, title, content, created_at, updated_at, deleted_at
+    assert_eq!(article.fields.len(), 6);
+
+    let id_field = &article.fields[0];
+    assert_eq!(id_field.name, "id");
+    assert_eq!(id_field.field_type, FieldType::Id);
+    assert!(id_field.is_primary());
+    assert!(id_field.is_autoincrement());
+
+    let created_at = &article.fields[3];
+    assert_eq!(created_at.name, "created_at");
+    assert_eq!(created_at.field_type, FieldType::DateTime);
+    assert!(!created_at.optional);
+
+    let updated_at = &article.fields[4];
+    assert_eq!(updated_at.name, "updated_at");
+    assert_eq!(updated_at.field_type, FieldType::DateTime);
+    assert!(!updated_at.optional);
+
+    let deleted_at = &article.fields[5];
+    assert_eq!(deleted_at.name, "deleted_at");
+    assert_eq!(deleted_at.field_type, FieldType::DateTime);
+    assert!(deleted_at.optional);
+}

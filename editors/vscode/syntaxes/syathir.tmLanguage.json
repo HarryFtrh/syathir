@@ -46,7 +46,7 @@
       "patterns": [
         {
           "name": "entity.other.attribute-name.directive.syathir",
-          "match": "@(primary|autoincrement|unique|index|references|min|max|email|default)\\b"
+          "match": "@(primary|autoincrement|unique|index|references|min|max|email|default|timestamps|soft_deletes)\\b"
         },
         {
           "name": "entity.other.attribute-name.custom.syathir",

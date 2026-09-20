@@ -70,26 +70,56 @@ impl Parser {
             if self.check(&TokenKind::At) {
                 self.expect_token(TokenKind::At)?;
                 let dir_name = self.expect_ident()?;
-                self.expect_token(TokenKind::LParen)?;
-                let mut cols = Vec::new();
-                while !self.check(&TokenKind::RParen) && !self.is_eof() {
-                    cols.push(self.expect_ident()?);
-                    if !self.match_token(&TokenKind::Comma) {
-                        break;
-                    }
-                }
-                self.expect_token(TokenKind::RParen)?;
-                if dir_name.eq_ignore_ascii_case("unique") {
-                    composite_uniques.push(cols);
-                } else if dir_name.eq_ignore_ascii_case("index") {
-                    composite_indexes.push(cols);
+                let dir_span = self.previous_span();
+
+                if dir_name.eq_ignore_ascii_case("timestamps") {
+                    fields.push(FieldDef {
+                        name: "created_at".to_string(),
+                        field_type: FieldType::DateTime,
+                        optional: false,
+                        attributes: vec![Spanned::new(Attribute::Default(DefaultValue::Now), dir_span)],
+                        span: dir_span,
+                    });
+                    fields.push(FieldDef {
+                        name: "updated_at".to_string(),
+                        field_type: FieldType::DateTime,
+                        optional: false,
+                        attributes: vec![Spanned::new(Attribute::Default(DefaultValue::Now), dir_span)],
+                        span: dir_span,
+                    });
+                } else if dir_name.eq_ignore_ascii_case("soft_deletes")
+                    || dir_name.eq_ignore_ascii_case("softdeletes")
+                {
+                    fields.push(FieldDef {
+                        name: "deleted_at".to_string(),
+                        field_type: FieldType::DateTime,
+                        optional: true,
+                        attributes: Vec::new(),
+                        span: dir_span,
+                    });
                 } else {
-                    return Err(Diagnostic::error(
-                        "E0001",
-                        format!("Unknown model-level directive `@{dir_name}`"),
-                        self.previous_span(),
-                    )
-                    .boxed());
+                    self.expect_token(TokenKind::LParen)?;
+                    let mut cols = Vec::new();
+                    while !self.check(&TokenKind::RParen) && !self.is_eof() {
+                        cols.push(self.expect_ident()?);
+                        if !self.match_token(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect_token(TokenKind::RParen)?;
+                    if dir_name.eq_ignore_ascii_case("unique") {
+                        composite_uniques.push(cols);
+                    } else if dir_name.eq_ignore_ascii_case("index") {
+                        composite_indexes.push(cols);
+                    } else {
+                        return Err(Diagnostic::error(
+                            "E0001",
+                            format!("Unknown model-level directive `@{dir_name}`"),
+                            dir_span,
+                        )
+                        .with_help("supported model-level directives: @timestamps, @soft_deletes, @unique(col1, col2), @index(col1, col2)")
+                        .boxed());
+                    }
                 }
             } else {
                 fields.push(self.parse_field()?);
@@ -114,6 +144,31 @@ impl Parser {
         })?;
         let name = self.expect_ident()?;
         let start_pos = name_tok.span.start;
+
+        // Check for shorthand `id` keyword
+        let is_shorthand_id = if name == "id" {
+            if let Some(next_tok) = self.peek() {
+                next_tok.span.start.line > start_pos.line || next_tok.kind == TokenKind::RBrace
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+
+        if is_shorthand_id {
+            let span = name_tok.span;
+            return Ok(FieldDef {
+                name,
+                field_type: FieldType::Id,
+                optional: false,
+                attributes: vec![
+                    Spanned::new(Attribute::Primary, span),
+                    Spanned::new(Attribute::Autoincrement, span),
+                ],
+                span,
+            });
+        }
 
         let field_type = self.parse_field_type()?;
 
@@ -341,6 +396,12 @@ impl Parser {
         if self.check(&TokenKind::At) {
             if let Some(tok1) = self.tokens.get(self.cursor + 1) {
                 if let TokenKind::Ident(ref name) = tok1.kind {
+                    if name.eq_ignore_ascii_case("timestamps")
+                        || name.eq_ignore_ascii_case("soft_deletes")
+                        || name.eq_ignore_ascii_case("softdeletes")
+                    {
+                        return true;
+                    }
                     if name.eq_ignore_ascii_case("unique") || name.eq_ignore_ascii_case("index") {
                         if let Some(tok2) = self.tokens.get(self.cursor + 2) {
                             return tok2.kind == TokenKind::LParen;

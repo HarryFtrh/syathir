@@ -64,9 +64,23 @@ Source Text (.syathir)
 
 ---
 
-## 5. Model Directives & Composite Constraints
+## 5. Model Directives, Composite Constraints & Syntactic Sugars
 
-Models can define multi-column composite constraints directly in the model body:
+### Ergonomic Syntactic Sugars
+- **`id` Shorthand**: Writing `id` alone on its line automatically expands to:
+  `id id @primary @autoincrement`
+- **`@timestamps`**: Automatically expands to:
+  ```syathir
+  created_at datetime @default(now)
+  updated_at datetime @default(now)
+  ```
+- **`@soft_deletes`**: Automatically expands to:
+  ```syathir
+  deleted_at datetime?
+  ```
+
+### Multi-Column Composite Constraints
+Models can define composite constraints directly in the model body:
 - `@unique(col1, col2, ...)`: Generates composite unique constraints (`UNIQUE (col1, col2)`).
 - `@index(col1, col2, ...)`: Generates composite indexes (`CREATE INDEX idx_table_col1_col2 ON table (col1, col2)`).
 
