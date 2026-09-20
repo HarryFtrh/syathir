@@ -1,0 +1,27 @@
+[package]
+name = "syathir-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Syathir CLI — app scaffolding and project tooling"
+default-run = "syathir"
+
+[[bin]]
+name = "syathir"
+path = "src/main.rs"
+
+[[bin]]
+name = "cargo-syathir"
+path = "src/bin/cargo-syathir.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+chrono = { workspace = true }
+dotenvy = { workspace = true }
+syathir-orm = { workspace = true }
+syathir-schedule = { workspace = true }
+tokio = { workspace = true }

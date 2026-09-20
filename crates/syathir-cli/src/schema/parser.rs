@@ -1,0 +1,394 @@
+//! Parser for `.syathir` Schema DSL.
+//!
+//! Transforms a stream of tokens into a domain-neutral AST (`Schema`).
+//! Parser enforces syntactic grammar only; semantic validity is verified by `validate.rs`.
+
+use super::ast::{
+    Attribute, DefaultValue, FieldDef, FieldType, ForeignKeyRef, ModelDef, Position, Schema,
+    Span, Spanned,
+};
+use super::error::{Diagnostic, DiagnosticResult};
+use super::lexer::{Lexer, Token, TokenKind};
+
+pub struct Parser {
+    tokens: Vec<Token>,
+    cursor: usize,
+}
+
+impl Parser {
+    pub fn new(tokens: Vec<Token>) -> Self {
+        Self { tokens, cursor: 0 }
+    }
+
+    pub fn parse(mut self) -> DiagnosticResult<Schema> {
+        let mut models = Vec::new();
+
+        while !self.is_eof() {
+            let model = self.parse_model()?;
+            models.push(model);
+        }
+
+        Ok(Schema { models })
+    }
+
+    fn parse_model(&mut self) -> DiagnosticResult<ModelDef> {
+        let start_tok = self.expect_token(TokenKind::Model)?;
+        let name_tok = self.expect_ident()?;
+        self.expect_token(TokenKind::LBrace)?;
+
+        let mut fields = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            fields.push(self.parse_field()?);
+        }
+
+        let end_tok = self.expect_token(TokenKind::RBrace)?;
+        let span = Span::new(start_tok.span.start, end_tok.span.end);
+
+        Ok(ModelDef {
+            name: name_tok,
+            fields,
+            span,
+        })
+    }
+
+    fn parse_field(&mut self) -> DiagnosticResult<FieldDef> {
+        let name_tok = self.peek().cloned().ok_or_else(|| {
+            Diagnostic::error("E0001", "Expected field name, found EOF", Span::dummy()).boxed()
+        })?;
+        let name = self.expect_ident()?;
+        let start_pos = name_tok.span.start;
+
+        let field_type = self.parse_field_type()?;
+
+        let mut optional = false;
+        if self.match_token(&TokenKind::Question) {
+            optional = true;
+        }
+
+        let mut attributes = Vec::new();
+        while self.check(&TokenKind::At) {
+            attributes.push(self.parse_attribute()?);
+        }
+
+        let end_pos = attributes
+            .last()
+            .map(|a| a.span.end)
+            .unwrap_or_else(|| self.previous_position());
+
+        Ok(FieldDef {
+            name,
+            field_type,
+            optional,
+            attributes,
+            span: Span::new(start_pos, end_pos),
+        })
+    }
+
+    fn parse_field_type(&mut self) -> DiagnosticResult<FieldType> {
+        let tok = self.peek().cloned().ok_or_else(|| {
+            Diagnostic::error("E0001", "Expected field type, found EOF", Span::dummy()).boxed()
+        })?;
+
+        let type_name = self.expect_ident()?;
+        match type_name.to_ascii_lowercase().as_str() {
+            "id" => Ok(FieldType::Id),
+            "string" => {
+                let mut len = None;
+                if self.match_token(&TokenKind::LParen) {
+                    let num = self.expect_number()?;
+                    self.expect_token(TokenKind::RParen)?;
+                    len = Some(num as usize);
+                }
+                Ok(FieldType::String(len))
+            }
+            "text" => Ok(FieldType::Text),
+            "int" | "integer" => Ok(FieldType::Int),
+            "decimal" | "float" => {
+                let mut precision = None;
+                if self.match_token(&TokenKind::LParen) {
+                    let p = self.expect_number()? as u8;
+                    self.expect_token(TokenKind::Comma)?;
+                    let s = self.expect_number()? as u8;
+                    self.expect_token(TokenKind::RParen)?;
+                    precision = Some((p, s));
+                }
+                Ok(FieldType::Decimal(precision))
+            }
+            "bool" | "boolean" => Ok(FieldType::Boolean),
+            "datetime" | "timestamp" => Ok(FieldType::DateTime),
+            unknown => Err(Diagnostic::error(
+                "E0001",
+                format!("Unknown field type `{unknown}`"),
+                tok.span,
+            )
+            .with_help("supported types: id, string, text, int, decimal, bool, datetime")
+            .boxed()),
+        }
+    }
+
+    fn parse_attribute(&mut self) -> DiagnosticResult<Spanned<Attribute>> {
+        let at_tok = self.expect_token(TokenKind::At)?;
+        let attr_ident_tok = self.peek().cloned().ok_or_else(|| {
+            Diagnostic::error("E0001", "Expected attribute name after `@`", at_tok.span).boxed()
+        })?;
+        let attr_name = self.expect_ident()?;
+        let attr_name_lower = attr_name.to_ascii_lowercase();
+
+        let (node, end_pos) = match attr_name_lower.as_str() {
+            "primary" => (Attribute::Primary, self.previous_position()),
+            "autoincrement" => (Attribute::Autoincrement, self.previous_position()),
+            "unique" => (Attribute::Unique, self.previous_position()),
+            "index" => (Attribute::Index, self.previous_position()),
+            "email" => (Attribute::Email, self.previous_position()),
+            "min" => {
+                self.expect_token(TokenKind::LParen)?;
+                let val = self.expect_number()?;
+                let rparen = self.expect_token(TokenKind::RParen)?;
+                (Attribute::Min(val), rparen.span.end)
+            }
+            "max" => {
+                self.expect_token(TokenKind::LParen)?;
+                let val = self.expect_number()?;
+                let rparen = self.expect_token(TokenKind::RParen)?;
+                (Attribute::Max(val as usize), rparen.span.end)
+            }
+            "default" => {
+                self.expect_token(TokenKind::LParen)?;
+                let val = self.parse_default_value()?;
+                let rparen = self.expect_token(TokenKind::RParen)?;
+                (Attribute::Default(val), rparen.span.end)
+            }
+            "references" => {
+                self.expect_token(TokenKind::LParen)?;
+                let target_model = self.expect_ident()?;
+                self.expect_token(TokenKind::Dot)?;
+                let target_field = self.expect_ident()?;
+
+                let mut on_delete = None;
+                if self.match_token(&TokenKind::Comma) {
+                    let opt_key = self.expect_ident()?;
+                    if opt_key == "on_delete" {
+                        self.expect_token(TokenKind::Eq)?;
+                        let action = match self.advance().map(|t| t.kind.clone()) {
+                            Some(TokenKind::StringLit(s)) => s,
+                            Some(TokenKind::Ident(s)) => s,
+                            _ => {
+                                return Err(Diagnostic::error(
+                                    "E0001",
+                                    "Expected string or identifier for `on_delete` value",
+                                    self.previous_span(),
+                                )
+                                .boxed())
+                            }
+                        };
+                        on_delete = Some(action);
+                    }
+                }
+                let rparen = self.expect_token(TokenKind::RParen)?;
+                (
+                    Attribute::References(ForeignKeyRef {
+                        target_model,
+                        target_field,
+                        on_delete,
+                    }),
+                    rparen.span.end,
+                )
+            }
+            unknown => {
+                return Err(Diagnostic::error(
+                    "E0001",
+                    format!("Unknown attribute `@{unknown}`"),
+                    Span::new(at_tok.span.start, attr_ident_tok.span.end),
+                )
+                .boxed());
+            }
+        };
+
+        let span = Span::new(at_tok.span.start, end_pos);
+        Ok(Spanned::new(node, span))
+    }
+
+    fn parse_default_value(&mut self) -> DiagnosticResult<DefaultValue> {
+        let tok = self.peek().cloned().ok_or_else(|| {
+            Diagnostic::error("E0001", "Expected default value inside `@default(...)`", Span::dummy()).boxed()
+        })?;
+
+        match tok.kind {
+            TokenKind::Number(n) => {
+                self.advance();
+                Ok(DefaultValue::Integer(n))
+            }
+            TokenKind::FloatNumber(f) => {
+                self.advance();
+                Ok(DefaultValue::Float(f))
+            }
+            TokenKind::StringLit(s) => {
+                self.advance();
+                Ok(DefaultValue::String(s))
+            }
+            TokenKind::Ident(s) => {
+                self.advance();
+                match s.as_str() {
+                    "true" => Ok(DefaultValue::Boolean(true)),
+                    "false" => Ok(DefaultValue::Boolean(false)),
+                    "null" => Ok(DefaultValue::Null),
+                    "now" => Ok(DefaultValue::Now),
+                    other => Ok(DefaultValue::String(other.to_string())),
+                }
+            }
+            _ => Err(Diagnostic::error(
+                "E0001",
+                "Invalid default value expression",
+                tok.span,
+            )
+            .boxed()),
+        }
+    }
+
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.cursor)
+    }
+
+    fn advance(&mut self) -> Option<&Token> {
+        if self.cursor < self.tokens.len() {
+            let tok = &self.tokens[self.cursor];
+            self.cursor += 1;
+            Some(tok)
+        } else {
+            None
+        }
+    }
+
+    fn check(&self, kind: &TokenKind) -> bool {
+        if let Some(tok) = self.peek() {
+            match (&tok.kind, kind) {
+                (TokenKind::Model, TokenKind::Model) => true,
+                (TokenKind::Ident(a), TokenKind::Ident(b)) => a == b,
+                (TokenKind::At, TokenKind::At) => true,
+                (TokenKind::LParen, TokenKind::LParen) => true,
+                (TokenKind::RParen, TokenKind::RParen) => true,
+                (TokenKind::LBrace, TokenKind::LBrace) => true,
+                (TokenKind::RBrace, TokenKind::RBrace) => true,
+                (TokenKind::Comma, TokenKind::Comma) => true,
+                (TokenKind::Dot, TokenKind::Dot) => true,
+                (TokenKind::Question, TokenKind::Question) => true,
+                (TokenKind::Colon, TokenKind::Colon) => true,
+                (TokenKind::Eq, TokenKind::Eq) => true,
+                (TokenKind::Number(_), TokenKind::Number(_)) => true,
+                (TokenKind::FloatNumber(_), TokenKind::FloatNumber(_)) => true,
+                (TokenKind::StringLit(_), TokenKind::StringLit(_)) => true,
+                (TokenKind::Eof, TokenKind::Eof) => true,
+                _ => false,
+            }
+        } else {
+            false
+        }
+    }
+
+    fn match_token(&mut self, kind: &TokenKind) -> bool {
+        if self.check(kind) {
+            self.advance();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect_token(&mut self, kind: TokenKind) -> DiagnosticResult<Token> {
+        if let Some(tok) = self.peek() {
+            if self.check(&kind) {
+                return Ok(self.advance().unwrap().clone());
+            }
+            Err(Diagnostic::error(
+                "E0001",
+                format!("Expected `{:?}`, found `{:?}`", kind, tok.kind),
+                tok.span,
+            )
+            .boxed())
+        } else {
+            Err(Diagnostic::error(
+                "E0001",
+                format!("Expected `{:?}`, reached end of file", kind),
+                Span::dummy(),
+            )
+            .boxed())
+        }
+    }
+
+    fn expect_ident(&mut self) -> DiagnosticResult<String> {
+        if let Some(tok) = self.peek() {
+            if let TokenKind::Ident(s) = &tok.kind {
+                let val = s.clone();
+                self.advance();
+                return Ok(val);
+            }
+            Err(Diagnostic::error(
+                "E0001",
+                format!("Expected identifier, found `{:?}`", tok.kind),
+                tok.span,
+            )
+            .boxed())
+        } else {
+            Err(Diagnostic::error(
+                "E0001",
+                "Expected identifier, reached end of file",
+                Span::dummy(),
+            )
+            .boxed())
+        }
+    }
+
+    fn expect_number(&mut self) -> DiagnosticResult<i64> {
+        if let Some(tok) = self.peek() {
+            if let TokenKind::Number(n) = tok.kind {
+                self.advance();
+                Ok(n)
+            } else {
+                Err(Diagnostic::error(
+                    "E0001",
+                    format!("Expected number, found `{:?}`", tok.kind),
+                    tok.span,
+                )
+                .boxed())
+            }
+        } else {
+            Err(Diagnostic::error(
+                "E0001",
+                "Expected number, reached end of file",
+                Span::dummy(),
+            )
+            .boxed())
+        }
+    }
+
+    fn is_eof(&self) -> bool {
+        if let Some(tok) = self.peek() {
+            tok.kind == TokenKind::Eof
+        } else {
+            true
+        }
+    }
+
+    fn previous_position(&self) -> Position {
+        if self.cursor > 0 && self.cursor <= self.tokens.len() {
+            self.tokens[self.cursor - 1].span.end
+        } else {
+            Position::new(1, 1, 0)
+        }
+    }
+
+    fn previous_span(&self) -> Span {
+        if self.cursor > 0 && self.cursor <= self.tokens.len() {
+            self.tokens[self.cursor - 1].span
+        } else {
+            Span::dummy()
+        }
+    }
+}
+
+pub fn parse_str(source: &str) -> DiagnosticResult<Schema> {
+    let mut lexer = Lexer::new(source);
+    let tokens = lexer.tokenize()?;
+    let parser = Parser::new(tokens);
+    parser.parse()
+}

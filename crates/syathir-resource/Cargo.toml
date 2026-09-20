@@ -1,0 +1,10 @@
+[package]
+name = "syathir-resource"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "API Resource transformers for Syathir"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

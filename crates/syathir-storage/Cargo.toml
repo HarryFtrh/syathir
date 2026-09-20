@@ -1,0 +1,11 @@
+[package]
+name = "syathir-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Multi-disk storage for Syathir"
+
+[dependencies]
+async-trait = { workspace = true }
+syathir-core = { workspace = true }
+tokio = { workspace = true }

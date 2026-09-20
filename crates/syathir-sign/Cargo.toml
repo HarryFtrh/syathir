@@ -1,0 +1,13 @@
+[package]
+name = "syathir-sign"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HMAC signed / temporary URLs for Syathir"
+
+[dependencies]
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+urlencoding = "2"
+syathir-core = { workspace = true }

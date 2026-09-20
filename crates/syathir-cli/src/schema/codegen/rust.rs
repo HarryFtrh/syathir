@@ -1,0 +1,229 @@
+//! Rust code generator for `.syathir` Schema DSL.
+//!
+//! Consumes the Semantic IR (`ir::Model`) and produces:
+//! - Domain models implementing `syathir::orm::Model`
+//! - `Create<Model>Request` DTO
+//! - `Update<Model>Request` DTO (for partial updates)
+//! - `<Model>Resource` transformer implementing `syathir::resource::Resource`
+
+use super::super::ir::{Field, Model, ResolvedType};
+
+pub fn generate_model_rs(model: &Model) -> String {
+    let name = &model.name;
+    let mut fields = Vec::new();
+
+    for f in &model.fields {
+        let rust_type = field_to_rust_type(f);
+        fields.push(format!("    pub {}: {},", f.name, rust_type));
+    }
+
+    let fields_str = fields.join("\n");
+    let primary_field = model
+        .primary_field()
+        .map(|f| f.name.as_str())
+        .unwrap_or("id");
+
+    format!(
+        r#"//! `{name}` domain model generated from `schema.syathir`.
+
+use serde::{{Deserialize, Serialize}};
+use syathir::orm::Model;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct {name} {{
+{fields_str}
+}}
+
+impl Model for {name} {{
+    type Key = i64;
+
+    fn key(&self) -> Self::Key {{
+        self.{primary_field}
+    }}
+}}
+"#
+    )
+}
+
+pub fn generate_create_request_rs(model: &Model) -> String {
+    let name = &model.name;
+    let req_name = format!("Create{name}Request");
+    let mut fields = Vec::new();
+
+    for f in &model.fields {
+        // Skip autoincrement primary keys and timestamp auto-fields in input DTO
+        if f.is_primary || f.name == "created_at" || f.name == "updated_at" {
+            continue;
+        }
+
+        let rust_type = field_to_rust_type(f);
+        let validates = build_validation_attributes(f, false);
+
+        if !validates.is_empty() {
+            let attr = validates.join(", ");
+            fields.push(format!("    #[validate({attr})]\n    pub {}: {},", f.name, rust_type));
+        } else {
+            fields.push(format!("    pub {}: {},", f.name, rust_type));
+        }
+    }
+
+    let fields_str = fields.join("\n");
+
+    format!(
+        r#"//! `{req_name}` input validation DTO generated from `schema.syathir`.
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use syathir::validation::{{FormRequest, Validate}};
+
+#[derive(Debug, Deserialize, Validate)]
+pub struct {req_name} {{
+{fields_str}
+}}
+
+#[async_trait]
+impl FormRequest for {req_name} {{
+    async fn authorize(&self) -> bool {{
+        true
+    }}
+}}
+"#
+    )
+}
+
+pub fn generate_update_request_rs(model: &Model) -> String {
+    let name = &model.name;
+    let req_name = format!("Update{name}Request");
+    let mut fields = Vec::new();
+
+    for f in &model.fields {
+        // Skip autoincrement primary keys and timestamp auto-fields in input DTO
+        if f.is_primary || f.name == "created_at" || f.name == "updated_at" {
+            continue;
+        }
+
+        // In partial update (PATCH), fields are optional
+        let base_type = field_base_rust_type(f);
+        let rust_type = format!("Option<{base_type}>");
+        let validates = build_validation_attributes(f, true);
+
+        if !validates.is_empty() {
+            let attr = validates.join(", ");
+            fields.push(format!("    #[validate({attr})]\n    pub {}: {},", f.name, rust_type));
+        } else {
+            fields.push(format!("    pub {}: {},", f.name, rust_type));
+        }
+    }
+
+    let fields_str = fields.join("\n");
+
+    format!(
+        r#"//! `{req_name}` partial update validation DTO generated from `schema.syathir`.
+//! All fields are optional to support HTTP PATCH / partial updates.
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use syathir::validation::{{FormRequest, Validate}};
+
+#[derive(Debug, Deserialize, Validate)]
+pub struct {req_name} {{
+{fields_str}
+}}
+
+#[async_trait]
+impl FormRequest for {req_name} {{
+    async fn authorize(&self) -> bool {{
+        true
+    }}
+}}
+"#
+    )
+}
+
+pub fn generate_resource_rs(model: &Model) -> String {
+    let name = &model.name;
+    let res_name = format!("{name}Resource");
+    let model_module = to_snake(name);
+
+    format!(
+        r#"//! `{res_name}` API response transformer generated from `schema.syathir`.
+
+use serde::Serialize;
+use syathir::resource::Resource;
+use crate::models::{model_module}::{name};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct {res_name} {{
+    pub data: {name},
+}}
+
+impl Resource for {res_name} {{
+    type Model = {name};
+
+    fn make(model: Self::Model) -> Self {{
+        Self {{ data: model }}
+    }}
+}}
+"#
+    )
+}
+
+fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
+    let mut validates = Vec::new();
+
+    if let Some(max) = f.max_len {
+        validates.push(format!("length(max = {max})"));
+    }
+    if let Some(min) = f.min_val {
+        validates.push(format!("range(min = {min})"));
+    }
+    if f.is_email {
+        validates.push("email".to_string());
+    }
+    if !is_update && !f.optional && matches!(f.field_type, ResolvedType::String(_) | ResolvedType::Text) && f.max_len.is_none() {
+        validates.push("length(min = 1)".to_string());
+    }
+
+    validates
+}
+
+fn field_base_rust_type(field: &Field) -> String {
+    match &field.field_type {
+        ResolvedType::Id => "i64".to_string(),
+        ResolvedType::String(_) | ResolvedType::Text => "String".to_string(),
+        ResolvedType::Int => "i64".to_string(),
+        ResolvedType::Decimal(_) => "f64".to_string(),
+        ResolvedType::Boolean => "bool".to_string(),
+        ResolvedType::DateTime => "String".to_string(),
+    }
+}
+
+fn field_to_rust_type(field: &Field) -> String {
+    let base = field_base_rust_type(field);
+    if field.optional {
+        format!("Option<{base}>")
+    } else {
+        base
+    }
+}
+
+pub fn to_snake(s: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if ch.is_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            snake_append(&mut out, ch);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn snake_append(out: &mut String, ch: char) {
+    for lower in ch.to_lowercase() {
+        out.push(lower);
+    }
+}

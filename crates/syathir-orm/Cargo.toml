@@ -1,0 +1,29 @@
+[package]
+name = "syathir-orm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ORM DX for Syathir — SeaORM drivers, SQL migrator, Factory, Seeder"
+
+[features]
+default = ["sqlite", "postgres"]
+sqlite = ["sea-orm/sqlx-sqlite"]
+postgres = ["sea-orm/sqlx-postgres"]
+mysql = ["sea-orm/sqlx-mysql"]
+# All SQL backends (heavier compile).
+full = ["sqlite", "postgres", "mysql"]
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+dotenvy = { workspace = true }
+sea-orm = { workspace = true }
+serde = { workspace = true }
+syathir-core = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+serde_json = { workspace = true }
+tempfile = "3"

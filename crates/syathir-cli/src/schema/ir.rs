@@ -1,0 +1,77 @@
+//! Semantic Intermediate Representation (IR) for `.syathir` Schema DSL.
+//!
+//! Unlike syntax AST, Semantic IR contains fully resolved identifiers,
+//! cross-model foreign key links, typed default values, and validated metadata.
+
+use super::ast::Span;
+use super::symbols::{FieldId, ModelId};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Schema {
+    pub models: Vec<Model>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Model {
+    pub id: ModelId,
+    pub name: String,
+    pub fields: Vec<Field>,
+    pub primary_key: Option<FieldId>,
+    pub span: Span,
+}
+
+impl Model {
+    pub fn primary_field(&self) -> Option<&Field> {
+        self.fields.iter().find(|f| f.is_primary)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub id: FieldId,
+    pub name: String,
+    pub field_type: ResolvedType,
+    pub optional: bool,
+    pub is_primary: bool,
+    pub is_autoincrement: bool,
+    pub is_unique: bool,
+    pub is_indexed: bool,
+    pub min_val: Option<i64>,
+    pub max_len: Option<usize>,
+    pub is_email: bool,
+    pub default_value: Option<ResolvedDefault>,
+    pub foreign_key: Option<ResolvedForeignKey>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedType {
+    Id,
+    String(Option<usize>),
+    Text,
+    Int,
+    Decimal(Option<(u8, u8)>),
+    Boolean,
+    DateTime,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolvedDefault {
+    Integer(i64),
+    Float(f64),
+    String(String),
+    Boolean(bool),
+    Null,
+    Now,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedForeignKey {
+    pub source_field_id: FieldId,
+    pub target_model_id: ModelId,
+    pub target_model_name: String,
+    pub target_field_id: FieldId,
+    pub target_field_name: String,
+    pub on_delete: Option<String>,
+    pub span: Span,
+}

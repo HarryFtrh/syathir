@@ -1,0 +1,221 @@
+//! ORM DX — SeaORM connect + SQL migrator + Factory/Seeder (Active Record–style DX gaps).
+
+#![forbid(unsafe_code)]
+
+mod db;
+mod migrate;
+
+pub use db::{Backend, Db, DbOptions};
+pub use migrate::{boot_database, boot_database_url, boot_sqlite, resolve_database_url, MigrationFile, MigrationStatus, Migrator};
+pub use sea_orm::DatabaseTransaction;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::{de::DeserializeOwned, Serialize};
+use syathir_core::{Result, SyathirError};
+use tokio::sync::RwLock;
+
+/// Active Record–style model marker.
+#[async_trait]
+pub trait Model: Serialize + DeserializeOwned + Clone + Send + Sync + Sized {
+    type Key: Send + Sync + Clone + Eq + std::hash::Hash;
+
+    fn key(&self) -> Self::Key;
+}
+
+/// Fluent query placeholder (app crates use SeaORM entities directly).
+pub struct Query<T> {
+    _marker: std::marker::PhantomData<T>,
+}
+
+impl<T> Query<T> {
+    pub fn new() -> Self {
+        Self {
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    pub fn where_eq(self, _column: &str, _value: impl ToString) -> Self {
+        self
+    }
+}
+
+impl<T> Default for Query<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// ergonomic model factory.
+#[async_trait]
+pub trait Factory: Send + Sync {
+    type Model: Model;
+
+    /// Fake attributes for this model.
+    fn definition(&self) -> Self::Model;
+
+    /// Apply a state patch on top of `definition()`.
+    fn with_state(&self, patch: impl FnOnce(&mut Self::Model)) -> Self::Model
+    where
+        Self: Sized,
+    {
+        let mut model = self.definition();
+        patch(&mut model);
+        model
+    }
+
+    async fn make(&self) -> Self::Model {
+        self.definition()
+    }
+
+    async fn create(&self, store: &MemoryStore<Self::Model>) -> Result<Self::Model> {
+        let model = self.make().await;
+        store.insert(model).await
+    }
+
+    async fn create_many(
+        &self,
+        store: &MemoryStore<Self::Model>,
+        n: usize,
+    ) -> Result<Vec<Self::Model>> {
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            out.push(self.create(store).await?);
+        }
+        Ok(out)
+    }
+}
+
+/// Database seeder.
+#[async_trait]
+pub trait Seeder: Send + Sync {
+    async fn run(&self) -> Result<()>;
+}
+
+/// Run seeders in order.
+pub async fn seed_all(seeders: &[Arc<dyn Seeder>]) -> Result<()> {
+    for s in seeders {
+        s.run().await?;
+    }
+    Ok(())
+}
+
+/// In-memory repository — useful for tests & factories.
+#[derive(Clone)]
+pub struct MemoryStore<T: Model> {
+    rows: Arc<RwLock<HashMap<T::Key, T>>>,
+}
+
+impl<T: Model> Default for MemoryStore<T> {
+    fn default() -> Self {
+        Self {
+            rows: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+}
+
+impl<T: Model> MemoryStore<T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn insert(&self, model: T) -> Result<T> {
+        let key = model.key();
+        self.rows.write().await.insert(key, model.clone());
+        Ok(model)
+    }
+
+    pub async fn find(&self, key: &T::Key) -> Result<Option<T>> {
+        Ok(self.rows.read().await.get(key).cloned())
+    }
+
+    pub async fn all(&self) -> Vec<T> {
+        self.rows.read().await.values().cloned().collect()
+    }
+
+    pub async fn delete(&self, key: &T::Key) -> Result<bool> {
+        Ok(self.rows.write().await.remove(key).is_some())
+    }
+
+    pub async fn count(&self) -> usize {
+        self.rows.read().await.len()
+    }
+}
+
+/// Simple auto-increment for factory keys.
+pub fn next_id() -> i64 {
+    static SEQ: AtomicI64 = AtomicI64::new(1);
+    SEQ.fetch_add(1, Ordering::SeqCst)
+}
+
+/// Run pending migrations from `migrations/` under `app_root`.
+pub async fn migrate(app_root: impl AsRef<std::path::Path>) -> Result<Vec<String>> {
+    let root = app_root.as_ref();
+    let url = resolve_database_url(root)?;
+    let db = Db::connect(&url).await?;
+    Migrator::new(root.join("migrations")).up(&db).await
+}
+
+/// Roll back last migration batch.
+pub async fn rollback(app_root: impl AsRef<std::path::Path>, steps: u32) -> Result<Vec<String>> {
+    let root = app_root.as_ref();
+    let url = resolve_database_url(root)?;
+    let db = Db::connect(&url).await?;
+    Migrator::new(root.join("migrations"))
+        .down(&db, steps)
+        .await
+}
+
+/// Query status of all migration files under `migrations/` against database state.
+pub async fn migration_status(app_root: impl AsRef<std::path::Path>) -> Result<Vec<MigrationStatus>> {
+    let root = app_root.as_ref();
+    let url = resolve_database_url(root)?;
+    let db = Db::connect(&url).await?;
+    Migrator::new(root.join("migrations")).status(&db).await
+}
+
+pub fn missing(entity: &str) -> SyathirError {
+    SyathirError::NotFound(entity.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    struct User {
+        id: i64,
+        email: String,
+    }
+
+    impl Model for User {
+        type Key = i64;
+        fn key(&self) -> i64 {
+            self.id
+        }
+    }
+
+    struct UserFactory;
+    #[async_trait]
+    impl Factory for UserFactory {
+        type Model = User;
+        fn definition(&self) -> User {
+            User {
+                id: next_id(),
+                email: format!("user{}@example.com", next_id()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn factory_creates_in_memory() {
+        let store = MemoryStore::<User>::new();
+        let u = UserFactory.create(&store).await.unwrap();
+        assert_eq!(store.count().await, 1);
+        assert!(store.find(&u.id).await.unwrap().is_some());
+    }
+}

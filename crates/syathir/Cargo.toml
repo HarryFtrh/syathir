@@ -1,0 +1,65 @@
+[package]
+name = "syathir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Syathir — opinionated app kit for Rust on Axum"
+readme = "../../README.md"
+
+[features]
+default = ["http", "auth", "orm", "validation", "module", "view", "resource"]
+full = [
+    "default",
+    "mail",
+    "notify",
+    "queue",
+    "schedule",
+    "storage",
+    "sign",
+    "pipeline",
+]
+
+http = ["dep:syathir-http", "dep:axum"]
+auth = ["dep:syathir-auth", "http"]
+orm = ["dep:syathir-orm"]
+validation = ["dep:syathir-validation"]
+module = ["dep:syathir-module", "http"]
+mail = ["dep:syathir-mail"]
+notify = ["dep:syathir-notify", "mail"]
+queue = ["dep:syathir-queue"]
+schedule = ["dep:syathir-schedule"]
+storage = ["dep:syathir-storage"]
+sign = ["dep:syathir-sign"]
+view = ["dep:syathir-view"]
+resource = ["dep:syathir-resource"]
+pipeline = ["dep:syathir-pipeline"]
+
+[dependencies]
+syathir-core = { workspace = true }
+syathir-http = { workspace = true, optional = true }
+syathir-validation = { workspace = true, optional = true }
+syathir-orm = { workspace = true, optional = true }
+syathir-view = { workspace = true, optional = true }
+syathir-auth = { workspace = true, optional = true }
+syathir-queue = { workspace = true, optional = true }
+syathir-resource = { workspace = true, optional = true }
+syathir-pipeline = { workspace = true, optional = true }
+syathir-storage = { workspace = true, optional = true }
+syathir-sign = { workspace = true, optional = true }
+syathir-schedule = { workspace = true, optional = true }
+syathir-mail = { workspace = true, optional = true }
+syathir-notify = { workspace = true, optional = true }
+syathir-module = { workspace = true, optional = true }
+
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+syathir-test = { workspace = true }
+syathir-queue = { workspace = true }
+syathir-schedule = { workspace = true }

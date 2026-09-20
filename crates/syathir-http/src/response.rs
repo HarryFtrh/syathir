@@ -1,0 +1,95 @@
+//! JSON API envelopes (success / error).
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Serialize;
+use syathir_core::SyathirError;
+
+/// Handler result type — prefer this over raw `SyathirError` in HTTP handlers.
+pub type HttpResult<T> = std::result::Result<T, ApiError>;
+
+#[derive(Serialize)]
+pub struct ApiResponse<T: Serialize> {
+    pub success: bool,
+    pub data: T,
+}
+
+impl<T: Serialize> ApiResponse<T> {
+    pub fn ok(data: T) -> Self {
+        Self {
+            success: true,
+            data,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ApiErrorBody {
+    pub success: bool,
+    pub message: String,
+}
+
+pub struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, message)
+    }
+
+    pub fn validation(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNPROCESSABLE_ENTITY, message)
+    }
+
+    pub fn unauthorized() -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "unauthorized")
+    }
+
+    pub fn unauthorized_with(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, message)
+    }
+
+    pub fn forbidden() -> Self {
+        Self::new(StatusCode::FORBIDDEN, "forbidden")
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, message)
+    }
+}
+
+impl From<SyathirError> for ApiError {
+    fn from(err: SyathirError) -> Self {
+        match err {
+            SyathirError::NotFound(m) => Self::not_found(m),
+            SyathirError::Validation(m) => Self::validation(m),
+            SyathirError::Conflict(m) => Self::conflict(m),
+            SyathirError::Unauthorized => Self::unauthorized(),
+            SyathirError::Forbidden => Self::forbidden(),
+            SyathirError::Config(m) | SyathirError::Database(m) => {
+                Self::new(StatusCode::INTERNAL_SERVER_ERROR, m)
+            }
+            other => Self::new(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = ApiErrorBody {
+            success: false,
+            message: self.message,
+        };
+        (self.status, Json(body)).into_response()
+    }
+}

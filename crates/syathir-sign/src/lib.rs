@@ -1,0 +1,129 @@
+//! Signed URLs — temporary HMAC links.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+use syathir_core::{Result, SyathirError};
+
+type HmacSha256 = Hmac<Sha256>;
+
+#[derive(Clone)]
+pub struct UrlSigner {
+    key: Vec<u8>,
+}
+
+impl UrlSigner {
+    pub fn new(key: impl AsRef<[u8]>) -> Self {
+        Self {
+            key: key.as_ref().to_vec(),
+        }
+    }
+
+    /// Sign `path` with query params; expires after `ttl_secs`.
+    /// Returns `path?k=v&expires=...&signature=...`
+    pub fn sign(&self, path: &str, params: BTreeMap<String, String>, ttl_secs: u64) -> Result<String> {
+        let expires = now_secs()
+            .checked_add(ttl_secs)
+            .ok_or_else(|| SyathirError::Config("ttl overflow".into()))?;
+
+        let mut all = params;
+        all.insert("expires".into(), expires.to_string());
+
+        let payload = canonical(path, &all);
+        let sig = hex::encode(self.mac(&payload)?);
+        all.insert("signature".into(), sig);
+
+        Ok(format!("{path}?{}", encode_query(&all)))
+    }
+
+    /// Validate a full path+query string previously produced by [`sign`].
+    pub fn validate(&self, path_and_query: &str) -> Result<bool> {
+        let (path, query) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
+        let mut map = decode_query(query);
+        let Some(sig) = map.remove("signature") else {
+            return Ok(false);
+        };
+        let Some(expires) = map.get("expires").and_then(|e| e.parse::<u64>().ok()) else {
+            return Ok(false);
+        };
+        if now_secs() > expires {
+            return Ok(false);
+        }
+        let payload = canonical(path, &map);
+        let expected = hex::encode(self.mac(&payload)?);
+        Ok(constant_time_eq(sig.as_bytes(), expected.as_bytes()))
+    }
+
+    fn mac(&self, payload: &str) -> Result<Vec<u8>> {
+        let mut mac = HmacSha256::new_from_slice(&self.key)
+            .map_err(|e| SyathirError::Config(e.to_string()))?;
+        mac.update(payload.as_bytes());
+        Ok(mac.finalize().into_bytes().to_vec())
+    }
+}
+
+fn canonical(path: &str, params: &BTreeMap<String, String>) -> String {
+    format!("{path}?{}", encode_query(params))
+}
+
+fn encode_query(params: &BTreeMap<String, String>) -> String {
+    params
+        .iter()
+        .map(|(k, v)| format!("{}={}", urlencoding::encode(k), urlencoding::encode(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn decode_query(query: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for part in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = part.split_once('=').unwrap_or((part, ""));
+        map.insert(
+            urlencoding::decode(k).unwrap_or_default().into_owned(),
+            urlencoding::decode(v).unwrap_or_default().into_owned(),
+        );
+    }
+    map
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_signed_url() {
+        let signer = UrlSigner::new("secret-key");
+        let mut params = BTreeMap::new();
+        params.insert("user".into(), "7".into());
+        let url = signer.sign("/download", params, 60).unwrap();
+        assert!(signer.validate(&url).unwrap());
+    }
+
+    #[test]
+    fn rejects_tamper() {
+        let signer = UrlSigner::new("secret-key");
+        let url = signer
+            .sign("/download", BTreeMap::new(), 60)
+            .unwrap()
+            .replace("download", "other");
+        assert!(!signer.validate(&url).unwrap());
+    }
+}

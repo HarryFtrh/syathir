@@ -1,0 +1,121 @@
+//! `.syathir` Schema DSL compiler & code generator.
+//!
+//! Pipeline:
+//!   `schema.syathir` -> Lexer -> Parser -> AST -> Resolver & Validator -> Semantic IR -> Codegen (SQL & Rust)
+
+pub mod ast;
+pub mod codegen;
+pub mod error;
+pub mod ir;
+pub mod lexer;
+pub mod parser;
+pub mod symbols;
+pub mod validate;
+
+#[cfg(test)]
+pub mod tests;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use codegen::sql::{PostgresDialect, SqlDialect, SqliteDialect};
+use ir::Schema;
+
+/// Check a schema file for syntactic and semantic correctness, producing a validated Semantic IR.
+pub fn check_schema(schema_path: &Path) -> Result<Schema> {
+    if !schema_path.exists() {
+        bail!("Schema file not found at {}", schema_path.display());
+    }
+
+    let content = fs::read_to_string(schema_path)
+        .with_context(|| format!("reading schema {}", schema_path.display()))?;
+
+    let file_str = schema_path.display().to_string();
+
+    // 1. Parse syntax into AST
+    let ast = parser::parse_str(&content).map_err(|diag| {
+        let rendered = diag.with_file(&file_str).render(&content);
+        anyhow::anyhow!("Syntax Error:\n{rendered}")
+    })?;
+
+    // 2. Resolve identifiers and validate semantics into Semantic IR
+    let ir_schema = validate::validate_schema(&ast).map_err(|diagnostics| {
+        let mut report = String::new();
+        for d in diagnostics {
+            report.push_str(&d.with_file(&file_str).render(&content));
+            report.push('\n');
+        }
+        anyhow::anyhow!("Semantic Validation Failed:\n{report}")
+    })?;
+
+    Ok(ir_schema)
+}
+
+/// Parse, validate, and generate SQL migrations and Rust files from `schema.syathir`.
+pub fn generate_from_schema(
+    schema_path: &Path,
+    project_root: &Path,
+    dialect_name: &str,
+) -> Result<Vec<PathBuf>> {
+    let schema = check_schema(schema_path)?;
+
+    if schema.models.is_empty() {
+        bail!("No models found in {}", schema_path.display());
+    }
+
+    let dialect: Box<dyn SqlDialect> = match dialect_name.to_ascii_lowercase().as_str() {
+        "postgres" | "postgresql" | "pg" => Box::new(PostgresDialect),
+        _ => Box::new(SqliteDialect),
+    };
+
+    let mut generated = Vec::new();
+    let migrations_dir = project_root.join("migrations");
+    let models_dir = project_root.join("src/models");
+    let requests_dir = project_root.join("src/http/requests");
+    let resources_dir = project_root.join("src/resources");
+
+    fs::create_dir_all(&migrations_dir)?;
+    fs::create_dir_all(&models_dir)?;
+    fs::create_dir_all(&requests_dir)?;
+    fs::create_dir_all(&resources_dir)?;
+
+    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
+
+    for model in &schema.models {
+        let snake = codegen::rust::to_snake(&model.name);
+        let plural = codegen::sql::to_snake_plural(&model.name);
+
+        // 1. Generate SQL migration (timestamp is managed by CLI layer, not AST/IR codegen)
+        let sql = codegen::sql::generate_migration_sql(model, dialect.as_ref());
+        let mig_path = migrations_dir.join(format!("{stamp}_create_{plural}_table.sql"));
+        fs::write(&mig_path, sql)?;
+        generated.push(mig_path);
+
+        // 2. Generate Rust Model
+        let model_rs = codegen::rust::generate_model_rs(model);
+        let model_path = models_dir.join(format!("{snake}.rs"));
+        fs::write(&model_path, model_rs)?;
+        generated.push(model_path);
+
+        // 3. Generate Create FormRequest
+        let create_req_rs = codegen::rust::generate_create_request_rs(model);
+        let create_req_path = requests_dir.join(format!("create_{snake}_request.rs"));
+        fs::write(&create_req_path, create_req_rs)?;
+        generated.push(create_req_path);
+
+        // 4. Generate Update FormRequest
+        let update_req_rs = codegen::rust::generate_update_request_rs(model);
+        let update_req_path = requests_dir.join(format!("update_{snake}_request.rs"));
+        fs::write(&update_req_path, update_req_rs)?;
+        generated.push(update_req_path);
+
+        // 5. Generate Resource
+        let res_rs = codegen::rust::generate_resource_rs(model);
+        let res_path = resources_dir.join(format!("{snake}_resource.rs"));
+        fs::write(&res_path, res_rs)?;
+        generated.push(res_path);
+    }
+
+    Ok(generated)
+}

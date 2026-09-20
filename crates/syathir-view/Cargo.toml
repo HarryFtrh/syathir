@@ -1,0 +1,10 @@
+[package]
+name = "syathir-view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "View / template layer for syathir (Blade-inspired — scaffold)"
+
+[dependencies]
+syathir-core = { workspace = true }
+serde = { workspace = true }

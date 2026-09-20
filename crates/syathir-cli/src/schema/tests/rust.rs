@@ -1,0 +1,79 @@
+use super::super::codegen::rust::{
+    generate_create_request_rs, generate_model_rs, generate_resource_rs, generate_update_request_rs,
+};
+use super::super::parser::parse_str;
+use super::super::validate::validate_schema;
+
+#[test]
+fn test_rust_code_generation() {
+    let source = r#"
+        model Product {
+            id id @primary @autoincrement
+            name string(100)
+            description text?
+            price_cents int @min(0)
+            created_at datetime @default(now)
+        }
+    "#;
+
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let model = &ir.models[0];
+
+    // 1. Model
+    let model_code = generate_model_rs(model);
+    assert!(model_code.contains("pub struct Product {"));
+    assert!(model_code.contains("pub id: i64,"));
+    assert!(model_code.contains("pub name: String,"));
+    assert!(model_code.contains("pub description: Option<String>,"));
+    assert!(model_code.contains("impl Model for Product {"));
+
+    // 2. Create Request DTO
+    let create_req = generate_create_request_rs(model);
+    assert!(create_req.contains("pub struct CreateProductRequest {"));
+    assert!(create_req.contains("#[validate(length(max = 100))]"));
+    assert!(create_req.contains("pub name: String,"));
+    assert!(create_req.contains("#[validate(range(min = 0))]"));
+    assert!(create_req.contains("pub price_cents: i64,"));
+    assert!(create_req.contains("impl FormRequest for CreateProductRequest {"));
+    // primary key and timestamps must NOT be in create request
+    assert!(!create_req.contains("pub id:"));
+    assert!(!create_req.contains("pub created_at:"));
+
+    // 3. Update Request DTO
+    let update_req = generate_update_request_rs(model);
+    assert!(update_req.contains("pub struct UpdateProductRequest {"));
+    assert!(update_req.contains("pub name: Option<String>,"));
+    assert!(update_req.contains("pub price_cents: Option<i64>,"));
+    assert!(update_req.contains("impl FormRequest for UpdateProductRequest {"));
+
+    // 4. Resource Transformer
+    let resource_code = generate_resource_rs(model);
+    assert!(resource_code.contains("pub struct ProductResource {"));
+    assert!(resource_code.contains("impl Resource for ProductResource {"));
+}
+
+#[test]
+fn test_rust_generation_determinism() {
+    let source = r#"
+        model Account {
+            id id @primary @autoincrement
+            username string(30) @unique
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let model = &ir.models[0];
+
+    let m1 = generate_model_rs(model);
+    let m2 = generate_model_rs(model);
+    assert_eq!(m1, m2);
+
+    let c1 = generate_create_request_rs(model);
+    let c2 = generate_create_request_rs(model);
+    assert_eq!(c1, c2);
+
+    let u1 = generate_update_request_rs(model);
+    let u2 = generate_update_request_rs(model);
+    assert_eq!(u1, u2);
+}

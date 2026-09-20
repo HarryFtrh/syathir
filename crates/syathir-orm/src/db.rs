@@ -1,0 +1,338 @@
+//! Database drivers via SeaORM / sqlx.
+//!
+//! Enable backends with Cargo features on `syathir-orm`:
+//! - `sqlite` (default)
+//! - `postgres` (default)
+//! - `mysql` (opt-in: `syathir-orm = { features = ["mysql"] }` or `full`)
+//!
+//! ```text
+//! DATABASE_URL examples
+//!   sqlite:database/syathir.sqlite?mode=rwc
+//!   sqlite::memory:
+//!   postgres://user:pass@localhost:5432/syathir
+//!   mysql://user:pass@localhost:3306/syathir
+//! ```
+
+use std::time::Duration;
+
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
+use syathir_core::{Result, SyathirError};
+
+/// Thin wrapper around [`DatabaseConnection`].
+#[derive(Clone)]
+pub struct Db {
+    pub conn: DatabaseConnection,
+}
+
+/// Pool / timeout knobs.
+#[derive(Debug, Clone)]
+pub struct DbOptions {
+    pub max_connections: u32,
+    pub min_connections: u32,
+    pub connect_timeout: Duration,
+    pub idle_timeout: Option<Duration>,
+    pub max_lifetime: Option<Duration>,
+    pub sqlx_logging: bool,
+}
+
+impl Default for DbOptions {
+    fn default() -> Self {
+        Self {
+            max_connections: 10,
+            min_connections: 1,
+            connect_timeout: Duration::from_secs(8),
+            idle_timeout: Some(Duration::from_secs(300)),
+            max_lifetime: Some(Duration::from_secs(1800)),
+            sqlx_logging: false,
+        }
+    }
+}
+
+impl DbOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn max_connections(mut self, n: u32) -> Self {
+        self.max_connections = n;
+        self
+    }
+
+    pub fn min_connections(mut self, n: u32) -> Self {
+        self.min_connections = n;
+        self
+    }
+
+    pub fn connect_timeout(mut self, d: Duration) -> Self {
+        self.connect_timeout = d;
+        self
+    }
+
+    pub fn sqlx_logging(mut self, on: bool) -> Self {
+        self.sqlx_logging = on;
+        self
+    }
+}
+
+impl Db {
+    /// Connect with a SeaORM / sqlx URL and default pool options.
+    pub async fn connect(url: &str) -> Result<Self> {
+        Self::connect_with(url, DbOptions::default()).await
+    }
+
+    /// Connect with explicit pool / timeout options.
+    pub async fn connect_with(url: &str, opts: DbOptions) -> Result<Self> {
+        ensure_driver(url)?;
+        let mut connect = ConnectOptions::new(url.to_owned());
+        connect
+            .max_connections(opts.max_connections)
+            .min_connections(opts.min_connections)
+            .connect_timeout(opts.connect_timeout)
+            .sqlx_logging(opts.sqlx_logging);
+        if let Some(idle) = opts.idle_timeout {
+            connect.idle_timeout(idle);
+        }
+        if let Some(life) = opts.max_lifetime {
+            connect.max_lifetime(life);
+        }
+
+        let conn = Database::connect(connect)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        tracing::info!(backend = %Backend::from_url(url).as_str(), "database connected");
+        Ok(Self { conn })
+    }
+
+    /// In-memory SQLite — ideal for tests.
+    #[cfg(feature = "sqlite")]
+    pub async fn memory() -> Result<Self> {
+        Self::connect("sqlite::memory:").await
+    }
+
+    /// Convenience: SQLite file (creates parent dirs if needed via migrator helpers).
+    #[cfg(feature = "sqlite")]
+    pub async fn sqlite(path: &str) -> Result<Self> {
+        let url = if path.contains("://") || path.starts_with("sqlite:") {
+            path.to_string()
+        } else {
+            format!("sqlite:{path}?mode=rwc")
+        };
+        Self::connect(&url).await
+    }
+
+    #[cfg(feature = "postgres")]
+    pub async fn postgres(url: &str) -> Result<Self> {
+        let url = if url.starts_with("postgres") {
+            url.to_string()
+        } else {
+            format!("postgres://{url}")
+        };
+        Self::connect(&url).await
+    }
+
+    #[cfg(feature = "mysql")]
+    pub async fn mysql(url: &str) -> Result<Self> {
+        let url = if url.starts_with("mysql") {
+            url.to_string()
+        } else {
+            format!("mysql://{url}")
+        };
+        Self::connect(&url).await
+    }
+
+    pub fn backend(&self) -> Backend {
+        match self.conn.get_database_backend() {
+            sea_orm::DatabaseBackend::Sqlite => Backend::Sqlite,
+            sea_orm::DatabaseBackend::Postgres => Backend::Postgres,
+            sea_orm::DatabaseBackend::MySql => Backend::MySql,
+        }
+    }
+
+    /// Ping the database (`SELECT 1`).
+    pub async fn ping(&self) -> Result<()> {
+        self.conn
+            .execute_unprepared("SELECT 1")
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Execute closure inside an ACID database transaction.
+    /// If the closure returns `Err`, the transaction is automatically rolled back.
+    /// If it returns `Ok`, changes are committed.
+    pub async fn transaction<F, T>(&self, f: F) -> Result<T>
+    where
+        F: for<'c> FnOnce(
+            &'c sea_orm::DatabaseTransaction,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
+        use sea_orm::TransactionTrait;
+        let txn = self
+            .conn
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        match f(&txn).await {
+            Ok(val) => {
+                txn.commit()
+                    .await
+                    .map_err(|e| SyathirError::Database(e.to_string()))?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = txn.rollback().await;
+                Err(err)
+            }
+        }
+    }
+
+    /// Execute closure inside a tenant-scoped transaction.
+    /// Sets `SET LOCAL app.current_tenant_id = $1` on PostgreSQL to enforce Fail-Closed RLS.
+    pub async fn with_tenant_transaction<F, T>(&self, tenant_id: &str, f: F) -> Result<T>
+    where
+        F: for<'c> FnOnce(
+            &'c sea_orm::DatabaseTransaction,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
+        let tenant_id = tenant_id.trim();
+        if tenant_id.is_empty() {
+            return Err(SyathirError::Validation(
+                "Tenant ID cannot be empty (fail-closed multi-tenancy enforced)".into(),
+            ));
+        }
+
+        use sea_orm::{Statement, TransactionTrait};
+        let txn = self
+            .conn
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+
+        if self.backend() == Backend::Postgres {
+            let stmt = Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Postgres,
+                "SET LOCAL app.current_tenant_id = $1",
+                [tenant_id.into()],
+            );
+            txn.execute(stmt)
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+        }
+
+        match f(&txn).await {
+            Ok(val) => {
+                txn.commit()
+                    .await
+                    .map_err(|e| SyathirError::Database(e.to_string()))?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = txn.rollback().await;
+                Err(err)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    Sqlite,
+    Postgres,
+    MySql,
+}
+
+impl Backend {
+    pub fn from_url(url: &str) -> Self {
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("postgres") {
+            Self::Postgres
+        } else if lower.starts_with("mysql") {
+            Self::MySql
+        } else {
+            Self::Sqlite
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+            Self::Postgres => "postgres",
+            Self::MySql => "mysql",
+        }
+    }
+
+    /// Whether this workspace build compiled the driver feature.
+    pub fn is_enabled(self) -> bool {
+        match self {
+            Self::Sqlite => cfg!(feature = "sqlite"),
+            Self::Postgres => cfg!(feature = "postgres"),
+            Self::MySql => cfg!(feature = "mysql"),
+        }
+    }
+}
+
+fn ensure_driver(url: &str) -> Result<()> {
+    let backend = Backend::from_url(url);
+    if backend.is_enabled() {
+        return Ok(());
+    }
+    Err(SyathirError::Config(format!(
+        "DATABASE_URL uses `{backend}` but this build of syathir-orm was compiled without that driver. \
+         Enable Cargo feature `{feat}` (or `full`). URL prefix hint: {hint}",
+        backend = backend.as_str(),
+        feat = backend.as_str(),
+        hint = match backend {
+            Backend::Sqlite => "sqlite:… / sqlite::memory:",
+            Backend::Postgres => "postgres://…",
+            Backend::MySql => "mysql://…",
+        }
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_backends() {
+        assert_eq!(Backend::from_url("sqlite::memory:"), Backend::Sqlite);
+        assert_eq!(
+            Backend::from_url("postgres://localhost/db"),
+            Backend::Postgres
+        );
+        assert_eq!(Backend::from_url("mysql://localhost/db"), Backend::MySql);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn sqlite_memory_ping() {
+        let db = Db::memory().await.unwrap();
+        assert_eq!(db.backend(), Backend::Sqlite);
+        db.ping().await.unwrap();
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn connect_with_pool_opts() {
+        let db = Db::connect_with(
+            "sqlite::memory:",
+            DbOptions::default().max_connections(2).sqlx_logging(false),
+        )
+        .await
+        .unwrap();
+        db.ping().await.unwrap();
+    }
+
+    #[cfg(not(feature = "mysql"))]
+    #[test]
+    fn mysql_feature_gate_errors() {
+        let err = ensure_driver("mysql://u:p@localhost/db").unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("mysql"), "{msg}");
+        assert!(msg.contains("feature"), "{msg}");
+    }
+}

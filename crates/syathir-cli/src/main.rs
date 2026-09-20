@@ -1,0 +1,1302 @@
+//! Syathir CLI — scaffolding and project tooling.
+//!
+//!   syathir new <name>          create an app
+//!   syathir add <kind> <name>   scaffold a piece (controller, model, …)
+//!   syathir serve               run the HTTP server (hint)
+//!   syathir migrate             run migrations
+//!   syathir work                start a queue worker
+//!   syathir about               framework info
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+
+mod schema;
+
+#[derive(Parser)]
+#[command(name = "syathir")]
+#[command(version, about = "Syathir — precision in motion", long_about = None)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Show framework identity and CLI map
+    About,
+
+    /// Create a new Syathir application
+    New {
+        /// Application crate / folder name
+        name: String,
+        /// Parent directory (default: current dir)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Scaffold a project piece (Syathir verb — not `make:`)
+    Add {
+        /// What to scaffold
+        kind: AddKind,
+        /// Name, e.g. User or users_controller
+        name: String,
+        /// Target app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Hint: how to run the HTTP server for this app
+    Serve {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Generate migrations, models, requests, and resources from schema.syathir
+    #[command(alias = "codegen")]
+    Generate {
+        /// Path to schema file (default: schema.syathir)
+        #[arg(long, default_value = "schema.syathir")]
+        schema: PathBuf,
+        /// Project app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Database dialect (sqlite or postgres)
+        #[arg(long, default_value = "sqlite")]
+        dialect: String,
+    },
+
+    /// Manage and compile `.syathir` Schema DSL (check, generate)
+    Schema {
+        #[command(subcommand)]
+        action: SchemaCmd,
+    },
+
+    /// Run database migrations
+    Migrate {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// View migration status (applied vs pending)
+    #[command(name = "migration:status", alias = "migration-status")]
+    MigrationStatus {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Roll back the last migration batch
+    Rollback {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Number of batches to roll back
+        #[arg(long, default_value_t = 1)]
+        steps: u32,
+    },
+
+    /// Start a queue worker
+    Work {
+        #[arg(long, default_value = "default")]
+        queue: String,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Task scheduler (list / run due jobs)
+    Schedule {
+        #[command(subcommand)]
+        action: ScheduleCmd,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Run database seeders
+    Seed {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Extract a module into a standalone service scaffold (modular monolith → service)
+    Split {
+        /// What to split (currently: module)
+        kind: SplitKind,
+        /// Module name, e.g. payments
+        name: String,
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ScheduleCmd {
+    /// List registered schedule entries (demo registry)
+    List,
+    /// Run due tasks once
+    Run {
+        /// Run all tasks ignoring cron window
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SchemaCmd {
+    /// Check syntax and semantic validity of schema.syathir
+    Check {
+        /// Path to schema file (default: schema.syathir)
+        #[arg(long, default_value = "schema.syathir")]
+        schema: PathBuf,
+        /// Target app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Compile schema.syathir into SQL migrations and Rust artifacts
+    Generate {
+        /// Path to schema file (default: schema.syathir)
+        #[arg(long, default_value = "schema.syathir")]
+        schema: PathBuf,
+        /// Project app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Database dialect (sqlite or postgres)
+        #[arg(long, default_value = "sqlite")]
+        dialect: String,
+    },
+}
+
+#[derive(Clone, ValueEnum)]
+enum SplitKind {
+    /// Bounded context module → services/<name>
+    Module,
+}
+
+#[derive(Clone, ValueEnum)]
+enum AddKind {
+    Controller,
+    Model,
+    Migration,
+    Job,
+    Middleware,
+    /// ergonomic authorized + validated request
+    Request,
+    /// Resource policy
+    Policy,
+    /// API Resource transformer
+    Resource,
+    /// Model factory
+    Factory,
+    /// Database seeder
+    Seeder,
+    /// Bounded context module (modular monolith)
+    Module,
+}
+
+pub fn main() -> Result<()> {
+    let mut args: Vec<String> = std::env::args().collect();
+    // If invoked as a cargo subcommand (`cargo syathir ...`),
+    // Cargo passes ["cargo-syathir", "syathir", ...]. Strip the redundant "syathir".
+    if args.len() > 1 && args[1] == "syathir" {
+        args.remove(1);
+    }
+    let cli = Cli::parse_from(args);
+    match cli.command {
+        Commands::About => about(),
+        Commands::New { name, path } => new_app(&name, &path)?,
+        Commands::Add { kind, name, path } => add(kind, &name, &path)?,
+        Commands::Serve { path } => serve_cmd(&path)?,
+        Commands::Generate { schema, path, dialect } => generate_cmd(&schema, &path, &dialect)?,
+        Commands::Schema { action } => match action {
+            SchemaCmd::Check { schema, path } => schema_check_cmd(&schema, &path)?,
+            SchemaCmd::Generate { schema, path, dialect } => generate_cmd(&schema, &path, &dialect)?,
+        },
+        Commands::Migrate { path } => pollster_run(migrate_cmd(path))?,
+        Commands::MigrationStatus { path } => pollster_run(migration_status_cmd(path))?,
+        Commands::Rollback { path, steps } => pollster_run(rollback_cmd(path, steps))?,
+        Commands::Work { queue, path } => work_cmd(&queue, &path)?,
+        Commands::Schedule { action, path } => schedule_cmd(action, &path)?,
+        Commands::Split { kind, name, path } => match kind {
+            SplitKind::Module => split_module(&name, &path)?,
+        },
+        Commands::Seed { path } => seed_cmd(&path)?,
+    }
+    Ok(())
+}
+
+fn work_cmd(queue: &str, path: &Path) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let has_worker_bin = root.join("src/bin/worker.rs").exists() || root.join("src/bin/work.rs").exists();
+    if has_worker_bin {
+        let bin_name = if root.join("src/bin/worker.rs").exists() { "worker" } else { "work" };
+        println!("syathir work — spawning cargo run --bin {bin_name} -- --queue {queue}");
+        let status = std::process::Command::new("cargo")
+            .args(["run", "--bin", bin_name, "--", "--queue", queue])
+            .current_dir(&root)
+            .status()
+            .context("spawn worker binary")?;
+        if !status.success() {
+            bail!("worker exited with status {status}");
+        }
+        return Ok(());
+    }
+
+    println!("syathir work — listening on queue `{queue}` (in-memory worker loop)");
+    println!("Press Ctrl+C to stop.");
+
+    pollster_run(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                println!("\nWorker shutting down gracefully.");
+            }
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+}
+
+fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if root.join("src/bin/schedule.rs").exists() {
+        println!("syathir schedule — spawning cargo run --bin schedule");
+        let arg = match &action {
+            ScheduleCmd::List => "list",
+            ScheduleCmd::Run { force: true } => "run --force",
+            ScheduleCmd::Run { force: false } => "run",
+        };
+        let status = std::process::Command::new("cargo")
+            .args(["run", "--bin", "schedule", "--", arg])
+            .current_dir(&root)
+            .status()
+            .context("spawn schedule binary")?;
+        if !status.success() {
+            bail!("schedule exited with status {status}");
+        }
+        return Ok(());
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use syathir_schedule::{daily_at, job, Schedule, Task};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    // Demo registry so CLI works before apps wire their own Schedule.
+    let schedule = Schedule::new()
+        .task(Task::cron(
+            "demo:heartbeat",
+            "* * * * *",
+            job(move || {
+                let h = h.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    println!("  → demo:heartbeat");
+                    Ok(())
+                }
+            }),
+        ))
+        .task(Task::cron(
+            "demo:daily-clean",
+            daily_at(2, 0),
+            job(|| async {
+                println!("  → demo:daily-clean");
+                Ok(())
+            }),
+        ));
+
+    match action {
+        ScheduleCmd::List => {
+            println!("Scheduled tasks (demo registry — add src/bin/schedule.rs for custom tasks):");
+            for (name, trig) in schedule.describe() {
+                println!("  {name:24} {trig}");
+            }
+        }
+        ScheduleCmd::Run { force } => {
+            let ran = if force {
+                println!("Running all tasks (--force)...");
+                pollster_run(schedule.run_all())?
+            } else {
+                println!("Running due tasks...");
+                pollster_run(schedule.run_due())?
+            };
+            if ran.is_empty() {
+                println!("No tasks due.");
+            } else {
+                println!("Ran: {}", ran.join(", "));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn pollster_run<F, T, E>(fut: F) -> Result<T>
+where
+    F: std::future::Future<Output = std::result::Result<T, E>>,
+    E: std::fmt::Display,
+{
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("tokio runtime")?
+        .block_on(fut)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+fn about() {
+    println!(
+        r#"
+  Syathir  v0.1.0
+  Precision in motion.
+
+  Opinionated app kit on Axum.
+  Start: docs/GUIDE.md
+  Demo:  cargo run -p syathir-shop
+
+  Essential
+    syathir new <app>              app + auth stub
+    syathir add module <name>      bounded context
+    syathir migrate / rollback     SQL migrations
+    syathir serve                  cargo run this app
+    syathir seed                   cargo run --bin seed
+    syathir about                  this screen
+
+  Also
+    syathir add controller|model|migration|job|middleware
+    syathir add request|policy|resource|factory|seeder
+    syathir split module <name>    extract → services/
+    syathir schedule list|run
+    syathir work                   queue worker
+"#
+    );
+}
+fn new_app(name: &str, parent: &Path) -> Result<()> {
+    let slug = to_snake(name);
+    let root = parent.join(&slug);
+    if root.exists() {
+        bail!("path already exists: {}", root.display());
+    }
+
+    let src = root.join("src");
+    fs::create_dir_all(&src).with_context(|| format!("create {}", src.display()))?;
+
+    let syathir_dep = {
+        let mut cur = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut found = None;
+        for _ in 0..5 {
+            let candidate = cur.join("crates/syathir");
+            if candidate.join("Cargo.toml").exists() {
+                found = Some(candidate);
+                break;
+            }
+            if !cur.pop() {
+                break;
+            }
+        }
+        if let Some(path) = found {
+            let abs_path = path.canonicalize().unwrap_or(path).to_string_lossy().replace('\\', "/");
+            format!(r#"syathir = {{ path = "{abs_path}" }}"#)
+        } else {
+            r#"syathir = "0.1""#.to_string()
+        }
+    };
+
+    let crate_name = slug.replace('-', "_");
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "{crate_name}"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+{syathir_dep}
+async-trait = "0.1"
+serde = {{ version = "1", features = ["derive"] }}
+serde_json = "1"
+tokio = {{ version = "1", features = ["full"] }}
+validator = {{ version = "0.19", features = ["derive"] }}
+"#
+        ),
+    )?;
+
+    fs::write(
+        root.join(".env"),
+        format!(
+            "APP_NAME={slug}\nAPP_ENV=local\nAPP_DEBUG=true\nAPP_HOST=127.0.0.1\nAPP_PORT=8000\nLOG_LEVEL=info,syathir=debug\n"
+        ),
+    )?;
+
+    fs::write(
+        src.join("main.rs"),
+        r#"mod modules;
+
+use syathir::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // docs/GUIDE.md — framework mounts /auth/login + /auth/me for you.
+    let auth = Auth::memory_user("dev@localhost", "Dev", "password");
+
+    App::new()
+        .route("/", get(|| async {
+            Json(serde_json::json!({
+                "framework": "Syathir",
+                "demo": { "email": "dev@localhost", "password": "password" },
+                "try": ["POST /auth/login", "GET /auth/me"]
+            }))
+        }))
+        // .module(&modules::orders::OrdersModule)
+        .with_auth(auth)
+        .serve()
+        .await
+}
+"#,
+    )?;
+
+    fs::create_dir_all(src.join("modules"))?;
+    fs::write(
+        src.join("modules/mod.rs"),
+        "// Bounded contexts — `syathir add module <name>`\n// Cross-module imports: only `crate::modules::<name>::api`.\n",
+    )?;
+
+    for dir in [
+        "migrations",
+        "services",
+        "storage/app",
+        "database",
+    ] {
+        fs::create_dir_all(root.join(dir))?;
+        fs::write(root.join(dir).join(".gitkeep"), "")?;
+    }
+
+    println!("Created Syathir app `{}` at {}", slug, root.display());
+    println!("  cd {}", root.display());
+    println!("  cargo run");
+    println!("  docs: Syathir docs/GUIDE.md");
+    println!("  demo: POST /auth/login  dev@localhost / password");
+    Ok(())
+}
+
+fn add(kind: AddKind, name: &str, root: &Path) -> Result<()> {
+    match kind {
+        AddKind::Controller => add_controller(name, root)?,
+        AddKind::Model => add_model(name, root)?,
+        AddKind::Migration => add_migration(name, root)?,
+        AddKind::Job => add_job(name, root)?,
+        AddKind::Middleware => add_middleware(name, root)?,
+        AddKind::Request => add_request(name, root)?,
+        AddKind::Policy => add_policy(name, root)?,
+        AddKind::Resource => add_resource(name, root)?,
+        AddKind::Factory => add_factory(name, root)?,
+        AddKind::Seeder => add_seeder(name, root)?,
+        AddKind::Module => add_module(name, root)?,
+    }
+    Ok(())
+}
+
+fn add_controller(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let file_stem = to_snake(&type_name);
+    let dir = root.join("src/http/controllers");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"//! {type_name} controller
+
+use syathir::prelude::*;
+
+pub async fn index() -> Json<serde_json::Value> {{
+    Json(serde_json::json!({{ "controller": "{type_name}", "action": "index" }}))
+}}
+"#
+        ),
+    )?;
+    println!("Added controller {}", path.display());
+    Ok(())
+}
+
+fn add_model(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let file_stem = to_snake(&type_name);
+    let dir = root.join("src/models");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"//! {type_name} model (ORM wiring comes next)
+
+use serde::{{Deserialize, Serialize}};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct {type_name} {{
+    pub id: i64,
+}}
+"#
+        ),
+    )?;
+    println!("Added model {}", path.display());
+    Ok(())
+}
+
+fn add_migration(name: &str, root: &Path) -> Result<()> {
+    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
+    let slug = to_snake(name);
+    let dir = root.join("migrations");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{stamp}_{slug}.sql"));
+
+    let table_name = slug
+        .strip_prefix("create_")
+        .and_then(|s| s.strip_suffix("_table"))
+        .unwrap_or(&slug);
+
+    let template = if slug.starts_with("create_") && slug.ends_with("_table") {
+        format!(
+            r#"-- migration: {slug}
+-- migrate:up
+CREATE TABLE IF NOT EXISTS {table_name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL
+);
+
+-- migrate:down
+DROP TABLE IF EXISTS {table_name};
+"#
+        )
+    } else {
+        format!(
+            r#"-- migration: {slug}
+-- migrate:up
+-- TODO: write DDL (e.g. ALTER TABLE ... ADD COLUMN ...)
+
+-- migrate:down
+-- TODO: reverse DDL
+"#
+        )
+    };
+
+    fs::write(&path, template)?;
+    println!("Added migration {}", path.display());
+    Ok(())
+}
+
+async fn migrate_cmd(path: PathBuf) -> Result<()> {
+    use syathir_orm::{resolve_database_url, Db, Migrator};
+    let root = path.canonicalize().unwrap_or(path);
+    let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("Database: {url}");
+    let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let migrator = Migrator::new(root.join("migrations"));
+    let ran = migrator.up(&db).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    if ran.is_empty() {
+        println!("Nothing to migrate.");
+    } else {
+        for name in &ran {
+            println!("Migrated: {name}");
+        }
+        println!("Done. {} migration(s).", ran.len());
+    }
+    Ok(())
+}
+
+async fn rollback_cmd(path: PathBuf, steps: u32) -> Result<()> {
+    use syathir_orm::{resolve_database_url, Db, Migrator};
+    let root = path.canonicalize().unwrap_or(path);
+    let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("Database: {url}");
+    let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let migrator = Migrator::new(root.join("migrations"));
+    let rolled = migrator.down(&db, steps).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    if rolled.is_empty() {
+        println!("Nothing to roll back.");
+    } else {
+        for name in &rolled {
+            println!("Rolled back: {name}");
+        }
+        println!("Done. {} migration(s).", rolled.len());
+    }
+    Ok(())
+}
+
+async fn migration_status_cmd(path: PathBuf) -> Result<()> {
+    use syathir_orm::{resolve_database_url, Db, Migrator};
+    let root = path.canonicalize().unwrap_or(path);
+    let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let migrator = Migrator::new(root.join("migrations"));
+    let statuses = migrator.status(&db).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    if statuses.is_empty() {
+        println!("No migrations found in migrations/");
+        return Ok(());
+    }
+
+    println!("{:<45} {:<10} {:<8}", "Migration", "Status", "Batch");
+    println!("{:-<45} {:-<10} {:-<8}", "", "", "");
+    for s in &statuses {
+        let status_str = if s.applied { "APPLIED" } else { "PENDING" };
+        let batch_str = s
+            .batch
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        println!("{:<45} {:<10} {:<8}", s.name, status_str, batch_str);
+    }
+    Ok(())
+}
+
+fn schema_check_cmd(schema_path: &Path, project_root: &Path) -> Result<()> {
+    let root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    let schema_file = if schema_path.exists() {
+        schema_path.to_path_buf()
+    } else if schema_path.is_relative() {
+        root.join(schema_path)
+    } else {
+        schema_path.to_path_buf()
+    };
+
+    println!("Checking schema: {}", schema_file.display());
+    let schema = schema::check_schema(&schema_file)?;
+    println!("✓ Syntax OK");
+    println!("✓ Semantic validation passed");
+    println!("Found {} valid model(s):", schema.models.len());
+    for m in &schema.models {
+        println!("  - Model `{}` ({} fields)", m.name, m.fields.len());
+    }
+    Ok(())
+}
+
+fn generate_cmd(schema_path: &Path, project_root: &Path, dialect: &str) -> Result<()> {
+    let root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    let schema_file = if schema_path.exists() {
+        schema_path.to_path_buf()
+    } else if schema_path.is_relative() {
+        root.join(schema_path)
+    } else {
+        schema_path.to_path_buf()
+    };
+
+    println!("Compiling schema: {} [dialect: {dialect}]", schema_file.display());
+    let files = schema::generate_from_schema(&schema_file, &root, dialect)?;
+    println!("Generated {} artifact(s):", files.len());
+    for f in &files {
+        let display = f.strip_prefix(&root).unwrap_or(f);
+        println!("  + {}", display.display());
+    }
+    println!("\nDone! Your models, validation DTOs, resources, and SQL migrations are in sync.");
+    Ok(())
+}
+
+
+fn add_job(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let file_stem = to_snake(&type_name);
+    let dir = root.join("src/jobs");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"use async_trait::async_trait;
+use syathir::core::Result;
+use syathir::queue::Job;
+
+pub struct {type_name};
+
+#[async_trait]
+impl Job for {type_name} {{
+    async fn handle(&self) -> Result<()> {{
+        tracing::info!("{type_name} handled");
+        Ok(())
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added job {}", path.display());
+    Ok(())
+}
+
+fn add_middleware(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let file_stem = to_snake(&type_name);
+    let dir = root.join("src/http/middleware");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::Response;
+
+pub async fn {file_stem}(req: Request, next: Next) -> Response {{
+    // {type_name}
+    next.run(req).await
+}}
+"#
+        ),
+    )?;
+    println!("Added middleware {}", path.display());
+    Ok(())
+}
+
+fn add_request(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let type_name = if type_name.ends_with("Request") {
+        type_name
+    } else {
+        format!("{type_name}Request")
+    };
+    let file_stem = to_snake(&type_name);
+    let dir = root.join("src/http/requests");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"use async_trait::async_trait;
+use serde::Deserialize;
+use syathir::prelude::*;
+
+#[derive(Debug, Deserialize, Validate)]
+pub struct {type_name} {{
+    #[validate(length(min = 1))]
+    pub name: String,
+}}
+
+#[async_trait]
+impl FormRequest for {type_name} {{
+    async fn authorize(&self) -> bool {{
+        true
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added request {}", path.display());
+    Ok(())
+}
+
+fn add_policy(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let type_name = if type_name.ends_with("Policy") {
+        type_name
+    } else {
+        format!("{type_name}Policy")
+    };
+    let resource = type_name.trim_end_matches("Policy").to_string();
+    let file_stem = to_snake(&type_name);
+    let dir = root.join("src/policies");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"use async_trait::async_trait;
+use syathir::auth::{{Policy, User}};
+
+pub struct {type_name};
+
+#[async_trait]
+impl Policy<()/* replace with your model, e.g. {resource} */> for {type_name} {{
+    async fn view_any(&self, user: Option<&User>) -> bool {{
+        user.is_some()
+    }}
+
+    async fn create(&self, user: Option<&User>) -> bool {{
+        user.is_some()
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added policy {}", path.display());
+    Ok(())
+}
+
+fn add_resource(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let type_name = if type_name.ends_with("Resource") {
+        type_name
+    } else {
+        format!("{type_name}Resource")
+    };
+    let model = type_name.trim_end_matches("Resource").to_string();
+    let file_stem = to_snake(&type_name);
+    let dir = root.join("src/http/resources");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"use syathir::prelude::*;
+use syathir::resource::ResourceObject;
+// use crate::models::{model};
+
+pub struct {type_name};
+
+impl Resource for {type_name} {{
+    type Model = (); // replace with {model}
+
+    fn to_object(_model: &Self::Model) -> ResourceObject {{
+        ResourceObject::new()
+            .put("id", 0)
+            // .when(cond, "extra", value)
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added resource {}", path.display());
+    Ok(())
+}
+
+fn add_factory(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let type_name = if type_name.ends_with("Factory") {
+        type_name
+    } else {
+        format!("{type_name}Factory")
+    };
+    let model = type_name.trim_end_matches("Factory").to_string();
+    let file_stem = to_snake(&type_name);
+    let dir = root.join("src/database/factories");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"use async_trait::async_trait;
+use syathir::orm::{{next_id, Factory}};
+// use crate::models::{model};
+
+pub struct {type_name};
+
+#[async_trait]
+impl Factory for {type_name} {{
+    type Model = (); // replace with {model}
+
+    fn definition(&self) -> Self::Model {{
+        // {model} {{ id: next_id(), .. }}
+        let _ = next_id();
+        ()
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added factory {}", path.display());
+    Ok(())
+}
+
+fn add_seeder(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let type_name = if type_name.ends_with("Seeder") {
+        type_name
+    } else {
+        format!("{type_name}Seeder")
+    };
+    let file_stem = to_snake(&type_name);
+    let dir = root.join("src/database/seeders");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"use async_trait::async_trait;
+use syathir::core::Result;
+use syathir::orm::Seeder;
+
+pub struct {type_name};
+
+#[async_trait]
+impl Seeder for {type_name} {{
+    async fn run(&self) -> Result<()> {{
+        // Factory.create(&store).await?;
+        Ok(())
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added seeder {}", path.display());
+    Ok(())
+}
+
+fn add_module(name: &str, root: &Path) -> Result<()> {
+    let slug = to_snake(name);
+    let type_name = format!("{}Module", to_pascal(&slug));
+    let mod_dir = root.join("src/modules").join(&slug);
+    if mod_dir.exists() {
+        bail!("already exists: {}", mod_dir.display());
+    }
+    fs::create_dir_all(&mod_dir)?;
+
+    fs::write(
+        mod_dir.join("mod.rs"),
+        format!(
+            r#"//! `{slug}` bounded context — modular monolith boundary.
+//!
+//! Other modules may only import `crate::modules::{slug}::api`.
+//! Internals stay `pub(crate)` so nothing "nyelonong" across domains.
+//! Later: `syathir split module {slug}` → standalone service.
+
+mod domain;
+mod routes;
+
+/// Public in-process API (the only cross-module surface).
+pub mod api;
+
+use syathir::prelude::*;
+
+pub struct {type_name};
+
+impl Module for {type_name} {{
+    fn name(&self) -> &'static str {{
+        "{slug}"
+    }}
+
+    fn prefix(&self) -> &'static str {{
+        "/{slug}"
+    }}
+
+    fn routes(&self) -> Router {{
+        routes::router()
+    }}
+
+    // fn register(&self, app: &mut App) {{ /* provide services */ }}
+    // fn boot(&self, app: &App) {{ /* after routes mounted */ }}
+}}
+"#
+        ),
+    )?;
+
+    fs::write(
+        mod_dir.join("api.rs"),
+        format!(
+            r#"//! Public API of `{slug}`.
+//!
+//! Keep this thin — when you split to a microservice, these signatures become
+//! the HTTP/gRPC contract (or a client facade with the same names).
+
+use super::domain;
+use syathir::core::Result;
+
+/// Example in-process call other modules may use.
+pub async fn ping() -> Result<&'static str> {{
+    Ok(domain::ping_message())
+}}
+"#
+        ),
+    )?;
+
+    fs::write(
+        mod_dir.join("domain.rs"),
+        format!(
+            r#"//! `{slug}` domain — `pub(crate)` only. Do not import from other modules.
+
+pub(crate) fn ping_message() -> &'static str {{
+    "{slug} ok"
+}}
+"#
+        ),
+    )?;
+
+    fs::write(
+        mod_dir.join("routes.rs"),
+        format!(
+            r#"//! HTTP routes owned by `{slug}`.
+
+use syathir::prelude::*;
+
+pub(crate) fn router() -> Router {{
+    Router::new().route("/", get(index))
+}}
+
+async fn index() -> Json<serde_json::Value> {{
+    Json(serde_json::json!({{
+        "module": "{slug}",
+        "message": "mounted in modular monolith"
+    }}))
+}}
+"#
+        ),
+    )?;
+
+    let modules_mod = root.join("src/modules/mod.rs");
+    if !modules_mod.exists() {
+        fs::create_dir_all(root.join("src/modules"))?;
+        fs::write(
+            &modules_mod,
+            "// Bounded contexts — cross-module imports only via `::api`.\n",
+        )?;
+    }
+    let mut mods = fs::read_to_string(&modules_mod)?;
+    let decl = format!("pub mod {slug};");
+    if !mods.contains(&decl) {
+        if !mods.ends_with('\n') {
+            mods.push('\n');
+        }
+        mods.push_str(&format!("{decl}\n"));
+        fs::write(&modules_mod, mods)?;
+    }
+
+    let wired = wire_module_into_main(root, &slug, &type_name)?;
+    println!("Added module {}", mod_dir.display());
+    if wired {
+        println!("  Wired into src/main.rs (.module(&{type_name}))");
+    } else {
+        println!("  Mount manually: .module(&modules::{slug}::{type_name})");
+    }
+    println!("  Import: use crate::modules::{slug}::api;");
+    println!("  Split:  syathir split module {slug}");
+    Ok(())
+}
+
+/// Insert `.module(&modules::{slug}::{Type})` before `.with_auth` / `.serve` when possible.
+fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) -> Result<bool> {
+    let main_path = root.join("src/main.rs");
+    if !main_path.exists() {
+        return Ok(false);
+    }
+    let mut src = fs::read_to_string(&main_path)?;
+    let mount = format!(".module(&modules::{slug}::{type_name})");
+    if src.contains(&mount) {
+        return Ok(true);
+    }
+
+    // Prefer uncommenting scaffold before inserting a new line.
+    let commented = format!("// .module(&modules::{slug}::{type_name})");
+    let generic_comment = "// .module(&modules::orders::OrdersModule)";
+    let live = format!(".module(&modules::{slug}::{type_name})");
+    if src.contains(&commented) {
+        src = src.replace(&commented, &live);
+        fs::write(&main_path, src)?;
+        return Ok(true);
+    }
+    if src.contains(generic_comment) {
+        src = src.replace(generic_comment, &live);
+        fs::write(&main_path, src)?;
+        return Ok(true);
+    }
+
+    let insert = format!("        .module(&modules::{slug}::{type_name})\n");
+    if let Some(pos) = src.find(".with_auth(") {
+        src.insert_str(pos, &insert);
+        fs::write(&main_path, src)?;
+        return Ok(true);
+    }
+    if let Some(pos) = src.find(".serve()") {
+        src.insert_str(pos, &insert);
+        fs::write(&main_path, src)?;
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+
+fn split_module(name: &str, root: &Path) -> Result<()> {
+    let slug = to_snake(name);
+    let type_name = format!("{}Module", to_pascal(&slug));
+    let mod_src = root.join("src/modules").join(&slug);
+    if !mod_src.exists() {
+        bail!(
+            "module not found: {} — run `syathir add module {slug}` first",
+            mod_src.display()
+        );
+    }
+
+    let svc = root.join("services").join(&slug);
+    if svc.exists() {
+        bail!("already exists: {}", svc.display());
+    }
+    fs::create_dir_all(svc.join("src"))?;
+
+    let crate_name = format!("{slug}_service");
+    fs::write(
+        svc.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "{crate_name}"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone binary for the `{slug}` module.
+# Point syathir path at your workspace / published crate as needed.
+[dependencies]
+syathir = {{ path = "../../crates/syathir" }}
+async-trait = "0.1"
+serde = {{ version = "1", features = ["derive"] }}
+serde_json = "1"
+tokio = {{ version = "1", features = ["full"] }}
+"#
+        ),
+    )?;
+
+    fs::write(
+        svc.join("src/main.rs"),
+        format!(
+            r#"//! `{slug}` as a standalone service (extracted from the modular monolith).
+//!
+//! Next steps:
+//! 1. Copy or path-share `src/modules/{slug}` into this crate (or a shared lib).
+//! 2. Replace in-process `api::*` calls in the monolith with an HTTP/gRPC client
+//!    that keeps the same function names (facade).
+//! 3. Deploy this binary on its own port/host.
+//!
+//! See docs/MODULAR_MONOLITH.md
+
+use syathir::prelude::*;
+
+// TODO: `mod {slug};` after copying the module sources here.
+
+#[tokio::main]
+async fn main() -> Result<()> {{
+    std::env::set_var("APP_NAME", "{slug}-service");
+    // std::env::set_var("APP_PORT", "8100");
+
+    App::new()
+        .route("/health", get(|| async {{ Json(serde_json::json!({{ "service": "{slug}", "ok": true }})) }}))
+        // .module(&{type_name})
+        .serve()
+        .await
+}}
+"#
+        ),
+    )?;
+
+    fs::write(
+        svc.join("SPLIT.md"),
+        format!(
+            r#"# Split: `{slug}`
+
+Extracted from the Syathir modular monolith.
+
+## Cut-over
+
+1. Copy `src/modules/{slug}/` into this service (or publish a shared crate).
+2. Uncomment `.module(&{type_name})` in `src/main.rs`.
+3. In the monolith, keep `modules::{slug}::api` but implement it as an HTTP/gRPC
+   client with the **same** function signatures (facade) so callers barely change.
+4. Run on its own port (`APP_PORT=8100`).
+5. Add auth / mTLS between monolith and this service when you go beyond localhost.
+
+Other modules stay in the monolith — only `{slug}` moves.
+"#
+        ),
+    )?;
+
+    println!("Scaffolded service {}", svc.display());
+    println!("  Read {}", svc.join("SPLIT.md").display());
+    println!("  Remaining modules stay in the monolith.");
+    Ok(())
+}
+
+fn serve_cmd(path: &Path) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if !root.join("Cargo.toml").exists() {
+        bail!("no Cargo.toml in {}", root.display());
+    }
+    let _ = dotenvy::from_path(root.join(".env"));
+    println!("syathir serve — cargo run @ {}", root.display());
+    let status = std::process::Command::new("cargo")
+        .arg("run")
+        .current_dir(&root)
+        .status()
+        .context("spawn cargo run")?;
+    if !status.success() {
+        bail!("cargo run failed with {status}");
+    }
+    Ok(())
+}
+
+fn seed_cmd(path: &Path) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if !root.join("Cargo.toml").exists() {
+        bail!("no Cargo.toml in {}", root.display());
+    }
+    // Prefer `cargo run --bin seed` when the app defines it.
+    let has_seed_bin = root.join("src/bin/seed.rs").exists();
+    println!("syathir seed — @ {}", root.display());
+    let mut cmd = std::process::Command::new("cargo");
+    cmd.current_dir(&root);
+    if has_seed_bin {
+        cmd.args(["run", "--bin", "seed"]);
+    } else {
+        println!("No src/bin/seed.rs — run your Seeder from main or add that bin.");
+        println!("Hint: see examples/shop (cargo run -p syathir-shop --bin seed)");
+        return Ok(());
+    }
+    let status = cmd.status().context("spawn cargo run --bin seed")?;
+    if !status.success() {
+        bail!("seed failed with {status}");
+    }
+    Ok(())
+}
+
+fn to_snake(s: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if ch == '-' || ch == ' ' {
+            out.push('_');
+            continue;
+        }
+        if ch.is_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.extend(ch.to_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim_matches('_').to_ascii_lowercase()
+}
+
+fn to_pascal(s: &str) -> String {
+    s.split(|c: char| c == '_' || c == '-' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut c = p.chars();
+            match c.next() {
+                None => String::new(),
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+            }
+        })
+        .collect()
+}

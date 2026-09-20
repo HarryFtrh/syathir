@@ -1,0 +1,75 @@
+use super::super::codegen::sql::{
+    generate_migration_sql, PostgresDialect, SqliteDialect,
+};
+use super::super::parser::parse_str;
+use super::super::validate::validate_schema;
+
+#[test]
+fn test_sql_sqlite_generation() {
+    let source = r#"
+        model Category {
+            id id @primary @autoincrement
+            name string(50) @unique
+        }
+        model Product {
+            id id @primary @autoincrement
+            category_id id @references(Category.id, on_delete="cascade")
+            sku string(50) @unique
+            price_cents int @min(0) @default(0)
+            created_at datetime @default(now)
+        }
+    "#;
+
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let product_model = &ir.models[1];
+
+    let sql = generate_migration_sql(product_model, &SqliteDialect);
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS products ("));
+    assert!(sql.contains("id INTEGER PRIMARY KEY AUTOINCREMENT"));
+    assert!(sql.contains("category_id INTEGER NOT NULL"));
+    assert!(sql.contains("FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE"));
+    assert!(sql.contains("sku VARCHAR(50) NOT NULL UNIQUE"));
+    assert!(sql.contains("DEFAULT (datetime('now'))"));
+    assert!(sql.contains("DROP TABLE IF EXISTS products;"));
+}
+
+#[test]
+fn test_sql_postgres_generation() {
+    let source = r#"
+        model Order {
+            id id @primary @autoincrement
+            total decimal(18, 2) @default(0.0)
+            placed_at datetime @default(now)
+        }
+    "#;
+
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let order_model = &ir.models[0];
+
+    let sql = generate_migration_sql(order_model, &PostgresDialect);
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS orders ("));
+    assert!(sql.contains("id BIGSERIAL PRIMARY KEY"));
+    assert!(sql.contains("total NUMERIC(18, 2) NOT NULL DEFAULT 0"));
+    assert!(sql.contains("placed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+    assert!(sql.contains("DROP TABLE IF EXISTS orders;"));
+}
+
+#[test]
+fn test_sql_generation_determinism() {
+    let source = r#"
+        model Item {
+            id id @primary @autoincrement
+            code string(20) @unique
+            stock int @default(100)
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let model = &ir.models[0];
+
+    let run1 = generate_migration_sql(model, &SqliteDialect);
+    let run2 = generate_migration_sql(model, &SqliteDialect);
+    assert_eq!(run1, run2, "Codegen must be strictly deterministic");
+}

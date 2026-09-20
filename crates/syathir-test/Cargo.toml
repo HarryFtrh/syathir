@@ -1,0 +1,17 @@
+[package]
+name = "syathir-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HTTP test client for Syathir — acting_as, assert_json"
+
+[dependencies]
+axum = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+syathir-auth = { workspace = true }
+tokio = { workspace = true }
+tower = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

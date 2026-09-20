@@ -1,0 +1,94 @@
+//! User lookup — plug SeaORM / DB behind this trait (auth never imports ORM).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use syathir_core::Result;
+use tokio::sync::RwLock;
+
+use crate::User;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Credentials {
+    pub email: String,
+    pub password: String,
+}
+
+/// Stored user + password material.
+#[derive(Clone)]
+pub struct UserRecord {
+    pub user: User,
+    /// Dev/test: plaintext. Production providers should store a proper hash.
+    pub(crate) password: String,
+}
+
+#[async_trait]
+pub trait UserProvider: Send + Sync {
+    async fn find_by_email(&self, email: &str) -> Result<Option<UserRecord>>;
+    async fn find_by_id(&self, id: i64) -> Result<Option<User>>;
+
+    async fn verify_password(&self, record: &UserRecord, password: &str) -> Result<bool> {
+        Ok(record.password == password)
+    }
+}
+
+/// In-memory users — ideal for tests and early modular monolith demos.
+#[derive(Clone, Default)]
+pub struct MemoryUserProvider {
+    by_email: Arc<RwLock<HashMap<String, UserRecord>>>,
+    by_id: Arc<RwLock<HashMap<i64, User>>>,
+}
+
+impl MemoryUserProvider {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_users(users: impl IntoIterator<Item = (User, impl Into<String>)>) -> Self {
+        let provider = Self::new();
+        // block_on not available — use try_write in sync constructor via std
+        let mut by_email = HashMap::new();
+        let mut by_id = HashMap::new();
+        for (user, password) in users {
+            by_id.insert(user.id, user.clone());
+            by_email.insert(
+                user.email.clone(),
+                UserRecord {
+                    user,
+                    password: password.into(),
+                },
+            );
+        }
+        provider.by_email.try_write().expect("lock").extend(by_email);
+        provider.by_id.try_write().expect("lock").extend(by_id);
+        provider
+    }
+
+    pub async fn insert(&self, user: User, password: impl Into<String>) {
+        let email = user.email.clone();
+        let id = user.id;
+        let record = UserRecord {
+            user: user.clone(),
+            password: password.into(),
+        };
+        self.by_email.write().await.insert(email, record);
+        self.by_id.write().await.insert(id, user);
+    }
+
+    pub async fn count(&self) -> usize {
+        self.by_id.read().await.len()
+    }
+}
+
+#[async_trait]
+impl UserProvider for MemoryUserProvider {
+    async fn find_by_email(&self, email: &str) -> Result<Option<UserRecord>> {
+        Ok(self.by_email.read().await.get(email).cloned())
+    }
+
+    async fn find_by_id(&self, id: i64) -> Result<Option<User>> {
+        Ok(self.by_id.read().await.get(&id).cloned())
+    }
+}

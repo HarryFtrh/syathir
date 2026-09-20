@@ -1,0 +1,97 @@
+//! Form request types: authorize then validate.
+
+use async_trait::async_trait;
+use axum::extract::{FromRequest, Request};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use validator::Validate;
+
+use crate::{field_errors, ValidationRejection};
+
+/// `authorize` then field validation.
+///
+/// ```ignore
+/// #[derive(Deserialize, Validate)]
+/// struct StoreUser {
+///     #[validate(email)]
+///     email: String,
+/// }
+///
+/// #[async_trait]
+/// impl FormRequest for StoreUser {
+///     async fn authorize(&self) -> bool { true }
+/// }
+///
+/// async fn store(FormReq(req): FormReq<StoreUser>) { ... }
+/// ```
+#[async_trait]
+pub trait FormRequest: DeserializeOwned + Validate + Send + Sync {
+    /// Return `false` to reject with 403.
+    async fn authorize(&self) -> bool {
+        true
+    }
+}
+
+/// Extractor: JSON → authorize → validate → `FormReq(T)`.
+pub struct FormReq<T>(pub T);
+
+#[derive(Debug)]
+pub enum FormRequestRejection {
+    Forbidden,
+    Validation(ValidationRejection),
+    Other(String),
+}
+
+impl IntoResponse for FormRequestRejection {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Forbidden => (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "success": false,
+                    "message": "This action is unauthorized.",
+                })),
+            )
+                .into_response(),
+            Self::Validation(v) => v.into_response(),
+            Self::Other(message) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "success": false,
+                    "message": message,
+                })),
+            )
+                .into_response(),
+        }
+    }
+}
+
+impl<S, T> FromRequest<S> for FormReq<T>
+where
+    S: Send + Sync,
+    T: FormRequest,
+{
+    type Rejection = FormRequestRejection;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let Json(value) = Json::<T>::from_request(req, state)
+            .await
+            .map_err(|e| FormRequestRejection::Other(e.to_string()))?;
+
+        if !value.authorize().await {
+            return Err(FormRequestRejection::Forbidden);
+        }
+
+        value.validate().map_err(|e| {
+            FormRequestRejection::Validation(ValidationRejection {
+                message: "The given data was invalid.".into(),
+                errors: field_errors(e),
+            })
+        })?;
+
+        Ok(FormReq(value))
+    }
+}

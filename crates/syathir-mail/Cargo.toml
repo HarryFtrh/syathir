@@ -1,0 +1,15 @@
+[package]
+name = "syathir-mail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mail DX for Syathir — Mailable + Log/Memory mailers"
+
+[dependencies]
+async-trait = { workspace = true }
+syathir-core = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

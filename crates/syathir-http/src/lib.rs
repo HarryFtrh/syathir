@@ -1,0 +1,318 @@
+//! HTTP layer built on Axum — ergonomic application entrypoint.
+
+#![forbid(unsafe_code)]
+
+pub mod idempotency;
+pub mod middleware;
+pub mod response;
+pub mod routing;
+pub mod tenant;
+
+pub use axum::extract::{Extension, State};
+pub use axum::{Json, Router};
+pub use idempotency::{IdempotencyRecord, IdempotencyStore, idempotency_middleware};
+pub use response::{ApiError, ApiResponse, HttpResult};
+pub use routing::{delete, get, patch, post, put};
+pub use tenant::{OptionalTenantContext, TenantContext};
+
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::extract::Request;
+use axum::middleware::from_fn;
+use axum::response::IntoResponse;
+use axum::routing::MethodRouter;
+use axum::routing::Route;
+use std::convert::Infallible;
+use syathir_core::{AppState, Config, Result, ServiceContainer};
+use tower::Layer;
+use tower::Service;
+use tower_http::cors::CorsLayer;
+use tower_http::trace::TraceLayer;
+use tracing::info;
+
+use crate::middleware::log_request;
+
+/// Fluent application builder — bootstrap config and register routes.
+///
+/// Module mount lifecycle: `register` → mount routes → `boot`.
+pub struct App {
+    state: Arc<AppState>,
+    router: Router,
+}
+
+impl App {
+    pub fn new() -> Self {
+        let config = Config::from_env().unwrap_or_default();
+        Self::with_config(config)
+    }
+
+    pub fn with_config(config: Config) -> Self {
+        let state = Arc::new(AppState::new(config));
+        state.boot_logging();
+        Self {
+            state,
+            router: Router::new(),
+        }
+    }
+
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.state.config
+    }
+
+    /// Process-wide typed services (also on [`AppState::services`]).
+    pub fn services(&self) -> &ServiceContainer {
+        &self.state.services
+    }
+
+    /// Register a typed service for modules / boot code (`app.services().get::<T>()`).
+    pub fn set_service<T>(self, value: T) -> Self
+    where
+        T: Send + Sync + 'static,
+    {
+        self.state.services.set(value);
+        self
+    }
+
+    /// Register a route on the application router.
+    pub fn route(mut self, path: &str, method_router: MethodRouter) -> Self {
+        self.router = self.router.route(path, method_router);
+        self
+    }
+
+    pub fn merge(mut self, router: Router) -> Self {
+        self.router = self.router.merge(router);
+        self
+    }
+
+    pub fn nest(mut self, path: &str, router: Router) -> Self {
+        self.router = self.router.nest(path, router);
+        self
+    }
+
+    /// Mutating helpers for [`syathir_module::Module::register`].
+    pub fn provide<T>(&mut self, value: T) -> &mut Self
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        self.state.services.set(value.clone());
+        let router = std::mem::take(&mut self.router);
+        self.router = router.layer(Extension(value));
+        self
+    }
+
+    pub fn merge_router(&mut self, other: Router) -> &mut Self {
+        let router = std::mem::take(&mut self.router);
+        self.router = router.merge(other);
+        self
+    }
+
+    pub fn nest_router(&mut self, path: &str, other: Router) -> &mut Self {
+        let router = std::mem::take(&mut self.router);
+        self.router = router.nest(path, other);
+        self
+    }
+
+    pub fn route_mut(&mut self, path: &str, method_router: MethodRouter) -> &mut Self {
+        let router = std::mem::take(&mut self.router);
+        self.router = router.route(path, method_router);
+        self
+    }
+
+    /// Transform the inner router (auth layers, custom middleware, …).
+    pub fn map_router(mut self, f: impl FnOnce(Router) -> Router) -> Self {
+        self.router = f(self.router);
+        self
+    }
+
+    /// Apply a Tower layer (`CorsLayer`, `TraceLayer`, compression, custom, …).
+    pub fn layer<L>(mut self, layer: L) -> Self
+    where
+        L: Layer<Route> + Clone + Send + Sync + 'static,
+        L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse + 'static,
+        <L::Service as Service<Request>>::Error: Into<Infallible> + 'static,
+        <L::Service as Service<Request>>::Future: Send + 'static,
+    {
+        self.router = self.router.layer(layer);
+        self
+    }
+
+    /// Log each HTTP request (method, path, status).
+    pub fn with_request_log(self) -> Self {
+        self.layer(from_fn(log_request))
+    }
+}
+
+type ReadinessFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<(), String>> + Send>>;
+type ReadinessFn = dyn Fn() -> ReadinessFuture + Send + Sync;
+
+#[derive(Clone)]
+struct ReadinessProbe(Arc<ReadinessFn>);
+
+async fn readyz_handler(
+    probe: Option<axum::extract::Extension<ReadinessProbe>>,
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    if let Some(axum::extract::Extension(ReadinessProbe(probe_fn))) = probe {
+        match probe_fn().await {
+            Ok(()) => (
+                axum::http::StatusCode::OK,
+                axum::Json(serde_json::json!({
+                    "status": "ready",
+                    "ready": true
+                })),
+            ),
+            Err(err) => (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(serde_json::json!({
+                    "status": "unhealthy",
+                    "ready": false,
+                    "error": err
+                })),
+            ),
+        }
+    } else {
+        (
+            axum::http::StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "status": "ready",
+                "ready": true
+            })),
+        )
+    }
+}
+
+impl App {
+    /// Enable request idempotency tracking for `Idempotency-Key` or `X-Idempotency-Key` headers.
+    pub fn with_idempotency(self, store: IdempotencyStore) -> Self {
+        self.layer(axum::middleware::from_fn(move |req, next| {
+            let store = store.clone();
+            async move { idempotency_middleware(store, req, next).await }
+        }))
+    }
+
+    /// Register liveness probe (`/healthz`) and default readiness probe (`/readyz`).
+    ///
+    /// - `/healthz` (Liveness): Pure in-memory process check, always returns HTTP 200 OK.
+    /// - `/readyz` (Readiness): Default returns HTTP 200 OK, or executes dependency check configured by [`App::with_readiness_probe`].
+    pub fn with_health_checks(self) -> Self {
+        self.route(
+            "/healthz",
+            crate::routing::get(|| async {
+                crate::Json(serde_json::json!({
+                    "status": "ok",
+                    "live": true
+                }))
+            }),
+        )
+        .route("/readyz", crate::routing::get(readyz_handler))
+    }
+
+    /// Attach a custom dependency readiness probe (e.g. database ping) to `/readyz`.
+    ///
+    /// If probe returns `Ok(())` -> HTTP 200 OK `{"status":"ready","ready":true}`.
+    /// If probe returns `Err(err)` -> HTTP 503 Service Unavailable `{"status":"unhealthy","ready":false,"error": err}`.
+    pub fn with_readiness_probe<F, Fut>(self, probe: F) -> Self
+    where
+        F: Fn() -> Fut + Clone + Send + Sync + 'static,
+        Fut: std::future::Future<Output = std::result::Result<(), String>> + Send + 'static,
+    {
+        let probe_fn = Arc::new(move || {
+            let fut = probe();
+            Box::pin(fut) as std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<(), String>> + Send>>
+        });
+        self.layer(Extension(ReadinessProbe(probe_fn)))
+    }
+
+    /// Attach default middleware stack (CORS + HTTP tracing).
+    pub fn with_defaults(self) -> Self {
+        self.layer(TraceLayer::new_for_http())
+            .layer(CorsLayer::permissive())
+    }
+
+    /// Finalize router and inject shared `AppState` (extract with `Extension<Arc<AppState>>`).
+    pub fn into_router(self) -> Router {
+        self.router.layer(Extension(self.state))
+    }
+
+    /// Bind and serve HTTP.
+    pub async fn serve(self) -> Result<()> {
+        let addr = self.state.config.listen_addr();
+        let name = self.state.config.app_name.clone();
+        let router = self.with_defaults().into_router();
+        serve_router(name, addr, router).await
+    }
+
+    /// Bind and serve HTTP on custom address (e.g. `"127.0.0.1:3000"` or `SocketAddr`).
+    pub async fn serve_on<A>(self, addr: A) -> Result<()>
+    where
+        A: tokio::net::ToSocketAddrs + std::fmt::Display,
+    {
+        let name = self.state.config.app_name.clone();
+        let router = self.with_defaults().into_router();
+        serve_router_on(name, addr, router).await
+    }
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub async fn serve_router(app_name: String, addr: SocketAddr, router: Router) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    info!("{app_name} listening on http://{addr}");
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    info!("{app_name} stopped");
+    Ok(())
+}
+
+pub async fn serve_router_on<A>(app_name: String, addr: A, router: Router) -> Result<()>
+where
+    A: tokio::net::ToSocketAddrs + std::fmt::Display,
+{
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    if let Ok(la) = listener.local_addr() {
+        info!("{app_name} listening on http://{la}");
+    } else {
+        info!("{app_name} listening on http://{addr}");
+    }
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    info!("{app_name} stopped");
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut stream) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            stream.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
+

@@ -1,0 +1,16 @@
+[package]
+name = "syathir-schedule"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Task scheduler for Syathir (cron + intervals)"
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+cron = "0.15"
+syathir-core = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

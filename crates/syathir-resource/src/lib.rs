@@ -1,0 +1,222 @@
+//! API Resource — API resource transformers (conditional attrs, wrap, collection, pagination).
+//!
+//! Most Rust stacks stop at `Serialize`. Syathir adds presentation layer.
+
+#![forbid(unsafe_code)]
+
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+
+/// Build a JSON object with conditional `when` / `merge` helpers.
+#[derive(Debug, Default, Clone)]
+pub struct ResourceObject {
+    map: Map<String, Value>,
+}
+
+impl ResourceObject {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn put(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
+        self.map.insert(
+            key.into(),
+            serde_json::to_value(value).unwrap_or(Value::Null),
+        );
+        self
+    }
+
+    /// Include `key` only when `cond` is true.
+    pub fn when(self, cond: bool, key: impl Into<String>, value: impl Serialize) -> Self {
+        if cond {
+            self.put(key, value)
+        } else {
+            self
+        }
+    }
+
+    /// Merge another object’s fields.
+    pub fn merge(mut self, other: ResourceObject) -> Self {
+        for (k, v) in other.map {
+            self.map.insert(k, v);
+        }
+        self
+    }
+
+    pub fn into_value(self) -> Value {
+        Value::Object(self.map)
+    }
+}
+
+impl Serialize for ResourceObject {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.map.serialize(serializer)
+    }
+}
+
+/// Transform a domain model into a presentation resource.
+pub trait Resource: Sized {
+    type Model;
+
+    fn to_object(model: &Self::Model) -> ResourceObject;
+
+    fn one(model: &Self::Model) -> Value {
+        Self::to_object(model).into_value()
+    }
+
+    fn collection<'a>(models: impl IntoIterator<Item = &'a Self::Model>) -> Value
+    where
+        Self::Model: 'a,
+    {
+        Value::Array(models.into_iter().map(|m| Self::one(m)).collect())
+    }
+
+    /// `collection` wrap: `{ "data": [...] }`.
+    fn wrap_collection<'a>(models: impl IntoIterator<Item = &'a Self::Model>) -> Value
+    where
+        Self::Model: 'a,
+    {
+        json!({ "data": Self::collection(models) })
+    }
+
+    fn wrap_one(model: &Self::Model) -> Value {
+        json!({ "data": Self::one(model) })
+    }
+
+    /// Wrap models with pagination metadata: `{ "data": [...], "meta": { ... } }`.
+    fn paginated<'a>(
+        models: impl IntoIterator<Item = &'a Self::Model>,
+        meta: PaginationMeta,
+    ) -> Value
+    where
+        Self::Model: 'a,
+    {
+        json!({
+            "data": Self::collection(models),
+            "meta": meta,
+        })
+    }
+}
+
+/// Query parameters for pagination (`?page=1&per_page=20`).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PaginationQuery {
+    #[serde(default = "default_page")]
+    pub page: u64,
+    #[serde(default = "default_per_page")]
+    pub per_page: u64,
+}
+
+fn default_page() -> u64 {
+    1
+}
+
+fn default_per_page() -> u64 {
+    20
+}
+
+impl Default for PaginationQuery {
+    fn default() -> Self {
+        Self {
+            page: 1,
+            per_page: 20,
+        }
+    }
+}
+
+impl PaginationQuery {
+    pub fn offset(&self) -> u64 {
+        if self.page <= 1 {
+            0
+        } else {
+            (self.page - 1) * self.per_page
+        }
+    }
+
+    pub fn limit(&self) -> u64 {
+        self.per_page
+    }
+}
+
+/// Metadata describing a paginated list.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct PaginationMeta {
+    pub page: u64,
+    pub per_page: u64,
+    pub total: u64,
+    pub total_pages: u64,
+}
+
+impl PaginationMeta {
+    pub fn new(page: u64, per_page: u64, total: u64) -> Self {
+        let per_page = if per_page == 0 { 1 } else { per_page };
+        let total_pages = total.div_ceil(per_page);
+        Self {
+            page,
+            per_page,
+            total,
+            total_pages,
+        }
+    }
+}
+
+/// Standard envelope for paginated resource responses.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct PaginatedResponse<T> {
+    pub data: Vec<T>,
+    pub meta: PaginationMeta,
+}
+
+impl<T> PaginatedResponse<T> {
+    pub fn new(data: Vec<T>, meta: PaginationMeta) -> Self {
+        Self { data, meta }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct User {
+        id: i64,
+        email: String,
+        secret: String,
+        admin: bool,
+    }
+
+    struct UserResource;
+
+    impl Resource for UserResource {
+        type Model = User;
+
+        fn to_object(m: &User) -> ResourceObject {
+            ResourceObject::new()
+                .put("id", m.id)
+                .put("email", &m.email)
+                .when(m.admin, "role", "admin")
+                .when(false, "secret", &m.secret)
+        }
+    }
+
+    #[test]
+    fn when_hides_secret_and_shows_admin_role() {
+        let u = User {
+            id: 1,
+            email: "a@b.c".into(),
+            secret: "x".into(),
+            admin: true,
+        };
+        let v = UserResource::one(&u);
+        assert_eq!(v["email"], "a@b.c");
+        assert_eq!(v["role"], "admin");
+        assert!(v.get("secret").is_none());
+    }
+
+    #[test]
+    fn pagination_meta_calculation() {
+        let meta = PaginationMeta::new(1, 20, 45);
+        assert_eq!(meta.total_pages, 3);
+        assert_eq!(meta.page, 1);
+        assert_eq!(meta.total, 45);
+    }
+}

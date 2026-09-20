@@ -1,0 +1,78 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/syathir",
+    "crates/syathir-core",
+    "crates/syathir-http",
+    "crates/syathir-orm",
+    "crates/syathir-view",
+    "crates/syathir-auth",
+    "crates/syathir-queue",
+    "crates/syathir-validation",
+    "crates/syathir-resource",
+    "crates/syathir-pipeline",
+    "crates/syathir-storage",
+    "crates/syathir-sign",
+    "crates/syathir-test",
+    "crates/syathir-schedule",
+    "crates/syathir-mail",
+    "crates/syathir-notify",
+    "crates/syathir-module",
+    "crates/syathir-cli",
+    "examples/shop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Syathir Contributors"]
+repository = "https://github.com/syathir/syathir"
+rust-version = "1.75"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[workspace.dependencies]
+syathir = { path = "crates/syathir" }
+syathir-core = { path = "crates/syathir-core" }
+syathir-http = { path = "crates/syathir-http" }
+syathir-orm = { path = "crates/syathir-orm" }
+syathir-view = { path = "crates/syathir-view" }
+syathir-auth = { path = "crates/syathir-auth" }
+syathir-queue = { path = "crates/syathir-queue" }
+syathir-validation = { path = "crates/syathir-validation" }
+syathir-resource = { path = "crates/syathir-resource" }
+syathir-pipeline = { path = "crates/syathir-pipeline" }
+syathir-storage = { path = "crates/syathir-storage" }
+syathir-sign = { path = "crates/syathir-sign" }
+syathir-test = { path = "crates/syathir-test" }
+syathir-schedule = { path = "crates/syathir-schedule" }
+syathir-mail = { path = "crates/syathir-mail" }
+syathir-notify = { path = "crates/syathir-notify" }
+syathir-module = { path = "crates/syathir-module" }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+dotenvy = "0.15"
+sea-orm = { version = "1.1", default-features = false, features = [
+    "runtime-tokio-rustls",
+    "macros",
+    "with-chrono",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "cors"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+validator = { version = "0.19", features = ["derive"] }

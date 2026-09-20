@@ -1,0 +1,92 @@
+//! Axum extractors + bearer middleware.
+
+use axum::extract::FromRequestParts;
+use axum::extract::Request;
+use axum::http::request::Parts;
+use axum::http::{header, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+
+use crate::{Auth, User};
+
+/// Request-scoped current user (set by [`bearer_auth`] or tests).
+#[derive(Clone, Debug, Default)]
+pub struct CurrentUser(pub Option<User>);
+
+/// Required authenticated user — 401 if guest.
+pub struct AuthUser(pub User);
+
+/// Optional user — `None` if guest.
+pub struct MaybeUser(pub Option<User>);
+
+impl<S> FromRequestParts<S> for AuthUser
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        if let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() {
+            return Ok(AuthUser(user.clone()));
+        }
+        Err(unauthorized_response())
+    }
+}
+
+impl<S> FromRequestParts<S> for MaybeUser
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let user = parts
+            .extensions
+            .get::<CurrentUser>()
+            .and_then(|c| c.0.clone());
+        Ok(MaybeUser(user))
+    }
+}
+
+fn unauthorized_response() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        axum::Json(json!({ "success": false, "message": "unauthorized" })),
+    )
+        .into_response()
+}
+
+/// Resolve `Authorization: Bearer <token>` into [`CurrentUser`].
+///
+/// Requires `Extension<Auth>` on the router (outer layer).
+pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
+    let token = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
+        .map(|s| s.trim().to_string());
+
+    let injected = req
+        .extensions()
+        .get::<CurrentUser>()
+        .and_then(|c| c.0.clone());
+
+    let user = if let Some(token) = token {
+        if let Some(auth) = req.extensions().get::<Auth>().cloned() {
+            auth.user_from_token(&token).await.ok().flatten()
+        } else {
+            injected
+        }
+    } else {
+        injected
+    };
+
+    req.extensions_mut().insert(CurrentUser(user));
+    next.run(req).await
+}
+

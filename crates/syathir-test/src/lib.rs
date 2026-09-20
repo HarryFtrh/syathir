@@ -1,0 +1,232 @@
+//! HTTP test helpers — `acting_as`, `post_json`, `assert_json`.
+
+#![forbid(unsafe_code)]
+
+use axum::body::{Body, Bytes};
+use axum::http::{header, Method, Request, StatusCode};
+use axum::Extension;
+use axum::Router;
+use serde::Serialize;
+use serde_json::Value;
+use syathir_auth::{CurrentUser, User};
+use tower::ServiceExt;
+
+/// In-process HTTP client over an Axum [`Router`] (no TCP).
+#[derive(Clone)]
+pub struct TestClient {
+    router: Router,
+    acting_as: Option<User>,
+    bearer: Option<String>,
+    headers: Vec<(String, String)>,
+}
+
+impl TestClient {
+    pub fn new(router: Router) -> Self {
+        Self {
+            router,
+            acting_as: None,
+            bearer: None,
+            headers: Vec::new(),
+        }
+    }
+
+    /// Act as this user — injects [`CurrentUser`].
+    pub fn acting_as(mut self, user: User) -> Self {
+        self.acting_as = Some(user);
+        self
+    }
+
+    pub fn guest(mut self) -> Self {
+        self.acting_as = None;
+        self.bearer = None;
+        self.headers.clear();
+        self
+    }
+
+    /// Send `Authorization: Bearer …`.
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.bearer = Some(token.into());
+        self
+    }
+
+    /// Attach arbitrary HTTP header to subsequent requests.
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    fn router_with_auth(&self) -> Router {
+        let current = CurrentUser(self.acting_as.clone());
+        self.router.clone().layer(Extension(current))
+    }
+
+    pub async fn get(&self, path: &str) -> TestResponse {
+        self.request(Method::GET, path, None).await
+    }
+
+    pub async fn post_json(&self, path: &str, body: &impl Serialize) -> TestResponse {
+        let bytes = serde_json::to_vec(body).expect("serialize body");
+        self.request(Method::POST, path, Some(bytes)).await
+    }
+
+    pub async fn put_json(&self, path: &str, body: &impl Serialize) -> TestResponse {
+        let bytes = serde_json::to_vec(body).expect("serialize body");
+        self.request(Method::PUT, path, Some(bytes)).await
+    }
+
+    pub async fn delete(&self, path: &str) -> TestResponse {
+        self.request(Method::DELETE, path, None).await
+    }
+
+    async fn request(&self, method: Method, path: &str, body: Option<Vec<u8>>) -> TestResponse {
+        let mut builder = Request::builder().method(method).uri(path);
+        if body.is_some() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        if let Some(token) = &self.bearer {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        for (name, val) in &self.headers {
+            builder = builder.header(name.as_str(), val.as_str());
+        }
+        let req = builder
+            .body(Body::from(body.unwrap_or_default()))
+            .expect("build request");
+
+        let response = self
+            .router_with_auth()
+            .oneshot(req)
+            .await
+            .expect("router oneshot");
+
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap_or_else(|_| Bytes::new());
+
+        TestResponse {
+            status,
+            headers,
+            body,
+        }
+    }
+}
+
+pub struct TestResponse {
+    pub status: StatusCode,
+    pub headers: axum::http::HeaderMap,
+    pub body: Bytes,
+}
+
+impl TestResponse {
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
+
+    pub fn assert_ok(&self) -> &Self {
+        assert!(
+            self.status.is_success(),
+            "expected 2xx, got {} body={}",
+            self.status,
+            String::from_utf8_lossy(&self.body)
+        );
+        self
+    }
+
+    pub fn assert_status(&self, expected: StatusCode) -> &Self {
+        assert_eq!(
+            self.status, expected,
+            "body={}",
+            String::from_utf8_lossy(&self.body)
+        );
+        self
+    }
+
+    pub fn assert_json(&self, expected: Value) -> &Self {
+        let got = self.json();
+        assert_eq!(got, expected, "json mismatch");
+        self
+    }
+
+    pub fn assert_json_path(&self, path: &str, expected: &Value) -> &Self {
+        let got = self.json();
+        let mut cur = &got;
+        for part in path.split('.').filter(|p| !p.is_empty()) {
+            cur = cur
+                .get(part)
+                .unwrap_or_else(|| panic!("missing json path `{path}` at `{part}` in {got}"));
+        }
+        assert_eq!(cur, expected, "path `{path}`");
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::{get, post};
+    use axum::Json;
+    use serde_json::json;
+    use syathir_auth::{bearer_auth, AuthUser};
+
+    async fn whoami(AuthUser(user): AuthUser) -> Json<serde_json::Value> {
+        Json(json!({ "email": user.email }))
+    }
+
+    async fn echo(Json(v): Json<Value>) -> Json<Value> {
+        Json(v)
+    }
+
+    async fn ping() -> Json<Value> {
+        Json(json!({ "pong": true }))
+    }
+
+    #[tokio::test]
+    async fn acting_as_injects_user() {
+        let router = Router::new()
+            .route("/me", get(whoami))
+            .layer(axum::middleware::from_fn(bearer_auth));
+        // Note: without Auth extension, bearer won't resolve; acting_as sets CurrentUser
+        // before middleware — middleware preserves injected CurrentUser when no Bearer.
+        let client = TestClient::new(router).acting_as(User {
+            id: 9,
+            email: "t@x.com".into(),
+            name: "T".into(),
+        });
+        client
+            .get("/me")
+            .await
+            .assert_ok()
+            .assert_json_path("email", &json!("t@x.com"));
+    }
+
+    #[tokio::test]
+    async fn post_json_roundtrip() {
+        let router = Router::new().route("/echo", post(echo));
+        let client = TestClient::new(router);
+        client
+            .post_json("/echo", &json!({ "a": 1 }))
+            .await
+            .assert_ok()
+            .assert_json(json!({ "a": 1 }));
+    }
+
+    #[tokio::test]
+    async fn get_and_assert_json() {
+        let router = Router::new().route("/ping", get(ping));
+        TestClient::new(router)
+            .get("/ping")
+            .await
+            .assert_ok()
+            .assert_json(json!({ "pong": true }));
+    }
+}
