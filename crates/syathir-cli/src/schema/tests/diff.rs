@@ -154,3 +154,74 @@ fn test_diff_tenant_model_generates_postgres_rls() {
     assert!(sql.contains("USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint);"));
 }
 
+#[test]
+fn test_diff_altered_default_value_in_postgres() {
+    let v1_source = r#"
+        model Setting {
+            id id @primary
+            active boolean @default(false)
+            count int
+        }
+    "#;
+    let v2_source = r#"
+        model Setting {
+            id id @primary
+            active boolean @default(true)
+            count int @default(10)
+        }
+    "#;
+
+    let v1_ast = parse_str(v1_source).unwrap();
+    let v1_schema = validate_schema(&v1_ast).unwrap();
+
+    let v2_ast = parse_str(v2_source).unwrap();
+    let v2_schema = validate_schema(&v2_ast).unwrap();
+
+    let diff = diff_schemas(&v1_schema, &v2_schema);
+    let sql = generate_diff_migration_sql(&diff, "alter_setting_defaults", &PostgresDialect);
+
+    // Up migration sets new defaults
+    assert!(sql.contains("ALTER TABLE settings ALTER COLUMN active SET DEFAULT TRUE;"));
+    assert!(sql.contains("ALTER TABLE settings ALTER COLUMN count SET DEFAULT 10;"));
+
+    // Down migration restores old default or drops added default
+    assert!(sql.contains("ALTER TABLE settings ALTER COLUMN active SET DEFAULT FALSE;"));
+    assert!(sql.contains("ALTER TABLE settings ALTER COLUMN count DROP DEFAULT;"));
+}
+
+#[test]
+fn test_diff_altered_field_sqlite_table_rebuild() {
+    let v1_source = r#"
+        model Profile {
+            id id @primary
+            bio string(100)
+        }
+    "#;
+    let v2_source = r#"
+        model Profile {
+            id id @primary
+            bio text
+        }
+    "#;
+
+    let v1_ast = parse_str(v1_source).unwrap();
+    let v1_schema = validate_schema(&v1_ast).unwrap();
+
+    let v2_ast = parse_str(v2_source).unwrap();
+    let v2_schema = validate_schema(&v2_ast).unwrap();
+
+    let diff = diff_schemas(&v1_schema, &v2_schema);
+    let sql = generate_diff_migration_sql(&diff, "alter_profile_bio", &SqliteDialect);
+
+    // Up migration generates executable SQLite table rebuild
+    assert!(sql.contains("CREATE TABLE profiles_dg_tmp ("));
+    assert!(sql.contains("INSERT INTO profiles_dg_tmp (id, bio) SELECT id, bio FROM profiles;"));
+    assert!(sql.contains("DROP TABLE profiles;"));
+    assert!(sql.contains("ALTER TABLE profiles_dg_tmp RENAME TO profiles;"));
+
+    // Down migration generates reverse executable SQLite table rebuild
+    assert!(sql.contains("-- migrate:down"));
+    assert!(sql.contains("CREATE TABLE profiles_dg_tmp ("));
+}
+
+

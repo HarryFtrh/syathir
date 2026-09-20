@@ -3,14 +3,18 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use syathir_core::Config;
-use syathir_http::{delete, get, post, ApiResponse, App, CsrfConfig};
+use syathir_http::{delete, get, post, ApiResponse, App, CsrfConfig, RateLimiterConfig};
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn test_rate_limiter_e2e_via_app() {
     let app = App::with_config(Config::default())
         .route("/ping", get(|| async { ApiResponse::ok("pong") }))
-        .with_rate_limit(3, Duration::from_millis(200));
+        .with_rate_limit_config(RateLimiterConfig {
+            max_requests: 3,
+            window: Duration::from_millis(200),
+            trust_forwarded_headers: true,
+        });
 
     let router = app.into_router();
 
@@ -87,6 +91,44 @@ async fn test_rate_limiter_e2e_via_app() {
         .unwrap();
     let resp_reset = router.oneshot(req_reset).await.unwrap();
     assert_eq!(resp_reset.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_rate_limiter_rejects_spoofed_proxy_header_by_default() {
+    // Default with_rate_limit sets trust_forwarded_headers: false
+    let app = App::with_config(Config::default())
+        .route("/ping", get(|| async { ApiResponse::ok("pong") }))
+        .with_rate_limit(2, Duration::from_millis(200));
+
+    let router = app.into_router();
+
+    // 1st request
+    let req1 = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("x-forwarded-for", "1.1.1.1")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(router.clone().oneshot(req1).await.unwrap().status(), StatusCode::OK);
+
+    // 2nd request
+    let req2 = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("x-forwarded-for", "2.2.2.2") // Attacker spoofing a different IP
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(router.clone().oneshot(req2).await.unwrap().status(), StatusCode::OK);
+
+    // 3rd request with spoofed IP is BLOCKED because proxy headers are untrusted by default
+    let req3 = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("x-forwarded-for", "3.3.3.3") // Attacker spoofing yet another IP
+        .body(Body::empty())
+        .unwrap();
+    let resp3 = router.oneshot(req3).await.unwrap();
+    assert_eq!(resp3.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]

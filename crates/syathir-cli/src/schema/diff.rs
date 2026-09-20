@@ -24,6 +24,8 @@ impl SchemaDiff {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelDiff {
     pub model_name: String,
+    pub old_model: Model,
+    pub new_model: Model,
     pub added_fields: Vec<Field>,
     pub dropped_fields: Vec<Field>,
     pub altered_fields: Vec<FieldAlterDiff>,
@@ -145,6 +147,8 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
 
     ModelDiff {
         model_name: new.name.clone(),
+        old_model: (*old).clone(),
+        new_model: (*new).clone(),
         added_fields,
         dropped_fields,
         altered_fields,

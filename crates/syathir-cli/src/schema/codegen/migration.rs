@@ -1,7 +1,7 @@
 //! Incremental migration generator from `SchemaDiff`.
 
 use super::super::diff::SchemaDiff;
-use super::sql::{generate_column_def, to_snake_plural, SqlDialect};
+use super::sql::{format_default_clause, generate_column_def, to_snake_plural, SqlDialect};
 
 /// Generate full SQL migration file containing `-- migrate:up` and `-- migrate:down` blocks.
 pub fn generate_diff_migration_sql(
@@ -154,9 +154,9 @@ pub fn generate_diff_migration_sql(
             }
         }
 
-        // Altered columns (type & nullability changes)
-        for alter in &model_diff.altered_fields {
-            if dialect.name() == "postgres" {
+        // Altered columns (type, nullability & default value changes)
+        if dialect.name() == "postgres" {
+            for alter in &model_diff.altered_fields {
                 let new_type = dialect.sql_type(&alter.new_field.field_type);
                 let old_type = dialect.sql_type(&alter.old_field.field_type);
                 if alter.new_field.field_type != alter.old_field.field_type {
@@ -200,21 +200,91 @@ pub fn generate_diff_migration_sql(
                         );
                     }
                 }
-            } else {
-                let old_col = generate_column_def(&alter.old_field, dialect);
-                let new_col = generate_column_def(&alter.new_field, dialect);
-                up_lines.push(format!(
-                    "-- Alter `{table_name}`.{} from `{old_col}` to `{new_col}`",
-                    alter.new_field.name
-                ));
-                down_lines.insert(
-                    0,
-                    format!(
-                        "-- Rollback `{table_name}`.{} from `{new_col}` to `{old_col}`",
-                        alter.old_field.name
-                    ),
-                );
+
+                if alter.new_field.default_value != alter.old_field.default_value {
+                    match &alter.new_field.default_value {
+                        Some(def) => {
+                            let expr = format_default_clause(def, dialect);
+                            up_lines.push(format!(
+                                "ALTER TABLE {table_name} ALTER COLUMN {} SET DEFAULT {expr};",
+                                alter.new_field.name
+                            ));
+                        }
+                        None => {
+                            up_lines.push(format!(
+                                "ALTER TABLE {table_name} ALTER COLUMN {} DROP DEFAULT;",
+                                alter.new_field.name
+                            ));
+                        }
+                    }
+
+                    match &alter.old_field.default_value {
+                        Some(def) => {
+                            let expr = format_default_clause(def, dialect);
+                            down_lines.insert(
+                                0,
+                                format!(
+                                    "ALTER TABLE {table_name} ALTER COLUMN {} SET DEFAULT {expr};",
+                                    alter.old_field.name
+                                ),
+                            );
+                        }
+                        None => {
+                            down_lines.insert(
+                                0,
+                                format!(
+                                    "ALTER TABLE {table_name} ALTER COLUMN {} DROP DEFAULT;",
+                                    alter.old_field.name
+                                ),
+                            );
+                        }
+                    }
+                }
             }
+        } else if !model_diff.altered_fields.is_empty() {
+            // Executable SQLite table rebuild pattern for altered columns
+            let temp_table = format!("{table_name}_dg_tmp");
+            let common_cols: Vec<&str> = model_diff
+                .new_model
+                .fields
+                .iter()
+                .filter(|nf| model_diff.old_model.fields.iter().any(|of| of.name == nf.name))
+                .map(|f| f.name.as_str())
+                .collect();
+            let common_cols_str = common_cols.join(", ");
+
+            let mut new_col_defs = Vec::new();
+            for f in &model_diff.new_model.fields {
+                new_col_defs.push(format!("    {}", generate_column_def(f, dialect)));
+            }
+            let new_body = new_col_defs.join(",\n");
+
+            up_lines.push(format!(
+                "PRAGMA foreign_keys=off;\n\
+CREATE TABLE {temp_table} (\n{new_body}\n);\n\
+INSERT INTO {temp_table} ({common_cols_str}) SELECT {common_cols_str} FROM {table_name};\n\
+DROP TABLE {table_name};\n\
+ALTER TABLE {temp_table} RENAME TO {table_name};\n\
+PRAGMA foreign_keys=on;"
+            ));
+
+            let mut old_col_defs = Vec::new();
+            for f in &model_diff.old_model.fields {
+                old_col_defs.push(format!("    {}", generate_column_def(f, dialect)));
+            }
+            let old_body = old_col_defs.join(",\n");
+
+            down_lines.insert(
+                0,
+                format!(
+                    "PRAGMA foreign_keys=off;\n\
+CREATE TABLE {temp_table} (\n{old_body}\n);\n\
+INSERT INTO {temp_table} ({common_cols_str}) SELECT {common_cols_str} FROM {table_name};\n\
+DROP TABLE {table_name};\n\
+ALTER TABLE {temp_table} RENAME TO {table_name};\n\
+PRAGMA foreign_keys=on;"
+                ),
+            );
         }
 
         // Added indexes

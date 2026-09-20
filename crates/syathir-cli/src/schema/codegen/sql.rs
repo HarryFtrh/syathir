@@ -246,34 +246,27 @@ pub fn generate_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {
     }
 
     if let Some(def_val) = &field.default_value {
-        match def_val {
-            ResolvedDefault::Now => {
-                def.push_str(&format!(" DEFAULT {}", dialect.default_now_clause()));
-            }
-            ResolvedDefault::Integer(i) => {
-                def.push_str(&format!(" DEFAULT {i}"));
-            }
-            ResolvedDefault::Float(f) => {
-                def.push_str(&format!(" DEFAULT {f}"));
-            }
-            ResolvedDefault::Boolean(b) => {
-                let val_str = if dialect.name() == "sqlite" {
-                    if *b { "1" } else { "0" }
-                } else {
-                    if *b { "TRUE" } else { "FALSE" }
-                };
-                def.push_str(&format!(" DEFAULT {val_str}"));
-            }
-            ResolvedDefault::String(s) => {
-                def.push_str(&format!(" DEFAULT '{s}'"));
-            }
-            ResolvedDefault::Null => {
-                def.push_str(" DEFAULT NULL");
-            }
-        }
+        def.push_str(&format!(" DEFAULT {}", format_default_clause(def_val, dialect)));
     }
 
     def
+}
+
+pub fn format_default_clause(def_val: &ResolvedDefault, dialect: &dyn SqlDialect) -> String {
+    match def_val {
+        ResolvedDefault::Now => dialect.default_now_clause().to_string(),
+        ResolvedDefault::Integer(i) => i.to_string(),
+        ResolvedDefault::Float(f) => f.to_string(),
+        ResolvedDefault::Boolean(b) => {
+            if dialect.name() == "sqlite" {
+                if *b { "1".to_string() } else { "0".to_string() }
+            } else {
+                if *b { "TRUE".to_string() } else { "FALSE".to_string() }
+            }
+        }
+        ResolvedDefault::String(s) => format!("'{s}'"),
+        ResolvedDefault::Null => "NULL".to_string(),
+    }
 }
 
 pub fn to_snake_plural(name: &str) -> String {

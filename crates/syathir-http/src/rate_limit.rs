@@ -23,8 +23,8 @@ pub struct RateLimiterConfig {
     /// Duration of the sliding rate-limit window.
     pub window: Duration,
     /// Whether to trust `X-Forwarded-For` and `X-Real-IP` headers.
-    /// Default is `true` for applications deployed behind reverse proxies (Caddy, K8s).
-    /// Set to `false` when directly exposed to prevent client IP spoofing attacks.
+    /// Default is `false` to prevent client IP spoofing attacks when directly exposed.
+    /// Set to `true` when explicitly deployed behind a trusted reverse proxy (Caddy, K8s Ingress).
     pub trust_forwarded_headers: bool,
 }
 
@@ -33,7 +33,7 @@ impl Default for RateLimiterConfig {
         Self {
             max_requests: 60,
             window: Duration::from_secs(60),
-            trust_forwarded_headers: true,
+            trust_forwarded_headers: false,
         }
     }
 }
@@ -65,7 +65,7 @@ impl RateLimiter {
             config: RateLimiterConfig {
                 max_requests,
                 window,
-                trust_forwarded_headers: true,
+                trust_forwarded_headers: false,
             },
             buckets: Arc::new(Mutex::new(HashMap::new())),
         }
