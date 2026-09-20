@@ -9,6 +9,7 @@ use super::error::{Diagnostic, DiagnosticResult};
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     Model,
+    Enum,
     Ident(String),
     At,
     LParen,
@@ -222,6 +223,7 @@ impl<'a> Lexer<'a> {
 
         match s.as_str() {
             "model" => TokenKind::Model,
+            "enum" => TokenKind::Enum,
             _ => TokenKind::Ident(s),
         }
     }

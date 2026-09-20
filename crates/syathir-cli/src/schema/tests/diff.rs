@@ -14,7 +14,7 @@ fn test_diff_empty_to_initial_schema() {
     "#;
     let ast = parse_str(source).unwrap();
     let new_schema = validate_schema(&ast).unwrap();
-    let old_schema = super::super::ir::Schema { models: Vec::new() };
+    let old_schema = super::super::ir::Schema::default();
 
     let diff = diff_schemas(&old_schema, &new_schema);
     assert_eq!(diff.created_models.len(), 1);
@@ -80,7 +80,7 @@ fn test_diff_drop_model() {
     let v1_ast = parse_str(v1_source).unwrap();
     let v1_schema = validate_schema(&v1_ast).unwrap();
 
-    let v2_schema = super::super::ir::Schema { models: Vec::new() };
+    let v2_schema = super::super::ir::Schema::default();
 
     let diff = diff_schemas(&v1_schema, &v2_schema);
     assert_eq!(diff.dropped_models.len(), 1);

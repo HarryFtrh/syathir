@@ -9,7 +9,7 @@
 use super::ast::{self, Attribute, DefaultValue, FieldDef, FieldType, ModelDef};
 use super::error::Diagnostic;
 use super::ir::{self, ResolvedDefault, ResolvedForeignKey, ResolvedType};
-use super::symbols::{FieldId, FieldSymbol, ModelId, ModelSymbol, SymbolTable};
+use super::symbols::{EnumSymbol, FieldId, FieldSymbol, ModelId, ModelSymbol, SymbolTable};
 use std::collections::HashMap;
 
 pub struct SemanticResolver<'a> {
@@ -40,6 +40,44 @@ impl<'a> SemanticResolver<'a> {
     }
 
     fn build_symbol_table(&mut self) {
+        let mut seen_enums: HashMap<String, ast::Span> = HashMap::new();
+        for enum_def in &self.ast.enums {
+            if let Some(prev_span) = seen_enums.get(&enum_def.name) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0103",
+                        format!("duplicate enum definition `{}`", enum_def.name),
+                        enum_def.span,
+                    )
+                    .with_note(format!(
+                        "enum `{}` previously defined at line {}:{}",
+                        enum_def.name, prev_span.start.line, prev_span.start.column
+                    )),
+                );
+                continue;
+            } else {
+                seen_enums.insert(enum_def.name.clone(), enum_def.span);
+            }
+
+            if enum_def.variants.is_empty() {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0104",
+                        format!("enum `{}` must define at least one variant", enum_def.name),
+                        enum_def.span,
+                    )
+                    .with_help("add variants to the enum definition, e.g. `enum Role { Admin, User }`"),
+                );
+                continue;
+            }
+
+            self.symbols.insert_enum(EnumSymbol {
+                name: enum_def.name.clone(),
+                variants: enum_def.variants.clone(),
+                span: enum_def.span,
+            });
+        }
+
         let mut seen_models: HashMap<String, ast::Span> = HashMap::new();
 
         for (m_idx, model) in self.ast.models.iter().enumerate() {
@@ -113,9 +151,70 @@ impl<'a> SemanticResolver<'a> {
         for model in &self.ast.models {
             let mut primary_count = 0;
 
+            for u_cols in &model.composite_uniques {
+                if u_cols.len() < 2 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0204",
+                            format!("composite @unique in model `{}` must specify at least 2 fields", model.name),
+                            model.span,
+                        )
+                    );
+                }
+                for col in u_cols {
+                    if !model.fields.iter().any(|f| &f.name == col) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0204",
+                                format!("field `{col}` in composite @unique does not exist in model `{}`", model.name),
+                                model.span,
+                            )
+                            .with_help(format!("ensure `{col}` is defined in model `{}`", model.name)),
+                        );
+                    }
+                }
+            }
+
+            for idx_cols in &model.composite_indexes {
+                if idx_cols.len() < 2 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0204",
+                            format!("composite @index in model `{}` must specify at least 2 fields", model.name),
+                            model.span,
+                        )
+                    );
+                }
+                for col in idx_cols {
+                    if !model.fields.iter().any(|f| &f.name == col) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0204",
+                                format!("field `{col}` in composite @index does not exist in model `{}`", model.name),
+                                model.span,
+                            )
+                            .with_help(format!("ensure `{col}` is defined in model `{}`", model.name)),
+                        );
+                    }
+                }
+            }
+
             for field in &model.fields {
                 if field.is_primary() {
                     primary_count += 1;
+                }
+
+                if let FieldType::Custom(ref custom_name) = field.field_type {
+                    if self.symbols.resolve_enum(custom_name).is_none() {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0205",
+                                format!("unknown type or enum `{custom_name}` in field `{}.{}`", model.name, field.name),
+                                field.span,
+                            )
+                            .with_help(format!("declare `enum {custom_name} {{ ... }}` before using it as a field type")),
+                        );
+                    }
                 }
 
                 if field.is_autoincrement()
@@ -220,12 +319,25 @@ impl<'a> SemanticResolver<'a> {
                             ));
                         }
                     }
-                    DefaultValue::String(_) => {
-                        if !matches!(field.field_type, FieldType::String(_) | FieldType::Text) {
+                    DefaultValue::String(s) => {
+                        if let FieldType::Custom(ref custom_name) = field.field_type {
+                            if let Some(enum_sym) = self.symbols.resolve_enum(custom_name) {
+                                if !enum_sym.variants.iter().any(|v| v == s) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E0301",
+                                            format!("default value `{s}` is not a valid variant of enum `{custom_name}`"),
+                                            attr.span,
+                                        )
+                                        .with_help(format!("allowed variants: {}", enum_sym.variants.join(", "))),
+                                    );
+                                }
+                            }
+                        } else if !matches!(field.field_type, FieldType::String(_) | FieldType::Text) {
                             self.diagnostics.push(Diagnostic::error(
                                 "E0301",
                                 format!(
-                                    "field `{}.{}` has string default but its type is not `string` or `text`",
+                                    "field `{}.{}` has string default but its type is not `string`, `text`, or `enum`",
                                     model.name, field.name
                                 ),
                                 attr.span,
@@ -356,6 +468,17 @@ impl<'a> SemanticResolver<'a> {
     }
 
     fn build_ir(&self) -> ir::Schema {
+        let ir_enums = self
+            .ast
+            .enums
+            .iter()
+            .map(|e| ir::Enum {
+                name: e.name.clone(),
+                variants: e.variants.clone(),
+                span: e.span,
+            })
+            .collect();
+
         let mut ir_models = Vec::new();
 
         for (m_idx, ast_model) in self.ast.models.iter().enumerate() {
@@ -407,7 +530,7 @@ impl<'a> SemanticResolver<'a> {
                 let ir_field = ir::Field {
                     id: field_id,
                     name: ast_field.name.clone(),
-                    field_type: resolve_type(&ast_field.field_type),
+                    field_type: resolve_type(&ast_field.field_type, &self.symbols),
                     optional: ast_field.optional,
                     is_primary,
                     is_autoincrement: ast_field.is_autoincrement(),
@@ -429,15 +552,20 @@ impl<'a> SemanticResolver<'a> {
                 name: ast_model.name.clone(),
                 fields: ir_fields,
                 primary_key,
+                composite_uniques: ast_model.composite_uniques.clone(),
+                composite_indexes: ast_model.composite_indexes.clone(),
                 span: ast_model.span,
             });
         }
 
-        ir::Schema { models: ir_models }
+        ir::Schema {
+            enums: ir_enums,
+            models: ir_models,
+        }
     }
 }
 
-fn resolve_type(ast_type: &FieldType) -> ResolvedType {
+fn resolve_type(ast_type: &FieldType, symbols: &SymbolTable) -> ResolvedType {
     match ast_type {
         FieldType::Id => ResolvedType::Id,
         FieldType::String(len) => ResolvedType::String(*len),
@@ -446,22 +574,33 @@ fn resolve_type(ast_type: &FieldType) -> ResolvedType {
         FieldType::Decimal(prec) => ResolvedType::Decimal(*prec),
         FieldType::Boolean => ResolvedType::Boolean,
         FieldType::DateTime => ResolvedType::DateTime,
+        FieldType::Custom(name) => {
+            let variants = symbols
+                .resolve_enum(name)
+                .map(|e| e.variants.clone())
+                .unwrap_or_default();
+            ResolvedType::Enum {
+                name: name.clone(),
+                variants,
+            }
+        }
     }
 }
 
 fn are_types_compatible(a: &FieldType, b: &FieldType) -> bool {
-    matches!(
-        (a, b),
+    match (a, b) {
         (FieldType::Id, FieldType::Id)
-            | (FieldType::Id, FieldType::Int)
-            | (FieldType::Int, FieldType::Id)
-            | (FieldType::Int, FieldType::Int)
-            | (FieldType::String(_), FieldType::String(_))
-            | (FieldType::Text, FieldType::Text)
-            | (FieldType::Decimal(_), FieldType::Decimal(_))
-            | (FieldType::Boolean, FieldType::Boolean)
-            | (FieldType::DateTime, FieldType::DateTime)
-    )
+        | (FieldType::Id, FieldType::Int)
+        | (FieldType::Int, FieldType::Id)
+        | (FieldType::Int, FieldType::Int)
+        | (FieldType::String(_), FieldType::String(_))
+        | (FieldType::Text, FieldType::Text)
+        | (FieldType::Decimal(_), FieldType::Decimal(_))
+        | (FieldType::Boolean, FieldType::Boolean)
+        | (FieldType::DateTime, FieldType::DateTime) => true,
+        (FieldType::Custom(a_name), FieldType::Custom(b_name)) => a_name == b_name,
+        _ => false,
+    }
 }
 
 pub fn validate_schema(ast: &ast::Schema) -> Result<ir::Schema, Vec<Diagnostic>> {

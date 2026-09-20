@@ -84,6 +84,14 @@ pub fn generate_from_schema(
 
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
 
+    for enum_def in &schema.enums {
+        let snake = codegen::rust::to_snake(&enum_def.name);
+        let enum_rs = codegen::rust::generate_enum_rs(enum_def);
+        let enum_path = models_dir.join(format!("{snake}.rs"));
+        fs::write(&enum_path, enum_rs)?;
+        generated.push(enum_path);
+    }
+
     for model in &schema.models {
         let snake = codegen::rust::to_snake(&model.name);
         let plural = codegen::sql::to_snake_plural(&model.name);
@@ -136,9 +144,9 @@ pub fn generate_migration_diff(
     let old_schema: Schema = if lock_path.exists() {
         let lock_data = fs::read_to_string(&lock_path)
             .with_context(|| format!("reading lock file {}", lock_path.display()))?;
-        serde_json::from_str(&lock_data).unwrap_or(Schema { models: Vec::new() })
+        serde_json::from_str(&lock_data).unwrap_or_default()
     } else {
-        Schema { models: Vec::new() }
+        Schema::default()
     };
 
     let schema_diff = diff::diff_schemas(&old_schema, &new_schema);

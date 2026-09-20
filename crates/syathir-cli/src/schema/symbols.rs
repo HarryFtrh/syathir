@@ -19,6 +19,13 @@ pub struct FieldSymbol {
     pub span: Span,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EnumSymbol {
+    pub name: String,
+    pub variants: Vec<String>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelSymbol {
     pub id: ModelId,
@@ -31,6 +38,8 @@ pub struct ModelSymbol {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SymbolTable {
+    pub enums: HashMap<String, EnumSymbol>,
+    pub enums_list: Vec<EnumSymbol>,
     pub models: HashMap<String, ModelSymbol>,
     pub models_by_id: Vec<ModelSymbol>,
 }
@@ -38,6 +47,15 @@ pub struct SymbolTable {
 impl SymbolTable {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn insert_enum(&mut self, symbol: EnumSymbol) {
+        self.enums.insert(symbol.name.clone(), symbol.clone());
+        self.enums_list.push(symbol);
+    }
+
+    pub fn resolve_enum(&self, name: &str) -> Option<&EnumSymbol> {
+        self.enums.get(name)
     }
 
     pub fn insert_model(&mut self, symbol: ModelSymbol) {

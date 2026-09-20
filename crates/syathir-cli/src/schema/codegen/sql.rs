@@ -152,6 +152,18 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
     let mut body_elements = columns;
     body_elements.extend(fks);
 
+    for u_cols in &model.composite_uniques {
+        body_elements.push(format!("    UNIQUE ({})", u_cols.join(", ")));
+    }
+
+    for idx_cols in &model.composite_indexes {
+        let idx_name = format!("idx_{table_name}_{}", idx_cols.join("_"));
+        indexes.push(format!(
+            "CREATE INDEX IF NOT EXISTS {idx_name} ON {table_name} ({});",
+            idx_cols.join(", ")
+        ));
+    }
+
     let body_str = body_elements.join(",\n");
     let mut up_sql = format!("CREATE TABLE IF NOT EXISTS {table_name} (\n{body_str}\n);");
 
@@ -185,6 +197,11 @@ pub fn generate_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {
         ResolvedType::Decimal(precision) => def.push_str(&dialect.decimal_type(*precision)),
         ResolvedType::Boolean => def.push_str(dialect.boolean_type()),
         ResolvedType::DateTime => def.push_str(dialect.datetime_type()),
+        ResolvedType::Enum { variants, .. } => {
+            let quoted: Vec<String> = variants.iter().map(|v| format!("'{v}'")).collect();
+            let check = format!("CHECK ({name} IN ({}))", quoted.join(", "));
+            def.push_str(&format!("VARCHAR(50) {check}"));
+        }
     }
 
     if !field.optional && !field.is_primary {

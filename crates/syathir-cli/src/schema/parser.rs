@@ -4,7 +4,7 @@
 //! Parser enforces syntactic grammar only; semantic validity is verified by `validate.rs`.
 
 use super::ast::{
-    Attribute, DefaultValue, FieldDef, FieldType, ForeignKeyRef, ModelDef, Position, Schema,
+    Attribute, DefaultValue, EnumDef, FieldDef, FieldType, ForeignKeyRef, ModelDef, Position, Schema,
     Span, Spanned,
 };
 use super::error::{Diagnostic, DiagnosticResult};
@@ -21,14 +21,40 @@ impl Parser {
     }
 
     pub fn parse(mut self) -> DiagnosticResult<Schema> {
+        let mut enums = Vec::new();
         let mut models = Vec::new();
 
         while !self.is_eof() {
-            let model = self.parse_model()?;
-            models.push(model);
+            if self.check(&TokenKind::Enum) {
+                enums.push(self.parse_enum()?);
+            } else {
+                models.push(self.parse_model()?);
+            }
         }
 
-        Ok(Schema { models })
+        Ok(Schema { enums, models })
+    }
+
+    fn parse_enum(&mut self) -> DiagnosticResult<EnumDef> {
+        let start_tok = self.expect_token(TokenKind::Enum)?;
+        let name = self.expect_ident()?;
+        self.expect_token(TokenKind::LBrace)?;
+
+        let mut variants = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            let variant = self.expect_ident()?;
+            variants.push(variant);
+            self.match_token(&TokenKind::Comma);
+        }
+
+        let end_tok = self.expect_token(TokenKind::RBrace)?;
+        let span = Span::new(start_tok.span.start, end_tok.span.end);
+
+        Ok(EnumDef {
+            name,
+            variants,
+            span,
+        })
     }
 
     fn parse_model(&mut self) -> DiagnosticResult<ModelDef> {
@@ -37,8 +63,37 @@ impl Parser {
         self.expect_token(TokenKind::LBrace)?;
 
         let mut fields = Vec::new();
+        let mut composite_uniques = Vec::new();
+        let mut composite_indexes = Vec::new();
+
         while !self.check(&TokenKind::RBrace) && !self.is_eof() {
-            fields.push(self.parse_field()?);
+            if self.check(&TokenKind::At) {
+                self.expect_token(TokenKind::At)?;
+                let dir_name = self.expect_ident()?;
+                self.expect_token(TokenKind::LParen)?;
+                let mut cols = Vec::new();
+                while !self.check(&TokenKind::RParen) && !self.is_eof() {
+                    cols.push(self.expect_ident()?);
+                    if !self.match_token(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect_token(TokenKind::RParen)?;
+                if dir_name.eq_ignore_ascii_case("unique") {
+                    composite_uniques.push(cols);
+                } else if dir_name.eq_ignore_ascii_case("index") {
+                    composite_indexes.push(cols);
+                } else {
+                    return Err(Diagnostic::error(
+                        "E0001",
+                        format!("Unknown model-level directive `@{dir_name}`"),
+                        self.previous_span(),
+                    )
+                    .boxed());
+                }
+            } else {
+                fields.push(self.parse_field()?);
+            }
         }
 
         let end_tok = self.expect_token(TokenKind::RBrace)?;
@@ -47,6 +102,8 @@ impl Parser {
         Ok(ModelDef {
             name: name_tok,
             fields,
+            composite_uniques,
+            composite_indexes,
             span,
         })
     }
@@ -66,7 +123,7 @@ impl Parser {
         }
 
         let mut attributes = Vec::new();
-        while self.check(&TokenKind::At) {
+        while self.check(&TokenKind::At) && !self.is_model_directive() {
             attributes.push(self.parse_attribute()?);
         }
 
@@ -85,7 +142,7 @@ impl Parser {
     }
 
     fn parse_field_type(&mut self) -> DiagnosticResult<FieldType> {
-        let tok = self.peek().cloned().ok_or_else(|| {
+        let _tok = self.peek().cloned().ok_or_else(|| {
             Diagnostic::error("E0001", "Expected field type, found EOF", Span::dummy()).boxed()
         })?;
 
@@ -116,13 +173,7 @@ impl Parser {
             }
             "bool" | "boolean" => Ok(FieldType::Boolean),
             "datetime" | "timestamp" => Ok(FieldType::DateTime),
-            unknown => Err(Diagnostic::error(
-                "E0001",
-                format!("Unknown field type `{unknown}`"),
-                tok.span,
-            )
-            .with_help("supported types: id, string, text, int, decimal, bool, datetime")
-            .boxed()),
+            _ => Ok(FieldType::Custom(type_name)),
         }
     }
 
@@ -263,6 +314,7 @@ impl Parser {
         if let Some(tok) = self.peek() {
             match (&tok.kind, kind) {
                 (TokenKind::Model, TokenKind::Model) => true,
+                (TokenKind::Enum, TokenKind::Enum) => true,
                 (TokenKind::Ident(a), TokenKind::Ident(b)) => a == b,
                 (TokenKind::At, TokenKind::At) => true,
                 (TokenKind::LParen, TokenKind::LParen) => true,
@@ -283,6 +335,21 @@ impl Parser {
         } else {
             false
         }
+    }
+
+    fn is_model_directive(&self) -> bool {
+        if self.check(&TokenKind::At) {
+            if let Some(tok1) = self.tokens.get(self.cursor + 1) {
+                if let TokenKind::Ident(ref name) = tok1.kind {
+                    if name.eq_ignore_ascii_case("unique") || name.eq_ignore_ascii_case("index") {
+                        if let Some(tok2) = self.tokens.get(self.cursor + 2) {
+                            return tok2.kind == TokenKind::LParen;
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn match_token(&mut self, kind: &TokenKind) -> bool {

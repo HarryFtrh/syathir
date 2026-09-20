@@ -39,62 +39,40 @@ Source Text (.syathir)
 
 ## 3. Identifiers & Keywords
 
-- **Keywords**: `model`
+- **Keywords**: `model`, `enum`
 - **Identifier Syntax**: Must begin with an ASCII alphabetic character or underscore (`[a-zA-Z_]`), followed by alphanumeric characters or underscores (`[a-zA-Z0-9_]*`).
 - **Conventions**:
-  - Model names: `PascalCase` (e.g. `User`, `Order`, `OrderItem`).
+  - Model & Enum names: `PascalCase` (e.g. `User`, `Order`, `OrderStatus`).
+  - Enum variants: `PascalCase` (e.g. `Pending`, `Active`, `Shipped`).
   - Field names: `snake_case` (e.g. `id`, `user_id`, `created_at`).
   - Database tables: Pluralized `snake_case` (e.g. `users`, `orders`, `order_items`).
 
 ---
 
-## 4. Primitive Types
+## 4. Primitive & Custom Types
 
 | Type Keyword | Constraints / Modifiers | Description | SQL (Postgres) | SQL (SQLite) |
 |---|---|---|---|---|
 | `id` | - | 64-bit integer auto-generated identity | `BIGSERIAL PRIMARY KEY` | `INTEGER PRIMARY KEY AUTOINCREMENT` |
-| `string` | `string(N)` | Variable-length UTF-8 text with max length | `VARCHAR(N)` | `TEXT` |
+| `string` | `string(N)` | Variable-length UTF-8 text with max length | `VARCHAR(N)` | `VARCHAR(N)` |
 | `text` | - | Unlimited length UTF-8 text | `TEXT` | `TEXT` |
 | `int` | - | 64-bit signed integer | `BIGINT` | `INTEGER` |
-| `decimal` | `decimal(P, S)` | Fixed-point numeric with precision and scale | `DECIMAL(P, S)` | `NUMERIC(P, S)` |
+| `decimal` | `decimal(P, S)` | Fixed-point numeric with precision and scale | `DECIMAL(P, S)` | `DECIMAL(P, S)` |
 | `bool` | - | Boolean (`true` / `false`) | `BOOLEAN` | `INTEGER` |
-| `datetime` | - | UTC Timestamp with timezone | `TIMESTAMPTZ` | `DATETIME` |
+| `datetime` | - | ISO-8601 Timestamp with timezone | `TIMESTAMPTZ` | `TEXT` |
+| `[EnumName]` | - | Custom enum type defined via `enum Name { ... }` | `VARCHAR(50) CHECK (...)` | `VARCHAR(50) CHECK (...)` |
 
 ---
 
-## 5. Model & Field Syntax
+## 5. Model Directives & Composite Constraints
 
-```syathir
-model ModelName {
-    field_name field_type? [@attribute ...]
-}
-```
-
-- **Nullability / Optionality**: A question mark `?` immediately following the field type denotes an optional/nullable field.
-  - Example: `bio text?` allows `NULL` in SQL and maps to `Option<String>` in Rust.
-- Every model must define **exactly one** `@primary` key.
+Models can define multi-column composite constraints directly in the model body:
+- `@unique(col1, col2, ...)`: Generates composite unique constraints (`UNIQUE (col1, col2)`).
+- `@index(col1, col2, ...)`: Generates composite indexes (`CREATE INDEX idx_table_col1_col2 ON table (col1, col2)`).
 
 ---
 
-## 6. Attributes & Directives
-
-| Attribute | Arguments | Scope | Description |
-|---|---|---|---|
-| `@primary` | None | Field | Designates the single primary key of the model. |
-| `@autoincrement` | None | Field | Specifies auto-incrementing integer identifier behavior. |
-| `@unique` | None | Field | Enforces a unique database constraint / index. |
-| `@index` | None | Field | Creates an index on the column for query acceleration. |
-| `@references` | `(TargetModel.field [, on_delete = "action"])` | Field | Defines a foreign key constraint referencing another model's field. Supported `on_delete`: `"cascade"`, `"set_null"`, `"restrict"`. |
-| `@default` | `(value)` | Field | Sets default value (`now`, integer, float, boolean, string, or `null`). |
-| `@min` | `(number)` | Field | FormRequest validation constraint: minimum numeric value. |
-| `@max` | `(number)` | Field | FormRequest validation constraint: maximum numeric value or string length. |
-| `@email` | None | Field | FormRequest validation constraint: requires valid email format. |
-
----
-
-## 7. Stable Compiler Error Codes
-
-The Syathir compiler provides rustc-grade diagnostics with stable diagnostic error codes:
+## 6. Standard Error Codes
 
 | Code | Subsystem | Description |
 |---|---|---|
@@ -103,9 +81,13 @@ The Syathir compiler provides rustc-grade diagnostics with stable diagnostic err
 | `E0003` | Lexer | Unexpected character or malformed lexical token. |
 | `E0101` | Validator | Duplicate model definition in schema. |
 | `E0102` | Validator | Duplicate field definition within a model. |
+| `E0103` | Validator | Duplicate enum definition in schema. |
+| `E0104` | Validator | Enum definition has empty variants. |
 | `E0201` | Validator | Referenced model does not exist in schema (`@references`). |
 | `E0202` | Validator | Referenced field does not exist in target model (`@references`). |
 | `E0203` | Validator | Incompatible foreign key type between local and referenced field. |
+| `E0204` | Validator | Column in composite directive (`@unique`/`@index`) does not exist in model. |
+| `E0205` | Validator | Unknown type or enum referenced in field declaration. |
 | `E0301` | Validator | Default value is incompatible with the field's declared type. |
 | `E0302` | Validator | `@autoincrement` applied to a non-primary or non-integer field. |
 | `E0303` | Validator | Model defines multiple primary keys (composite keys not supported). |

@@ -144,3 +144,82 @@ fn test_validate_valid_schema() {
     let ir = res.unwrap();
     assert_eq!(ir.models.len(), 2);
 }
+
+#[test]
+fn test_validate_duplicate_enum_error() {
+    let source = r#"
+        enum Role { Admin, User }
+        enum Role { SuperAdmin }
+        model User { id id @primary }
+    "#;
+    let schema = parse_str(source).unwrap();
+    let errs = validate_schema(&schema).unwrap_err();
+    assert!(errs.iter().any(|e| e.code == "E0103"));
+}
+
+#[test]
+fn test_validate_empty_enum_error() {
+    let source = r#"
+        enum Role {}
+        model User { id id @primary }
+    "#;
+    let schema = parse_str(source).unwrap();
+    let errs = validate_schema(&schema).unwrap_err();
+    assert!(errs.iter().any(|e| e.code == "E0104"));
+}
+
+#[test]
+fn test_validate_unknown_enum_type_error() {
+    let source = r#"
+        model User {
+            id id @primary
+            role NonExistentRole
+        }
+    "#;
+    let schema = parse_str(source).unwrap();
+    let errs = validate_schema(&schema).unwrap_err();
+    assert!(errs.iter().any(|e| e.code == "E0205"));
+}
+
+#[test]
+fn test_validate_invalid_composite_column_error() {
+    let source = r#"
+        model User {
+            id id @primary
+            email string
+            @unique(email, non_existent_col)
+        }
+    "#;
+    let schema = parse_str(source).unwrap();
+    let errs = validate_schema(&schema).unwrap_err();
+    assert!(errs.iter().any(|e| e.code == "E0204"));
+}
+
+#[test]
+fn test_validate_valid_enum_and_composite_constraints() {
+    let source = r#"
+        enum Status { Pending, Active, Suspended }
+
+        model Account {
+            id id @primary
+            tenant_id id
+            email string
+            status Status @default("Active")
+
+            @unique(tenant_id, email)
+            @index(status, tenant_id)
+        }
+    "#;
+    let schema = parse_str(source).unwrap();
+    let res = validate_schema(&schema);
+    assert!(res.is_ok(), "Validation failed: {:?}", res.err());
+    let ir = res.unwrap();
+    assert_eq!(ir.enums.len(), 1);
+    assert_eq!(ir.enums[0].name, "Status");
+    assert_eq!(ir.enums[0].variants, vec!["Pending", "Active", "Suspended"]);
+    assert_eq!(ir.models[0].composite_uniques.len(), 1);
+    assert_eq!(ir.models[0].composite_uniques[0], vec!["tenant_id", "email"]);
+    assert_eq!(ir.models[0].composite_indexes.len(), 1);
+    assert_eq!(ir.models[0].composite_indexes[0], vec!["status", "tenant_id"]);
+}
+

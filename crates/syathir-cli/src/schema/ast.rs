@@ -42,8 +42,16 @@ impl<T> Spanned<T> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EnumDef {
+    pub name: String,
+    pub variants: Vec<String>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Schema {
+    pub enums: Vec<EnumDef>,
     pub models: Vec<ModelDef>,
 }
 
@@ -51,6 +59,8 @@ pub struct Schema {
 pub struct ModelDef {
     pub name: String,
     pub fields: Vec<FieldDef>,
+    pub composite_uniques: Vec<Vec<String>>,
+    pub composite_indexes: Vec<Vec<String>>,
     pub span: Span,
 }
 
@@ -72,6 +82,7 @@ pub enum FieldType {
     Decimal(Option<(u8, u8)>),
     Boolean,
     DateTime,
+    Custom(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]

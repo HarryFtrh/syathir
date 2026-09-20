@@ -6,8 +6,17 @@
 use super::ast::Span;
 use super::symbols::{FieldId, ModelId};
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Enum {
+    pub name: String,
+    pub variants: Vec<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Schema {
+    #[serde(default)]
+    pub enums: Vec<Enum>,
     pub models: Vec<Model>,
 }
 
@@ -17,6 +26,10 @@ pub struct Model {
     pub name: String,
     pub fields: Vec<Field>,
     pub primary_key: Option<FieldId>,
+    #[serde(default)]
+    pub composite_uniques: Vec<Vec<String>>,
+    #[serde(default)]
+    pub composite_indexes: Vec<Vec<String>>,
     pub span: Span,
 }
 
@@ -53,6 +66,7 @@ pub enum ResolvedType {
     Decimal(Option<(u8, u8)>),
     Boolean,
     DateTime,
+    Enum { name: String, variants: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

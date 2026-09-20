@@ -6,7 +6,29 @@
 //! - `Update<Model>Request` DTO (for partial updates)
 //! - `<Model>Resource` transformer implementing `syathir::resource::Resource`
 
-use super::super::ir::{Field, Model, ResolvedType};
+use super::super::ir::{Enum, Field, Model, ResolvedType};
+
+pub fn generate_enum_rs(enum_def: &Enum) -> String {
+    let name = &enum_def.name;
+    let variants = enum_def
+        .variants
+        .iter()
+        .map(|v| format!("    {v},"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    format!(
+        r#"//! `{name}` enum generated from `schema.syathir`.
+
+use serde::{{Deserialize, Serialize}};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum {name} {{
+{variants}
+}}
+"#
+    )
+}
 
 pub fn generate_model_rs(model: &Model) -> String {
     let name = &model.name;
@@ -22,6 +44,28 @@ pub fn generate_model_rs(model: &Model) -> String {
         .primary_field()
         .map(|f| f.name.as_str())
         .unwrap_or("id");
+
+    let mut relations = Vec::new();
+    for f in &model.fields {
+        if let Some(fk) = &f.foreign_key {
+            let target = &fk.target_model_name;
+            let rel_fn = to_snake(target);
+            let target_mod = to_snake(target);
+            let fk_field = &f.name;
+            relations.push(format!(
+                r#"    /// Belongs-to relation to [`{target}`].
+    pub async fn {rel_fn}(&self, db: &syathir::db::Database) -> Result<crate::models::{target_mod}::{target}, syathir::db::DbError> {{
+        crate::models::{target_mod}::{target}::find(db, self.{fk_field}).await
+    }}"#
+            ));
+        }
+    }
+
+    let relations_impl = if relations.is_empty() {
+        String::new()
+    } else {
+        format!("\nimpl {name} {{\n{}\n}}\n", relations.join("\n\n"))
+    };
 
     format!(
         r#"//! `{name}` domain model generated from `schema.syathir`.
@@ -41,7 +85,7 @@ impl Model for {name} {{
         self.{primary_field}
     }}
 }}
-"#
+{relations_impl}"#
     )
 }
 
@@ -195,6 +239,7 @@ fn field_base_rust_type(field: &Field) -> String {
         ResolvedType::Decimal(_) => "f64".to_string(),
         ResolvedType::Boolean => "bool".to_string(),
         ResolvedType::DateTime => "String".to_string(),
+        ResolvedType::Enum { name, .. } => name.clone(),
     }
 }
 
