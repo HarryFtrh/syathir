@@ -26,10 +26,27 @@ pub enum IdempotencyRecord {
     },
 }
 
+/// Entry with creation timestamp for TTL eviction.
+#[derive(Clone, Debug)]
+pub struct StoredRecord {
+    pub record: IdempotencyRecord,
+    pub created_at: std::time::Instant,
+}
+
 /// Thread-safe in-memory store for tracking request idempotency.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct IdempotencyStore {
-    records: Arc<RwLock<HashMap<String, IdempotencyRecord>>>,
+    records: Arc<RwLock<HashMap<String, StoredRecord>>>,
+    ttl: std::time::Duration,
+}
+
+impl Default for IdempotencyStore {
+    fn default() -> Self {
+        Self {
+            records: Arc::new(RwLock::new(HashMap::new())),
+            ttl: std::time::Duration::from_secs(86400), // 24-hour default TTL
+        }
+    }
 }
 
 impl IdempotencyStore {
@@ -37,19 +54,41 @@ impl IdempotencyStore {
         Self::default()
     }
 
-    /// Check if a key exists and return its current record status.
+    pub fn with_ttl(ttl: std::time::Duration) -> Self {
+        Self {
+            records: Arc::new(RwLock::new(HashMap::new())),
+            ttl,
+        }
+    }
+
+    /// Check if a key exists and return its current record status if not expired.
     pub async fn get(&self, key: &str) -> Option<IdempotencyRecord> {
-        self.records.read().await.get(key).cloned()
+        let read = self.records.read().await;
+        if let Some(stored) = read.get(key) {
+            if stored.created_at.elapsed() <= self.ttl {
+                return Some(stored.record.clone());
+            }
+        }
+        None
     }
 
     /// Try to acquire an in-flight processing lock for the given idempotency key.
-    /// Returns `true` if lock acquired (new request), `false` if key already exists.
+    /// Prunes expired entries and returns `true` if lock acquired, `false` if active.
     pub async fn acquire(&self, key: &str) -> bool {
         let mut lock = self.records.write().await;
+        let now = std::time::Instant::now();
+        lock.retain(|_, v| v.created_at.elapsed() <= self.ttl);
+
         if lock.contains_key(key) {
             false
         } else {
-            lock.insert(key.to_string(), IdempotencyRecord::Processing);
+            lock.insert(
+                key.to_string(),
+                StoredRecord {
+                    record: IdempotencyRecord::Processing,
+                    created_at: now,
+                },
+            );
             true
         }
     }
@@ -65,10 +104,13 @@ impl IdempotencyStore {
         let mut lock = self.records.write().await;
         lock.insert(
             key.to_string(),
-            IdempotencyRecord::Completed {
-                status_code,
-                headers,
-                body,
+            StoredRecord {
+                record: IdempotencyRecord::Completed {
+                    status_code,
+                    headers,
+                    body,
+                },
+                created_at: std::time::Instant::now(),
             },
         );
     }
@@ -77,6 +119,12 @@ impl IdempotencyStore {
     pub async fn clear(&self, key: &str) {
         let mut lock = self.records.write().await;
         lock.remove(key);
+    }
+
+    /// Prune expired records older than TTL.
+    pub async fn prune_expired(&self) {
+        let mut lock = self.records.write().await;
+        lock.retain(|_, v| v.created_at.elapsed() <= self.ttl);
     }
 }
 
@@ -95,7 +143,7 @@ where
 }
 
 /// Middleware that inspects `Idempotency-Key` or `X-Idempotency-Key` headers.
-/// Scopes keys per-tenant, per-subject, and per-endpoint to completely prevent cross-tenant cache pollution.
+/// Scopes keys per-tenant, per-location (branch), per-subject, and per-endpoint.
 pub async fn idempotency_middleware(
     req: Request,
     next: Next,
@@ -114,11 +162,20 @@ pub async fn idempotency_middleware(
         return next.run(req).await;
     };
 
-    // Construct isolated scope key: {tenant_scope}:{auth_scope}:{method}:{path}:{idempotency_key}
+    // Construct isolated scope key: {tenant}:{location}:{auth}:{method}:{path}:{key}
     let tenant_scope = req
         .headers()
         .get("X-Tenant-ID")
         .or_else(|| req.headers().get("tenant-id"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("global");
+
+    let location_scope = req
+        .headers()
+        .get("X-Location-ID")
+        .or_else(|| req.headers().get("location-id"))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -134,7 +191,7 @@ pub async fn idempotency_middleware(
 
     let method = req.method().as_str();
     let path = req.uri().path();
-    let scoped_key = format!("{tenant_scope}:{auth_scope}:{method}:{path}:{idempotency_key}");
+    let scoped_key = format!("{tenant_scope}:{location_scope}:{auth_scope}:{method}:{path}:{idempotency_key}");
 
     // Check existing state
     if let Some(existing) = store.get(&scoped_key).await {
@@ -344,5 +401,82 @@ mod tests {
             "saved"
         );
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn test_idempotency_cross_branch_isolation() {
+        use axum::body::Body;
+        use axum::routing::post;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        let store = IdempotencyStore::new();
+        let counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let c_clone = counter.clone();
+
+        let app = Router::new()
+            .route(
+                "/order",
+                post(move || {
+                    let c = c_clone.clone();
+                    async move {
+                        let count = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        axum::Json(serde_json::json!({ "count": count }))
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(idempotency_middleware))
+            .layer(axum::Extension(store));
+
+        // 1. Branch 1 makes request
+        let req1 = Request::builder()
+            .uri("/order")
+            .method("POST")
+            .header("Idempotency-Key", "inv-001")
+            .header("X-Tenant-ID", "tenant-1")
+            .header("X-Location-ID", "branch-a")
+            .body(Body::empty())
+            .unwrap();
+        let resp1 = app.clone().oneshot(req1).await.unwrap();
+        assert_eq!(resp1.status(), StatusCode::OK);
+
+        // 2. Branch 2 makes request with SAME key "inv-001" and SAME tenant
+        // Under cross-branch isolation, Branch 2 must NOT receive Branch 1's cached response!
+        let req2 = Request::builder()
+            .uri("/order")
+            .method("POST")
+            .header("Idempotency-Key", "inv-001")
+            .header("X-Tenant-ID", "tenant-1")
+            .header("X-Location-ID", "branch-b")
+            .body(Body::empty())
+            .unwrap();
+        let resp2 = app.clone().oneshot(req2).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(
+            resp2.headers().get("X-Idempotency-Status").unwrap(),
+            "saved"
+        );
+        assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn test_idempotency_ttl_expiration() {
+        let store = IdempotencyStore::with_ttl(std::time::Duration::from_millis(50));
+        assert!(store.acquire("temp-key").await);
+        store
+            .complete(
+                "temp-key",
+                200,
+                vec![],
+                Bytes::from_static(b"done"),
+            )
+            .await;
+
+        assert!(store.get("temp-key").await.is_some());
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        // Expired after 60ms (> 50ms TTL)
+        assert!(store.get("temp-key").await.is_none());
+        // Can re-acquire after expiration
+        assert!(store.acquire("temp-key").await);
     }
 }

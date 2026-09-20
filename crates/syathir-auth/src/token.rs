@@ -75,17 +75,28 @@ impl TokenStore for MemoryTokenStore {
     }
 
     async fn subject(&self, token: &str) -> Result<Option<String>> {
-        let mut map = self.inner.write().await;
-        let Some(entry) = map.get(token) else {
-            return Ok(None);
-        };
-        if let Some(exp) = entry.expires_at {
-            if Instant::now() >= exp {
-                map.remove(token);
+        let (subject, is_expired) = {
+            let map = self.inner.read().await;
+            let Some(entry) = map.get(token) else {
                 return Ok(None);
+            };
+            if let Some(exp) = entry.expires_at {
+                if Instant::now() >= exp {
+                    (None, true)
+                } else {
+                    (Some(entry.subject.clone()), false)
+                }
+            } else {
+                (Some(entry.subject.clone()), false)
             }
+        };
+
+        if is_expired {
+            self.inner.write().await.remove(token);
+            return Ok(None);
         }
-        Ok(Some(entry.subject.clone()))
+
+        Ok(subject)
     }
 
     async fn revoke(&self, token: &str) -> Result<()> {

@@ -101,9 +101,30 @@ impl From<SyathirError> for ApiError {
             SyathirError::Unauthorized => Self::unauthorized(),
             SyathirError::Forbidden => Self::forbidden(),
             SyathirError::Config(m) | SyathirError::Database(m) => {
-                Self::new(StatusCode::INTERNAL_SERVER_ERROR, m)
+                tracing::error!(error = %m, "Internal server error");
+                let is_prod = std::env::var("APP_ENV")
+                    .map(|e| e.eq_ignore_ascii_case("production"))
+                    .unwrap_or(false);
+                let msg = if is_prod {
+                    "Internal server error".to_string()
+                } else {
+                    m
+                };
+                Self::new(StatusCode::INTERNAL_SERVER_ERROR, msg)
             }
-            other => Self::new(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+            other => {
+                let err_str = other.to_string();
+                tracing::error!(error = %err_str, "Internal server error");
+                let is_prod = std::env::var("APP_ENV")
+                    .map(|e| e.eq_ignore_ascii_case("production"))
+                    .unwrap_or(false);
+                let msg = if is_prod {
+                    "Internal server error".to_string()
+                } else {
+                    err_str
+                };
+                Self::new(StatusCode::INTERNAL_SERVER_ERROR, msg)
+            }
         }
     }
 }

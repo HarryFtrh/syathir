@@ -74,7 +74,13 @@ pub fn generate_ts_types(model: &Model, enums: &[Enum]) -> String {
         let opt_mark = if f.optional { "?" } else { "" };
         model_fields.push(format!("  {}{}: {};", f.name, opt_mark, ts_type));
 
-        if !f.is_primary && f.name != "created_at" && f.name != "updated_at" && f.name != "deleted_at" {
+        if !f.is_primary
+            && f.name != "created_at"
+            && f.name != "updated_at"
+            && f.name != "deleted_at"
+            && f.name != "tenant_id"
+            && f.name != "location_id"
+        {
             create_fields.push(format!("  {}{}: {};", f.name, opt_mark, ts_type));
             update_fields.push(format!("  {}?: {};", f.name, ts_type));
         }
@@ -354,7 +360,14 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum]) -> String {
     let form_fields: Vec<&Field> = model
         .fields
         .iter()
-        .filter(|f| !f.is_primary && f.name != "created_at" && f.name != "updated_at" && f.name != "deleted_at")
+        .filter(|f| {
+            !f.is_primary
+                && f.name != "created_at"
+                && f.name != "updated_at"
+                && f.name != "deleted_at"
+                && f.name != "tenant_id"
+                && f.name != "location_id"
+        })
         .collect();
 
     let mut form_init_fields = Vec::new();

@@ -198,7 +198,7 @@ pub async fn csrf_middleware(
             }
         };
 
-        if cookie_token != submitted_token {
+        if !constant_time_eq(cookie_token.as_bytes(), submitted_token.as_bytes()) {
             return ApiError::new(
                 StatusCode::FORBIDDEN,
                 "CSRF token mismatch",
@@ -209,6 +209,18 @@ pub async fn csrf_middleware(
         req.extensions_mut().insert(CsrfToken(cookie_token));
         next.run(req).await
     }
+}
+
+/// Constant-time byte slice comparison to mitigate timing side-channel attacks.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 #[cfg(test)]

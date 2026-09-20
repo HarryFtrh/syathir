@@ -178,8 +178,16 @@ impl Schedule {
                         min_wait = min_wait.min(Duration::from_secs(1));
                     }
                 }
-                if task.is_due().await? {
-                    task.fire().await?;
+                match task.is_due().await {
+                    Ok(true) => {
+                        if let Err(err) = task.fire().await {
+                            tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed");
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        tracing::error!(task = %task.name, error = %err, "Failed to evaluate schedule due state");
+                    }
                 }
             }
             sleep(min_wait).await;

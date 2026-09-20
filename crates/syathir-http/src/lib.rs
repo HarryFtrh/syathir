@@ -45,6 +45,7 @@ use crate::middleware::log_request;
 pub struct App {
     state: Arc<AppState>,
     router: Router,
+    middleware_stack: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
 }
 
 impl App {
@@ -59,6 +60,7 @@ impl App {
         Self {
             state,
             router: Router::new(),
+            middleware_stack: Vec::new(),
         }
     }
 
@@ -68,6 +70,7 @@ impl App {
         Self {
             state,
             router: Router::new(),
+            middleware_stack: Vec::new(),
         }
     }
 
@@ -157,7 +160,7 @@ impl App {
         <L::Service as Service<Request>>::Error: Into<Infallible> + 'static,
         <L::Service as Service<Request>>::Future: Send + 'static,
     {
-        self.router = self.router.layer(layer);
+        self.middleware_stack.push(Box::new(move |r| r.layer(layer)));
         self
     }
 
@@ -303,7 +306,11 @@ impl App {
 
     /// Finalize router and inject shared `AppState` (extract with `Extension<Arc<AppState>>`).
     pub fn into_router(self) -> Router {
-        self.router.layer(Extension(self.state))
+        let mut router = self.router;
+        for layer_fn in self.middleware_stack {
+            router = layer_fn(router);
+        }
+        router.layer(Extension(self.state))
     }
 
     /// Bind and serve HTTP.

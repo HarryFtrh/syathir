@@ -100,8 +100,14 @@ pub fn generate_create_request_rs(model: &Model) -> String {
     let mut fields = Vec::new();
 
     for f in &model.fields {
-        // Skip autoincrement primary keys and timestamp auto-fields in input DTO
-        if f.is_primary || f.name == "created_at" || f.name == "updated_at" {
+        // Skip autoincrement primary keys, timestamps, and tenant/location scoping fields in input DTO
+        if f.is_primary
+            || f.name == "created_at"
+            || f.name == "updated_at"
+            || f.name == "deleted_at"
+            || f.name == "tenant_id"
+            || f.name == "location_id"
+        {
             continue;
         }
 
@@ -146,8 +152,14 @@ pub fn generate_update_request_rs(model: &Model) -> String {
     let mut fields = Vec::new();
 
     for f in &model.fields {
-        // Skip autoincrement primary keys and timestamp auto-fields in input DTO
-        if f.is_primary || f.name == "created_at" || f.name == "updated_at" {
+        // Skip autoincrement primary keys, timestamps, and tenant/location scoping fields in input DTO
+        if f.is_primary
+            || f.name == "created_at"
+            || f.name == "updated_at"
+            || f.name == "deleted_at"
+            || f.name == "tenant_id"
+            || f.name == "location_id"
+        {
             continue;
         }
 

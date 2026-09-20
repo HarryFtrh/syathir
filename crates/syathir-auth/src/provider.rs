@@ -43,8 +43,22 @@ pub trait UserProvider: Send + Sync {
     async fn find_by_id(&self, id: i64) -> Result<Option<User>>;
 
     async fn verify_password(&self, record: &UserRecord, password: &str) -> Result<bool> {
-        Ok(record.password == password)
+        Ok(constant_time_compare(&record.password, password))
     }
+}
+
+/// Constant-time byte slice comparison to mitigate timing side-channel attacks.
+pub fn constant_time_compare(a: &str, b: &str) -> bool {
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
+    if a_bytes.len() != b_bytes.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a_bytes.iter().zip(b_bytes.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// In-memory users — ideal for tests and early modular monolith demos.
