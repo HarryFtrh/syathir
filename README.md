@@ -1,9 +1,16 @@
-# Syathir
+# Syathir — Modular Web Framework for Rust (Axum)
 
 <p align="center">
   <strong>Precision in motion.</strong><br>
-  Opinionated modular web application framework for Rust on Axum.<br>
-  <em>Framework aplikasi web modular berbasis Rust dan Axum dengan konvensi ketat dan presisi tinggi.</em>
+  An opinionated, high-performance modular web application framework for Rust on Axum.<br>
+  <em>Framework aplikasi web modular berbasis Rust dan Axum dengan konvensi terstruktur dan presisi tinggi.</em>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/rust-1.75%2B-orange.svg" alt="Rust Version" />
+  <img src="https://img.shields.io/badge/engine-axum--0.8-blueviolet.svg" alt="Axum 0.8" />
+  <img src="https://img.shields.io/badge/database-PostgreSQL%20%7C%20SQLite-blue.svg" alt="Database Support" />
+  <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License" />
 </p>
 
 <p align="center">
@@ -16,7 +23,13 @@
 ## English
 
 ### Overview
-Syathir is an opinionated, high-performance web framework designed for teams who want clear conventions on top of **Axum**. It prioritizes a **Modular Monolith First** architecture: a single deployment unit, clean bounded contexts, compile-time type safety, and painless future microservice extraction.
+**Syathir** is an enterprise-ready, opinionated **Rust web framework** built on top of **Axum** and **Tokio**. It enables engineering teams to build maintainable, high-concurrency backend services following the **Modular Monolith First** architecture.
+
+With Syathir, you get a unified developer experience:
+- **Rust Web Framework on Axum**: Native asynchronous performance with zero-cost abstractions.
+- **Modular Monolith by Default**: Single binary deployment, strict in-memory domain boundaries, and painless extraction to microservices (`syathir split`).
+- **Enterprise Security**: PostgreSQL Fail-Closed Row Level Security (RLS), multi-tenant isolation, sliding-window rate limiting, and tamper-resistant signed URLs.
+- **Integrated Tooling**: Declarative Schema DSL compiler (`.syathir`), reversible SQL migrations, split FormRequest DTOs, and full-stack Vue 3 Inertia.js protocol adapter.
 
 ### Documentation Map
 
@@ -90,7 +103,13 @@ cargo run -p syathir-shop   # E-commerce store: Users · Orders · Payments with
 ## Bahasa Indonesia
 
 ### Gambaran Umum
-Syathir adalah framework web berperforma tinggi yang dirancang untuk tim yang menginginkan konvensi terstruktur dan jelas di atas **Axum**. Syathir mengadopsi arsitektur **Modular Monolith First**: satu unit deployment mandiri, batas domain (*bounded contexts*) yang terisolasi ketat, keamanan tipe pada level kompilasi, serta jalur ekstraksi microservice yang mulus saat dibutuhkan.
+**Syathir** adalah **framework web modular berbasis Rust** siap produksi yang dibangun di atas **Axum** dan **Tokio**. Syathir dirancang untuk tim rekayasa perangkat lunak yang ingin membangun layanan backend berskala enterprise dengan performa tinggi menggunakan arsitektur **Modular Monolith First**.
+
+Keunggulan utama Syathir:
+- **Rust Web Framework di atas Axum**: Kecepatan asynchronous native dengan *zero-cost abstractions*.
+- **Monolit Modular Default**: Satu file binary deployment, batasan domain in-process yang terisolasi ketat, serta kemudahan ekstraksi microservice saat dibutuhkan (`syathir split`).
+- **Keamanan Skala Enterprise**: PostgreSQL Fail-Closed Row Level Security (RLS), isolasi multi-tenant/multi-branch, rate limiting anti-IP spoofing, dan URL bertanda tangan (signed URLs).
+- **Tooling Terpadu**: Kompilator deklaratif Schema DSL (`.syathir`), migrasi SQL yang dapat di-rollback, DTO FormRequest terpisah (Create & Update), dan adapter protokol full-stack Vue 3 Inertia.js.
 
 ### Peta Dokumentasi
 

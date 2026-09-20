@@ -3,7 +3,13 @@ name = "syathir"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Syathir — opinionated app kit for Rust on Axum"
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Opinionated modular web application framework for Rust on Axum"
 readme = "../../README.md"
 
 [features]

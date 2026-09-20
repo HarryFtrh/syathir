@@ -30,6 +30,10 @@ edition = "2021"
 license = "MIT"
 authors = ["Syathir Contributors"]
 repository = "https://github.com/syathir/syathir"
+homepage = "https://github.com/syathir/syathir"
+documentation = "https://github.com/syathir/syathir/tree/master/docs"
+keywords = ["framework", "web-framework", "rust", "axum", "modular-monolith"]
+categories = ["web-programming::http-server", "asynchronous", "development-tools"]
 rust-version = "1.75"
 
 [workspace.lints.rust]
