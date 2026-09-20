@@ -18,9 +18,16 @@
 ### Overview
 Syathir is an opinionated, high-performance web framework designed for teams who want clear conventions on top of **Axum**. It prioritizes a **Modular Monolith First** architecture: a single deployment unit, clean bounded contexts, compile-time type safety, and painless future microservice extraction.
 
-- **[Documentation Index](docs/README.md)** — Complete framework documentation.
-- **[Getting Started Guide](docs/GUIDE.md)** — The official happy path guide.
-- **[Architecture & Spec](docs/ARCHITECTURE.md)** — Core paradigms and design principles.
+### Documentation Map
+
+| Document | Purpose |
+|---|---|
+| **[GUIDE.md](docs/GUIDE.md)** | Start here — Complete framework walkthrough and standard happy path |
+| **[CONVENTIONS.md](docs/CONVENTIONS.md)** | Directory layout, FormRequest validation, and coding standards |
+| **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Modular monolith paradigms, bounded contexts, and service extraction |
+| **[DATABASE.md](docs/DATABASE.md)** | Database drivers (PostgreSQL, SQLite, MySQL) and connection management |
+| **[SCHEMA_SPEC.md](docs/SCHEMA_SPEC.md)** | Schema DSL syntax, compiler pipeline, error codes, and codegen contracts |
+| **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Zero-downtime deployment: Docker Compose, Caddy reverse proxy, and Kubernetes |
 
 ### Quick Start
 
@@ -85,9 +92,16 @@ cargo run -p syathir-shop   # E-commerce store: Users · Orders · Payments with
 ### Gambaran Umum
 Syathir adalah framework web berperforma tinggi yang dirancang untuk tim yang menginginkan konvensi terstruktur dan jelas di atas **Axum**. Syathir mengadopsi arsitektur **Modular Monolith First**: satu unit deployment mandiri, batas domain (*bounded contexts*) yang terisolasi ketat, keamanan tipe pada level kompilasi, serta jalur ekstraksi microservice yang mulus saat dibutuhkan.
 
-- **[Indeks Dokumentasi](docs/README.md)** — Dokumentasi lengkap framework.
-- **[Panduan Memulai](docs/GUIDE.md)** — Panduan langkah demi langkah (*happy path*).
-- **[Arsitektur & Spesifikasi](docs/ARCHITECTURE.md)** — Paradigma inti dan prinsip desain.
+### Peta Dokumentasi
+
+| Dokumen | Tujuan / Deskripsi |
+|---|---|
+| **[GUIDE.md](docs/GUIDE.md)** | Mulai di sini — Panduan lengkap framework dan alur kerja standar (*happy path*) |
+| **[CONVENTIONS.md](docs/CONVENTIONS.md)** | Tata letak direktori, validasi FormRequest, dan standar penulisan kode |
+| **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Paradigma arsitektur monolit modular, batasan domain, dan ekstraksi service |
+| **[DATABASE.md](docs/DATABASE.md)** | Driver database (PostgreSQL, SQLite, MySQL) dan manajemen koneksi pool |
+| **[SCHEMA_SPEC.md](docs/SCHEMA_SPEC.md)** | Sintaks Schema DSL, pipeline kompilator, kode error, dan kontrak codegen |
+| **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Panduan deployment tanpa downtime: Docker Compose, Caddy, dan Kubernetes |
 
 ### Panduan Cepat
 

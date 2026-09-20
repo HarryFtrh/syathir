@@ -12,7 +12,7 @@
 ### Core Philosophy
 Syathir is an opinionated application kit built on top of **Axum** for engineering teams who demand clear conventions, uniform structure, and maintainable enterprise patterns. 
 
-Our architectural default is the **Modular Monolith**: a single deployment artifact, strict internal module isolation, and clean extraction boundaries ready to split into independent microservices only when traffic or organizational scale warrants it. (See [MODULAR_MONOLITH.md](MODULAR_MONOLITH.md)).
+Our architectural default is the **Modular Monolith**: a single deployment artifact, strict internal module isolation, and clean extraction boundaries ready to split into independent microservices only when traffic or organizational scale warrants it. (See [ARCHITECTURE.md](ARCHITECTURE.md)).
 
 ### Framework Diff vs Typical Rust Stacks
 
@@ -113,7 +113,7 @@ syathir split module billing    # Extracts module into standalone service
 ### Filosofi Inti
 Syathir adalah kit aplikasi beropini (*opinionated*) di atas **Axum** untuk tim rekayasa perangkat lunak yang membutuhkan konvensi terstruktur, keseragaman kode, dan pola enterprise yang mudah dirawat.
 
-Arsitektur default Syathir adalah **Modular Monolith**: satu unit deployment mandiri, isolasi internal modul yang ketat, dan batasan domain yang bersih serta siap dipisahkan menjadi microservice independen hanya ketika kebutuhan skala trafik atau organisasi menuntutnya. (Lihat [MODULAR_MONOLITH.md](MODULAR_MONOLITH.md)).
+Arsitektur default Syathir adalah **Modular Monolith**: satu unit deployment mandiri, isolasi internal modul yang ketat, dan batasan domain yang bersih serta siap dipisahkan menjadi microservice independen hanya ketika kebutuhan skala trafik atau organisasi menuntutnya. (Lihat [ARCHITECTURE.md](ARCHITECTURE.md)).
 
 ### Perbandingan vs Ekosistem Rust Konvensional
 
