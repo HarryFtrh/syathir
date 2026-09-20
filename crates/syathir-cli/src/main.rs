@@ -80,6 +80,23 @@ enum Commands {
         path: PathBuf,
     },
 
+    /// Generate incremental SQL migration by diffing schema against .syathir.lock
+    #[command(name = "migrate:diff", alias = "migrate-diff")]
+    MigrateDiff {
+        /// Optional name for the migration
+        #[arg(short, long)]
+        name: Option<String>,
+        /// Path to schema file (default: schema.syathir)
+        #[arg(long, default_value = "schema.syathir")]
+        schema: PathBuf,
+        /// Project app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Database dialect (sqlite or postgres)
+        #[arg(long, default_value = "sqlite")]
+        dialect: String,
+    },
+
     /// View migration status (applied vs pending)
     #[command(name = "migration:status", alias = "migration-status")]
     MigrationStatus {
@@ -165,6 +182,21 @@ enum SchemaCmd {
         #[arg(long, default_value = "sqlite")]
         dialect: String,
     },
+    /// Generate incremental SQL migration by diffing schema against .syathir.lock
+    Diff {
+        /// Optional name for the migration
+        #[arg(short, long)]
+        name: Option<String>,
+        /// Path to schema file (default: schema.syathir)
+        #[arg(long, default_value = "schema.syathir")]
+        schema: PathBuf,
+        /// Project app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Database dialect (sqlite or postgres)
+        #[arg(long, default_value = "sqlite")]
+        dialect: String,
+    },
 }
 
 #[derive(Clone, ValueEnum)]
@@ -211,8 +243,14 @@ pub fn main() -> Result<()> {
         Commands::Schema { action } => match action {
             SchemaCmd::Check { schema, path } => schema_check_cmd(&schema, &path)?,
             SchemaCmd::Generate { schema, path, dialect } => generate_cmd(&schema, &path, &dialect)?,
+            SchemaCmd::Diff { name, schema, path, dialect } => {
+                migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?
+            }
         },
         Commands::Migrate { path } => pollster_run(migrate_cmd(path))?,
+        Commands::MigrateDiff { name, schema, path, dialect } => {
+            migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?
+        }
         Commands::MigrationStatus { path } => pollster_run(migration_status_cmd(path))?,
         Commands::Rollback { path, steps } => pollster_run(rollback_cmd(path, steps))?,
         Commands::Work { queue, path } => work_cmd(&queue, &path)?,
@@ -696,6 +734,58 @@ fn generate_cmd(schema_path: &Path, project_root: &Path, dialect: &str) -> Resul
         println!("  + {}", display.display());
     }
     println!("\nDone! Your models, validation DTOs, resources, and SQL migrations are in sync.");
+    Ok(())
+}
+
+fn migrate_diff_cmd(
+    name: Option<&str>,
+    schema_path: &Path,
+    project_root: &Path,
+    dialect: &str,
+) -> Result<()> {
+    let root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    let schema_file = if schema_path.exists() {
+        schema_path.to_path_buf()
+    } else if schema_path.is_relative() {
+        root.join(schema_path)
+    } else {
+        schema_path.to_path_buf()
+    };
+
+    println!("Diffing schema: {} against .syathir.lock [dialect: {dialect}]", schema_file.display());
+    let (mig_path, diff) = schema::generate_migration_diff(&schema_file, &root, name, dialect)?;
+
+    println!("✓ Computed schema delta:");
+    if !diff.created_models.is_empty() {
+        println!("  + Created {} model(s):", diff.created_models.len());
+        for m in &diff.created_models {
+            println!("    - `{}`", m.name);
+        }
+    }
+    if !diff.dropped_models.is_empty() {
+        println!("  - Dropped {} model(s):", diff.dropped_models.len());
+        for m in &diff.dropped_models {
+            println!("    - `{m}`");
+        }
+    }
+    if !diff.altered_models.is_empty() {
+        println!("  ~ Altered {} model(s):", diff.altered_models.len());
+        for m in &diff.altered_models {
+            println!(
+                "    - `{}` (added {} cols, dropped {} cols, added {} idx)",
+                m.model_name,
+                m.added_fields.len(),
+                m.dropped_fields.len(),
+                m.added_indexes.len()
+            );
+        }
+    }
+
+    let display = mig_path.strip_prefix(&root).unwrap_or(&mig_path);
+    println!("\nGenerated migration: {}", display.display());
+    println!("Updated lockfile: .syathir.lock");
     Ok(())
 }
 

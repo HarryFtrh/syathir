@@ -6,12 +6,12 @@
 use super::ast::Span;
 use super::symbols::{FieldId, ModelId};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Schema {
     pub models: Vec<Model>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Model {
     pub id: ModelId,
     pub name: String,
@@ -26,7 +26,7 @@ impl Model {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Field {
     pub id: FieldId,
     pub name: String,
@@ -44,7 +44,7 @@ pub struct Field {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResolvedType {
     Id,
     String(Option<usize>),
@@ -55,7 +55,7 @@ pub enum ResolvedType {
     DateTime,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ResolvedDefault {
     Integer(i64),
     Float(f64),
@@ -65,7 +65,7 @@ pub enum ResolvedDefault {
     Now,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResolvedForeignKey {
     pub source_field_id: FieldId,
     pub target_model_id: ModelId,

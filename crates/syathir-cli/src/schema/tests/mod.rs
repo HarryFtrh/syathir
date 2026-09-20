@@ -1,5 +1,6 @@
 //! Unit and snapshot tests for `.syathir` Schema DSL compiler.
 
+pub mod diff;
 pub mod lexer;
 pub mod matrix;
 pub mod parser;

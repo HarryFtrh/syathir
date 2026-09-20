@@ -168,7 +168,7 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
     )
 }
 
-fn generate_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {
+pub fn generate_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {
     let name = &field.name;
 
     if matches!(field.field_type, ResolvedType::Id) && field.is_primary {

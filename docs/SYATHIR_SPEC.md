@@ -130,3 +130,19 @@ error[E0203]: incompatible foreign key type
   = note: local field `Order.user_id` has type `String(None)`, but target `User.id` has type `Id`
   = help: change `user_id` type to match `User.id`
 ```
+
+---
+
+## 9. Schema Evolution & Migration Diffing
+
+Syathir separates **application code generation** from **database migration generation**:
+
+- `syathir schema generate`: Compiles current schema into SeaORM models, FormRequest DTOs, and API Resources.
+- `syathir migrate:diff [name]`: Computes structural differences between `.syathir.lock` (baseline snapshot) and `schema.syathir` (target), generating an incremental migration file (`-- migrate:up` and `-- migrate:down`) and updating `.syathir.lock`.
+
+### Evolution Operations Supported:
+1. **New Model**: Generates `CREATE TABLE` (up) and `DROP TABLE IF EXISTS` (down).
+2. **Dropped Model**: Generates `DROP TABLE IF EXISTS` (up).
+3. **Added Field**: Generates `ALTER TABLE <table_name> ADD COLUMN <col_def>;` (up) and `ALTER TABLE <table_name> DROP COLUMN <col_name>;` (down).
+4. **Added Index / Unique Constraint**: Generates `CREATE [UNIQUE] INDEX <idx_name> ON <table_name> (<col>);` (up) and `DROP INDEX IF EXISTS <idx_name>;` (down).
+

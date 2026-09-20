@@ -5,6 +5,7 @@
 
 pub mod ast;
 pub mod codegen;
+pub mod diff;
 pub mod error;
 pub mod ir;
 pub mod lexer;
@@ -20,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use codegen::sql::{PostgresDialect, SqlDialect, SqliteDialect};
+use diff::SchemaDiff;
 use ir::Schema;
 
 /// Check a schema file for syntactic and semantic correctness, producing a validated Semantic IR.
@@ -118,4 +120,58 @@ pub fn generate_from_schema(
     }
 
     Ok(generated)
+}
+
+/// Generate incremental migration by diffing current schema against `.syathir.lock`.
+/// Saves the new migration file to `migrations/` and updates `.syathir.lock`.
+pub fn generate_migration_diff(
+    schema_path: &Path,
+    project_root: &Path,
+    migration_name: Option<&str>,
+    dialect_name: &str,
+) -> Result<(PathBuf, SchemaDiff)> {
+    let new_schema = check_schema(schema_path)?;
+
+    let lock_path = project_root.join(".syathir.lock");
+    let old_schema: Schema = if lock_path.exists() {
+        let lock_data = fs::read_to_string(&lock_path)
+            .with_context(|| format!("reading lock file {}", lock_path.display()))?;
+        serde_json::from_str(&lock_data).unwrap_or(Schema { models: Vec::new() })
+    } else {
+        Schema { models: Vec::new() }
+    };
+
+    let schema_diff = diff::diff_schemas(&old_schema, &new_schema);
+    if schema_diff.is_empty() {
+        bail!("No schema changes detected compared to `.syathir.lock`.");
+    }
+
+    let dialect: Box<dyn SqlDialect> = match dialect_name.to_ascii_lowercase().as_str() {
+        "postgres" | "postgresql" | "pg" => Box::new(PostgresDialect),
+        _ => Box::new(SqliteDialect),
+    };
+
+    let migrations_dir = project_root.join("migrations");
+    fs::create_dir_all(&migrations_dir)?;
+
+    let name = migration_name
+        .map(codegen::rust::to_snake)
+        .unwrap_or_else(|| "schema_evolution".to_string());
+    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
+    let file_name = format!("{stamp}_{name}.sql");
+    let file_path = migrations_dir.join(&file_name);
+
+    let sql = codegen::migration::generate_diff_migration_sql(
+        &schema_diff,
+        &name,
+        dialect.as_ref(),
+    );
+
+    fs::write(&file_path, sql)?;
+
+    // Update lock file with the new validated schema
+    let serialized = serde_json::to_string_pretty(&new_schema)?;
+    fs::write(&lock_path, serialized)?;
+
+    Ok((file_path, schema_diff))
 }
