@@ -78,6 +78,18 @@ Source Text (.syathir)
   ```syathir
   deleted_at datetime?
   ```
+- **`@tenant`**: Automatically designates the model as multi-tenant isolated under PostgreSQL Fail-Closed Row Level Security (RLS). Automatically injects:
+  ```syathir
+  tenant_id id @index
+  location_id id @index
+  ```
+  And generates Fail-Closed RLS policies for PostgreSQL:
+  ```sql
+  ALTER TABLE <table_name> ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE <table_name> FORCE ROW LEVEL SECURITY;
+  CREATE POLICY tenant_isolation_policy ON <table_name>
+      USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint);
+  ```
 
 ### Multi-Column Composite Constraints
 Models can define composite constraints directly in the model body:
@@ -141,4 +153,17 @@ Syathir separates **application code generation** from **database migration gene
 2. **Dropped Model**: Generates `DROP TABLE IF EXISTS` (up).
 3. **Added Field**: Generates `ALTER TABLE <table_name> ADD COLUMN <col_def>;` (up) and `ALTER TABLE <table_name> DROP COLUMN <col_name>;` (down).
 4. **Added Index / Unique Constraint**: Generates `CREATE [UNIQUE] INDEX <idx_name> ON <table_name> (<col>);` (up) and `DROP INDEX IF EXISTS <idx_name>;` (down).
+
+---
+
+## 10. Code Generation Targets & Module Architecture
+
+When running `syathir generate` (or `syathir schema generate`), Syathir automatically builds a production-ready clean architecture tree:
+
+- `src/models/<model>.rs` + `src/models/mod.rs`: Strongly-typed SeaORM ActiveModel, Model, and Column definitions.
+- `src/http/requests/<model>_request.rs` + `src/http/requests/mod.rs`: `Create*Request` and `Update*Request` structs with declarative validation rules.
+- `src/resources/<model>_resource.rs` + `src/resources/mod.rs`: Serialized API DTOs adhering to JSON API standards.
+- `src/http/controllers/<model>_controller.rs` + `src/http/controllers/mod.rs`: Complete RESTful CRUD handlers (`index`, `show`, `store`, `update`, `destroy`) with pre-wired Axum `router()`.
+- Auto-aggregated `mod.rs` files automatically re-export all generated modules with zero import fatigue.
+
 

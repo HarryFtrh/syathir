@@ -73,3 +73,32 @@ fn test_sql_generation_determinism() {
     let run2 = generate_migration_sql(model, &SqliteDialect);
     assert_eq!(run1, run2, "Codegen must be strictly deterministic");
 }
+
+#[test]
+fn test_sql_postgres_tenant_rls_generation() {
+    let source = r#"
+        model BranchOrder {
+            id
+            @tenant
+            order_number string(50)
+            @timestamps
+        }
+    "#;
+
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let model = &ir.models[0];
+
+    assert!(model.is_tenant_scoped);
+    assert!(model.fields.iter().any(|f| f.name == "tenant_id"));
+    assert!(model.fields.iter().any(|f| f.name == "location_id"));
+
+    let sql = generate_migration_sql(model, &PostgresDialect);
+    assert!(sql.contains("tenant_id BIGINT NOT NULL"));
+    assert!(sql.contains("location_id BIGINT NOT NULL"));
+    assert!(sql.contains("ALTER TABLE branch_orders ENABLE ROW LEVEL SECURITY;"));
+    assert!(sql.contains("ALTER TABLE branch_orders FORCE ROW LEVEL SECURITY;"));
+    assert!(sql.contains("CREATE POLICY branch_orders_tenant_isolation_policy ON branch_orders"));
+    assert!(sql.contains("current_setting('app.current_tenant_id', true)"));
+}
+

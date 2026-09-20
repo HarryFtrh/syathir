@@ -508,11 +508,49 @@ async fn main() -> Result<()> {
         fs::write(root.join(dir).join(".gitkeep"), "")?;
     }
 
-    println!("Created Syathir app `{}` at {}", slug, root.display());
-    println!("  cd {}", root.display());
-    println!("  cargo run");
-    println!("  docs: Syathir docs/GUIDE.md");
-    println!("  demo: POST /auth/login  dev@localhost / password");
+    // Starter schema.syathir showcasing ergonomic DSL features
+    fs::write(
+        root.join("schema.syathir"),
+        r#"// Syathir Schema DSL — Single Source of Truth
+// Run `syathir schema generate` or `syathir migrate:diff` to compile.
+
+enum Role {
+    Admin,
+    User,
+    Auditor
+}
+
+model User {
+    id
+    @tenant
+    email string @unique @email
+    name  string(100)
+    role  Role   @default("User")
+
+    @timestamps
+    @soft_deletes
+}
+"#,
+    )?;
+
+    println!(
+        r#"
+  ███████╗██╗   ██╗ █████╗ ████████╗██╗  ██╗██╗██████╗ 
+  ██╔════╝╚██╗ ██╔╝██╔══██╗╚══██╔══╝██║  ██║██║██╔══██╗
+  ███████╗ ╚████╔╝ ███████║   ██║   ███████║██║██████╔╝
+  ╚════██║  ╚██╔╝  ██╔══██║   ██║   ██╔══██║██║██╔══██╗
+  ███████║   ██║   ██║  ██║   ██║   ██║  ██║██║██║  ██║
+  ╚══════╝   ╚═╝   ╚═╝  ╚═╝   ╚═╝   ╚═╝  ╚═╝╚═╝╚═╝  ╚═╝
+  Precision in Motion — Enterprise Modular Monolith
+"#
+    );
+    println!(" [✓] Created Syathir application `{}` at {}", slug, root.display());
+    println!(" [✓] Initialized `schema.syathir` with `@tenant` Fail-Closed RLS & `@timestamps`");
+    println!(" [✓] Scaffolded modular architecture skeleton\n");
+    println!("Next steps:");
+    println!("  1. cd {}", slug);
+    println!("  2. syathir schema generate   # Compile schema into models, DTOs & migrations");
+    println!("  3. cargo run                 # Launch HTTP server\n");
     Ok(())
 }
 

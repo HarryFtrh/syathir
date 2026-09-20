@@ -30,6 +30,8 @@ pub struct Model {
     pub composite_uniques: Vec<Vec<String>>,
     #[serde(default)]
     pub composite_indexes: Vec<Vec<String>>,
+    #[serde(default)]
+    pub is_tenant_scoped: bool,
     pub span: Span,
 }
 

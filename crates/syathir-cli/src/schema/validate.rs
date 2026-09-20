@@ -554,6 +554,7 @@ impl<'a> SemanticResolver<'a> {
                 primary_key,
                 composite_uniques: ast_model.composite_uniques.clone(),
                 composite_indexes: ast_model.composite_indexes.clone(),
+                is_tenant_scoped: ast_model.is_tenant_scoped,
                 span: ast_model.span,
             });
         }

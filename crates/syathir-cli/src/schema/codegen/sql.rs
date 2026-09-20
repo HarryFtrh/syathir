@@ -172,6 +172,16 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
         up_sql.push_str(&indexes.join("\n"));
     }
 
+    if model.is_tenant_scoped && dialect.name() == "postgres" {
+        up_sql.push_str(&format!(
+            "\n\n-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\
+            ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
+            ALTER TABLE {table_name} FORCE ROW LEVEL SECURITY;\n\
+            CREATE POLICY {table_name}_tenant_isolation_policy ON {table_name}\n\
+                FOR ALL USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint);"
+        ));
+    }
+
     let down_sql = format!("DROP TABLE IF EXISTS {table_name};");
 
     format!(

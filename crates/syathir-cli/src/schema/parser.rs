@@ -65,6 +65,7 @@ impl Parser {
         let mut fields = Vec::new();
         let mut composite_uniques = Vec::new();
         let mut composite_indexes = Vec::new();
+        let mut is_tenant_scoped = false;
 
         while !self.check(&TokenKind::RBrace) && !self.is_eof() {
             if self.check(&TokenKind::At) {
@@ -72,7 +73,23 @@ impl Parser {
                 let dir_name = self.expect_ident()?;
                 let dir_span = self.previous_span();
 
-                if dir_name.eq_ignore_ascii_case("timestamps") {
+                if dir_name.eq_ignore_ascii_case("tenant") {
+                    is_tenant_scoped = true;
+                    fields.push(FieldDef {
+                        name: "tenant_id".to_string(),
+                        field_type: FieldType::Id,
+                        optional: false,
+                        attributes: vec![Spanned::new(Attribute::Index, dir_span)],
+                        span: dir_span,
+                    });
+                    fields.push(FieldDef {
+                        name: "location_id".to_string(),
+                        field_type: FieldType::Id,
+                        optional: false,
+                        attributes: vec![Spanned::new(Attribute::Index, dir_span)],
+                        span: dir_span,
+                    });
+                } else if dir_name.eq_ignore_ascii_case("timestamps") {
                     fields.push(FieldDef {
                         name: "created_at".to_string(),
                         field_type: FieldType::DateTime,
@@ -117,7 +134,7 @@ impl Parser {
                             format!("Unknown model-level directive `@{dir_name}`"),
                             dir_span,
                         )
-                        .with_help("supported model-level directives: @timestamps, @soft_deletes, @unique(col1, col2), @index(col1, col2)")
+                        .with_help("supported model-level directives: @tenant, @timestamps, @soft_deletes, @unique(col1, col2), @index(col1, col2)")
                         .boxed());
                     }
                 }
@@ -134,6 +151,7 @@ impl Parser {
             fields,
             composite_uniques,
             composite_indexes,
+            is_tenant_scoped,
             span,
         })
     }
@@ -396,7 +414,8 @@ impl Parser {
         if self.check(&TokenKind::At) {
             if let Some(tok1) = self.tokens.get(self.cursor + 1) {
                 if let TokenKind::Ident(ref name) = tok1.kind {
-                    if name.eq_ignore_ascii_case("timestamps")
+                    if name.eq_ignore_ascii_case("tenant")
+                        || name.eq_ignore_ascii_case("timestamps")
                         || name.eq_ignore_ascii_case("soft_deletes")
                         || name.eq_ignore_ascii_case("softdeletes")
                     {

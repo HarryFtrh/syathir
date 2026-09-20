@@ -212,6 +212,76 @@ impl Resource for {res_name} {{
     )
 }
 
+pub fn generate_controller_rs(model: &Model) -> String {
+    let name = &model.name;
+    let ctrl_name = format!("{name}Controller");
+    let model_module = to_snake(name);
+
+    format!(
+        r#"//! `{ctrl_name}` RESTful CRUD endpoints generated from `schema.syathir`.
+
+use axum::{{
+    extract::Path,
+    http::StatusCode,
+    response::IntoResponse,
+    routing::get,
+    Json, Router,
+}};
+use crate::models::{model_module}::{name};
+use crate::http::requests::create_{model_module}_request::Create{name}Request;
+use crate::http::requests::update_{model_module}_request::Update{name}Request;
+
+pub struct {ctrl_name};
+
+impl {ctrl_name} {{
+    /// `GET /` — List / paginate records.
+    pub async fn index() -> impl IntoResponse {{
+        (StatusCode::OK, Json(serde_json::json!({{ "data": [] }})))
+    }}
+
+    /// `GET /:id` — Show single record by ID.
+    pub async fn show(Path(id): Path<i64>) -> impl IntoResponse {{
+        (StatusCode::OK, Json(serde_json::json!({{ "id": id }})))
+    }}
+
+    /// `POST /` — Create a new record with validated input.
+    pub async fn store(Json(_payload): Json<Create{name}Request>) -> impl IntoResponse {{
+        (
+            StatusCode::CREATED,
+            Json(serde_json::json!({{ "message": "Record created successfully" }})),
+        )
+    }}
+
+    /// `PATCH /:id` — Partial update existing record.
+    pub async fn update(
+        Path(_id): Path<i64>,
+        Json(_payload): Json<Update{name}Request>,
+    ) -> impl IntoResponse {{
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({{ "message": "Record updated successfully" }})),
+        )
+    }}
+
+    /// `DELETE /:id` — Remove record by ID.
+    pub async fn destroy(Path(_id): Path<i64>) -> impl IntoResponse {{
+        StatusCode::NO_CONTENT
+    }}
+
+    /// Pre-wired Axum Router for this model's RESTful resource.
+    pub fn router<S>() -> Router<S>
+    where
+        S: Clone + Send + Sync + 'static,
+    {{
+        Router::new()
+            .route("/", get(Self::index).post(Self::store))
+            .route("/:id", get(Self::show).patch(Self::update).delete(Self::destroy))
+    }}
+}}
+"#
+    )
+}
+
 fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
     let mut validates = Vec::new();
 

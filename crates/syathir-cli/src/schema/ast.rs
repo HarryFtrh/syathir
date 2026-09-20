@@ -61,6 +61,7 @@ pub struct ModelDef {
     pub fields: Vec<FieldDef>,
     pub composite_uniques: Vec<Vec<String>>,
     pub composite_indexes: Vec<Vec<String>>,
+    pub is_tenant_scoped: bool,
     pub span: Span,
 }
 
