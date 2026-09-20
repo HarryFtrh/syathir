@@ -69,7 +69,8 @@ pub fn generate_diff_migration_sql(
                 ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
                 ALTER TABLE {table_name} FORCE ROW LEVEL SECURITY;\n\
                 CREATE POLICY {table_name}_tenant_isolation_policy ON {table_name}\n\
-                    FOR ALL USING ({policy_expr});"
+                    FOR ALL USING ({policy_expr})\n\
+                    WITH CHECK ({policy_expr});"
             ));
         }
     }
@@ -126,7 +127,8 @@ pub fn generate_diff_migration_sql(
                 "ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
                 ALTER TABLE {table_name} FORCE ROW LEVEL SECURITY;\n\
                 CREATE POLICY {table_name}_tenant_isolation_policy ON {table_name}\n\
-                    FOR ALL USING ({policy_expr});"
+                    FOR ALL USING ({policy_expr})\n\
+                    WITH CHECK ({policy_expr});"
             ));
         }
     }

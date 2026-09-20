@@ -277,19 +277,15 @@ impl Db {
                 .await
                 .map_err(|e| SyathirError::Database(e.to_string()))?;
 
-            if let Some(loc) = location_id {
-                let loc = loc.trim();
-                if !loc.is_empty() {
-                    let loc_stmt = Statement::from_sql_and_values(
-                        sea_orm::DatabaseBackend::Postgres,
-                        "SELECT set_config('app.current_location_id', $1, true)",
-                        [loc.into()],
-                    );
-                    txn.execute(loc_stmt)
-                        .await
-                        .map_err(|e| SyathirError::Database(e.to_string()))?;
-                }
-            }
+            let loc_val = location_id.map(|s| s.trim()).unwrap_or("");
+            let loc_stmt = Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Postgres,
+                "SELECT set_config('app.current_location_id', $1, true)",
+                [loc_val.into()],
+            );
+            txn.execute(loc_stmt)
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
         }
 
         match f(&txn).await {

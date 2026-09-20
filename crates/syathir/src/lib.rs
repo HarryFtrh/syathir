@@ -48,8 +48,8 @@ pub use boot::{AppAuth, AppFramework};
 pub use jobs::enqueue;
 pub use syathir_core::{
     env_bool, env_or, env_parse, env_required, AppConfig, AppState, AuthConfig, Config,
-    DatabaseConfig, EventBus, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer,
-    StorageConfig, SyathirError,
+    DatabaseConfig, EventBus, LocationId, MailConfig, QueueConfig, Result, ServerConfig,
+    ServiceContainer, StorageConfig, SyathirError, TenantId,
 };
 #[cfg(feature = "http")]
 pub use syathir_http::{serve_router, serve_router_on, App, Extension, HttpResult, Json, Router, State};
@@ -60,8 +60,8 @@ pub use syathir_module::{AppModules, Module};
 pub mod prelude {
     pub use crate::{
         env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, Config, DatabaseConfig,
-        EventBus, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer, StorageConfig,
-        SyathirError,
+        EventBus, LocationId, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer,
+        StorageConfig, SyathirError, TenantId,
     };
     #[cfg(feature = "http")]
     pub use crate::{serve_router, serve_router_on, App, Extension, HttpResult, Json, Router, State};

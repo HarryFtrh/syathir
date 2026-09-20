@@ -87,6 +87,12 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
         injected
     };
 
+    if let Some(ref u) = user {
+        if let Some(tid) = u.tenant_id {
+            req.extensions_mut().insert(syathir_core::TenantId(tid));
+        }
+    }
+
     req.extensions_mut().insert(CurrentUser(user));
     next.run(req).await
 }

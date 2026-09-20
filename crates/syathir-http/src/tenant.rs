@@ -43,6 +43,28 @@ where
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
+        // 0. Check authenticated session context (Extension<TenantId> or Extension<TenantContext>)
+        let injected_tenant = parts
+            .extensions
+            .get::<syathir_core::TenantId>()
+            .map(|t| t.to_string())
+            .or_else(|| parts.extensions.get::<TenantContext>().map(|c| c.0.clone()));
+
+        if let Some(session_tenant) = injected_tenant {
+            // Anti-spoofing: if client passes an explicit X-Tenant-ID header, it MUST match the authenticated tenant
+            if let Some(val) = parts.headers.get("X-Tenant-ID").and_then(|v| v.to_str().ok()) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() && trimmed != session_tenant {
+                    return Err(ApiError::new(
+                        axum::http::StatusCode::FORBIDDEN,
+                        "Access denied: X-Tenant-ID does not match authenticated tenant session.",
+                    )
+                    .into_response());
+                }
+            }
+            return Ok(TenantContext(session_tenant));
+        }
+
         // 1. Check header: X-Tenant-ID
         if let Some(val) = parts.headers.get("X-Tenant-ID") {
             if let Ok(str_val) = val.to_str() {
@@ -84,11 +106,18 @@ where
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
         let tenant = parts
-            .headers
-            .get("X-Tenant-ID")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+            .extensions
+            .get::<syathir_core::TenantId>()
+            .map(|t| t.to_string())
+            .or_else(|| parts.extensions.get::<TenantContext>().map(|c| c.0.clone()))
+            .or_else(|| {
+                parts
+                    .headers
+                    .get("X-Tenant-ID")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
 
         Ok(OptionalTenantContext(tenant))
     }
@@ -111,6 +140,27 @@ where
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
+        // 0. Check authenticated session context (Extension<LocationId> or Extension<LocationContext>)
+        let injected_location = parts
+            .extensions
+            .get::<syathir_core::LocationId>()
+            .map(|l| l.to_string())
+            .or_else(|| parts.extensions.get::<LocationContext>().map(|c| c.0.clone()));
+
+        if let Some(session_loc) = injected_location {
+            if let Some(val) = parts.headers.get("X-Location-ID").and_then(|v| v.to_str().ok()) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() && trimmed != session_loc {
+                    return Err(ApiError::new(
+                        axum::http::StatusCode::FORBIDDEN,
+                        "Access denied: X-Location-ID does not match authenticated location session.",
+                    )
+                    .into_response());
+                }
+            }
+            return Ok(LocationContext(session_loc));
+        }
+
         // 1. Check header: X-Location-ID
         if let Some(val) = parts.headers.get("X-Location-ID") {
             if let Ok(str_val) = val.to_str() {
@@ -151,11 +201,18 @@ where
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
         let location = parts
-            .headers
-            .get("X-Location-ID")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+            .extensions
+            .get::<syathir_core::LocationId>()
+            .map(|l| l.to_string())
+            .or_else(|| parts.extensions.get::<LocationContext>().map(|c| c.0.clone()))
+            .or_else(|| {
+                parts
+                    .headers
+                    .get("X-Location-ID")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
 
         Ok(OptionalLocationContext(location))
     }
