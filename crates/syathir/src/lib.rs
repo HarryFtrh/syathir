@@ -74,8 +74,9 @@ pub mod prelude {
 
     #[cfg(feature = "auth")]
     pub use syathir_auth::{
-        bearer_auth, Auth, AuthUser, Credentials, CurrentUser, MaybeUser, MemoryTokenStore,
-        MemoryUserProvider, TokenStore, User, UserRecord,
+        bearer_auth, hash_password, verify_password, Argon2Hasher, Auth, AuthUser, Credentials,
+        CurrentUser, Hasher, MaybeUser, MemoryTokenStore, MemoryUserProvider, TokenStore, User,
+        UserRecord,
     };
     pub use syathir_core::config::Env;
     #[cfg(feature = "http")]

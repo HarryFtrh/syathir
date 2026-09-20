@@ -3,11 +3,13 @@
 #![forbid(unsafe_code)]
 
 mod extract;
+pub mod hasher;
 pub mod routes;
 mod provider;
 mod token;
 
 pub use extract::{bearer_auth, AuthUser, CurrentUser, MaybeUser};
+pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
 pub use routes::router as auth_router;
 pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
 pub use token::{MemoryTokenStore, TokenStore};

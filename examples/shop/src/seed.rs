@@ -51,6 +51,7 @@ pub async fn seed_users(users: &MemoryUserProvider) -> Result<()> {
     if users.find_by_email(DEMO_EMAIL).await?.is_some() {
         return Ok(());
     }
+    let hashed_password = hash_password(DEMO_PASSWORD)?;
     users
         .insert(
             User {
@@ -58,7 +59,7 @@ pub async fn seed_users(users: &MemoryUserProvider) -> Result<()> {
                 email: DEMO_EMAIL.into(),
                 name: "Demo Buyer".into(),
             },
-            DEMO_PASSWORD,
+            hashed_password.clone(),
         )
         .await;
 
@@ -69,7 +70,7 @@ pub async fn seed_users(users: &MemoryUserProvider) -> Result<()> {
                 email: BUYER2_EMAIL.into(),
                 name: "Second Buyer".into(),
             },
-            BUYER2_PASSWORD,
+            hashed_password,
         )
         .await;
 

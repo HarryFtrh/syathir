@@ -6,6 +6,7 @@ license.workspace = true
 description = "Auth for Syathir — bearer tokens, extractors, Gate/Policy"
 
 [dependencies]
+argon2 = { version = "0.6.0", features = ["password-hash", "rand_core"] }
 async-trait = { workspace = true }
 axum = { workspace = true }
 serde = { workspace = true }
