@@ -1,14 +1,24 @@
-# Anti-Downtime & Zero-Downtime Deployment Guide in Syathir
+# Anti-Downtime & Zero-Downtime Deployment Guide / Panduan Deployment Tanpa Downtime
 
-Production deployment guide for zero-downtime rolling updates in Syathir applications running on **Docker Compose** and **Kubernetes**.
+<p align="center">
+  <strong>Production deployment guide for zero-downtime rolling updates in Syathir applications running on Docker Compose and Kubernetes.</strong><br>
+  <em>Panduan deployment produksi untuk pembaruan rolling update tanpa downtime pada aplikasi Syathir di Docker Compose dan Kubernetes.</em>
+</p>
+
+<p align="center">
+  <a href="#english">English</a> • <a href="#bahasa-indonesia">Bahasa Indonesia</a>
+</p>
 
 ---
 
-## 1. The Three Pillars of Zero-Downtime in Syathir
+<a name="english"></a>
+## English
 
-To perform rolling updates without dropping a single in-flight client request or triggering HTTP 502 Bad Gateway errors, three layers work in concert:
+### 1. The Three Pillars of Zero-Downtime in Syathir
 
-```
+To execute rolling updates without dropping a single in-flight client connection or triggering HTTP 502 Bad Gateway errors, three distinct layers operate in unison:
+
+```text
                             External Traffic (Users)
                                        │
                          ┌─────────────▼─────────────┐
@@ -27,52 +37,138 @@ To perform rolling updates without dropping a single in-flight client request or
 ```
 
 1. **Graceful Shutdown (Rust Kernel Layer - `syathir-http`)**:
-   When receiving `SIGTERM` / `SIGINT` from Docker or Kubernetes:
-   - The server stops accepting new connections.
-   - Ongoing in-flight requests are completed cleanly before socket termination.
-   - Database connection pools and worker queues are flushed and released cleanly.
-2. **Active Readiness Probe (`/readyz`)**:
-   Reverse proxies (Caddy or Kubernetes Ingress) **NEVER** route traffic to a newly spawned container until the database connection and readiness probe (`db.ping()`) return HTTP 200 OK.
-3. **Start-Before-Stop Rolling Updates**:
-   New containers must boot and pass readiness checks **before** old containers are drained and stopped (`maxSurge: 1, maxUnavailable: 0`).
+   Upon receiving `SIGTERM` or `SIGINT` from the operating system or container runtime:
+   - The Axum server stops accepting new connections immediately.
+   - Ongoing in-flight requests are allowed to complete cleanly within a graceful timeout window.
+   - Database connection pools and queue workers are flushed and released cleanly.
+2. **Active Readiness Probing (`/readyz`)**:
+   Reverse proxies (Caddy or Kubernetes Ingress) **never** direct production traffic to a newly spawned container until its database connection pool and internal readiness checks return HTTP 200 OK.
+3. **Start-Before-Stop Rolling Strategy**:
+   New container instances must boot and pass readiness probes **before** old instances are terminated (`maxSurge: 1, maxUnavailable: 0`).
 
----
+### 2. Zero-Downtime on Docker Compose (Single Host / VM)
 
-## 2. Zero-Downtime on Docker Compose (Single Host / VM)
+Every newly scaffolded Syathir application provides production-grade `docker-compose.yml` and `Caddyfile` templates:
 
-Every newly generated Syathir project includes a production-grade `docker-compose.yml` and `Caddyfile`:
+#### Strategy:
+- Runs **2 replicas** of the application container (`app`).
+- `update_config.order: start-first`: Docker starts the new container first before stopping the old one.
+- Caddy monitors `/readyz` every 3 seconds. When a container is restarting or draining, Caddy automatically routes 100% of user traffic to the healthy replica.
 
-### Strategy:
-- Runs **2 replicas** of the `app` container.
-- `update_config.order: start-first`: Docker Compose starts the new container first before terminating the old one.
-- Caddy continuously monitors `/readyz` every 3 seconds. If one container is restarting, Caddy **automatically routes 100% of traffic to the healthy replica**.
-
-### Deployment Commands:
+#### Deployment Commands:
 ```bash
-# 1. Build new release image
+# 1. Build the new release container image:
 docker compose build app
 
-# 2. Sequentially rolling-update containers without dropping traffic
+# 2. Perform rolling update without dropping traffic:
 docker compose up -d --no-deps app
 
-# 3. Reload Caddy configuration (if domain / SSL changes)
+# 3. Reload Caddy configuration if routing or SSL changed:
 docker compose exec caddy caddy reload
 ```
 
----
+### 3. Zero-Downtime on Kubernetes (Multi-Node Clusters)
 
-## 3. Zero-Downtime on Kubernetes (Multi-Node Clusters)
+The generated `deploy/k8s/app.yaml` manifest defines enterprise rolling update specifications:
 
-The generated `deploy/k8s/app.yaml` manifest defines enterprise-grade rolling update behavior:
-
-### Key Features:
+#### Key Configurations:
 1. **RollingUpdate Strategy**:
    ```yaml
    strategy:
      type: RollingUpdate
      rollingUpdate:
-       maxSurge: 1        # Spin up new pod before terminating old pod
-       maxUnavailable: 0  # Never reduce cluster capacity below desired replicas
+       maxSurge: 1        # Spawns new pod before terminating old pod
+       maxUnavailable: 0  # Preserves 100% desired cluster capacity at all times
+   ```
+2. **PreStop Lifecycle Hook (`sleep 5`)**:
+   ```yaml
+   lifecycle:
+     preStop:
+       exec:
+         command: ["/bin/sh", "-c", "sleep 5"]
+   ```
+   *Why `sleep 5`?* When a pod begins termination, `kube-proxy` and Ingress controllers require 1–3 seconds to purge the terminating pod's IP from active endpoint tables. The 5-second buffer ensures Ingress ceases routing new connections before the application receives `SIGTERM`.
+3. **Native Health Probes**:
+   - `readinessProbe` -> `/readyz`: Verifies database connectivity and module boot.
+   - `livenessProbe` -> `/healthz`: Monitors Tokio runtime health.
+
+#### Deployment Commands:
+```bash
+kubectl apply -f deploy/k8s/app.yaml
+kubectl rollout status deployment/{app_name}-app
+```
+If a database connection failure or configuration error occurs in the new image, Kubernetes halts the rollout automatically, keeping existing pods serving traffic without user disruption.
+
+---
+
+<a name="bahasa-indonesia"></a>
+## Bahasa Indonesia
+
+### 1. Tiga Pilar Anti-Downtime di Syathir
+
+Untuk melakukan pembaruan versi aplikasi (*rolling update*) tanpa memutus satu pun request yang sedang berjalan atau memicu error HTTP 502 Bad Gateway, tiga lapisan bekerja secara terpadu:
+
+```text
+                            Trafik Eksternal (Pengguna)
+                                       │
+                         ┌─────────────▼─────────────┐
+                         │ Caddy / K8s Ingress Proxy │
+                         └─────────────┬─────────────┘
+                                       │ (Hanya mengarahkan ke instance READY)
+                        ┌──────────────┴──────────────┐
+                        ▼                             ▼
+             ┌─────────────────────┐       ┌─────────────────────┐
+             │ Pod 1 (Versi Lama)  │       │ Pod 2 (Versi Baru)  │
+             │ Status: Terminating │       │ Status: Booting...  │
+             │  - SIGTERM diterima │       │  - Migrasi selesai  │
+             │  - preStop: sleep 5 │       │  - /readyz -> OK!   │
+             │  - Graceful drain   │       │  - Trafik dialihkan │
+             └─────────────────────┘       └─────────────────────┘
+```
+
+1. **Graceful Shutdown (Kernel Rust - `syathir-http`)**:
+   Saat menerima sinyal `SIGTERM` atau `SIGINT` dari Docker atau Kubernetes:
+   - Server Axum berhenti menerima koneksi baru seketika.
+   - Request yang sedang diproses diberikan waktu untuk selesai secara bersih sebelum socket ditutup.
+   - Pool koneksi database dan worker antrean di-flush serta dilepaskan dengan aman.
+2. **Readiness Probe Aktif (`/readyz`)**:
+   Reverse proxy (Caddy atau Kubernetes Ingress) **tidak akan pernah** mengarahkan trafik ke container baru sebelum koneksi database dan pemeriksaan kesiapan internal mengembalikan HTTP 200 OK.
+3. **Strategi Rolling Update Start-Before-Stop**:
+   Container versi baru wajib aktif dan lolos uji kesiapan **sebelum** container versi lama dimatikan (`maxSurge: 1, maxUnavailable: 0`).
+
+### 2. Zero-Downtime pada Docker Compose (Single Host / VM)
+
+Setiap proyek Syathir baru telah menyertakan konfigurasi produksi `docker-compose.yml` dan `Caddyfile`:
+
+#### Strategi:
+- Menjalankan **2 replika** container aplikasi (`app`).
+- `update_config.order: start-first`: Docker Compose menjalankan container baru terlebih dahulu sebelum mematikan container lama.
+- Caddy memantau `/readyz` setiap 3 detik secara berkala. Jika salah satu container sedang restart, Caddy secara otomatis mengalihkan 100% trafik ke replika yang sehat.
+
+#### Perintah Deployment:
+```bash
+# 1. Build image rilis versi baru:
+docker compose build app
+
+# 2. Eksekusi rolling update tanpa memutus trafik:
+docker compose up -d --no-deps app
+
+# 3. Muat ulang konfigurasi Caddy (bila ada perubahan domain/SSL):
+docker compose exec caddy caddy reload
+```
+
+### 3. Zero-Downtime pada Kubernetes (Cluster Multi-Node)
+
+Manifest `deploy/k8s/app.yaml` yang dihasilkan mendefinisikan standar rolling update kelas enterprise:
+
+#### Konfigurasi Utama:
+1. **Strategi RollingUpdate**:
+   ```yaml
+   strategy:
+     type: RollingUpdate
+     rollingUpdate:
+       maxSurge: 1        # Menjalankan pod baru sebelum menghentikan pod lama
+       maxUnavailable: 0  # Kapasitas pod aktif tidak boleh berkurang sama sekali
    ```
 2. **PreStop Hook (`sleep 5`)**:
    ```yaml
@@ -81,14 +177,14 @@ The generated `deploy/k8s/app.yaml` manifest defines enterprise-grade rolling up
        exec:
          command: ["/bin/sh", "-c", "sleep 5"]
    ```
-   *Why `sleep 5`?* When a pod begins termination, `kube-proxy` and Ingress controllers require 1–3 seconds to remove the terminating pod's IP from active endpoint tables. The 5-second buffer ensures Ingress stops routing new connections to the old pod before the application receives `SIGTERM`.
-3. **Native Probes**:
-   - `readinessProbe` -> `/readyz`: Ensures traffic only hits pods that have passed database pings and boot validation.
-   - `livenessProbe` -> `/healthz`: Monitors Tokio runtime health.
+   *Mengapa `sleep 5`?* Saat pod mulai dimatikan, `kube-proxy` dan Ingress membutuhkan waktu 1–3 detik untuk menghapus IP pod dari tabel rute aktif. Jeda 5 detik ini memastikan Ingress sudah berhenti mengirimkan request baru ke pod lama sebelum aplikasi menerima `SIGTERM`.
+3. **Pemeriksaan Kesehatan Native**:
+   - `readinessProbe` -> `/readyz`: Memastikan koneksi database dan inisialisasi modul siap.
+   - `livenessProbe` -> `/healthz`: Memantau kesehatan runtime asynchronous Tokio.
 
-### Deployment Commands:
+#### Perintah Deployment:
 ```bash
 kubectl apply -f deploy/k8s/app.yaml
 kubectl rollout status deployment/{app_name}-app
 ```
-If a database connection error or bad configuration occurs in the new image, Kubernetes halts the rollout and keeps the old version serving traffic safely without user disruption.
+Bila terjadi kegagalan koneksi database atau kesalahan konfigurasi pada image baru, Kubernetes secara otomatis menghentikan proses peluncuran (*halt rollout*) dan mempertahankan versi lama tetap melayani pengguna dengan aman.
