@@ -129,12 +129,38 @@ impl PaginationQuery {
         if self.page <= 1 {
             0
         } else {
-            (self.page - 1) * self.per_page
+            (self.page - 1).saturating_mul(self.per_page)
         }
     }
 
     pub fn limit(&self) -> u64 {
         self.per_page
+    }
+
+    /// Returns `per_page` clamped to a safe maximum (default: 100) to prevent
+    /// volumetric memory exhaustion attacks from malicious `?per_page=9999999`.
+    pub fn safe_limit(&self) -> u64 {
+        self.limit_capped(100)
+    }
+
+    /// Returns `per_page` clamped to a custom maximum limit.
+    pub fn limit_capped(&self, max_limit: u64) -> u64 {
+        self.per_page.clamp(1, max_limit.max(1))
+    }
+
+    /// Returns the offset computed with `safe_limit()`.
+    pub fn safe_offset(&self) -> u64 {
+        self.safe_offset_capped(100)
+    }
+
+    /// Returns the offset computed with a custom maximum limit.
+    pub fn safe_offset_capped(&self, max_limit: u64) -> u64 {
+        let per_page = self.limit_capped(max_limit);
+        if self.page <= 1 {
+            0
+        } else {
+            (self.page - 1).saturating_mul(per_page)
+        }
     }
 }
 
@@ -218,5 +244,25 @@ mod tests {
         assert_eq!(meta.total_pages, 3);
         assert_eq!(meta.page, 1);
         assert_eq!(meta.total, 45);
+    }
+
+    #[test]
+    fn pagination_query_safe_limits_and_overflow_protection() {
+        let q = PaginationQuery {
+            page: 3,
+            per_page: 500,
+        };
+        assert_eq!(q.limit(), 500);
+        assert_eq!(q.safe_limit(), 100);
+        assert_eq!(q.safe_offset(), 200);
+
+        // Near overflow check
+        let huge = PaginationQuery {
+            page: u64::MAX,
+            per_page: u64::MAX,
+        };
+        // Does not panic or overflow
+        let _ = huge.offset();
+        let _ = huge.safe_offset();
     }
 }

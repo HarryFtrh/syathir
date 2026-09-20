@@ -22,16 +22,24 @@ pub struct Message {
     pub html: bool,
 }
 
+fn sanitize_header(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c != '\r' && *c != '\n')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 impl Message {
     pub fn to(addr: impl Into<String>) -> Self {
         Self {
-            to: vec![addr.into()],
+            to: vec![sanitize_header(&addr.into())],
             ..Default::default()
         }
     }
 
     pub fn subject(mut self, s: impl Into<String>) -> Self {
-        self.subject = s.into();
+        self.subject = sanitize_header(&s.into());
         self
     }
 
@@ -47,12 +55,17 @@ impl Message {
     }
 
     pub fn from(mut self, addr: impl Into<String>) -> Self {
-        self.from = Some(addr.into());
+        self.from = Some(sanitize_header(&addr.into()));
         self
     }
 
     pub fn cc(mut self, addr: impl Into<String>) -> Self {
-        self.cc.push(addr.into());
+        self.cc.push(sanitize_header(&addr.into()));
+        self
+    }
+
+    pub fn bcc(mut self, addr: impl Into<String>) -> Self {
+        self.bcc.push(sanitize_header(&addr.into()));
         self
     }
 }
@@ -178,5 +191,20 @@ mod tests {
         .unwrap();
         assert!(store.assert_sent_to("a@b.c").await);
         assert_eq!(store.all().await[0].subject, "Welcome");
+    }
+
+    #[test]
+    fn test_crlf_header_injection_sanitization() {
+        let msg = Message::to("victim@example.com\r\nBcc: evil@attacker.com")
+            .subject("Hello\r\nInjected-Header: bad")
+            .from("sender@example.com\nAnother-Header: exploit")
+            .cc("cc@example.com\r\n")
+            .bcc("bcc@example.com\n");
+
+        assert_eq!(msg.to[0], "victim@example.comBcc: evil@attacker.com");
+        assert_eq!(msg.subject, "HelloInjected-Header: bad");
+        assert_eq!(msg.from.as_deref(), Some("sender@example.comAnother-Header: exploit"));
+        assert_eq!(msg.cc[0], "cc@example.com");
+        assert_eq!(msg.bcc[0], "bcc@example.com");
     }
 }

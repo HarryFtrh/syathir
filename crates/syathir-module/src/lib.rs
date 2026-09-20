@@ -14,7 +14,7 @@
 //! register(&mut App)  →  mount routes  →  boot(&App)
 //! ```
 //!
-//! See `docs/MODULAR_MONOLITH.md`.
+//! See `docs/ARCHITECTURE.md`.
 
 #![forbid(unsafe_code)]
 

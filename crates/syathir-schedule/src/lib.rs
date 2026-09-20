@@ -148,9 +148,19 @@ impl Schedule {
     pub async fn run_due(&self) -> Result<Vec<String>> {
         let mut ran = Vec::new();
         for task in &self.tasks {
-            if task.is_due().await? {
-                task.fire().await?;
-                ran.push(task.name.clone());
+            match task.is_due().await {
+                Ok(true) => {
+                    match task.fire().await {
+                        Ok(()) => ran.push(task.name.clone()),
+                        Err(err) => {
+                            tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed during run_due");
+                        }
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::error!(task = %task.name, error = %err, "Failed to evaluate schedule due state");
+                }
             }
         }
         Ok(ran)
@@ -159,8 +169,12 @@ impl Schedule {
     pub async fn run_all(&self) -> Result<Vec<String>> {
         let mut ran = Vec::new();
         for task in &self.tasks {
-            task.fire().await?;
-            ran.push(task.name.clone());
+            match task.fire().await {
+                Ok(()) => ran.push(task.name.clone()),
+                Err(err) => {
+                    tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed during run_all");
+                }
+            }
         }
         Ok(ran)
     }
@@ -324,5 +338,34 @@ mod tests {
         let d = s.describe();
         assert_eq!(d[0].0, "clean");
         assert!(d[0].1.contains("cron:"));
+    }
+
+    #[tokio::test]
+    async fn test_run_due_resilience_to_individual_failure() {
+        let task1 = Task::every(
+            "failing_task",
+            Duration::from_secs(1),
+            job(|| async { Err(SyathirError::Config("failure".into())) }),
+        );
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        let task2 = Task::every(
+            "succeeding_task",
+            Duration::from_secs(1),
+            job(move || {
+                let h = h.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            }),
+        );
+
+        let schedule = Schedule::new().task(task1).task(task2);
+        let ran = schedule.run_due().await.unwrap();
+
+        // task2 still ran even though task1 failed
+        assert_eq!(ran, vec!["succeeding_task".to_string()]);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }

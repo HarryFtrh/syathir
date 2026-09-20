@@ -103,15 +103,32 @@ pub struct FailedJob {
 }
 
 /// In-process FIFO queue with exponential retry policy and Dead-Letter Queue (DLQ).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct MemoryQueue {
     inner: Arc<Mutex<VecDeque<JobEnvelope>>>,
     dlq: Arc<Mutex<Vec<FailedJob>>>,
+    max_dlq_capacity: usize,
+}
+
+impl Default for MemoryQueue {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(VecDeque::new())),
+            dlq: Arc::new(Mutex::new(Vec::new())),
+            max_dlq_capacity: 2000,
+        }
+    }
 }
 
 impl MemoryQueue {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Set maximum DLQ capacity before oldest records are evicted (default: 2000).
+    pub fn with_max_dlq(mut self, capacity: usize) -> Self {
+        self.max_dlq_capacity = capacity.max(1);
+        self
     }
 
     /// Drain up to `max` jobs with exponential retry & dead-letter queue support.
@@ -179,7 +196,11 @@ impl MemoryQueue {
                             error = %err_msg,
                             "job failed permanently after retries, moving to dead-letter queue"
                         );
-                        self.dlq.lock().await.push(FailedJob {
+                        let mut dlq_guard = self.dlq.lock().await;
+                        if dlq_guard.len() >= self.max_dlq_capacity {
+                            dlq_guard.remove(0);
+                        }
+                        dlq_guard.push(FailedJob {
                             job_name: name,
                             attempts: envelope.metadata.attempts,
                             error: err_msg,
@@ -200,6 +221,20 @@ impl MemoryQueue {
     /// List all failed jobs stored in the DLQ.
     pub async fn dlq_items(&self) -> Vec<FailedJob> {
         self.dlq.lock().await.clone()
+    }
+
+    /// Clear all permanently failed jobs from the DLQ.
+    pub async fn clear_dlq(&self) {
+        self.dlq.lock().await.clear();
+    }
+
+    /// Prune the DLQ, retaining at most `keep` most recent items.
+    pub async fn prune_dlq(&self, keep: usize) {
+        let mut dlq = self.dlq.lock().await;
+        if dlq.len() > keep {
+            let drain_count = dlq.len() - keep;
+            dlq.drain(0..drain_count);
+        }
     }
 }
 
@@ -360,5 +395,25 @@ mod tests {
             dlq[0].metadata.last_error.as_deref(),
             Some("validation failed: fatal database lock")
         );
+    }
+
+    #[tokio::test]
+    async fn test_dlq_capacity_eviction_and_pruning() {
+        let queue = MemoryQueue::new().with_max_dlq(2);
+
+        for _ in 0..3 {
+            queue.push(Box::new(FailingJob)).await.unwrap();
+            queue.drain(1).await.unwrap();
+            queue.drain(1).await.unwrap();
+        }
+
+        // Capped at max 2
+        assert_eq!(queue.dlq_len().await, 2);
+
+        queue.prune_dlq(1).await;
+        assert_eq!(queue.dlq_len().await, 1);
+
+        queue.clear_dlq().await;
+        assert_eq!(queue.dlq_len().await, 0);
     }
 }

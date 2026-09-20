@@ -38,6 +38,29 @@ impl Default for CsrfConfig {
     }
 }
 
+impl CsrfConfig {
+    /// Build CSRF configuration inspecting environment (`APP_ENV=production` enables `cookie_secure`).
+    pub fn from_env() -> Self {
+        let is_prod = std::env::var("APP_ENV")
+            .map(|e| e.eq_ignore_ascii_case("production"))
+            .unwrap_or(false);
+        Self {
+            cookie_name: std::env::var("CSRF_COOKIE_NAME")
+                .unwrap_or_else(|_| "_syathir_csrf".to_string()),
+            header_name: std::env::var("CSRF_HEADER_NAME")
+                .unwrap_or_else(|_| "x-csrf-token".to_string()),
+            cookie_secure: is_prod,
+            cookie_path: "/".to_string(),
+        }
+    }
+
+    /// Explicitly configure the `Secure` cookie flag.
+    pub fn secure(mut self, secure: bool) -> Self {
+        self.cookie_secure = secure;
+        self
+    }
+}
+
 /// Extractor & Extension wrapper holding the active CSRF token for the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CsrfToken(pub String);
@@ -57,7 +80,7 @@ pub struct CsrfProtection {
 
 impl CsrfProtection {
     pub fn new() -> Self {
-        Self::with_config(CsrfConfig::default())
+        Self::with_config(CsrfConfig::from_env())
     }
 
     pub fn with_config(config: CsrfConfig) -> Self {
