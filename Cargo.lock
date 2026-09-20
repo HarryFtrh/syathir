@@ -2294,8 +2294,11 @@ dependencies = [
 name = "syathir-view"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "serde",
+ "serde_json",
  "syathir-core",
+ "tokio",
 ]
 
 [[package]]

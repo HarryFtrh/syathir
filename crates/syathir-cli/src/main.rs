@@ -54,7 +54,7 @@ enum Commands {
         path: PathBuf,
     },
 
-    /// Generate migrations, models, requests, and resources from schema.syathir
+    /// Generate migrations, models, requests, resources, and Vue pages from schema.syathir
     #[command(alias = "codegen")]
     Generate {
         /// Path to schema file (default: schema.syathir)
@@ -66,6 +66,29 @@ enum Commands {
         /// Database dialect (sqlite or postgres)
         #[arg(long, default_value = "sqlite")]
         dialect: String,
+        /// Generate Inertia.js Vue 3 pages and TypeScript types
+        #[arg(long)]
+        inertia: bool,
+    },
+
+    /// Export OpenAPI v3.1 JSON specification from schema.syathir
+    #[command(name = "openapi:export", alias = "openapi-export")]
+    OpenApiExport {
+        /// Path to schema file (default: schema.syathir)
+        #[arg(long, default_value = "schema.syathir")]
+        schema: PathBuf,
+        /// Output path for OpenAPI JSON specification (default: openapi.json)
+        #[arg(short, long, default_value = "openapi.json")]
+        output: PathBuf,
+        /// API Title
+        #[arg(long, default_value = "Syathir Enterprise Application API")]
+        title: String,
+        /// API Version
+        #[arg(long, default_value = "1.0.0")]
+        version: String,
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
     },
 
     /// Manage and compile `.syathir` Schema DSL (check, generate)
@@ -181,6 +204,28 @@ enum SchemaCmd {
         /// Database dialect (sqlite or postgres)
         #[arg(long, default_value = "sqlite")]
         dialect: String,
+        /// Generate Inertia.js Vue 3 pages and TypeScript types
+        #[arg(long)]
+        inertia: bool,
+    },
+    /// Export OpenAPI v3.1 JSON specification from schema.syathir
+    #[command(name = "export-openapi", alias = "openapi")]
+    ExportOpenApi {
+        /// Path to schema file (default: schema.syathir)
+        #[arg(long, default_value = "schema.syathir")]
+        schema: PathBuf,
+        /// Output path for OpenAPI JSON specification (default: openapi.json)
+        #[arg(short, long, default_value = "openapi.json")]
+        output: PathBuf,
+        /// API Title
+        #[arg(long, default_value = "Syathir Enterprise Application API")]
+        title: String,
+        /// API Version
+        #[arg(long, default_value = "1.0.0")]
+        version: String,
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
     },
     /// Generate incremental SQL migration by diffing schema against .syathir.lock
     Diff {
@@ -239,10 +284,20 @@ pub fn main() -> Result<()> {
         Commands::New { name, path } => new_app(&name, &path)?,
         Commands::Add { kind, name, path } => add(kind, &name, &path)?,
         Commands::Serve { path } => serve_cmd(&path)?,
-        Commands::Generate { schema, path, dialect } => generate_cmd(&schema, &path, &dialect)?,
+        Commands::Generate { schema, path, dialect, inertia } => {
+            generate_cmd(&schema, &path, &dialect, inertia)?
+        }
+        Commands::OpenApiExport { schema, output, title, version, path } => {
+            openapi_export_cmd(&schema, &output, &title, &version, &path)?
+        }
         Commands::Schema { action } => match action {
             SchemaCmd::Check { schema, path } => schema_check_cmd(&schema, &path)?,
-            SchemaCmd::Generate { schema, path, dialect } => generate_cmd(&schema, &path, &dialect)?,
+            SchemaCmd::Generate { schema, path, dialect, inertia } => {
+                generate_cmd(&schema, &path, &dialect, inertia)?
+            }
+            SchemaCmd::ExportOpenApi { schema, output, title, version, path } => {
+                openapi_export_cmd(&schema, &output, &title, &version, &path)?
+            }
             SchemaCmd::Diff { name, schema, path, dialect } => {
                 migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?
             }
@@ -752,7 +807,12 @@ fn schema_check_cmd(schema_path: &Path, project_root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn generate_cmd(schema_path: &Path, project_root: &Path, dialect: &str) -> Result<()> {
+fn generate_cmd(
+    schema_path: &Path,
+    project_root: &Path,
+    dialect: &str,
+    inertia: bool,
+) -> Result<()> {
     let root = project_root
         .canonicalize()
         .unwrap_or_else(|_| project_root.to_path_buf());
@@ -765,15 +825,53 @@ fn generate_cmd(schema_path: &Path, project_root: &Path, dialect: &str) -> Resul
     };
 
     println!("Compiling schema: {} [dialect: {dialect}]", schema_file.display());
-    let files = schema::generate_from_schema(&schema_file, &root, dialect)?;
+    let files = schema::generate_from_schema_with_options(&schema_file, &root, dialect, inertia, true)?;
     println!("Generated {} artifact(s):", files.len());
     for f in &files {
         let display = f.strip_prefix(&root).unwrap_or(f);
         println!("  + {}", display.display());
     }
-    println!("\nDone! Your models, validation DTOs, resources, and SQL migrations are in sync.");
+    println!("\nDone! Your models, validation DTOs, resources, factories, and SQL migrations are in sync.");
+    if inertia {
+        println!("  ✓ Generated Vue 3 Inertia SFCs in resources/js/Pages/ and types in resources/js/types/");
+    }
     Ok(())
 }
+
+fn openapi_export_cmd(
+    schema_path: &Path,
+    output_path: &Path,
+    title: &str,
+    version: &str,
+    project_root: &Path,
+) -> Result<()> {
+    let root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    let schema_file = if schema_path.exists() {
+        schema_path.to_path_buf()
+    } else if schema_path.is_relative() {
+        root.join(schema_path)
+    } else {
+        schema_path.to_path_buf()
+    };
+
+    let target_out = if output_path.is_relative() {
+        root.join(output_path)
+    } else {
+        output_path.to_path_buf()
+    };
+
+    println!("Exporting OpenAPI 3.1 specification for {}", schema_file.display());
+    let spec = schema::export_openapi_spec(&schema_file, title, version)?;
+    let json_pretty = serde_json::to_string_pretty(&spec)?;
+    fs::write(&target_out, json_pretty)?;
+
+    let display = target_out.strip_prefix(&root).unwrap_or(&target_out);
+    println!("✓ Successfully exported OpenAPI 3.1 specification to {}", display.display());
+    Ok(())
+}
+
 
 fn migrate_diff_cmd(
     name: Option<&str>,
@@ -1014,39 +1112,73 @@ fn add_factory(name: &str, root: &Path) -> Result<()> {
     } else {
         format!("{type_name}Factory")
     };
-    let model = type_name.trim_end_matches("Factory").to_string();
+    let model_name = type_name.trim_end_matches("Factory").to_string();
     let file_stem = to_snake(&type_name);
-    let dir = root.join("src/database/factories");
+    let dir = root.join("src/factories");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
         bail!("already exists: {}", path.display());
     }
-    fs::write(
-        &path,
-        format!(
-            r#"use async_trait::async_trait;
-use syathir::orm::{{next_id, Factory}};
-// use crate::models::{model};
 
-pub struct {type_name};
+    let schema_file = root.join("schema.syathir");
+    let content = if schema_file.exists() {
+        if let Ok(schema) = schema::check_schema(&schema_file) {
+            if let Some(m) = schema.models.iter().find(|m| m.name.eq_ignore_ascii_case(&model_name)) {
+                schema::codegen::factory::generate_factory_rs(m, &schema.enums)
+            } else {
+                schema_fallback_factory(&type_name)
+            }
+        } else {
+            schema_fallback_factory(&type_name)
+        }
+    } else {
+        schema_fallback_factory(&type_name)
+    };
 
-#[async_trait]
-impl Factory for {type_name} {{
-    type Model = (); // replace with {model}
-
-    fn definition(&self) -> Self::Model {{
-        // {model} {{ id: next_id(), .. }}
-        let _ = next_id();
-        ()
-    }}
-}}
-"#
-        ),
-    )?;
+    fs::write(&path, content)?;
     println!("Added factory {}", path.display());
     Ok(())
 }
+
+fn schema_fallback_factory(type_name: &str) -> String {
+    format!(
+        r#"//! `{type_name}` generated by Syathir.
+
+use std::collections::HashMap;
+use serde_json::{{json, Value}};
+
+#[derive(Debug, Clone)]
+pub struct {type_name} {{
+    pub attributes: HashMap<String, Value>,
+}}
+
+impl Default for {type_name} {{
+    fn default() -> Self {{
+        Self::new()
+    }}
+}}
+
+impl {type_name} {{
+    pub fn new() -> Self {{
+        let mut attributes = HashMap::new();
+        attributes.insert("id".to_string(), json!(1));
+        Self {{ attributes }}
+    }}
+
+    pub fn set(mut self, key: &str, value: impl Into<Value>) -> Self {{
+        self.attributes.insert(key.to_string(), value.into());
+        self
+    }}
+
+    pub fn make(&self) -> Value {{
+        Value::Object(self.attributes.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+    }}
+}}
+"#
+    )
+}
+
 
 fn add_seeder(name: &str, root: &Path) -> Result<()> {
     let type_name = to_pascal(name);

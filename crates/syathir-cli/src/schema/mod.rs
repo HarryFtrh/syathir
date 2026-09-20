@@ -55,10 +55,23 @@ pub fn check_schema(schema_path: &Path) -> Result<Schema> {
 }
 
 /// Parse, validate, and generate SQL migrations and Rust files from `schema.syathir`.
+#[allow(dead_code)]
 pub fn generate_from_schema(
+
     schema_path: &Path,
     project_root: &Path,
     dialect_name: &str,
+) -> Result<Vec<PathBuf>> {
+    generate_from_schema_with_options(schema_path, project_root, dialect_name, false, true)
+}
+
+/// Advanced schema generator supporting optional Vue 3 / Inertia SFCs and Model factories.
+pub fn generate_from_schema_with_options(
+    schema_path: &Path,
+    project_root: &Path,
+    dialect_name: &str,
+    inertia: bool,
+    factories: bool,
 ) -> Result<Vec<PathBuf>> {
     let schema = check_schema(schema_path)?;
 
@@ -77,12 +90,16 @@ pub fn generate_from_schema(
     let requests_dir = project_root.join("src/http/requests");
     let resources_dir = project_root.join("src/resources");
     let controllers_dir = project_root.join("src/http/controllers");
+    let factories_dir = project_root.join("src/factories");
 
     fs::create_dir_all(&migrations_dir)?;
     fs::create_dir_all(&models_dir)?;
     fs::create_dir_all(&requests_dir)?;
     fs::create_dir_all(&resources_dir)?;
     fs::create_dir_all(&controllers_dir)?;
+    if factories {
+        fs::create_dir_all(&factories_dir)?;
+    }
 
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
 
@@ -90,6 +107,7 @@ pub fn generate_from_schema(
     let mut request_mod_lines = Vec::new();
     let mut resource_mod_lines = Vec::new();
     let mut controller_mod_lines = Vec::new();
+    let mut factory_mod_lines = Vec::new();
 
     for enum_def in &schema.enums {
         let snake = codegen::rust::to_snake(&enum_def.name);
@@ -145,6 +163,47 @@ pub fn generate_from_schema(
         fs::write(&ctrl_path, ctrl_rs)?;
         generated.push(ctrl_path);
         controller_mod_lines.push(format!("pub mod {snake}_controller;\npub use {snake}_controller::*;"));
+
+        // 7. Generate Factory (if enabled)
+        if factories {
+            let factory_rs = codegen::factory::generate_factory_rs(model, &schema.enums);
+            let factory_path = factories_dir.join(format!("{snake}_factory.rs"));
+            fs::write(&factory_path, factory_rs)?;
+            generated.push(factory_path);
+            factory_mod_lines.push(format!("pub mod {snake}_factory;\npub use {snake}_factory::*;"));
+        }
+
+        // 8. Generate Inertia.js Vue 3 components (if enabled)
+        if inertia {
+            let vue_pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
+            let vue_types_dir = project_root.join("resources/js/types");
+            fs::create_dir_all(&vue_pages_dir)?;
+            fs::create_dir_all(&vue_types_dir)?;
+
+            // Types
+            let ts_types = codegen::vue::generate_ts_types(model, &schema.enums);
+            let ts_path = vue_types_dir.join(format!("{snake}.ts"));
+            fs::write(&ts_path, ts_types)?;
+            generated.push(ts_path);
+
+            // Index.vue
+            let index_vue = codegen::vue::generate_vue_index(model);
+            let index_path = vue_pages_dir.join("Index.vue");
+            fs::write(&index_path, index_vue)?;
+            generated.push(index_path);
+
+            // Show.vue
+            let show_vue = codegen::vue::generate_vue_show(model);
+            let show_path = vue_pages_dir.join("Show.vue");
+            fs::write(&show_path, show_vue)?;
+            generated.push(show_path);
+
+            // Form.vue
+            let form_vue = codegen::vue::generate_vue_form(model, &schema.enums);
+            let form_path = vue_pages_dir.join("Form.vue");
+            fs::write(&form_path, form_vue)?;
+            generated.push(form_path);
+        }
     }
 
     // Auto-export mod.rs files
@@ -164,8 +223,25 @@ pub fn generate_from_schema(
     fs::write(&controllers_mod_path, format!("//! Auto-generated RESTful controllers.\n\n{}\n", controller_mod_lines.join("\n\n")))?;
     generated.push(controllers_mod_path);
 
+    if factories && !factory_mod_lines.is_empty() {
+        let factories_mod_path = factories_dir.join("mod.rs");
+        fs::write(&factories_mod_path, format!("//! Auto-generated Model factories.\n\n{}\n", factory_mod_lines.join("\n\n")))?;
+        generated.push(factories_mod_path);
+    }
+
     Ok(generated)
 }
+
+/// Export OpenAPI 3.1 JSON specification from `schema.syathir`.
+pub fn export_openapi_spec(
+    schema_path: &Path,
+    title: &str,
+    version: &str,
+) -> Result<serde_json::Value> {
+    let schema = check_schema(schema_path)?;
+    Ok(codegen::openapi::generate_openapi_spec(&schema, title, version))
+}
+
 
 /// Generate incremental migration by diffing current schema against `.syathir.lock`.
 /// Saves the new migration file to `migrations/` and updates `.syathir.lock`.

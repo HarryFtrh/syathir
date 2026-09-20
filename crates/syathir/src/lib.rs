@@ -85,4 +85,7 @@ pub mod prelude {
     pub use syathir_resource::{PaginatedResponse, PaginationMeta, PaginationQuery, Resource, ResourceObject};
     #[cfg(feature = "validation")]
     pub use syathir_validation::{FormReq, FormRequest, Validate, Validated};
+    #[cfg(feature = "view")]
+    pub use syathir_view::{Inertia, InertiaPage, InertiaResponse};
 }
+

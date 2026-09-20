@@ -8,3 +8,11 @@ description = "View / template layer for syathir (Blade-inspired — scaffold)"
 [dependencies]
 syathir-core = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+axum = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+
+

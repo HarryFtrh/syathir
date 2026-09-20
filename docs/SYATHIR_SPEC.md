@@ -164,6 +164,63 @@ When running `syathir generate` (or `syathir schema generate`), Syathir automati
 - `src/http/requests/<model>_request.rs` + `src/http/requests/mod.rs`: `Create*Request` and `Update*Request` structs with declarative validation rules.
 - `src/resources/<model>_resource.rs` + `src/resources/mod.rs`: Serialized API DTOs adhering to JSON API standards.
 - `src/http/controllers/<model>_controller.rs` + `src/http/controllers/mod.rs`: Complete RESTful CRUD handlers (`index`, `show`, `store`, `update`, `destroy`) with pre-wired Axum `router()`.
+- `src/factories/<model>_factory.rs` + `src/factories/mod.rs`: Type-safe test model factories with realistic deterministic mock defaults and tenant scope injection.
 - Auto-aggregated `mod.rs` files automatically re-export all generated modules with zero import fatigue.
+
+---
+
+## 11. Full-Stack Inertia.js Protocol & Vue 3 Code Generation
+
+Syathir provides first-class full-stack DX via the Inertia.js protocol (`syathir-view::Inertia`) and automated Vue 3 Single File Component (SFC) generation (`syathir generate --inertia`):
+
+### Protocol Details:
+- **Axum Extractor**: Handlers extract `Inertia` from incoming request headers (`X-Inertia: true`).
+- **SPA Routing**: Subsequent Inertia visits receive JSON `{ "component": "...", "props": { ... }, "url": "...", "version": "..." }` with headers `X-Inertia: true` and `Vary: X-Inertia`.
+- **Initial HTML Bootstrap**: Cold browser loads automatically render standard HTML with `<div id="app" data-page="..."></div>`.
+
+### Generated Vue 3 Artifacts (`resources/js/`):
+- `types/<model>.ts`: Full TypeScript interfaces (`<Model>`, `Create<Model>Input`, `Update<Model>Input`, and Enum unions).
+- `Pages/<Model>/Index.vue`: Responsive Tailwind data table with instant client search filtering, status badges, view/edit links, and confirm-guarded Inertia `router.delete()` actions.
+- `Pages/<Model>/Show.vue`: Structured detail card displaying record properties and relations with back navigation.
+- `Pages/<Model>/Form.vue`: Unified reactive Create & Edit form using `@inertiajs/vue3` `useForm()`. Automatically creates typed HTML inputs (`text`, `textarea`, `number`, `checkbox`, `datetime-local`, `<select>` for Enums) and binds server validation errors (`form.errors.<field>`).
+- **Rule 3 Compliance**: Strictly ZERO dummy fallback mocks (`.catch(() => ({ data: ... }))`). Every page consumes real server props.
+
+---
+
+## 12. OpenAPI v3.1 Specification Export
+
+Syathir can export the complete API specification directly from the compiled Schema AST and IR:
+```bash
+syathir openapi:export --output openapi.json
+# or
+syathir schema export-openapi --output openapi.json
+```
+
+### Spec Capabilities:
+- Compliant with **OpenAPI Specification v3.1.0**.
+- Automatically generates RESTful operations:
+  - `GET /api/{plural}` (list collection)
+  - `POST /api/{plural}` (create item, consumes `Create{Model}Request`)
+  - `GET /api/{plural}/{id}` (show item)
+  - `PUT /api/{plural}/{id}` (update item, consumes `Update{Model}Request`)
+  - `DELETE /api/{plural}/{id}` (destroy item)
+- Maps schema fields and directives to OpenAPI 3.1 JSON Schema:
+  - Numeric ranges (`@min` -> `minimum`, `@max` -> `maximum`)
+  - String constraints (`string(N)` -> `maxLength`, `@email` -> `format: "email"`)
+  - Custom Enums -> `type: "string", enum: [...]`
+  - Global `ValidationError` response schema (HTTP 422).
+
+---
+
+## 13. Schema-Driven Model Factories & Test Seeders
+
+Model factories (`src/factories/<model>_factory.rs`) generate mock data for integration testing and database seeders:
+```bash
+syathir add factory Order
+```
+- Automatically provides realistic deterministic defaults for all primitive types, timestamps, and enums.
+- Automatically generates `tenant_id: 1` and `location_id: 1` on models marked with `@tenant`, preventing Fail-Closed RLS blocks during testing and seeding (Rule 4 & Rule 5).
+- Provides a fluent builder API: `.set("status", "COMPLETED").make()`.
+
 
 
