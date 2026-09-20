@@ -29,6 +29,11 @@ impl LocalDisk {
     }
 
     fn resolve(&self, path: &str) -> Result<PathBuf> {
+        if path.contains('\0') {
+            return Err(SyathirError::Validation(format!(
+                "Null byte detected in storage path '{path}'"
+            )));
+        }
         let clean = path.trim_start_matches(['/', '\\']);
         let rel = Path::new(clean);
         for c in rel.components() {
@@ -212,6 +217,10 @@ mod tests {
         assert!(disk.put("../secret.txt", b"evil").await.is_err());
         assert!(disk.delete("../secret.txt").await.is_err());
         assert!(disk.get("docs/../../secret.txt").await.is_err());
+
+        // Null-byte injection attempts
+        assert!(disk.get("file\0.txt").await.is_err());
+        assert!(disk.put("dir/test\0file", b"bad").await.is_err());
     }
 }
 

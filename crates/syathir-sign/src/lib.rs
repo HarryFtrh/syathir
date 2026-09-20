@@ -47,6 +47,9 @@ impl UrlSigner {
         let Some(sig) = map.remove("signature") else {
             return Ok(false);
         };
+        let Ok(sig_bytes) = hex::decode(&sig) else {
+            return Ok(false);
+        };
         let Some(expires) = map.get("expires").and_then(|e| e.parse::<u64>().ok()) else {
             return Ok(false);
         };
@@ -54,8 +57,10 @@ impl UrlSigner {
             return Ok(false);
         }
         let payload = canonical(path, &map);
-        let expected = hex::encode(self.mac(&payload)?);
-        Ok(constant_time_eq(sig.as_bytes(), expected.as_bytes()))
+        let mut mac = HmacSha256::new_from_slice(&self.key)
+            .map_err(|e| SyathirError::Config(e.to_string()))?;
+        mac.update(payload.as_bytes());
+        Ok(mac.verify_slice(&sig_bytes).is_ok())
     }
 
     fn mac(&self, payload: &str) -> Result<Vec<u8>> {
@@ -95,13 +100,6 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 #[cfg(test)]

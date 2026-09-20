@@ -134,9 +134,9 @@ impl MemoryQueue {
     /// Drain up to `max` jobs with exponential retry & dead-letter queue support.
     pub async fn drain(&self, max: usize) -> Result<usize> {
         let mut processed = 0;
-        let now = current_timestamp_ms();
 
         for _ in 0..max {
+            let now = current_timestamp_ms();
             let mut guard = self.inner.lock().await;
             if guard.is_empty() {
                 break;

@@ -31,7 +31,8 @@ pub struct Task {
     job: JobFn,
     pub without_overlapping: bool,
     running: Arc<Mutex<()>>,
-    last_run: Arc<RwLock<Option<Instant>>>,
+    last_run_instant: Arc<RwLock<Option<Instant>>>,
+    last_run_minute: Arc<RwLock<Option<i64>>>,
 }
 
 impl Task {
@@ -42,7 +43,8 @@ impl Task {
             job,
             without_overlapping: false,
             running: Arc::new(Mutex::new(())),
-            last_run: Arc::new(RwLock::new(None)),
+            last_run_instant: Arc::new(RwLock::new(None)),
+            last_run_minute: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -53,7 +55,8 @@ impl Task {
             job,
             without_overlapping: false,
             running: Arc::new(Mutex::new(())),
-            last_run: Arc::new(RwLock::new(None)),
+            last_run_instant: Arc::new(RwLock::new(None)),
+            last_run_minute: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -66,40 +69,38 @@ impl Task {
     pub async fn is_due(&self) -> Result<bool> {
         match &self.trigger {
             Trigger::Every(duration) => {
-                let last = *self.last_run.read().await;
+                let last = *self.last_run_instant.read().await;
                 match last {
                     None => Ok(true),
                     Some(inst) => Ok(inst.elapsed() >= *duration),
                 }
             }
             Trigger::Cron(expr) => {
-                if !cron_matches_current_minute(expr)? {
+                let current_minute = Local::now().timestamp() / 60;
+                let last = *self.last_run_minute.read().await;
+                if last == Some(current_minute) {
                     return Ok(false);
                 }
-                // Ensure a cron job executes at most once per matching minute
-                let last = *self.last_run.read().await;
-                match last {
-                    None => Ok(true),
-                    Some(inst) => Ok(inst.elapsed() >= Duration::from_secs(60)),
-                }
+                cron_matches_current_minute(expr)
             }
         }
     }
 
     pub async fn fire(&self) -> Result<()> {
+        let current_minute = Local::now().timestamp() / 60;
         if self.without_overlapping {
             let Ok(_guard) = self.running.try_lock() else {
                 tracing::warn!(task = %self.name, "task execution skipped: previous run still active");
                 return Ok(());
             };
-            let res = (self.job)().await;
-            *self.last_run.write().await = Some(Instant::now());
-            res
+            *self.last_run_instant.write().await = Some(Instant::now());
+            *self.last_run_minute.write().await = Some(current_minute);
+            (self.job)().await
         } else {
             let _guard = self.running.lock().await;
-            let res = (self.job)().await;
-            *self.last_run.write().await = Some(Instant::now());
-            res
+            *self.last_run_instant.write().await = Some(Instant::now());
+            *self.last_run_minute.write().await = Some(current_minute);
+            (self.job)().await
         }
     }
 }

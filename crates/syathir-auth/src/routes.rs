@@ -62,19 +62,19 @@ pub async fn login(
         .and_then(|s| s.split(',').next())
         .map(|s| s.trim().to_string());
 
-    let throttle_key = client_ip.as_deref().unwrap_or(&body.email);
-
-    if let Err(retry_after) = auth.throttler().check(throttle_key).await {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
-            Json(json!({
-                "success": false,
-                "error": "Too many failed login attempts. Please try again later.",
-                "retry_after": retry_after
-            })),
-        )
-            .into_response();
+    if let Some(ref ip) = client_ip {
+        if let Err(retry_after) = auth.throttler().check(ip).await {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+                Json(json!({
+                    "success": false,
+                    "error": "Too many failed login attempts from your IP. Please try again later.",
+                    "retry_after": retry_after
+                })),
+            )
+                .into_response();
+        }
     }
 
     let creds = Credentials {
