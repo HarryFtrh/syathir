@@ -112,7 +112,12 @@ pub mod prelude {
     #[cfg(all(feature = "mail", feature = "smtp"))]
     pub use syathir_mail::SmtpMailer;
     #[cfg(feature = "notify")]
-    pub use syathir_notify::{Channel, Notifiable, Notification, Notifier};
+    pub use syathir_notify::{
+        Channel, DatabaseChannel, DatabaseNotification, LogDatabase, MemoryDatabase, Notifiable,
+        Notification, Notifier,
+    };
+    #[cfg(all(feature = "notify", feature = "orm"))]
+    pub use syathir_notify::SqlDatabaseChannel;
     #[cfg(feature = "orm")]
     pub use syathir_orm::{
         boot_database, boot_database_url, boot_sqlite, migration_status, rollback, seed_all,

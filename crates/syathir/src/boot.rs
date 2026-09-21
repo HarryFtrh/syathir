@@ -86,6 +86,10 @@ pub trait AppFramework {
     #[cfg(feature = "notify")]
     /// Wire notification dispatcher: registers [`Notifier`] in container & extensions.
     fn with_notifier(self, notifier: Notifier) -> Self;
+
+    #[cfg(all(feature = "notify", feature = "orm"))]
+    /// Wire persistent database notifications using the active [`Db`] connection.
+    fn with_database_notifications(self, db: &Db) -> Self;
 }
 
 impl AppFramework for App {
@@ -159,6 +163,16 @@ impl AppFramework for App {
     #[cfg(feature = "notify")]
     fn with_notifier(self, notifier: Notifier) -> Self {
         self.set_service(notifier.clone()).with_extension(notifier)
+    }
+
+    #[cfg(all(feature = "notify", feature = "orm"))]
+    fn with_database_notifications(self, db: &Db) -> Self {
+        let channel = std::sync::Arc::new(syathir_notify::SqlDatabaseChannel::new(db.conn.clone()));
+        let notifier = Notifier::new().with_database(channel.clone());
+        self.set_service(notifier.clone())
+            .with_extension(notifier)
+            .set_service(channel.clone())
+            .with_extension(channel)
     }
 }
 
