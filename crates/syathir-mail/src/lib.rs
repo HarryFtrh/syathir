@@ -83,6 +83,7 @@ pub trait Mailer: Send + Sync {
 }
 
 /// Facade — `Mail::send(mailable)`.
+#[derive(Clone)]
 pub struct Mail {
     mailer: Arc<dyn Mailer>,
 }

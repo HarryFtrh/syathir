@@ -17,6 +17,24 @@ use syathir_inertia::InertiaConfig;
 #[cfg(feature = "view")]
 use syathir_view::ViewEngine;
 
+#[cfg(feature = "mail")]
+use syathir_mail::Mail;
+
+#[cfg(feature = "storage")]
+use syathir_storage::Storage;
+
+#[cfg(feature = "queue")]
+use syathir_queue::MemoryQueue;
+
+#[cfg(all(feature = "queue", feature = "redis-queue"))]
+use syathir_queue::RedisQueue;
+
+#[cfg(all(feature = "queue", feature = "database-queue"))]
+use syathir_queue::DatabaseQueue;
+
+#[cfg(feature = "notify")]
+use syathir_notify::Notifier;
+
 /// Unified framework integration trait for [`App`].
 pub trait AppFramework {
     /// Attach any `Clone + Send + Sync` value as an Axum extension and service container entry.
@@ -44,6 +62,30 @@ pub trait AppFramework {
     #[cfg(feature = "view")]
     /// Register custom [`ViewEngine`] for template rendering.
     fn with_view_engine(self, engine: ViewEngine) -> Self;
+
+    #[cfg(feature = "mail")]
+    /// Wire mail service: registers [`Mail`] in container & extensions.
+    fn with_mail(self, mail: Mail) -> Self;
+
+    #[cfg(feature = "storage")]
+    /// Wire storage service: registers [`Storage`] disk manager in container & extensions.
+    fn with_storage(self, storage: Storage) -> Self;
+
+    #[cfg(feature = "queue")]
+    /// Wire in-memory queue: registers [`MemoryQueue`] in container & extensions.
+    fn with_memory_queue(self, queue: MemoryQueue) -> Self;
+
+    #[cfg(all(feature = "queue", feature = "redis-queue"))]
+    /// Wire Redis distributed queue: registers [`RedisQueue`] in container & extensions.
+    fn with_redis_queue(self, queue: RedisQueue) -> Self;
+
+    #[cfg(all(feature = "queue", feature = "database-queue"))]
+    /// Wire database queue: registers [`DatabaseQueue`] in container & extensions.
+    fn with_database_queue(self, queue: DatabaseQueue) -> Self;
+
+    #[cfg(feature = "notify")]
+    /// Wire notification dispatcher: registers [`Notifier`] in container & extensions.
+    fn with_notifier(self, notifier: Notifier) -> Self;
 }
 
 impl AppFramework for App {
@@ -87,6 +129,36 @@ impl AppFramework for App {
     #[cfg(feature = "view")]
     fn with_view_engine(self, engine: ViewEngine) -> Self {
         self.set_service(engine.clone()).with_extension(engine)
+    }
+
+    #[cfg(feature = "mail")]
+    fn with_mail(self, mail: Mail) -> Self {
+        self.set_service(mail.clone()).with_extension(mail)
+    }
+
+    #[cfg(feature = "storage")]
+    fn with_storage(self, storage: Storage) -> Self {
+        self.set_service(storage.clone()).with_extension(storage)
+    }
+
+    #[cfg(feature = "queue")]
+    fn with_memory_queue(self, queue: MemoryQueue) -> Self {
+        self.set_service(queue.clone()).with_extension(queue)
+    }
+
+    #[cfg(all(feature = "queue", feature = "redis-queue"))]
+    fn with_redis_queue(self, queue: RedisQueue) -> Self {
+        self.set_service(queue.clone()).with_extension(queue)
+    }
+
+    #[cfg(all(feature = "queue", feature = "database-queue"))]
+    fn with_database_queue(self, queue: DatabaseQueue) -> Self {
+        self.set_service(queue.clone()).with_extension(queue)
+    }
+
+    #[cfg(feature = "notify")]
+    fn with_notifier(self, notifier: Notifier) -> Self {
+        self.set_service(notifier.clone()).with_extension(notifier)
     }
 }
 

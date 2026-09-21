@@ -100,6 +100,7 @@ impl DatabaseChannel for LogDatabase {
 }
 
 /// Dispatcher — `Notification::send(user, n)`.
+#[derive(Clone)]
 pub struct Notifier {
     mail: Option<Mail>,
     database: Option<Arc<dyn DatabaseChannel>>,
