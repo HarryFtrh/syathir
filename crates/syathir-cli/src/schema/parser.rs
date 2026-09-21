@@ -5,7 +5,7 @@
 
 use super::ast::{
     Attribute, DefaultValue, EnumDef, FieldDef, FieldType, ForeignKeyRef, ModelDef, Position, Schema,
-    Span, Spanned,
+    ScopeDef, Span, Spanned,
 };
 use super::error::{Diagnostic, DiagnosticResult};
 use super::lexer::{Lexer, Token, TokenKind};
@@ -21,18 +21,52 @@ impl Parser {
     }
 
     pub fn parse(mut self) -> DiagnosticResult<Schema> {
+        let mut scopes = Vec::new();
         let mut enums = Vec::new();
         let mut models = Vec::new();
 
         while !self.is_eof() {
-            if self.check(&TokenKind::Enum) {
+            if self.check(&TokenKind::Scope) {
+                scopes.push(self.parse_scope()?);
+            } else if self.check(&TokenKind::Enum) {
                 enums.push(self.parse_enum()?);
             } else {
                 models.push(self.parse_model()?);
             }
         }
 
-        Ok(Schema { enums, models })
+        // Implicit scope declaration for legacy @tenant directive
+        if models.iter().any(|m| m.is_tenant_scoped) {
+            if !scopes.iter().any(|s| s.name == "tenant") {
+                scopes.push(ScopeDef {
+                    name: "tenant".to_string(),
+                    parent: None,
+                    span: Span::dummy(),
+                });
+            }
+            if !scopes.iter().any(|s| s.name == "location") {
+                scopes.push(ScopeDef {
+                    name: "location".to_string(),
+                    parent: Some("tenant".to_string()),
+                    span: Span::dummy(),
+                });
+            }
+        }
+
+        Ok(Schema { scopes, enums, models })
+    }
+
+    fn parse_scope(&mut self) -> DiagnosticResult<ScopeDef> {
+        let start_tok = self.expect_token(TokenKind::Scope)?;
+        let name = self.expect_ident()?;
+        let mut parent = None;
+        if self.match_token(&TokenKind::Parent) {
+            parent = Some(self.expect_ident()?);
+        }
+        let end_pos = self.previous_position();
+        let span = Span::new(start_tok.span.start, end_pos);
+
+        Ok(ScopeDef { name, parent, span })
     }
 
     fn parse_enum(&mut self) -> DiagnosticResult<EnumDef> {
@@ -79,14 +113,20 @@ impl Parser {
                         name: "tenant_id".to_string(),
                         field_type: FieldType::Id,
                         optional: false,
-                        attributes: vec![Spanned::new(Attribute::Index, dir_span)],
+                        attributes: vec![
+                            Spanned::new(Attribute::Scope("tenant".to_string()), dir_span),
+                            Spanned::new(Attribute::Index, dir_span),
+                        ],
                         span: dir_span,
                     });
                     fields.push(FieldDef {
                         name: "location_id".to_string(),
                         field_type: FieldType::Id,
                         optional: false,
-                        attributes: vec![Spanned::new(Attribute::Index, dir_span)],
+                        attributes: vec![
+                            Spanned::new(Attribute::Scope("location".to_string()), dir_span),
+                            Spanned::new(Attribute::Index, dir_span),
+                        ],
                         span: dir_span,
                     });
                 } else if dir_name.eq_ignore_ascii_case("timestamps") {
@@ -264,6 +304,12 @@ impl Parser {
             "unique" => (Attribute::Unique, self.previous_position()),
             "index" => (Attribute::Index, self.previous_position()),
             "email" => (Attribute::Email, self.previous_position()),
+            "scope" => {
+                self.expect_token(TokenKind::LParen)?;
+                let scope_name = self.expect_ident()?;
+                let rparen = self.expect_token(TokenKind::RParen)?;
+                (Attribute::Scope(scope_name), rparen.span.end)
+            }
             "min" => {
                 self.expect_token(TokenKind::LParen)?;
                 let val = self.expect_number()?;
@@ -388,6 +434,8 @@ impl Parser {
             match (&tok.kind, kind) {
                 (TokenKind::Model, TokenKind::Model) => true,
                 (TokenKind::Enum, TokenKind::Enum) => true,
+                (TokenKind::Scope, TokenKind::Scope) => true,
+                (TokenKind::Parent, TokenKind::Parent) => true,
                 (TokenKind::Ident(a), TokenKind::Ident(b)) => a == b,
                 (TokenKind::At, TokenKind::At) => true,
                 (TokenKind::LParen, TokenKind::LParen) => true,
@@ -464,17 +512,27 @@ impl Parser {
 
     fn expect_ident(&mut self) -> DiagnosticResult<String> {
         if let Some(tok) = self.peek() {
-            if let TokenKind::Ident(s) = &tok.kind {
-                let val = s.clone();
-                self.advance();
-                return Ok(val);
+            match &tok.kind {
+                TokenKind::Ident(s) => {
+                    let val = s.clone();
+                    self.advance();
+                    Ok(val)
+                }
+                TokenKind::Scope => {
+                    self.advance();
+                    Ok("scope".to_string())
+                }
+                TokenKind::Parent => {
+                    self.advance();
+                    Ok("parent".to_string())
+                }
+                _ => Err(Diagnostic::error(
+                    "E0001",
+                    format!("Expected identifier, found `{:?}`", tok.kind),
+                    tok.span,
+                )
+                .boxed()),
             }
-            Err(Diagnostic::error(
-                "E0001",
-                format!("Expected identifier, found `{:?}`", tok.kind),
-                tok.span,
-            )
-            .boxed())
         } else {
             Err(Diagnostic::error(
                 "E0001",

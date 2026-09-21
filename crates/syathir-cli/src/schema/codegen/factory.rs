@@ -65,6 +65,12 @@ impl {factory_name} {{
         self.set(key, value)
     }}
 
+    /// Scope-aware helper to assign a tenant, organization, branch, etc.
+    pub fn for_scope(mut self, scope: &str, id: i64) -> Self {{
+        self.attributes.insert(format!("{{scope}}_id"), json!(id));
+        self
+    }}
+
     /// Build the JSON representation of the model attributes.
     pub fn make(&self) -> Value {{
         Value::Object(self.attributes.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
@@ -77,7 +83,8 @@ impl {factory_name} {{
 fn generate_field_default(field: &Field, enums: &[Enum], model: &Model) -> String {
     let f_name = field.name.to_ascii_lowercase();
 
-    if f_name == "tenant_id" || f_name == "location_id" {
+    // Any scoped field (tenant, organization, branch, etc.) defaults to id 1
+    if field.scope.is_some() || f_name == "tenant_id" || f_name == "location_id" {
         return "json!(1)".to_string();
     }
 

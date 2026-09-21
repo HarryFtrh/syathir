@@ -28,6 +28,7 @@ impl<'a> SemanticResolver<'a> {
     }
 
     pub fn resolve_and_validate(mut self) -> Result<ir::Schema, Vec<Diagnostic>> {
+        self.verify_scopes();
         self.build_symbol_table();
         self.verify_model_semantics();
         self.resolve_foreign_keys();
@@ -37,6 +38,53 @@ impl<'a> SemanticResolver<'a> {
         }
 
         Ok(self.build_ir())
+    }
+
+    fn verify_scopes(&mut self) {
+        let mut seen_scopes: HashMap<String, ast::Span> = HashMap::new();
+        for scope_def in &self.ast.scopes {
+            if let Some(prev_span) = seen_scopes.get(&scope_def.name) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0105",
+                        format!("duplicate scope definition `{}`", scope_def.name),
+                        scope_def.span,
+                    )
+                    .with_note(format!(
+                        "scope `{}` previously defined at line {}:{}",
+                        scope_def.name, prev_span.start.line, prev_span.start.column
+                    )),
+                );
+                continue;
+            } else {
+                seen_scopes.insert(scope_def.name.clone(), scope_def.span);
+            }
+
+            if let Some(ref parent) = scope_def.parent {
+                if parent == &scope_def.name {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0106",
+                        format!("scope `{}` cannot have itself as parent", scope_def.name),
+                        scope_def.span,
+                    ));
+                }
+            }
+        }
+
+        for scope_def in &self.ast.scopes {
+            if let Some(ref parent) = scope_def.parent {
+                if !seen_scopes.contains_key(parent) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0107",
+                            format!("scope `{}` references unknown parent scope `{}`", scope_def.name, parent),
+                            scope_def.span,
+                        )
+                        .with_help(format!("define `scope {parent}` before referencing it as a parent")),
+                    );
+                }
+            }
+        }
     }
 
     fn build_symbol_table(&mut self) {
@@ -399,6 +447,22 @@ impl<'a> SemanticResolver<'a> {
                         attr.span,
                     ));
                 }
+                Attribute::Scope(scope_name) => {
+                    let scope_exists = self.ast.scopes.iter().any(|s| &s.name == scope_name);
+                    if !scope_exists {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0306",
+                                format!(
+                                    "field `{}.{}` references undefined scope `{scope_name}`",
+                                    model.name, field.name
+                                ),
+                                attr.span,
+                            )
+                            .with_help(format!("declare `scope {scope_name}` at the top of your schema")),
+                        );
+                    }
+                }
                 _ => {}
             }
         }
@@ -468,6 +532,17 @@ impl<'a> SemanticResolver<'a> {
     }
 
     fn build_ir(&self) -> ir::Schema {
+        let ir_scopes = self
+            .ast
+            .scopes
+            .iter()
+            .map(|s| ir::Scope {
+                name: s.name.clone(),
+                parent: s.parent.clone(),
+                span: s.span,
+            })
+            .collect();
+
         let ir_enums = self
             .ast
             .enums
@@ -536,6 +611,7 @@ impl<'a> SemanticResolver<'a> {
                     is_autoincrement: ast_field.is_autoincrement(),
                     is_unique: ast_field.is_unique(),
                     is_indexed: ast_field.is_indexed(),
+                    scope: ast_field.scope().map(|s| s.to_string()),
                     min_val: ast_field.min_val(),
                     max_len: ast_field.max_length(),
                     is_email: ast_field.attributes.iter().any(|a| matches!(a.node, Attribute::Email)),
@@ -560,6 +636,7 @@ impl<'a> SemanticResolver<'a> {
         }
 
         ir::Schema {
+            scopes: ir_scopes,
             enums: ir_enums,
             models: ir_models,
         }

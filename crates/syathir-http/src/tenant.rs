@@ -219,3 +219,183 @@ where
         Ok(OptionalLocationContext(location))
     }
 }
+
+/// Generic scope marker trait for application-defined domains (e.g. Tenant, Organization, School, Branch).
+pub trait ScopeMarker: Clone + Send + Sync + 'static {
+    const SCOPE_NAME: &'static str;
+    const HEADER_NAME: &'static str;
+    const QUERY_PARAM: &'static str;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TenantScope;
+impl ScopeMarker for TenantScope {
+    const SCOPE_NAME: &'static str = "tenant";
+    const HEADER_NAME: &'static str = "X-Tenant-ID";
+    const QUERY_PARAM: &'static str = "tenant_id";
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocationScope;
+impl ScopeMarker for LocationScope {
+    const SCOPE_NAME: &'static str = "location";
+    const HEADER_NAME: &'static str = "X-Location-ID";
+    const QUERY_PARAM: &'static str = "location_id";
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrganizationScope;
+impl ScopeMarker for OrganizationScope {
+    const SCOPE_NAME: &'static str = "organization";
+    const HEADER_NAME: &'static str = "X-Organization-ID";
+    const QUERY_PARAM: &'static str = "organization_id";
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BranchScope;
+impl ScopeMarker for BranchScope {
+    const SCOPE_NAME: &'static str = "branch";
+    const HEADER_NAME: &'static str = "X-Branch-ID";
+    const QUERY_PARAM: &'static str = "branch_id";
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspaceScope;
+impl ScopeMarker for WorkspaceScope {
+    const SCOPE_NAME: &'static str = "workspace";
+    const HEADER_NAME: &'static str = "X-Workspace-ID";
+    const QUERY_PARAM: &'static str = "workspace_id";
+}
+
+/// Generic fail-closed scope context extractor for any user-defined domain scope.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ScopeContext<M: ScopeMarker> {
+    pub id: String,
+    _marker: std::marker::PhantomData<M>,
+}
+
+impl<M: ScopeMarker> Clone for ScopeContext<M> {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            _marker: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<M: ScopeMarker> ScopeContext<M> {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn scope_name(&self) -> &'static str {
+        M::SCOPE_NAME
+    }
+
+    pub fn verify_owner(&self, expected_id: impl AsRef<str>) -> std::result::Result<(), ApiError> {
+        let expected = expected_id.as_ref().trim();
+        if self.id.trim() != expected {
+            return Err(ApiError::new(
+                axum::http::StatusCode::FORBIDDEN,
+                format!("Access denied: you do not have permission to access this {}.", M::SCOPE_NAME),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl<M: ScopeMarker, S> FromRequestParts<S> for ScopeContext<M>
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
+        // 0. Session context
+        if let Some(ctx) = parts.extensions.get::<ScopeContext<M>>() {
+            return Ok(ctx.clone());
+        }
+
+        // 1. Primary Header (e.g. X-Organization-ID)
+        if let Some(val) = parts.headers.get(M::HEADER_NAME).and_then(|v| v.to_str().ok()) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Ok(ScopeContext::new(trimmed));
+            }
+        }
+
+        // 2. Generic Header fallback (e.g. X-Scope-Organization)
+        let alt_header = format!("X-Scope-{}", M::SCOPE_NAME);
+        if let Some(val) = parts.headers.get(&alt_header).and_then(|v| v.to_str().ok()) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Ok(ScopeContext::new(trimmed));
+            }
+        }
+
+        // 3. Query param fallback (?organization_id=)
+        if let Some(query) = parts.uri.query() {
+            for param in query.split('&') {
+                if let Some((k, v)) = param.split_once('=') {
+                    if k == M::QUERY_PARAM && !v.trim().is_empty() {
+                        return Ok(ScopeContext::new(v.trim()));
+                    }
+                }
+            }
+        }
+
+        Err(ApiError::unauthorized_with(format!(
+            "Missing or empty {} header. Fail-closed {} isolation blocked access.",
+            M::HEADER_NAME,
+            M::SCOPE_NAME
+        ))
+        .into_response())
+    }
+}
+
+/// Optional scope context extractor for public or hybrid endpoints.
+#[derive(Debug, PartialEq, Eq)]
+pub struct OptionalScopeContext<M: ScopeMarker>(pub Option<String>, std::marker::PhantomData<M>);
+
+impl<M: ScopeMarker> Clone for OptionalScopeContext<M> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), std::marker::PhantomData)
+    }
+}
+
+impl<M: ScopeMarker> OptionalScopeContext<M> {
+    pub fn id(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
+impl<M: ScopeMarker, S> FromRequestParts<S> for OptionalScopeContext<M>
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
+        let extracted = parts
+            .extensions
+            .get::<ScopeContext<M>>()
+            .map(|c| c.id.clone())
+            .or_else(|| {
+                parts
+                    .headers
+                    .get(M::HEADER_NAME)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+
+        Ok(OptionalScopeContext(extracted, std::marker::PhantomData))
+    }
+}

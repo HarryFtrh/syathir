@@ -10,6 +10,8 @@ use super::error::{Diagnostic, DiagnosticResult};
 pub enum TokenKind {
     Model,
     Enum,
+    Scope,
+    Parent,
     Ident(String),
     At,
     LParen,
@@ -224,6 +226,8 @@ impl<'a> Lexer<'a> {
         match s.as_str() {
             "model" => TokenKind::Model,
             "enum" => TokenKind::Enum,
+            "scope" => TokenKind::Scope,
+            "parent" => TokenKind::Parent,
             _ => TokenKind::Ident(s),
         }
     }

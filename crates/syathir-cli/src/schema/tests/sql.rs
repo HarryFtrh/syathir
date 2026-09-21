@@ -102,3 +102,31 @@ fn test_sql_postgres_tenant_rls_generation() {
     assert!(sql.contains("current_setting('app.current_tenant_id', true)"));
 }
 
+#[test]
+fn test_sql_postgres_custom_scope_rls_generation() {
+    let source = r#"
+        scope organization
+        scope branch parent organization
+
+        model Task {
+            id id @primary
+            organization_id id @scope(organization)
+            branch_id id @scope(branch)
+            title string
+        }
+    "#;
+
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let model = &ir.models[0];
+
+    assert!(model.is_scoped());
+    assert_eq!(model.scoped_fields().len(), 2);
+
+    let sql = generate_migration_sql(model, &PostgresDialect);
+    assert!(sql.contains("ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;"));
+    assert!(sql.contains("ALTER TABLE tasks FORCE ROW LEVEL SECURITY;"));
+    assert!(sql.contains("current_setting('app.current_organization_id', true)"));
+    assert!(sql.contains("current_setting('app.current_branch_id', true)"));
+}
+

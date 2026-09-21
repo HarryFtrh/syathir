@@ -96,3 +96,32 @@ fn test_parser_ergonomic_sugars() {
     assert_eq!(deleted_at.field_type, FieldType::DateTime);
     assert!(deleted_at.optional);
 }
+
+#[test]
+fn test_parser_scope_hierarchy_and_attributes() {
+    let source = r#"
+        scope organization
+        scope branch parent organization
+
+        model Employee {
+            id id @primary
+            organization_id id @scope(organization)
+            branch_id id @scope(branch)
+            full_name string
+        }
+    "#;
+
+    let schema = parse_str(source).expect("parsing scoped schema should succeed");
+    assert_eq!(schema.scopes.len(), 2);
+    assert_eq!(schema.scopes[0].name, "organization");
+    assert_eq!(schema.scopes[0].parent, None);
+    assert_eq!(schema.scopes[1].name, "branch");
+    assert_eq!(schema.scopes[1].parent.as_deref(), Some("organization"));
+
+    let emp = &schema.models[0];
+    assert_eq!(emp.name, "Employee");
+    assert_eq!(emp.fields[1].name, "organization_id");
+    assert_eq!(emp.fields[1].scope(), Some("organization"));
+    assert_eq!(emp.fields[2].name, "branch_id");
+    assert_eq!(emp.fields[2].scope(), Some("branch"));
+}

@@ -102,9 +102,10 @@ pub mod prelude {
         // Axum body & middleware
         Body, Bytes, Next, from_fn, from_fn_with_state,
         // Syathir HTTP framework helpers
-        ApiError, ApiResponse, App, CsrfConfig, CsrfProtection, CsrfToken, HttpResult,
-        IdempotencyStore, Json, LocationContext, MultipartForm, OptionalLocationContext,
-        OptionalTenantContext, RateLimiter, RateLimiterConfig, TenantContext, UploadedFile,
+        ApiError, ApiResponse, App, BranchScope, CsrfConfig, CsrfProtection, CsrfToken, HttpResult,
+        IdempotencyStore, Json, LocationContext, LocationScope, MultipartForm, OptionalLocationContext,
+        OptionalScopeContext, OptionalTenantContext, OrganizationScope, RateLimiter, RateLimiterConfig,
+        ScopeContext, ScopeMarker, TenantContext, TenantScope, UploadedFile, WorkspaceScope,
         serve_router, serve_router_on,
     };
     #[cfg(feature = "mail")]

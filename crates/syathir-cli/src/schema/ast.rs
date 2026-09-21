@@ -43,6 +43,13 @@ impl<T> Spanned<T> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScopeDef {
+    pub name: String,
+    pub parent: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EnumDef {
     pub name: String,
     pub variants: Vec<String>,
@@ -51,6 +58,7 @@ pub struct EnumDef {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Schema {
+    pub scopes: Vec<ScopeDef>,
     pub enums: Vec<EnumDef>,
     pub models: Vec<ModelDef>,
 }
@@ -111,6 +119,8 @@ pub enum Attribute {
     Unique,
     Index,
     References(ForeignKeyRef),
+    // Scope Constraints
+    Scope(String),
     // Validation Constraints
     Min(i64),
     Max(usize),
@@ -134,6 +144,13 @@ impl FieldDef {
 
     pub fn is_indexed(&self) -> bool {
         self.attributes.iter().any(|a| matches!(a.node, Attribute::Index))
+    }
+
+    pub fn scope(&self) -> Option<&str> {
+        self.attributes.iter().find_map(|a| match &a.node {
+            Attribute::Scope(s) => Some(s.as_str()),
+            _ => None,
+        })
     }
 
     #[cfg(test)]

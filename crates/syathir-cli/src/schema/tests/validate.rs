@@ -223,3 +223,34 @@ fn test_validate_valid_enum_and_composite_constraints() {
     assert_eq!(ir.models[0].composite_indexes[0], vec!["status", "tenant_id"]);
 }
 
+#[test]
+fn test_validate_undefined_scope_error() {
+    let source = r#"
+        model Project {
+            id id @primary
+            org_id id @scope(organization)
+            name string
+        }
+    "#;
+
+    let ast = parse_str(source).unwrap();
+    let res = validate_schema(&ast);
+    assert!(res.is_err());
+    let diags = res.unwrap_err();
+    assert!(diags.iter().any(|d| d.code == "E0306"));
+}
+
+#[test]
+fn test_validate_scope_self_parent_error() {
+    let source = r#"
+        scope loop parent loop
+        model Item { id id @primary }
+    "#;
+
+    let ast = parse_str(source).unwrap();
+    let res = validate_schema(&ast);
+    assert!(res.is_err());
+    let diags = res.unwrap_err();
+    assert!(diags.iter().any(|d| d.code == "E0106"));
+}
+

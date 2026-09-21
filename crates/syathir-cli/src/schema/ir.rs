@@ -7,6 +7,13 @@ use super::ast::Span;
 use super::symbols::{FieldId, ModelId};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Scope {
+    pub name: String,
+    pub parent: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Enum {
     pub name: String,
     pub variants: Vec<String>,
@@ -15,6 +22,8 @@ pub struct Enum {
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Schema {
+    #[serde(default)]
+    pub scopes: Vec<Scope>,
     #[serde(default)]
     pub enums: Vec<Enum>,
     pub models: Vec<Model>,
@@ -39,6 +48,14 @@ impl Model {
     pub fn primary_field(&self) -> Option<&Field> {
         self.fields.iter().find(|f| f.is_primary)
     }
+
+    pub fn is_scoped(&self) -> bool {
+        self.is_tenant_scoped || self.fields.iter().any(|f| f.scope.is_some())
+    }
+
+    pub fn scoped_fields(&self) -> Vec<&Field> {
+        self.fields.iter().filter(|f| f.scope.is_some()).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -51,6 +68,8 @@ pub struct Field {
     pub is_autoincrement: bool,
     pub is_unique: bool,
     pub is_indexed: bool,
+    #[serde(default)]
+    pub scope: Option<String>,
     pub min_val: Option<i64>,
     pub max_len: Option<usize>,
     pub is_email: bool,

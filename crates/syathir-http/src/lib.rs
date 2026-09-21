@@ -33,7 +33,11 @@ pub use response::{ApiError, ApiResponse, HttpResult};
 pub use routing::{
     any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,
 };
-pub use tenant::{LocationContext, OptionalLocationContext, OptionalTenantContext, TenantContext};
+pub use tenant::{
+    BranchScope, LocationContext, LocationScope, OptionalLocationContext, OptionalScopeContext,
+    OptionalTenantContext, OrganizationScope, ScopeContext, ScopeMarker, TenantContext,
+    TenantScope, WorkspaceScope,
+};
 
 use std::net::SocketAddr;
 use std::sync::Arc;

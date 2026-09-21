@@ -78,6 +78,7 @@ pub fn generate_ts_types(model: &Model, enums: &[Enum]) -> String {
             && f.name != "created_at"
             && f.name != "updated_at"
             && f.name != "deleted_at"
+            && f.scope.is_none()
             && f.name != "tenant_id"
             && f.name != "location_id"
         {
@@ -365,6 +366,7 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum]) -> String {
                 && f.name != "created_at"
                 && f.name != "updated_at"
                 && f.name != "deleted_at"
+                && f.scope.is_none()
                 && f.name != "tenant_id"
                 && f.name != "location_id"
         })

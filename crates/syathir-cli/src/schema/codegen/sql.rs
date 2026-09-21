@@ -185,13 +185,19 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
         up_sql.push_str(&indexes.join("\n"));
     }
 
-    if model.is_tenant_scoped && dialect.name() == "postgres" {
-        let has_location = model.fields.iter().any(|f| f.name == "location_id");
-        let policy_expr = if has_location {
+    if model.is_scoped() && dialect.name() == "postgres" {
+        let scoped = model.scoped_fields();
+        let policy_expr = if !scoped.is_empty() {
+            scoped
+                .iter()
+                .map(|f| format!("{name} = NULLIF(current_setting('app.current_{name}', true), '')::bigint", name = f.name))
+                .collect::<Vec<_>>()
+                .join("\n                AND ")
+        } else if model.fields.iter().any(|f| f.name == "location_id") {
             "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
-                AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint"
+                AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint".to_string()
         } else {
-            "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
+            "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint".to_string()
         };
         up_sql.push_str(&format!(
             "\n\n-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\

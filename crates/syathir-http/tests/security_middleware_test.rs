@@ -207,3 +207,49 @@ async fn test_csrf_protection_e2e_via_app() {
     let resp_delete = router.oneshot(req_delete).await.unwrap();
     assert_eq!(resp_delete.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn test_generic_scope_context_extractor() {
+    use syathir_http::{BranchScope, OrganizationScope, ScopeContext};
+
+    async fn handler(
+        org: ScopeContext<OrganizationScope>,
+        branch: ScopeContext<BranchScope>,
+    ) -> ApiResponse<serde_json::Value> {
+        ApiResponse::ok(serde_json::json!({
+            "org": org.id(),
+            "branch": branch.id(),
+        }))
+    }
+
+    let app = App::with_config(Config::default())
+        .route("/workspace-info", get(handler));
+    let router = app.into_router();
+
+    // 1. Missing scope headers -> 401 Unauthorized (Fail-Closed)
+    let req_unscoped = Request::builder()
+        .uri("/workspace-info")
+        .body(Body::empty())
+        .unwrap();
+    let resp_unscoped = router.clone().oneshot(req_unscoped).await.unwrap();
+    assert_eq!(resp_unscoped.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Only organization header provided -> 401 Unauthorized (branch still missing)
+    let req_half_scoped = Request::builder()
+        .uri("/workspace-info")
+        .header("x-organization-id", "org-acme-corp")
+        .body(Body::empty())
+        .unwrap();
+    let resp_half_scoped = router.clone().oneshot(req_half_scoped).await.unwrap();
+    assert_eq!(resp_half_scoped.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. Both headers provided -> 200 OK
+    let req_scoped = Request::builder()
+        .uri("/workspace-info")
+        .header("x-organization-id", "org-acme-corp")
+        .header("x-branch-id", "branch-jakarta-selatan")
+        .body(Body::empty())
+        .unwrap();
+    let resp_scoped = router.oneshot(req_scoped).await.unwrap();
+    assert_eq!(resp_scoped.status(), StatusCode::OK);
+}
