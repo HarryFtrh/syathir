@@ -55,8 +55,7 @@ pub async fn seed_users(users: &MemoryUserProvider) -> Result<()> {
     users
         .insert(
             User::new(1, DEMO_EMAIL, "Demo Buyer")
-                .with_role("buyer")
-                .with_tenant(Some(1)),
+                .with_role("buyer"),
             hashed_password.clone(),
         )
         .await;
@@ -64,8 +63,7 @@ pub async fn seed_users(users: &MemoryUserProvider) -> Result<()> {
     users
         .insert(
             User::new(2, BUYER2_EMAIL, "Second Buyer")
-                .with_role("buyer")
-                .with_tenant(Some(1)),
+                .with_role("buyer"),
             hashed_password,
         )
         .await;

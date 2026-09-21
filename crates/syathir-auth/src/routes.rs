@@ -204,7 +204,8 @@ pub async fn forgot_password(
     Extension(auth): Extension<Auth>,
     Json(body): Json<ForgotPasswordRequest>,
 ) -> Response {
-    let user = match auth.users().find_by_email(&body.email).await {
+    let normalized_email = body.email.trim().to_lowercase();
+    let user = match auth.users().find_by_email(&normalized_email).await {
         Ok(u) => u,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
@@ -221,7 +222,7 @@ pub async fn forgot_password(
     );
 
     if user.is_some() {
-        if let Ok(token) = crate::reset::generate_reset_token(&body.email, auth.secret(), 3600) {
+        if let Ok(token) = crate::reset::generate_reset_token(&normalized_email, auth.secret(), 3600) {
             // In non-production environments, expose token for automated API/CLI testing
             if !is_prod {
                 res_data.insert("reset_token".into(), json!(token));
@@ -238,7 +239,7 @@ pub async fn reset_password(
     Json(body): Json<ResetPasswordRequest>,
 ) -> Response {
     let email = match crate::reset::verify_reset_token(&body.token, auth.secret()) {
-        Ok(email) => email,
+        Ok(email) => email.trim().to_lowercase(),
         Err(_) => {
             return (
                 StatusCode::UNAUTHORIZED,

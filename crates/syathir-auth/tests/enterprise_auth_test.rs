@@ -13,11 +13,10 @@ use tower::ServiceExt;
 
 fn setup_test_app() -> (Router, Auth, MemoryUserProvider) {
     let password_hash = hash_password("secret123").expect("hash password");
-    let user = User::new(1, "alice@velora.co.id", "Alice")
-        .with_role("admin")
-        .with_tenant(Some(100));
+    let user = User::new(1, "alice@example.com", "Alice")
+        .with_role("admin");
 
-    let inactive_user = User::new(2, "bob@velora.co.id", "Bob")
+    let inactive_user = User::new(2, "bob@example.com", "Bob")
         .with_role("user")
         .with_active(false);
 
@@ -56,7 +55,7 @@ async fn test_login_success_with_bearer_and_cookie() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
             serde_json::to_vec(&json!({
-                "email": "alice@velora.co.id",
+                "email": "alice@example.com",
                 "password": "secret123",
                 "remember_me": true
             }))
@@ -81,9 +80,8 @@ async fn test_login_success_with_bearer_and_cookie() {
     let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     let token = body["token"].as_str().expect("token string");
-    assert_eq!(body["user"]["email"], "alice@velora.co.id");
+    assert_eq!(body["user"]["email"], "alice@example.com");
     assert_eq!(body["user"]["role"], "admin");
-    assert_eq!(body["user"]["tenant_id"], 100);
 
     // Verify /auth/me via Cookie
     let cookie_val = format!("_syathir_session={token}");
@@ -122,7 +120,7 @@ async fn test_inactive_account_login_rejected() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
             serde_json::to_vec(&json!({
-                "email": "bob@velora.co.id",
+                "email": "bob@example.com",
                 "password": "secret123"
             }))
             .unwrap(),
@@ -136,7 +134,7 @@ async fn test_inactive_account_login_rejected() {
 #[tokio::test]
 async fn test_brute_force_throttling_and_lockout() {
     let password_hash = hash_password("valid_password").unwrap();
-    let user = User::new(1, "throttle@velora.co.id", "Throttled");
+    let user = User::new(1, "throttle@example.com", "Throttled");
     let provider = MemoryUserProvider::from_users([(user, password_hash)]);
 
     let throttler = Arc::new(LoginThrottler::new(ThrottleConfig {
@@ -165,7 +163,7 @@ async fn test_brute_force_throttling_and_lockout() {
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
                 serde_json::to_vec(&json!({
-                    "email": "throttle@velora.co.id",
+                    "email": "throttle@example.com",
                     "password": "wrong_password"
                 }))
                 .unwrap(),
@@ -183,7 +181,7 @@ async fn test_brute_force_throttling_and_lockout() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
             serde_json::to_vec(&json!({
-                "email": "throttle@velora.co.id",
+                "email": "throttle@example.com",
                 "password": "wrong_password"
             }))
             .unwrap(),
@@ -199,7 +197,7 @@ async fn test_brute_force_throttling_and_lockout() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
             serde_json::to_vec(&json!({
-                "email": "throttle@velora.co.id",
+                "email": "throttle@example.com",
                 "password": "valid_password"
             }))
             .unwrap(),
@@ -217,7 +215,7 @@ async fn test_logout_and_logout_all() {
     // Login from device 1
     let (token1, user) = auth
         .attempt(&syathir_auth::Credentials {
-            email: "alice@velora.co.id".into(),
+            email: "alice@example.com".into(),
             password: "secret123".into(),
         })
         .await
@@ -226,7 +224,7 @@ async fn test_logout_and_logout_all() {
     // Login from device 2
     let (token2, _) = auth
         .attempt(&syathir_auth::Credentials {
-            email: "alice@velora.co.id".into(),
+            email: "alice@example.com".into(),
             password: "secret123".into(),
         })
         .await
@@ -250,7 +248,7 @@ async fn test_logout_and_logout_all() {
     // Issue another token for device 3
     let (token3, _) = auth
         .attempt(&syathir_auth::Credentials {
-            email: "alice@velora.co.id".into(),
+            email: "alice@example.com".into(),
             password: "secret123".into(),
         })
         .await
@@ -281,7 +279,7 @@ async fn test_forgot_and_reset_password_flow() {
         .uri("/auth/forgot-password")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
-            serde_json::to_vec(&json!({ "email": "alice@velora.co.id" })).unwrap(),
+            serde_json::to_vec(&json!({ "email": "alice@example.com" })).unwrap(),
         ))
         .unwrap();
 
@@ -311,7 +309,7 @@ async fn test_forgot_and_reset_password_flow() {
     // 3. Old password fails
     let old_login = auth
         .attempt(&syathir_auth::Credentials {
-            email: "alice@velora.co.id".into(),
+            email: "alice@example.com".into(),
             password: "secret123".into(),
         })
         .await;
@@ -320,7 +318,7 @@ async fn test_forgot_and_reset_password_flow() {
     // 4. New password succeeds
     let new_login = auth
         .attempt(&syathir_auth::Credentials {
-            email: "alice@velora.co.id".into(),
+            email: "alice@example.com".into(),
             password: "BrandNewPassword2026!".into(),
         })
         .await;

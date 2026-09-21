@@ -42,6 +42,7 @@ mod tests {
             request_version: None,
             method: Method::GET,
             config: Arc::new(InertiaConfig::new("v2.1")),
+            ..Default::default()
         };
 
         let resp = inertia
@@ -71,6 +72,7 @@ mod tests {
             request_version: Some("v2.1".into()),
             method: Method::GET,
             config: Arc::new(InertiaConfig::new("v2.1")),
+            ..Default::default()
         };
 
         let resp = inertia
@@ -95,6 +97,7 @@ mod tests {
             request_version: Some("v1.0".into()), // Stale version
             method: Method::GET,
             config: Arc::new(InertiaConfig::new("v2.0")), // Current server version
+            ..Default::default()
         };
 
         assert!(inertia.is_version_mismatch());
@@ -117,6 +120,7 @@ mod tests {
             request_version: Some("1.0".into()),
             method: Method::GET,
             config: Arc::new(InertiaConfig::default()),
+            ..Default::default()
         };
 
         let resp = inertia.location("https://auth.syathir.test/login");
@@ -141,6 +145,7 @@ mod tests {
             request_version: Some("1.0".into()),
             method: Method::POST,
             config: Arc::new(InertiaConfig::default()),
+            ..Default::default()
         };
 
         let resp = inertia_post.redirect("/orders/42");
@@ -156,6 +161,8 @@ mod tests {
             .method(Method::GET)
             .header(&X_INERTIA, "true")
             .header(&X_INERTIA_VERSION, "hash-12345")
+            .header(&X_INERTIA_PARTIAL_COMPONENT, "Order/Index")
+            .header(&X_INERTIA_PARTIAL_DATA, "orders,filters")
             .body(())
             .unwrap();
 
@@ -166,5 +173,37 @@ mod tests {
         assert_eq!(inertia.url, "/orders?sort=desc");
         assert_eq!(inertia.request_version.as_deref(), Some("hash-12345"));
         assert_eq!(inertia.method, Method::GET);
+        assert_eq!(inertia.partial_component.as_deref(), Some("Order/Index"));
+        assert_eq!(inertia.partial_data, vec!["orders", "filters"]);
+    }
+
+    #[tokio::test]
+    async fn test_partial_reloads_filter_props() {
+        let inertia = Inertia {
+            is_inertia: true,
+            url: "/orders".into(),
+            request_version: Some("v1.0".into()),
+            method: Method::GET,
+            partial_component: Some("Order/Index".into()),
+            partial_data: vec!["orders".into()],
+            config: Arc::new(InertiaConfig::new("v1.0")),
+        };
+
+        let resp = inertia
+            .render(
+                "Order/Index",
+                json!({
+                    "orders": [1, 2, 3],
+                    "heavy_stats": { "expensive": "data" },
+                    "user": "Alice"
+                }),
+            )
+            .unwrap();
+
+        let props = &resp.page.props;
+        // Only "orders" should be present; "heavy_stats" and "user" filtered out
+        assert!(props.get("orders").is_some());
+        assert!(props.get("heavy_stats").is_none());
+        assert!(props.get("user").is_none());
     }
 }

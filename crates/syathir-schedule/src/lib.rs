@@ -211,7 +211,7 @@ impl Schedule {
 }
 
 fn cron_matches_current_minute(expr: &str) -> Result<bool> {
-    use chrono::Duration as ChronoDuration;
+    use chrono::{Duration as ChronoDuration, Timelike};
 
     let with_secs = if expr.split_whitespace().count() == 5 {
         format!("0 {expr}")
@@ -223,11 +223,17 @@ fn cron_matches_current_minute(expr: &str) -> Result<bool> {
         .map_err(|e| SyathirError::Config(format!("invalid cron `{expr}`: {e}")))?;
 
     let now = Local::now();
-    let from = now - ChronoDuration::seconds(59);
+    let start_of_minute = now
+        .with_second(0)
+        .and_then(|t| t.with_nanosecond(0))
+        .unwrap_or(now);
+    let from = start_of_minute - ChronoDuration::seconds(1);
+    let end_of_minute = start_of_minute + ChronoDuration::seconds(59);
+
     Ok(schedule
         .after(&from)
         .next()
-        .is_some_and(|t| t <= now + ChronoDuration::seconds(1)))
+        .is_some_and(|t| t <= end_of_minute))
 }
 
 pub fn daily_at(hour: u32, minute: u32) -> String {

@@ -165,8 +165,8 @@ pub async fn idempotency_middleware(
     // Construct isolated scope key: {tenant}:{location}:{auth}:{method}:{path}:{key}
     let tenant_scope = req
         .extensions()
-        .get::<syathir_core::TenantId>()
-        .map(|t| t.0.to_string())
+        .get::<crate::tenant::TenantContext>()
+        .map(|t| t.0.clone())
         .or_else(|| {
             req.headers()
                 .get("X-Tenant-ID")
@@ -179,8 +179,8 @@ pub async fn idempotency_middleware(
 
     let location_scope = req
         .extensions()
-        .get::<syathir_core::LocationId>()
-        .map(|l| l.0.to_string())
+        .get::<crate::tenant::LocationContext>()
+        .map(|l| l.0.clone())
         .or_else(|| {
             req.headers()
                 .get("X-Location-ID")

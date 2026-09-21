@@ -49,7 +49,16 @@ impl Inertia {
             ));
         }
 
-        let props_val = serde_json::to_value(props).map_err(InertiaError::SerializeProps)?;
+        let mut props_val = serde_json::to_value(props).map_err(InertiaError::SerializeProps)?;
+        if self.is_inertia
+            && !self.partial_data.is_empty()
+            && self.partial_component.as_deref() == Some(component)
+        {
+            if let serde_json::Value::Object(ref mut map) = props_val {
+                map.retain(|k, _| self.partial_data.iter().any(|d| d == k));
+            }
+        }
+
         let page = InertiaPage::new(component, props_val, &self.url, &self.config.version);
 
         Ok(InertiaResponse {

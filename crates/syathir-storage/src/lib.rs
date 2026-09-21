@@ -73,15 +73,16 @@ impl Driver for LocalDisk {
 
     async fn delete(&self, path: &str) -> Result<()> {
         let full = self.resolve(path)?;
-        if full.exists() {
-            fs::remove_file(full).await?;
+        match fs::remove_file(full).await {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
         }
-        Ok(())
     }
 
     async fn exists(&self, path: &str) -> Result<bool> {
         let full = self.resolve(path)?;
-        Ok(full.exists())
+        Ok(fs::try_exists(full).await.unwrap_or(false))
     }
 }
 
@@ -195,6 +196,139 @@ impl Storage {
     pub async fn get(&self, path: &str) -> Result<Vec<u8>> {
         self.default_disk()?.get(path).await
     }
+
+    #[cfg(feature = "s3")]
+    /// Register an S3-compatible cloud storage disk (AWS S3, Cloudflare R2, MinIO).
+    pub fn register_s3(&mut self, name: impl Into<String>, config: S3Config) -> Result<&mut Self> {
+        let driver = S3Driver::new(config)?;
+        self.register(name, Disk::new(Arc::new(driver)));
+        Ok(self)
+    }
+}
+
+/// Configuration for connecting to AWS S3, Cloudflare R2, or MinIO.
+#[derive(Debug, Clone)]
+pub struct S3Config {
+    pub bucket: String,
+    pub region: String,
+    pub endpoint: Option<String>,
+    pub access_key: String,
+    pub secret_key: String,
+    pub path_style: bool,
+}
+
+impl S3Config {
+    pub fn new(
+        bucket: impl Into<String>,
+        region: impl Into<String>,
+        access_key: impl Into<String>,
+        secret_key: impl Into<String>,
+    ) -> Self {
+        Self {
+            bucket: bucket.into(),
+            region: region.into(),
+            endpoint: None,
+            access_key: access_key.into(),
+            secret_key: secret_key.into(),
+            path_style: false,
+        }
+    }
+
+    pub fn endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = Some(endpoint.into());
+        self
+    }
+
+    pub fn path_style(mut self, enabled: bool) -> Self {
+        self.path_style = enabled;
+        self
+    }
+}
+
+#[cfg(feature = "s3")]
+pub struct S3Driver {
+    bucket: Box<s3::Bucket>,
+}
+
+#[cfg(feature = "s3")]
+impl S3Driver {
+    pub fn new(config: S3Config) -> Result<Self> {
+        use s3::creds::Credentials;
+        use s3::region::Region;
+        use s3::Bucket;
+
+        let creds = Credentials::new(
+            Some(&config.access_key),
+            Some(&config.secret_key),
+            None,
+            None,
+            None,
+        )
+        .map_err(|e| SyathirError::Config(format!("Invalid S3 credentials: {e}")))?;
+
+        let region = if let Some(endpoint) = config.endpoint {
+            Region::Custom {
+                region: config.region,
+                endpoint,
+            }
+        } else {
+            config
+                .region
+                .parse()
+                .map_err(|e| SyathirError::Config(format!("Invalid S3 region: {e}")))?
+        };
+
+        let mut bucket = Bucket::new(&config.bucket, region, creds)
+            .map_err(|e| SyathirError::Config(format!("Failed to configure S3 bucket: {e}")))?;
+
+        if config.path_style {
+            bucket.set_path_style();
+        }
+
+        Ok(Self { bucket })
+    }
+}
+
+#[cfg(feature = "s3")]
+#[async_trait]
+impl Driver for S3Driver {
+    async fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        let clean = path.trim_start_matches('/');
+        self.bucket
+            .put_object(clean, bytes)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("S3 put error on '{clean}': {e}")))?;
+        Ok(())
+    }
+
+    async fn get(&self, path: &str) -> Result<Vec<u8>> {
+        let clean = path.trim_start_matches('/');
+        let response = self
+            .bucket
+            .get_object(clean)
+            .await
+            .map_err(|e| SyathirError::NotFound(format!("S3 object not found '{clean}': {e}")))?;
+        Ok(response.into_bytes().to_vec())
+    }
+
+    async fn delete(&self, path: &str) -> Result<()> {
+        let clean = path.trim_start_matches('/');
+        self.bucket
+            .delete_object(clean)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("S3 delete error on '{clean}': {e}")))?;
+        Ok(())
+    }
+
+    async fn exists(&self, path: &str) -> Result<bool> {
+        let clean = path.trim_start_matches('/');
+        match self.bucket.head_object(clean).await {
+            Ok((_, 200..=299)) => Ok(true),
+            Ok((_, 404)) => Ok(false),
+            Ok((_, _)) => Ok(false),
+            Err(_) => Ok(false),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -221,6 +355,23 @@ mod tests {
         // Null-byte injection attempts
         assert!(disk.get("file\0.txt").await.is_err());
         assert!(disk.put("dir/test\0file", b"bad").await.is_err());
+    }
+
+    #[test]
+    fn test_s3_config_builder() {
+        let config = S3Config::new("my-bucket", "auto", "test-key", "test-secret")
+            .endpoint("https://account-id.r2.cloudflarestorage.com")
+            .path_style(true);
+
+        assert_eq!(config.bucket, "my-bucket");
+        assert_eq!(config.region, "auto");
+        assert_eq!(config.access_key, "test-key");
+        assert_eq!(config.secret_key, "test-secret");
+        assert_eq!(
+            config.endpoint.as_deref(),
+            Some("https://account-id.r2.cloudflarestorage.com")
+        );
+        assert!(config.path_style);
     }
 }
 

@@ -44,7 +44,8 @@ fn build_from_state(shop: ShopState) -> Result<(Router, ShopState)> {
         .module(&PaymentsModule)
         .with_idempotency(IdempotencyStore::new())
         .with_extension(shop)
-        .with_auth(auth);
+        .with_auth(auth)
+        .with_defaults();
 
     Ok((app.into_router(), state))
 }

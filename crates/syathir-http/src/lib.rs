@@ -9,26 +9,34 @@ pub mod rate_limit;
 pub mod response;
 pub mod routing;
 pub mod tenant;
+pub mod upload;
 
-pub use axum::extract::{Extension, State};
+pub use upload::{MultipartForm, UploadedFile};
+
+// Full Axum and HTTP crate re-exports for batteries-included developer experience
+pub use axum;
+pub use axum::http;
+pub use axum::body::{Body, Bytes};
+pub use axum::extract::{
+    ConnectInfo, Extension, Form, FromRequest, FromRequestParts, MatchedPath, OriginalUri, Path,
+    Query, RawQuery, Request, State,
+};
+pub use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+pub use axum::middleware::{from_fn, from_fn_with_state, Next};
+pub use axum::response::{AppendHeaders, Html, IntoResponse, Redirect, Response};
 pub use axum::{Json, Router};
+
 pub use csrf::{csrf_middleware, CsrfConfig, CsrfProtection, CsrfToken};
 pub use idempotency::{IdempotencyRecord, IdempotencyStore, idempotency_middleware};
 pub use rate_limit::{rate_limit_middleware, RateLimitDecision, RateLimiter, RateLimiterConfig};
 pub use response::{ApiError, ApiResponse, HttpResult};
-pub use routing::{delete, get, patch, post, put};
+pub use routing::{
+    any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,
+};
 pub use tenant::{LocationContext, OptionalLocationContext, OptionalTenantContext, TenantContext};
-
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-
-use axum::extract::Request;
-use axum::http::HeaderValue;
-use axum::middleware::from_fn;
-use axum::response::IntoResponse;
-use axum::routing::MethodRouter;
-use axum::routing::Route;
 use std::convert::Infallible;
 use syathir_core::{AppState, Config, Result, ServiceContainer};
 use tower::Layer;
@@ -270,8 +278,23 @@ impl App {
         self.layer(Extension(ReadinessProbe(probe_fn)))
     }
 
-    /// Attach default middleware stack (CORS + HTTP tracing).
+    /// Apply standard security headers (X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, Referrer-Policy).
+    pub fn with_security_headers(self) -> Self {
+        self.layer(from_fn(crate::middleware::security_headers_middleware))
+    }
+
+    /// Attach default middleware stack (Security Headers + CORS + HTTP tracing).
     pub fn with_defaults(self) -> Self {
+        let methods = [
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::PUT,
+            axum::http::Method::PATCH,
+            axum::http::Method::DELETE,
+            axum::http::Method::HEAD,
+            axum::http::Method::OPTIONS,
+        ];
+
         let is_prod = self.state.config.env.is_production();
         let cors = if is_prod {
             let allowed = std::env::var("CORS_ALLOWED_ORIGINS")
@@ -293,14 +316,20 @@ impl App {
                     .collect();
                 CorsLayer::new()
                     .allow_origin(origins)
-                    .allow_methods(tower_http::cors::Any)
-                    .allow_headers(tower_http::cors::Any)
+                    .allow_methods(methods)
+                    .allow_headers(tower_http::cors::AllowHeaders::mirror_request())
+                    .allow_credentials(true)
             }
         } else {
-            CorsLayer::permissive()
+            CorsLayer::new()
+                .allow_origin(tower_http::cors::AllowOrigin::mirror_request())
+                .allow_methods(methods)
+                .allow_headers(tower_http::cors::AllowHeaders::mirror_request())
+                .allow_credentials(true)
         };
 
-        self.layer(TraceLayer::new_for_http())
+        self.with_security_headers()
+            .layer(TraceLayer::new_for_http())
             .layer(cors)
     }
 

@@ -1,7 +1,13 @@
-//! Multi-tenant context extractors enforcing PostgreSQL Fail-Closed isolation.
+//! Multi-tenant and multi-branch context extractors (Opt-In Framework Feature).
 //!
-//! Under fail-closed isolation, requests lacking a valid tenant identifier
-//! are blocked immediately before reaching domain queries.
+//! Syathir is a domain-agnostic web application framework. Multi-tenancy and
+//! multi-branch isolation are **strictly opt-in** and never forced upon standard
+//! single-tenant applications, standard routes, or default models.
+//!
+//! When an enterprise SaaS or multi-branch application needs strict tenant isolation,
+//! Syathir prepares these ready-to-use extractors (`TenantContext`, `LocationContext`)
+//! to enforce fail-closed security at the HTTP layer, integrating seamlessly with
+//! PostgreSQL Row-Level Security (RLS).
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -43,12 +49,11 @@ where
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
-        // 0. Check authenticated session context (Extension<TenantId> or Extension<TenantContext>)
+        // 0. Check authenticated session context (Extension<TenantContext>)
         let injected_tenant = parts
             .extensions
-            .get::<syathir_core::TenantId>()
-            .map(|t| t.to_string())
-            .or_else(|| parts.extensions.get::<TenantContext>().map(|c| c.0.clone()));
+            .get::<TenantContext>()
+            .map(|c| c.0.clone());
 
         if let Some(session_tenant) = injected_tenant {
             // Anti-spoofing: if client passes an explicit X-Tenant-ID header, it MUST match the authenticated tenant
@@ -107,9 +112,8 @@ where
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
         let tenant = parts
             .extensions
-            .get::<syathir_core::TenantId>()
-            .map(|t| t.to_string())
-            .or_else(|| parts.extensions.get::<TenantContext>().map(|c| c.0.clone()))
+            .get::<TenantContext>()
+            .map(|c| c.0.clone())
             .or_else(|| {
                 parts
                     .headers
@@ -140,12 +144,11 @@ where
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
-        // 0. Check authenticated session context (Extension<LocationId> or Extension<LocationContext>)
+        // 0. Check authenticated session context (Extension<LocationContext>)
         let injected_location = parts
             .extensions
-            .get::<syathir_core::LocationId>()
-            .map(|l| l.to_string())
-            .or_else(|| parts.extensions.get::<LocationContext>().map(|c| c.0.clone()));
+            .get::<LocationContext>()
+            .map(|c| c.0.clone());
 
         if let Some(session_loc) = injected_location {
             if let Some(val) = parts.headers.get("X-Location-ID").and_then(|v| v.to_str().ok()) {
@@ -202,9 +205,8 @@ where
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
         let location = parts
             .extensions
-            .get::<syathir_core::LocationId>()
-            .map(|l| l.to_string())
-            .or_else(|| parts.extensions.get::<LocationContext>().map(|c| c.0.clone()))
+            .get::<LocationContext>()
+            .map(|c| c.0.clone())
             .or_else(|| {
                 parts
                     .headers

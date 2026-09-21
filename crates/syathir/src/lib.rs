@@ -43,16 +43,24 @@ pub use syathir_inertia as inertia;
 
 
 #[cfg(feature = "http")]
+pub use syathir_http::axum;
+#[cfg(feature = "http")]
 pub use boot::{AppAuth, AppFramework};
 #[cfg(all(feature = "queue", feature = "schedule"))]
 pub use jobs::enqueue;
 pub use syathir_core::{
     env_bool, env_or, env_parse, env_required, AppConfig, AppState, AuthConfig, Config,
-    DatabaseConfig, EventBus, LocationId, MailConfig, QueueConfig, Result, ServerConfig,
-    ServiceContainer, StorageConfig, SyathirError, TenantId,
+    DatabaseConfig, EventBus, MailConfig, QueueConfig, Result, ServerConfig,
+    ServiceContainer, StorageConfig, SyathirError,
 };
 #[cfg(feature = "http")]
-pub use syathir_http::{serve_router, serve_router_on, App, Extension, HttpResult, Json, Router, State};
+pub use syathir_http::{
+    any, delete, get, head, options, patch, post, put, serve_router, serve_router_on, trace,
+    App, Body, Bytes, ConnectInfo, Extension, Form, FromRequest, FromRequestParts, HeaderMap,
+    HeaderName, HeaderValue, Html, HttpResult, IntoResponse, Json, MatchedPath, Method,
+    MethodFilter, MethodRouter, Next, OriginalUri, Path, Query, RawQuery, Redirect, Request,
+    Response, Route, Router, State, StatusCode, Uri,
+};
 #[cfg(feature = "module")]
 pub use syathir_module::{AppModules, Module};
 
@@ -60,11 +68,9 @@ pub use syathir_module::{AppModules, Module};
 pub mod prelude {
     pub use crate::{
         env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, Config, DatabaseConfig,
-        EventBus, LocationId, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer,
-        StorageConfig, SyathirError, TenantId,
+        EventBus, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer,
+        StorageConfig, SyathirError,
     };
-    #[cfg(feature = "http")]
-    pub use crate::{serve_router, serve_router_on, App, Extension, HttpResult, Json, Router, State};
     #[cfg(feature = "http")]
     pub use crate::{AppAuth, AppFramework};
     #[cfg(feature = "module")]
@@ -74,35 +80,76 @@ pub mod prelude {
 
     #[cfg(feature = "auth")]
     pub use syathir_auth::{
-        bearer_auth, hash_password, verify_password, Argon2Hasher, Auth, AuthUser, Credentials,
-        CurrentUser, Hasher, MaybeUser, MemoryTokenStore, MemoryUserProvider, TokenStore, User,
-        UserRecord,
+        auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie,
+        extract_session_token, generate_reset_token, hash_password, verify_password,
+        verify_reset_token, Argon2Hasher, Auth, AuthUser, Credentials, CurrentUser, Hasher,
+        LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, ThrottleConfig,
+        TokenStore, User, UserProvider, UserRecord, SESSION_COOKIE_NAME,
     };
     pub use syathir_core::config::Env;
     #[cfg(feature = "http")]
     pub use syathir_http::{
-        ApiError, ApiResponse, CsrfConfig, CsrfProtection, CsrfToken, IdempotencyStore,
-        LocationContext, OptionalLocationContext, OptionalTenantContext, RateLimiter,
-        RateLimiterConfig, TenantContext,
+        // Axum routing
+        any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter,
+        Route, Router,
+        // Axum extractors
+        ConnectInfo, Extension, Form, FromRequest, FromRequestParts, MatchedPath, OriginalUri,
+        Path, Query, RawQuery, Request, State,
+        // Axum responses
+        AppendHeaders, Html, IntoResponse, Redirect, Response,
+        // Axum HTTP primitives
+        header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri,
+        // Axum body & middleware
+        Body, Bytes, Next, from_fn, from_fn_with_state,
+        // Syathir HTTP framework helpers
+        ApiError, ApiResponse, App, CsrfConfig, CsrfProtection, CsrfToken, HttpResult,
+        IdempotencyStore, Json, LocationContext, MultipartForm, OptionalLocationContext,
+        OptionalTenantContext, RateLimiter, RateLimiterConfig, TenantContext, UploadedFile,
+        serve_router, serve_router_on,
     };
-    #[cfg(feature = "http")]
-    pub use syathir_http::routing::{delete, get, patch, post, put};
     #[cfg(feature = "mail")]
-    pub use syathir_mail::{Mail, Mailable, Message};
+    pub use syathir_mail::{Mail, Mailable, Message, SmtpConfig};
+    #[cfg(all(feature = "mail", feature = "smtp"))]
+    pub use syathir_mail::SmtpMailer;
     #[cfg(feature = "notify")]
     pub use syathir_notify::{Channel, Notifiable, Notification, Notifier};
     #[cfg(feature = "orm")]
-    pub use syathir_orm::{boot_database, boot_database_url, boot_sqlite, DatabaseTransaction, Db, Factory, MemoryStore, Migrator, Model, Seeder};
+    pub use syathir_orm::{
+        boot_database, boot_database_url, boot_sqlite, migration_status, rollback, seed_all,
+        Backend, DatabaseTransaction, Db, DbOptions, Factory, MemoryStore, Migrator, Model, Seeder,
+        // SeaORM core re-exports
+        sea_orm, sea_query, ActiveModelBehavior, ActiveModelTrait, ActiveValue, ColumnTrait,
+        Condition, ConnectionTrait, EntityTrait, IntoActiveModel, JoinType, LoaderTrait,
+        ModelTrait, NotSet, Order, PaginatorTrait, PrimaryKeyTrait, QueryFilter, QueryOrder,
+        QuerySelect, RelationTrait, Related, Set, TransactionTrait,
+    };
     #[cfg(feature = "queue")]
-    pub use syathir_queue::{FailedJob, Job, JobMetadata, MemoryQueue, Queue};
+    pub use syathir_queue::{FailedJob, Job, JobMetadata, JobPayload, JobRegistry, MemoryQueue, Queue};
+    #[cfg(all(feature = "queue", feature = "redis-queue"))]
+    pub use syathir_queue::RedisQueue;
+    #[cfg(all(feature = "queue", feature = "database-queue"))]
+    pub use syathir_queue::DatabaseQueue;
     #[cfg(feature = "resource")]
     pub use syathir_resource::{PaginatedResponse, PaginationMeta, PaginationQuery, Resource, ResourceObject};
     #[cfg(feature = "validation")]
-    pub use syathir_validation::{FormReq, FormRequest, Validate, Validated};
+    pub use syathir_validation::{
+        validator, FormReq, FormRequest, FormRequestRejection, Validate, Validated,
+        ValidationError, ValidationErrors, ValidationRejection,
+    };
     #[cfg(feature = "view")]
     pub use syathir_view::{render, render_template, ViewEngine};
     #[cfg(feature = "inertia")]
     pub use syathir_inertia::{Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse};
+    #[cfg(feature = "pipeline")]
+    pub use syathir_pipeline::{Pipe, Pipeline};
+    #[cfg(feature = "schedule")]
+    pub use syathir_schedule::{job, Schedule, Task, Trigger};
+    #[cfg(feature = "sign")]
+    pub use syathir_sign::UrlSigner;
+    #[cfg(feature = "storage")]
+    pub use syathir_storage::{Disk, Driver, LocalDisk, MemoryDisk, S3Config, Storage};
+    #[cfg(all(feature = "storage", feature = "s3"))]
+    pub use syathir_storage::S3Driver;
 }
 
 

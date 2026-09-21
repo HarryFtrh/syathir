@@ -7,7 +7,9 @@ use axum::http::request::Parts;
 use axum::http::Method;
 
 use super::config::InertiaConfig;
-use super::headers::{X_INERTIA, X_INERTIA_VERSION};
+use super::headers::{
+    X_INERTIA, X_INERTIA_PARTIAL_COMPONENT, X_INERTIA_PARTIAL_DATA, X_INERTIA_VERSION,
+};
 
 /// Axum extractor providing typed Inertia request context.
 #[derive(Debug, Clone)]
@@ -20,6 +22,10 @@ pub struct Inertia {
     pub request_version: Option<String>,
     /// Request HTTP method (GET, POST, etc.).
     pub method: Method,
+    /// Target component name for partial reloads (`X-Inertia-Partial-Component`).
+    pub partial_component: Option<String>,
+    /// Requested prop keys for partial reloads (`X-Inertia-Partial-Data`).
+    pub partial_data: Vec<String>,
     /// Global server-side Inertia configuration.
     pub config: Arc<InertiaConfig>,
 }
@@ -31,6 +37,8 @@ impl Default for Inertia {
             url: "/".to_string(),
             request_version: None,
             method: Method::GET,
+            partial_component: None,
+            partial_data: Vec::new(),
             config: Arc::new(InertiaConfig::default()),
         }
     }
@@ -85,6 +93,25 @@ where
 
         let method = parts.method.clone();
 
+        let partial_component = parts
+            .headers
+            .get(&X_INERTIA_PARTIAL_COMPONENT)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let partial_data = parts
+            .headers
+            .get(&X_INERTIA_PARTIAL_DATA)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| {
+                s.split(',')
+                    .map(|k| k.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
         let config = parts
             .extensions
             .get::<Arc<InertiaConfig>>()
@@ -96,6 +123,8 @@ where
             url,
             request_version,
             method,
+            partial_component,
+            partial_data,
             config,
         })
     }

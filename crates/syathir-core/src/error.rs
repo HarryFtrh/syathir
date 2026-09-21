@@ -30,6 +30,9 @@ pub enum SyathirError {
     #[error("database error: {0}")]
     Database(String),
 
+    #[error("internal error: {0}")]
+    Internal(String),
+
     #[error(transparent)]
     Anyhow(#[from] anyhow::Error),
 

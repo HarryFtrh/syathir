@@ -5,12 +5,21 @@ edition.workspace = true
 license.workspace = true
 description = "Job queue for Syathir — MemoryQueue + Job trait"
 
+[features]
+default = []
+redis-driver = ["dep:redis"]
+database-driver = ["dep:sea-orm"]
+
 [dependencies]
 syathir-core = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
+redis = { workspace = true, optional = true }
+sea-orm = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

@@ -5,14 +5,19 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use syathir_core::Result;
+use serde::{Deserialize, Serialize};
+use syathir_core::{Result, SyathirError};
 use tokio::sync::Mutex;
+#[cfg(any(feature = "redis-driver", feature = "database-driver"))]
+use uuid::Uuid;
 
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -288,6 +293,264 @@ impl Dispatcher {
     }
 }
 
+/// Serialized payload envelope for distributed queue systems.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobPayload {
+    pub id: String,
+    pub name: String,
+    pub queue: String,
+    pub payload: String,
+    pub attempts: u32,
+    pub max_attempts: u32,
+    pub available_at_ms: u64,
+}
+
+pub type BoxFutureResult = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+pub type AsyncJobHandler = Arc<dyn Fn(&str) -> BoxFutureResult + Send + Sync>;
+
+/// Registry of job handlers for distributed queues (Redis / Database).
+#[derive(Default, Clone)]
+pub struct JobRegistry {
+    handlers: Arc<RwLock<HashMap<String, AsyncJobHandler>>>,
+}
+
+impl JobRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register an asynchronous handler for a named job.
+    pub fn register<F, Fut>(&self, job_name: impl Into<String>, handler: F)
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        let h = Arc::new(move |payload: &str| {
+            let fut = handler(payload.to_string());
+            Box::pin(fut) as BoxFutureResult
+        });
+        self.handlers.write().unwrap().insert(job_name.into(), h);
+    }
+
+    /// Execute a job by name with the given payload string.
+    pub async fn execute(&self, name: &str, payload: &str) -> Result<()> {
+        let handler = self
+            .handlers
+            .read()
+            .unwrap()
+            .get(name)
+            .cloned()
+            .ok_or_else(|| {
+                SyathirError::NotFound(format!("No queue job handler registered for '{name}'"))
+            })?;
+        handler(payload).await
+    }
+}
+
+#[cfg(feature = "redis-driver")]
+#[derive(Clone)]
+pub struct RedisQueue {
+    client: redis::Client,
+    queue_name: String,
+}
+
+#[cfg(feature = "redis-driver")]
+impl RedisQueue {
+    pub fn connect(url: &str) -> Result<Self> {
+        let client = redis::Client::open(url)
+            .map_err(|e| SyathirError::Config(format!("Invalid Redis connection URL: {e}")))?;
+        Ok(Self {
+            client,
+            queue_name: "default".into(),
+        })
+    }
+
+    pub fn with_queue(mut self, queue: impl Into<String>) -> Self {
+        self.queue_name = queue.into();
+        self
+    }
+
+    pub async fn push(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
+        use redis::AsyncCommands;
+        let mut conn = self
+            .client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
+
+        let id = format!("job-{}", Uuid::new_v4());
+        let job = JobPayload {
+            id: id.clone(),
+            name: name.to_string(),
+            queue: self.queue_name.clone(),
+            payload: payload.to_string(),
+            attempts: 0,
+            max_attempts: max_retries,
+            available_at_ms: current_timestamp_ms(),
+        };
+
+        let json = serde_json::to_string(&job)
+            .map_err(|e| SyathirError::Internal(format!("Failed to serialize job: {e}")))?;
+
+        let key = format!("syathir_queue:{}", self.queue_name);
+        let _: () = conn
+            .rpush(key, json)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis RPUSH error: {e}")))?;
+
+        Ok(id)
+    }
+
+    pub async fn pop(&self) -> Result<Option<JobPayload>> {
+        use redis::AsyncCommands;
+        let mut conn = self
+            .client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
+
+        let key = format!("syathir_queue:{}", self.queue_name);
+        let val: Option<String> = conn
+            .lpop(key, None)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis LPOP error: {e}")))?;
+
+        match val {
+            Some(json) => {
+                let job: JobPayload = serde_json::from_str(&json).map_err(|e| {
+                    SyathirError::Internal(format!("Invalid job JSON from Redis: {e}"))
+                })?;
+                Ok(Some(job))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub async fn len(&self) -> Result<usize> {
+        use redis::AsyncCommands;
+        let mut conn = self
+            .client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
+
+        let key = format!("syathir_queue:{}", self.queue_name);
+        let len: usize = conn
+            .llen(key)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis LLEN error: {e}")))?;
+        Ok(len)
+    }
+}
+
+#[cfg(feature = "database-driver")]
+#[derive(Clone)]
+pub struct DatabaseQueue {
+    db: sea_orm::DatabaseConnection,
+    queue_name: String,
+}
+
+#[cfg(feature = "database-driver")]
+impl DatabaseQueue {
+    pub fn new(db: sea_orm::DatabaseConnection) -> Self {
+        Self {
+            db,
+            queue_name: "default".into(),
+        }
+    }
+
+    pub fn with_queue(mut self, queue: impl Into<String>) -> Self {
+        self.queue_name = queue.into();
+        self
+    }
+
+    pub async fn push(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let id = format!("job-{}", Uuid::new_v4());
+        let now = current_timestamp_ms() as i64;
+
+        let stmt = Statement::from_sql_and_values(
+            self.db.get_database_backend(),
+            "INSERT INTO _syathir_jobs (id, queue, name, payload, attempts, max_attempts, available_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            [
+                id.clone().into(),
+                self.queue_name.clone().into(),
+                name.to_string().into(),
+                payload.to_string().into(),
+                0.into(),
+                (max_retries as i64).into(),
+                now.into(),
+            ],
+        );
+
+        self.db
+            .execute(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to insert queued job: {e}")))?;
+
+        Ok(id)
+    }
+
+    pub async fn pop(&self) -> Result<Option<JobPayload>> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let now = current_timestamp_ms() as i64;
+
+        let select_sql = match self.db.get_database_backend() {
+            sea_orm::DatabaseBackend::Postgres => {
+                "DELETE FROM _syathir_jobs WHERE id = (
+                    SELECT id FROM _syathir_jobs
+                    WHERE queue = $1 AND available_at <= $2
+                    ORDER BY id ASC
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT 1
+                ) RETURNING id, queue, name, payload, attempts, max_attempts, available_at"
+            }
+            _ => {
+                "DELETE FROM _syathir_jobs WHERE id = (
+                    SELECT id FROM _syathir_jobs
+                    WHERE queue = $1 AND available_at <= $2
+                    ORDER BY id ASC
+                    LIMIT 1
+                ) RETURNING id, queue, name, payload, attempts, max_attempts, available_at"
+            }
+        };
+
+        let stmt = Statement::from_sql_and_values(
+            self.db.get_database_backend(),
+            select_sql,
+            [self.queue_name.clone().into(), now.into()],
+        );
+
+        let query_res = self
+            .db
+            .query_one(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to pop database job: {e}")))?;
+
+        if let Some(row) = query_res {
+            let id: String = row.try_get("", "id").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let queue: String = row.try_get("", "queue").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let name: String = row.try_get("", "name").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let payload: String = row.try_get("", "payload").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let attempts: i64 = row.try_get("", "attempts").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let max_attempts: i64 = row.try_get("", "max_attempts").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let available_at: i64 = row.try_get("", "available_at").map_err(|e| SyathirError::Database(e.to_string()))?;
+
+            Ok(Some(JobPayload {
+                id,
+                name,
+                queue,
+                payload,
+                attempts: attempts as u32,
+                max_attempts: max_attempts as u32,
+                available_at_ms: available_at as u64,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,5 +678,27 @@ mod tests {
 
         queue.clear_dlq().await;
         assert_eq!(queue.dlq_len().await, 0);
+    }
+
+    #[tokio::test]
+    async fn test_job_registry_execution() {
+        let registry = JobRegistry::new();
+        let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exec_clone = executed.clone();
+
+        registry.register("send_sms", move |payload: String| {
+            let flag = exec_clone.clone();
+            async move {
+                assert_eq!(payload, "08123456789");
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        });
+
+        registry.execute("send_sms", "08123456789").await.unwrap();
+        assert!(executed.load(Ordering::SeqCst));
+
+        // Non-existent job
+        assert!(registry.execute("unknown_job", "").await.is_err());
     }
 }

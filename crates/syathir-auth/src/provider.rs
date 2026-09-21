@@ -87,7 +87,7 @@ impl MemoryUserProvider {
         for (user, password) in users {
             by_id.insert(user.id, user.clone());
             by_email.insert(
-                user.email.clone(),
+                user.email.trim().to_lowercase(),
                 UserRecord {
                     user,
                     password: password.into(),
@@ -100,13 +100,13 @@ impl MemoryUserProvider {
     }
 
     pub async fn insert(&self, user: User, password: impl Into<String>) {
-        let email = user.email.clone();
+        let email_key = user.email.trim().to_lowercase();
         let id = user.id;
         let record = UserRecord {
             user: user.clone(),
             password: password.into(),
         };
-        self.by_email.write().await.insert(email, record);
+        self.by_email.write().await.insert(email_key, record);
         self.by_id.write().await.insert(id, user);
     }
 
@@ -118,7 +118,8 @@ impl MemoryUserProvider {
 #[async_trait]
 impl UserProvider for MemoryUserProvider {
     async fn find_by_email(&self, email: &str) -> Result<Option<UserRecord>> {
-        Ok(self.by_email.read().await.get(email).cloned())
+        let key = email.trim().to_lowercase();
+        Ok(self.by_email.read().await.get(&key).cloned())
     }
 
     async fn find_by_id(&self, id: i64) -> Result<Option<User>> {
@@ -126,8 +127,9 @@ impl UserProvider for MemoryUserProvider {
     }
 
     async fn update_password(&self, email: &str, new_password_hash: &str) -> Result<bool> {
+        let key = email.trim().to_lowercase();
         let mut by_email = self.by_email.write().await;
-        if let Some(record) = by_email.get_mut(email) {
+        if let Some(record) = by_email.get_mut(&key) {
             record.password = new_password_hash.to_string();
             Ok(true)
         } else {

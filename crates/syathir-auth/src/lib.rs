@@ -49,8 +49,6 @@ pub struct User {
     pub name: String,
     #[serde(default = "default_role")]
     pub role: String,
-    #[serde(default)]
-    pub tenant_id: Option<i64>,
     #[serde(default = "default_true")]
     pub is_active: bool,
     #[serde(default)]
@@ -71,7 +69,6 @@ impl User {
             email: email.into(),
             name: name.into(),
             role: default_role(),
-            tenant_id: None,
             is_active: true,
             email_verified_at: None,
         }
@@ -79,11 +76,6 @@ impl User {
 
     pub fn with_role(mut self, role: impl Into<String>) -> Self {
         self.role = role.into();
-        self
-    }
-
-    pub fn with_tenant(mut self, tenant_id: Option<i64>) -> Self {
-        self.tenant_id = tenant_id;
         self
     }
 
@@ -285,31 +277,33 @@ impl Auth {
         creds: &Credentials,
         remember_me: bool,
     ) -> Result<(String, User)> {
+        let email_key = creds.email.trim().to_lowercase();
+
         // 1. Check brute-force lockout
-        if let Err(retry_after) = self.throttler.check(&creds.email).await {
+        if let Err(retry_after) = self.throttler.check(&email_key).await {
             return Err(SyathirError::TooManyRequests(retry_after));
         }
 
         // 2. Find user
-        let Some(record) = self.users.find_by_email(&creds.email).await? else {
-            self.throttler.record_failure(&creds.email).await;
+        let Some(record) = self.users.find_by_email(&email_key).await? else {
+            self.throttler.record_failure(&email_key).await;
             return Err(SyathirError::Unauthorized);
         };
 
         // 3. Verify password
         if !self.users.verify_password(&record, &creds.password).await? {
-            self.throttler.record_failure(&creds.email).await;
+            self.throttler.record_failure(&email_key).await;
             return Err(SyathirError::Unauthorized);
         }
 
         // 4. Verify account is active
         if !record.user.is_active {
-            self.throttler.record_failure(&creds.email).await;
+            self.throttler.record_failure(&email_key).await;
             return Err(SyathirError::Forbidden);
         }
 
         // 5. Clear throttle on success
-        self.throttler.clear(&creds.email).await;
+        self.throttler.clear(&email_key).await;
 
         // 6. Issue token
         let user = record.user;

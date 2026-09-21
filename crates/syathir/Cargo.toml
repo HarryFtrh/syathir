@@ -41,6 +41,13 @@ inertia = ["dep:syathir-inertia", "view"]
 resource = ["dep:syathir-resource"]
 pipeline = ["dep:syathir-pipeline"]
 
+# Production external drivers
+production-drivers = ["smtp", "s3", "redis-queue", "database-queue"]
+smtp = ["mail", "syathir-mail/smtp"]
+s3 = ["storage", "syathir-storage/s3"]
+redis-queue = ["queue", "syathir-queue/redis-driver"]
+database-queue = ["queue", "orm", "syathir-queue/database-driver"]
+
 [dependencies]
 syathir-core = { workspace = true }
 syathir-http = { workspace = true, optional = true }

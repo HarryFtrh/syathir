@@ -5,7 +5,8 @@
 mod form_request;
 
 pub use form_request::{FormReq, FormRequest, FormRequestRejection};
-pub use validator::Validate;
+pub use validator;
+pub use validator::{Validate, ValidationError, ValidationErrors};
 
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
@@ -13,7 +14,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
-use validator::ValidationErrors;
 
 /// Extractor that deserializes JSON and runs `Validate` (no authorize step).
 pub struct Validated<T>(pub T);

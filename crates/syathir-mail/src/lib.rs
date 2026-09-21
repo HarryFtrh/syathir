@@ -163,6 +163,148 @@ impl Mailer for MemoryMailer {
     }
 }
 
+/// Configuration for connecting to an external SMTP server.
+#[derive(Debug, Clone)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub from_address: Option<String>,
+    pub starttls: bool,
+}
+
+impl SmtpConfig {
+    pub fn new(host: impl Into<String>, port: u16) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            username: None,
+            password: None,
+            from_address: None,
+            starttls: true,
+        }
+    }
+
+    pub fn with_credentials(
+        mut self,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        self.username = Some(username.into());
+        self.password = Some(password.into());
+        self
+    }
+
+    pub fn from_address(mut self, addr: impl Into<String>) -> Self {
+        self.from_address = Some(addr.into());
+        self
+    }
+
+    pub fn starttls(mut self, enabled: bool) -> Self {
+        self.starttls = enabled;
+        self
+    }
+}
+
+impl Mail {
+    #[cfg(feature = "smtp")]
+    pub fn smtp(config: SmtpConfig) -> Self {
+        Self::new(Arc::new(SmtpMailer::new(config)))
+    }
+}
+
+#[cfg(feature = "smtp")]
+pub struct SmtpMailer {
+    config: SmtpConfig,
+}
+
+#[cfg(feature = "smtp")]
+impl SmtpMailer {
+    pub fn new(config: SmtpConfig) -> Self {
+        Self { config }
+    }
+}
+
+#[cfg(feature = "smtp")]
+#[async_trait]
+impl Mailer for SmtpMailer {
+    async fn send(&self, message: Message) -> Result<()> {
+        use lettre::message::{header::ContentType, Mailbox};
+        use lettre::transport::smtp::authentication::Credentials;
+        use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+        use syathir_core::SyathirError;
+
+        let from_addr = message
+            .from
+            .as_ref()
+            .or(self.config.from_address.as_ref())
+            .cloned()
+            .unwrap_or_else(|| "noreply@syathir.local".to_string());
+
+        let from_mailbox: Mailbox = from_addr
+            .parse()
+            .map_err(|e| SyathirError::Validation(format!("Invalid 'from' address '{from_addr}': {e}")))?;
+
+        let mut builder = lettre::Message::builder()
+            .from(from_mailbox)
+            .subject(&message.subject);
+
+        for to in &message.to {
+            let mailbox: Mailbox = to
+                .parse()
+                .map_err(|e| SyathirError::Validation(format!("Invalid 'to' address '{to}': {e}")))?;
+            builder = builder.to(mailbox);
+        }
+
+        for cc in &message.cc {
+            let mailbox: Mailbox = cc
+                .parse()
+                .map_err(|e| SyathirError::Validation(format!("Invalid 'cc' address '{cc}': {e}")))?;
+            builder = builder.cc(mailbox);
+        }
+
+        for bcc in &message.bcc {
+            let mailbox: Mailbox = bcc
+                .parse()
+                .map_err(|e| SyathirError::Validation(format!("Invalid 'bcc' address '{bcc}': {e}")))?;
+            builder = builder.bcc(mailbox);
+        }
+
+        let email = if message.html {
+            builder
+                .header(ContentType::TEXT_HTML)
+                .body(message.body)
+        } else {
+            builder
+                .header(ContentType::TEXT_PLAIN)
+                .body(message.body)
+        }
+        .map_err(|e| SyathirError::Validation(format!("Failed to build email message: {e}")))?;
+
+        let mut transport_builder = if self.config.starttls {
+            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.config.host)
+                .map_err(|e| SyathirError::Config(format!("Failed to configure STARTTLS relay: {e}")))?
+                .port(self.config.port)
+        } else {
+            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.config.host)
+                .port(self.config.port)
+        };
+
+        if let (Some(user), Some(pass)) = (&self.config.username, &self.config.password) {
+            transport_builder = transport_builder.credentials(Credentials::new(user.clone(), pass.clone()));
+        }
+
+        let transport = transport_builder.build();
+        transport
+            .send(email)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("SMTP transport send error: {e}")))?;
+
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +348,20 @@ mod tests {
         assert_eq!(msg.from.as_deref(), Some("sender@example.comAnother-Header: exploit"));
         assert_eq!(msg.cc[0], "cc@example.com");
         assert_eq!(msg.bcc[0], "bcc@example.com");
+    }
+
+    #[test]
+    fn test_smtp_config_builder() {
+        let config = SmtpConfig::new("smtp.postmarkapp.com", 587)
+            .with_credentials("api_token", "api_token")
+            .from_address("notifications@syathir.co.id")
+            .starttls(true);
+
+        assert_eq!(config.host, "smtp.postmarkapp.com");
+        assert_eq!(config.port, 587);
+        assert_eq!(config.username.as_deref(), Some("api_token"));
+        assert_eq!(config.password.as_deref(), Some("api_token"));
+        assert_eq!(config.from_address.as_deref(), Some("notifications@syathir.co.id"));
+        assert!(config.starttls);
     }
 }

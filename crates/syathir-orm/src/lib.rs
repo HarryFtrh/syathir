@@ -7,7 +7,16 @@ mod migrate;
 
 pub use db::{Backend, Db, DbOptions};
 pub use migrate::{boot_database, boot_database_url, boot_sqlite, resolve_database_url, MigrationFile, MigrationStatus, Migrator};
-pub use sea_orm::DatabaseTransaction;
+// Full SeaORM re-export for batteries-included query and model capabilities
+pub use sea_orm;
+pub use sea_orm::sea_query;
+pub use sea_orm::{
+    ActiveModelBehavior, ActiveModelTrait, ActiveValue, ColumnTrait, Condition, ConnectionTrait,
+    DatabaseBackend, DatabaseConnection, DatabaseTransaction, EntityTrait, FromQueryResult,
+    IntoActiveModel, JoinType, LoaderTrait, ModelTrait, NotSet, Order, PaginatorTrait,
+    PrimaryKeyTrait, QueryFilter, QueryOrder, QuerySelect, RelationTrait, Related, Set, Statement,
+    TransactionTrait, Unchanged,
+};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};

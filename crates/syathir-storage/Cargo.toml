@@ -5,10 +5,15 @@ edition.workspace = true
 license.workspace = true
 description = "Multi-disk storage for Syathir"
 
+[features]
+default = []
+s3 = ["dep:rust-s3"]
+
 [dependencies]
 async-trait = { workspace = true }
 syathir-core = { workspace = true }
 tokio = { workspace = true }
+rust-s3 = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

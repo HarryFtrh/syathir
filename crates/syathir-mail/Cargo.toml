@@ -5,11 +5,16 @@ edition.workspace = true
 license.workspace = true
 description = "Mail DX for Syathir — Mailable + Log/Memory mailers"
 
+[features]
+default = []
+smtp = ["dep:lettre"]
+
 [dependencies]
 async-trait = { workspace = true }
 syathir-core = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+lettre = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
