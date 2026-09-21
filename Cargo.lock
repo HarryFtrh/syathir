@@ -2889,6 +2889,7 @@ dependencies = [
  "syathir-core",
  "syathir-http",
  "tokio",
+ "tower",
  "tracing",
 ]
 

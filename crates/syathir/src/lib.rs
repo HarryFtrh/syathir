@@ -62,7 +62,7 @@ pub use syathir_http::{
     Response, Route, Router, State, StatusCode, Uri,
 };
 #[cfg(feature = "module")]
-pub use syathir_module::{AppModules, Module};
+pub use syathir_module::{AppContracts, AppModules, Contract, ContractRejection, Module};
 
 /// Prelude for application crates — import everything common in one go.
 pub mod prelude {
@@ -74,7 +74,7 @@ pub mod prelude {
     #[cfg(feature = "http")]
     pub use crate::{AppAuth, AppFramework};
     #[cfg(feature = "module")]
-    pub use crate::{AppModules, Module};
+    pub use crate::{AppContracts, AppModules, Contract, ContractRejection, Module};
     #[cfg(all(feature = "queue", feature = "schedule"))]
     pub use crate::enqueue;
 

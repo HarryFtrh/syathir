@@ -18,6 +18,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod contract;
+
+pub use contract::{AppContracts, Contract, ContractRejection};
+
 use axum::Router;
 use syathir_http::App;
 
@@ -87,6 +91,8 @@ impl AppModules for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use axum::response::IntoResponse;
     use axum::routing::get;
     use syathir_http::{Json, Router};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -142,5 +148,107 @@ mod tests {
         let _app = App::with_config(Default::default()).module(&Lifecycle);
         assert!(REGISTERED.load(Ordering::SeqCst));
         assert!(BOOTED.load(Ordering::SeqCst));
+    }
+
+    #[async_trait::async_trait]
+    trait InventoryContract: Send + Sync {
+        async fn check_stock(&self, sku: &str) -> i64;
+    }
+
+    struct MockInventory {
+        stock: i64,
+    }
+
+    #[async_trait::async_trait]
+    impl InventoryContract for MockInventory {
+        async fn check_stock(&self, _sku: &str) -> i64 {
+            self.stock
+        }
+    }
+
+    #[tokio::test]
+    async fn test_bind_and_resolve_contract() {
+        let app = App::with_config(Default::default())
+            .bind_contract::<dyn InventoryContract>(Arc::new(MockInventory { stock: 99 }));
+
+        let contract = app.require_contract::<dyn InventoryContract>().unwrap();
+        let qty = contract.check_stock("SKU-1").await;
+        assert_eq!(qty, 99);
+    }
+
+    #[tokio::test]
+    async fn test_contract_extractor_in_http_route() {
+        use tower::ServiceExt;
+
+        async fn handler(Contract(inv): Contract<dyn InventoryContract>) -> impl IntoResponse {
+            let stock = inv.check_stock("widget").await;
+            axum::Json(serde_json::json!({ "stock": stock }))
+        }
+
+        let app = App::with_config(Default::default())
+            .bind_contract::<dyn InventoryContract>(Arc::new(MockInventory { stock: 42 }))
+            .route("/stock", axum::routing::get(handler));
+
+        let req = axum::http::Request::builder()
+            .uri("/stock")
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let resp = app.into_router().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    struct InventoryModule {
+        stock: i64,
+    }
+
+    impl Module for InventoryModule {
+        fn name(&self) -> &'static str {
+            "inventory"
+        }
+        fn routes(&self) -> Router {
+            Router::new()
+        }
+        fn register(&self, app: &mut App) {
+            app.provide_contract::<dyn InventoryContract>(Arc::new(MockInventory {
+                stock: self.stock,
+            }));
+        }
+    }
+
+    struct OrderModule;
+
+    impl Module for OrderModule {
+        fn name(&self) -> &'static str {
+            "order"
+        }
+        fn routes(&self) -> Router {
+            async fn checkout(Contract(inv): Contract<dyn InventoryContract>) -> impl IntoResponse {
+                let stock = inv.check_stock("laptop").await;
+                axum::Json(serde_json::json!({ "available": stock > 0, "stock": stock }))
+            }
+            Router::new().route("/checkout", axum::routing::post(checkout))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_cross_module_contract_communication() {
+        use tower::ServiceExt;
+
+        // InventoryModule provides dyn InventoryContract
+        // OrderModule consumes dyn InventoryContract via Contract extractor
+        // Neither module imports the other module's concrete struct!
+        let app = App::with_config(Default::default())
+            .module(&InventoryModule { stock: 15 })
+            .module(&OrderModule);
+
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/checkout")
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let resp = app.into_router().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
     }
 }
