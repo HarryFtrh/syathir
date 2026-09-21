@@ -6,7 +6,7 @@ license.workspace = true
 description = "Multi-disk storage for Syathir"
 
 [features]
-default = []
+default = ["s3"]
 s3 = ["dep:rust-s3"]
 
 [dependencies]

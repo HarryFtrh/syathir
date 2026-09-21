@@ -6,7 +6,7 @@ license.workspace = true
 description = "Mail DX for Syathir — Mailable + Log/Memory mailers"
 
 [features]
-default = []
+default = ["smtp"]
 smtp = ["dep:lettre"]
 
 [dependencies]

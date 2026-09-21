@@ -13,9 +13,15 @@ description = "Opinionated modular web application framework for Rust on Axum"
 readme = "../../README.md"
 
 [features]
-default = ["http", "auth", "orm", "validation", "module", "view", "inertia", "resource"]
-full = [
-    "default",
+default = [
+    "http",
+    "auth",
+    "orm",
+    "validation",
+    "module",
+    "view",
+    "inertia",
+    "resource",
     "mail",
     "notify",
     "queue",
@@ -23,7 +29,9 @@ full = [
     "storage",
     "sign",
     "pipeline",
+    "production-drivers",
 ]
+full = ["default"]
 
 http = ["dep:syathir-http", "dep:axum"]
 auth = ["dep:syathir-auth", "http"]

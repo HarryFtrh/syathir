@@ -355,6 +355,15 @@ pub struct RedisQueue {
 }
 
 #[cfg(feature = "redis-driver")]
+impl std::fmt::Debug for RedisQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedisQueue")
+            .field("queue_name", &self.queue_name)
+            .finish()
+    }
+}
+
+#[cfg(feature = "redis-driver")]
 impl RedisQueue {
     pub fn connect(url: &str) -> Result<Self> {
         let client = redis::Client::open(url)
@@ -368,6 +377,10 @@ impl RedisQueue {
     pub fn with_queue(mut self, queue: impl Into<String>) -> Self {
         self.queue_name = queue.into();
         self
+    }
+
+    pub fn queue_name(&self) -> &str {
+        &self.queue_name
     }
 
     pub async fn push(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
@@ -444,7 +457,7 @@ impl RedisQueue {
 }
 
 #[cfg(feature = "database-driver")]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct DatabaseQueue {
     db: sea_orm::DatabaseConnection,
     queue_name: String,
@@ -462,6 +475,10 @@ impl DatabaseQueue {
     pub fn with_queue(mut self, queue: impl Into<String>) -> Self {
         self.queue_name = queue.into();
         self
+    }
+
+    pub fn queue_name(&self) -> &str {
+        &self.queue_name
     }
 
     pub async fn push(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
@@ -700,5 +717,63 @@ mod tests {
 
         // Non-existent job
         assert!(registry.execute("unknown_job", "").await.is_err());
+    }
+
+    #[test]
+    fn test_job_payload_serde_roundtrip() {
+        let payload = JobPayload {
+            id: "job-123".into(),
+            name: "SendWelcomeEmail".into(),
+            queue: "high-priority".into(),
+            payload: r#"{"email":"user@example.com"}"#.into(),
+            attempts: 1,
+            max_attempts: 3,
+            available_at_ms: 1700000000,
+        };
+
+        let json = serde_json::to_string(&payload).unwrap();
+        let decoded: JobPayload = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(decoded.id, payload.id);
+        assert_eq!(decoded.name, payload.name);
+        assert_eq!(decoded.queue, payload.queue);
+        assert_eq!(decoded.payload, payload.payload);
+        assert_eq!(decoded.attempts, payload.attempts);
+        assert_eq!(decoded.max_attempts, payload.max_attempts);
+        assert_eq!(decoded.available_at_ms, payload.available_at_ms);
+    }
+
+    #[cfg(feature = "redis-driver")]
+    #[test]
+    fn test_redis_queue_builder_and_validation() {
+        // Valid URL
+        let queue = RedisQueue::connect("redis://127.0.0.1:6379").unwrap();
+        assert_eq!(queue.queue_name(), "default");
+
+        let custom = queue.with_queue("orders");
+        assert_eq!(custom.queue_name(), "orders");
+
+        // Invalid URL
+        let err = RedisQueue::connect("invalid://:::not a url").unwrap_err();
+        assert!(matches!(err, SyathirError::Config(_)));
+    }
+
+    #[cfg(feature = "redis-driver")]
+    #[tokio::test]
+    async fn test_redis_queue_unreachable_server_graceful_error() {
+        // Connect to an unused port on localhost
+        let queue = RedisQueue::connect("redis://127.0.0.1:16379").unwrap();
+
+        let push_res = queue.push("test_job", "{}", 3).await;
+        assert!(push_res.is_err());
+        assert!(matches!(push_res.unwrap_err(), SyathirError::Internal(_)));
+
+        let pop_res = queue.pop().await;
+        assert!(pop_res.is_err());
+        assert!(matches!(pop_res.unwrap_err(), SyathirError::Internal(_)));
+
+        let len_res = queue.len().await;
+        assert!(len_res.is_err());
+        assert!(matches!(len_res.unwrap_err(), SyathirError::Internal(_)));
     }
 }

@@ -6,7 +6,7 @@ license.workspace = true
 description = "Job queue for Syathir — MemoryQueue + Job trait"
 
 [features]
-default = []
+default = ["redis-driver", "database-driver"]
 redis-driver = ["dep:redis"]
 database-driver = ["dep:sea-orm"]
 
