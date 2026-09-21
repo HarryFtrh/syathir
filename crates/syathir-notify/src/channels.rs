@@ -1,0 +1,343 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::Value;
+use syathir_core::{Result, SyathirError};
+use tokio::sync::RwLock;
+
+use crate::notification::DatabaseNotification;
+
+/// Pluggable database channel store.
+#[async_trait]
+pub trait DatabaseChannel: Send + Sync {
+    async fn store(&self, row: DatabaseNotification) -> Result<()>;
+}
+
+/// In-memory database channel (tests).
+#[derive(Default)]
+pub struct MemoryDatabase {
+    pub rows: RwLock<Vec<DatabaseNotification>>,
+}
+
+impl MemoryDatabase {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub async fn for_user(&self, id: &str) -> Vec<DatabaseNotification> {
+        self.rows
+            .read()
+            .await
+            .iter()
+            .filter(|r| r.notifiable_id == id)
+            .cloned()
+            .collect()
+    }
+
+    pub async fn unread_for_user(&self, id: &str) -> Vec<DatabaseNotification> {
+        self.rows
+            .read()
+            .await
+            .iter()
+            .filter(|r| r.notifiable_id == id && !r.read)
+            .cloned()
+            .collect()
+    }
+
+    pub async fn mark_as_read(&self, id: &str) -> bool {
+        let mut rows = self.rows.write().await;
+        if let Some(row) = rows.iter_mut().find(|r| r.id == id) {
+            row.read = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[async_trait]
+impl DatabaseChannel for MemoryDatabase {
+    async fn store(&self, row: DatabaseNotification) -> Result<()> {
+        self.rows.write().await.push(row);
+        Ok(())
+    }
+}
+
+/// Logs database notifications.
+pub struct LogDatabase;
+
+#[async_trait]
+impl DatabaseChannel for LogDatabase {
+    async fn store(&self, row: DatabaseNotification) -> Result<()> {
+        tracing::info!(
+            id = %row.id,
+            notifiable = %row.notifiable_id,
+            data = %row.data,
+            "notification stored (log database channel)"
+        );
+        Ok(())
+    }
+}
+
+/// Production SQL-backed database notification channel via SeaORM.
+#[cfg(feature = "database-channel")]
+#[derive(Clone, Debug)]
+pub struct SqlDatabaseChannel {
+    db: sea_orm::DatabaseConnection,
+    table_name: String,
+}
+
+#[cfg(feature = "database-channel")]
+impl SqlDatabaseChannel {
+    pub fn new(db: sea_orm::DatabaseConnection) -> Self {
+        Self {
+            db,
+            table_name: "_syathir_notifications".into(),
+        }
+    }
+
+    pub fn with_table(mut self, table_name: impl Into<String>) -> Self {
+        self.table_name = table_name.into();
+        self
+    }
+
+    /// Automatically ensure the notification table and indexes exist.
+    pub async fn ensure_table(&self) -> Result<()> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+
+        let create_table_sql = format!(
+            "CREATE TABLE IF NOT EXISTS {} (
+                id VARCHAR(64) PRIMARY KEY,
+                notifiable_id VARCHAR(64) NOT NULL,
+                data TEXT NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0,
+                created_at BIGINT NOT NULL
+            )",
+            self.table_name
+        );
+        self.db
+            .execute(Statement::from_string(backend, create_table_sql))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to create notification table: {e}")))?;
+
+        let index_sql = format!(
+            "CREATE INDEX IF NOT EXISTS idx_{}_notifiable ON {}(notifiable_id, read, created_at)",
+            self.table_name, self.table_name
+        );
+        let _ = self.db.execute(Statement::from_string(backend, index_sql)).await;
+
+        Ok(())
+    }
+
+    /// Fetch notifications for a user, ordered from newest to oldest.
+    pub async fn for_user(&self, notifiable_id: &str, limit: u64) -> Result<Vec<DatabaseNotification>> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => format!(
+                "SELECT id, notifiable_id, data, read, created_at FROM {} WHERE notifiable_id = $1 ORDER BY created_at DESC LIMIT $2",
+                self.table_name
+            ),
+            _ => format!(
+                "SELECT id, notifiable_id, data, read, created_at FROM {} WHERE notifiable_id = ? ORDER BY created_at DESC LIMIT ?",
+                self.table_name
+            ),
+        };
+
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            sql,
+            [notifiable_id.to_string().into(), (limit as i64).into()],
+        );
+
+        let rows = self
+            .db
+            .query_all(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to query notifications: {e}")))?;
+
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("", "id").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let notifiable_id: String = row.try_get("", "notifiable_id").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let data_str: String = row.try_get("", "data").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let read_val: i32 = row.try_get("", "read").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let created_at: i64 = row.try_get("", "created_at").map_err(|e| SyathirError::Database(e.to_string()))?;
+
+            let data = serde_json::from_str(&data_str).unwrap_or(Value::Null);
+
+            results.push(DatabaseNotification {
+                id,
+                notifiable_id,
+                data,
+                read: read_val != 0,
+                created_at,
+            });
+        }
+
+        Ok(results)
+    }
+
+    /// Fetch unread notifications for a user, ordered from newest to oldest.
+    pub async fn unread_for_user(&self, notifiable_id: &str, limit: u64) -> Result<Vec<DatabaseNotification>> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => format!(
+                "SELECT id, notifiable_id, data, read, created_at FROM {} WHERE notifiable_id = $1 AND read = 0 ORDER BY created_at DESC LIMIT $2",
+                self.table_name
+            ),
+            _ => format!(
+                "SELECT id, notifiable_id, data, read, created_at FROM {} WHERE notifiable_id = ? AND read = 0 ORDER BY created_at DESC LIMIT ?",
+                self.table_name
+            ),
+        };
+
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            sql,
+            [notifiable_id.to_string().into(), (limit as i64).into()],
+        );
+
+        let rows = self
+            .db
+            .query_all(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to query unread notifications: {e}")))?;
+
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("", "id").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let notifiable_id: String = row.try_get("", "notifiable_id").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let data_str: String = row.try_get("", "data").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let read_val: i32 = row.try_get("", "read").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let created_at: i64 = row.try_get("", "created_at").map_err(|e| SyathirError::Database(e.to_string()))?;
+
+            let data = serde_json::from_str(&data_str).unwrap_or(Value::Null);
+
+            results.push(DatabaseNotification {
+                id,
+                notifiable_id,
+                data,
+                read: read_val != 0,
+                created_at,
+            });
+        }
+
+        Ok(results)
+    }
+
+    /// Count unread notifications for a user.
+    pub async fn unread_count(&self, notifiable_id: &str) -> Result<u64> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => format!(
+                "SELECT COUNT(*) as count FROM {} WHERE notifiable_id = $1 AND read = 0",
+                self.table_name
+            ),
+            _ => format!(
+                "SELECT COUNT(*) as count FROM {} WHERE notifiable_id = ? AND read = 0",
+                self.table_name
+            ),
+        };
+
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            sql,
+            [notifiable_id.to_string().into()],
+        );
+
+        let row = self
+            .db
+            .query_one(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to count unread notifications: {e}")))?
+            .ok_or_else(|| SyathirError::Database("Empty count query result".into()))?;
+
+        let count: i64 = row.try_get("", "count").map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(count as u64)
+    }
+
+    /// Mark a notification as read by ID.
+    pub async fn mark_as_read(&self, id: &str) -> Result<()> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => format!(
+                "UPDATE {} SET read = 1 WHERE id = $1",
+                self.table_name
+            ),
+            _ => format!(
+                "UPDATE {} SET read = 1 WHERE id = ?",
+                self.table_name
+            ),
+        };
+
+        let stmt = Statement::from_sql_and_values(backend, sql, [id.to_string().into()]);
+        self.db.execute(stmt).await.map_err(|e| SyathirError::Database(format!("Failed to mark notification as read: {e}")))?;
+        Ok(())
+    }
+
+    /// Mark all notifications as read for a given user.
+    pub async fn mark_all_as_read(&self, notifiable_id: &str) -> Result<()> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => format!(
+                "UPDATE {} SET read = 1 WHERE notifiable_id = $1 AND read = 0",
+                self.table_name
+            ),
+            _ => format!(
+                "UPDATE {} SET read = 1 WHERE notifiable_id = ? AND read = 0",
+                self.table_name
+            ),
+        };
+
+        let stmt = Statement::from_sql_and_values(backend, sql, [notifiable_id.to_string().into()]);
+        self.db.execute(stmt).await.map_err(|e| SyathirError::Database(format!("Failed to mark all notifications as read: {e}")))?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "database-channel")]
+#[async_trait]
+impl DatabaseChannel for SqlDatabaseChannel {
+    async fn store(&self, row: DatabaseNotification) -> Result<()> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => format!(
+                "INSERT INTO {} (id, notifiable_id, data, read, created_at) VALUES ($1, $2, $3, $4, $5)",
+                self.table_name
+            ),
+            _ => format!(
+                "INSERT INTO {} (id, notifiable_id, data, read, created_at) VALUES (?, ?, ?, ?, ?)",
+                self.table_name
+            ),
+        };
+
+        let data_str = serde_json::to_string(&row.data)
+            .unwrap_or_else(|_| "{}".to_string());
+        let read_val = if row.read { 1 } else { 0 };
+
+        let stmt = Statement::from_sql_and_values(
+            backend,
+            sql,
+            [
+                row.id.into(),
+                row.notifiable_id.into(),
+                data_str.into(),
+                read_val.into(),
+                row.created_at.into(),
+            ],
+        );
+
+        self.db
+            .execute(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to store database notification: {e}")))?;
+        Ok(())
+    }
+}
