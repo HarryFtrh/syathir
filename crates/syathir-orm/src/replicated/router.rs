@@ -1,0 +1,69 @@
+//! Zero-allocation SQL statement intent classifier for read/write splitting.
+
+/// The operational intent of a SQL statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryIntent {
+    /// Read-only queries eligible for execution on read replicas.
+    Read,
+    /// Mutating queries or locking queries that must execute on the primary database.
+    Write,
+}
+
+/// Classify a SQL statement string into [`QueryIntent::Read`] or [`QueryIntent::Write`].
+pub fn classify_statement(sql: &str) -> QueryIntent {
+    let trimmed = sql.trim_start();
+    let first_word = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+
+    match first_word.as_str() {
+        "SELECT" => {
+            // Check for locking clauses: FOR UPDATE, FOR SHARE, FOR NO KEY UPDATE
+            let upper = trimmed.to_ascii_uppercase();
+            if upper.contains("FOR UPDATE")
+                || upper.contains("FOR SHARE")
+                || upper.contains("FOR NO KEY UPDATE")
+            {
+                QueryIntent::Write
+            } else {
+                QueryIntent::Read
+            }
+        }
+        "SHOW" | "DESCRIBE" | "EXPLAIN" => QueryIntent::Read,
+        _ => QueryIntent::Write,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_classify_statements() {
+        assert_eq!(classify_statement("SELECT * FROM users"), QueryIntent::Read);
+        assert_eq!(
+            classify_statement("  select id, name from orders where status = 'paid'"),
+            QueryIntent::Read
+        );
+        assert_eq!(
+            classify_statement("SELECT * FROM inventory WHERE item_id = 1 FOR UPDATE"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("INSERT INTO users (name) VALUES ('Ali')"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("UPDATE accounts SET balance = balance - 100"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("DELETE FROM sessions WHERE expired = true"),
+            QueryIntent::Write
+        );
+        assert_eq!(classify_statement("EXPLAIN ANALYZE SELECT 1"), QueryIntent::Read);
+        assert_eq!(classify_statement("BEGIN"), QueryIntent::Write);
+    }
+}

@@ -4,11 +4,13 @@
 
 mod db;
 mod migrate;
-mod replicated_db;
+pub mod clickhouse;
+pub mod replicated;
 
+pub use clickhouse::{ClickHouseClient, ClickHouseConfig, ClickHouseDdl};
 pub use db::{Backend, Db, DbOptions};
 pub use migrate::{boot_database, boot_database_url, boot_sqlite, resolve_database_url, MigrationFile, MigrationStatus, Migrator};
-pub use replicated_db::ReplicatedDb;
+pub use replicated::{classify_statement, QueryIntent, ReplicatedDb};
 // Full SeaORM re-export for batteries-included query and model capabilities
 pub use sea_orm;
 pub use sea_orm::sea_query;

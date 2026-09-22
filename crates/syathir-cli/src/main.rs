@@ -198,6 +198,29 @@ enum Commands {
         path: PathBuf,
     },
 
+    /// Generate ClickHouse DDL (MaterializedPostgreSQL & Federated tables)
+    #[command(name = "clickhouse:ddl", alias = "clickhouse")]
+    ClickHouse {
+        /// Target database name in ClickHouse
+        #[arg(long, default_value = "analytics")]
+        database: String,
+        /// PostgreSQL host
+        #[arg(long, default_value = "127.0.0.1")]
+        pg_host: String,
+        /// PostgreSQL port
+        #[arg(long, default_value_t = 5432)]
+        pg_port: u16,
+        /// PostgreSQL database name
+        #[arg(long, default_value = "syathir")]
+        pg_db: String,
+        /// PostgreSQL username
+        #[arg(long, default_value = "postgres")]
+        pg_user: String,
+        /// PostgreSQL password
+        #[arg(long, default_value = "postgres")]
+        pg_password: String,
+    },
+
     /// Extract a module into a standalone service scaffold (modular monolith → service)
     Split {
         /// What to split (currently: module)
@@ -374,6 +397,16 @@ pub fn main() -> Result<()> {
             SplitKind::Module => split_module(&name, &path)?,
         },
         Commands::Seed { path } => seed_cmd(&path)?,
+        Commands::ClickHouse {
+            database,
+            pg_host,
+            pg_port,
+            pg_db,
+            pg_user,
+            pg_password,
+        } => {
+            clickhouse_ddl_cmd(&database, &pg_host, pg_port, &pg_db, &pg_user, &pg_password);
+        }
     }
     Ok(())
 }
@@ -490,6 +523,46 @@ where
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+fn clickhouse_ddl_cmd(
+    db: &str,
+    host: &str,
+    port: u16,
+    pg_db: &str,
+    user: &str,
+    pass: &str,
+) {
+    use syathir_orm::ClickHouseDdl;
+
+    println!("-- ==========================================================================");
+    println!("-- ClickHouse Zero-Kafka PostgreSQL Logical Replication & Federated Setup");
+    println!("-- ==========================================================================\n");
+
+    println!("-- 1. Real-time PostgreSQL WAL Logical Replication Database Engine");
+    println!("-- Replicates operational PostgreSQL tables in real time into ClickHouse:");
+    let mat_ddl = ClickHouseDdl::create_materialized_postgres_db(db, host, port, pg_db, user, pass);
+    println!("{mat_ddl}\n");
+
+    println!("-- 2. Federated PostgreSQL Engine Table (direct real-time query without sync):");
+    let fed_ddl = ClickHouseDdl::create_federated_postgres_table("pg_orders", host, port, pg_db, "orders", user, pass);
+    println!("{fed_ddl}\n");
+
+    println!("-- 3. High-Throughput Analytics Table (for async application batch ingestion):");
+    let cols = [
+        ("id", "UInt64"),
+        ("tenant_id", "UInt64"),
+        ("location_id", "UInt64"),
+        ("event", "String"),
+        ("payload", "String"),
+    ];
+    let mt_ddl = ClickHouseDdl::create_analytics_mergetree_table(
+        &format!("{db}.audit_logs"),
+        &cols,
+        &["tenant_id", "location_id", "id"],
+        Some("toYYYYMM(created_at)"),
+    );
+    println!("{mt_ddl}\n");
+}
+
 fn about() {
     println!(
         r#"
@@ -505,6 +578,7 @@ fn about() {
     syathir add module <name>      bounded context
     syathir check                  pre-flight RLS & schema diagnostics
     syathir route:list             list registered routes & scopes
+    syathir clickhouse:ddl         zero-Kafka ClickHouse replication DDL
     syathir migrate / rollback     SQL migrations
     syathir serve                  cargo run this app
     syathir seed                   cargo run --bin seed

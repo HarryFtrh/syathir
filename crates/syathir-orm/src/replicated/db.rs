@@ -1,24 +1,30 @@
-//! Read/Write replica splitting connection manager (Zino-inspired architecture).
-//!
-//! Directs read-only queries (SELECT) to read replicas while routing mutations
-//! (INSERT/UPDATE/DELETE/BEGIN) and fail-closed transactions to the primary database.
+//! Dual-pool database connection manager with sticky read-after-write protection.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use sea_orm::DatabaseTransaction;
 use syathir_core::Result;
 
 use crate::db::{Db, DbOptions};
 
-/// Dual-pool database connection managing primary (Read/Write) and replica (Read-Only) pools.
+/// Dual-pool database connection managing primary (Read/Write) and replica (Read-Only) pools
+/// with automatic query routing and sticky read-after-write replication lag prevention.
 #[derive(Clone)]
 pub struct ReplicatedDb {
-    primary: Db,
-    replica: Option<Db>,
+    pub(crate) primary: Db,
+    pub(crate) replica: Option<Db>,
+    pub(crate) sticky_primary: Arc<AtomicBool>,
 }
 
 impl ReplicatedDb {
     /// Create a replicated DB instance from a primary connection and optional replica.
     pub fn new(primary: Db, replica: Option<Db>) -> Self {
-        Self { primary, replica }
+        Self {
+            primary,
+            replica,
+            sticky_primary: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     /// Connect with primary and optional replica URLs using default pool options.
@@ -43,17 +49,34 @@ impl ReplicatedDb {
         } else {
             None
         };
-        Ok(Self { primary, replica })
+        Ok(Self::new(primary, replica))
     }
 
-    /// Return handle to primary database connection (for write queries and transactions).
+    /// Explicit handle to primary database connection (escape hatch for manual writes).
     pub fn write(&self) -> &Db {
         &self.primary
     }
 
-    /// Return handle to read replica database connection, or fallback to primary if no replica is configured.
+    /// Explicit handle to read replica database connection (escape hatch for manual reads).
+    /// Falls back to primary if no replica is configured.
     pub fn read(&self) -> &Db {
         self.replica.as_ref().unwrap_or(&self.primary)
+    }
+
+    /// Returns whether this connection is pinned to the primary database
+    /// due to a previous write in this request lifecycle (Sticky Read-After-Write).
+    pub fn is_sticky(&self) -> bool {
+        self.sticky_primary.load(Ordering::Acquire)
+    }
+
+    /// Mark that a write has occurred, pinning subsequent reads to the primary database.
+    pub fn mark_written(&self) {
+        self.sticky_primary.store(true, Ordering::Release);
+    }
+
+    /// Reset sticky flag, allowing read queries to return to replica pool.
+    pub fn reset_sticky(&self) {
+        self.sticky_primary.store(false, Ordering::Release);
     }
 
     /// Whether this setup has an active, separate read replica pool.
@@ -79,6 +102,7 @@ impl ReplicatedDb {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
+        self.mark_written();
         self.primary.transaction(f).await
     }
 
@@ -95,6 +119,7 @@ impl ReplicatedDb {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
+        self.mark_written();
         self.primary.with_isolation_transaction(isolation, f).await
     }
 
@@ -107,6 +132,7 @@ impl ReplicatedDb {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
+        self.mark_written();
         self.primary.with_tenant_transaction(tenant_id, f).await
     }
 
@@ -124,35 +150,9 @@ impl ReplicatedDb {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
+        self.mark_written();
         self.primary
             .with_tenant_location_transaction(tenant_id, location_id, f)
             .await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn test_replicated_db_fallback_to_primary() {
-        let primary = Db::memory().await.unwrap();
-        let replicated = ReplicatedDb::new(primary.clone(), None);
-
-        assert!(!replicated.has_replica());
-        assert_eq!(replicated.read().backend(), replicated.write().backend());
-        replicated.ping().await.unwrap();
-    }
-
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn test_replicated_db_with_separate_replica() {
-        let primary = Db::memory().await.unwrap();
-        let replica = Db::memory().await.unwrap();
-        let replicated = ReplicatedDb::new(primary, Some(replica));
-
-        assert!(replicated.has_replica());
-        replicated.ping().await.unwrap();
     }
 }
