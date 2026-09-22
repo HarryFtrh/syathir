@@ -209,24 +209,9 @@ where
             }
         }
 
-        // 3. Header fallback (for M2M, service mesh, or test clients)
-        let primary_header = format!("X-{}-ID", M::SCOPE_NAME);
-        let alt_header = format!("X-Scope-{}", M::SCOPE_NAME);
-        if let Some(val) = parts
-            .headers
-            .get(&primary_header)
-            .or_else(|| parts.headers.get(&alt_header))
-            .and_then(|v| v.to_str().ok())
-        {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Ok(ScopeContext::new(trimmed));
-            }
-        }
-
-        // Fail-closed: reject with 401
+        // Fail-closed: reject with 401 (scope must be injected into extensions via auth/JWT or ServiceMeshScope)
         Err(ApiError::unauthorized_with(format!(
-            "Missing {} scope. Ensure auth middleware verified JWT claims or injected \
+            "Missing {} scope. Ensure auth middleware verified claims or injected \
              ScopeContext<{}> into request extensions.",
             M::SCOPE_NAME,
             M::SCOPE_NAME,
@@ -281,21 +266,6 @@ where
                 if !trimmed.is_empty() {
                     return Ok(OptionalScopeContext(Some(trimmed.to_string()), std::marker::PhantomData));
                 }
-            }
-        }
-
-        // 3. Header fallback
-        let primary_header = format!("X-{}-ID", M::SCOPE_NAME);
-        let alt_header = format!("X-Scope-{}", M::SCOPE_NAME);
-        if let Some(val) = parts
-            .headers
-            .get(&primary_header)
-            .or_else(|| parts.headers.get(&alt_header))
-            .and_then(|v| v.to_str().ok())
-        {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Ok(OptionalScopeContext(Some(trimmed.to_string()), std::marker::PhantomData));
             }
         }
 

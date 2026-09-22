@@ -342,3 +342,55 @@ async fn test_claims_multi_scope_isolation_extraction() {
     assert_eq!(resp3.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+async fn test_scope_context_rejects_untrusted_header_spoofing() {
+    use syathir_http::{ScopeContext, TenantScope};
+
+    async fn handler(tenant: ScopeContext<TenantScope>) -> ApiResponse<String> {
+        ApiResponse::ok(tenant.id().to_string())
+    }
+
+    // Router without fake auth middleware
+    let app = App::with_config(Config::default())
+        .route("/protected", get(handler));
+    let router = app.into_router();
+
+    // Attacker tries to send X-Tenant-ID header directly
+    let req = Request::builder()
+        .uri("/protected")
+        .header("X-Tenant-ID", "attacker-tenant")
+        .header("X-Scope-tenant", "attacker-tenant")
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = router.oneshot(req).await.unwrap();
+    // Must be FAIL-CLOSED: HTTP 401 Unauthorized, header is ignored
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_service_mesh_scope_explicit_injection() {
+    use syathir_http::{ScopeContext, ServiceMeshScope, TenantScope};
+
+    async fn handler(tenant: ScopeContext<TenantScope>) -> ApiResponse<String> {
+        ApiResponse::ok(tenant.id().to_string())
+    }
+
+    // Route explicitly using ServiceMeshScope middleware (for internal service-to-service)
+    let app = App::with_config(Config::default())
+        .route("/internal/action", get(handler))
+        .layer(axum::middleware::from_fn(|req, next| {
+            ServiceMeshScope::inject::<TenantScope>(req, next, "X-Tenant-ID")
+        }));
+    let router = app.into_router();
+
+    let req = Request::builder()
+        .uri("/internal/action")
+        .header("X-Tenant-ID", "trusted-mesh-tenant")
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
