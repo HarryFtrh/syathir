@@ -14,6 +14,8 @@ pub use syathir_auth as auth;
 pub use syathir_core as core;
 #[cfg(feature = "http")]
 pub use syathir_http as http;
+#[cfg(feature = "inertia")]
+pub use syathir_inertia as inertia;
 #[cfg(feature = "mail")]
 pub use syathir_mail as mail;
 #[cfg(feature = "module")]
@@ -38,25 +40,39 @@ pub use syathir_storage as storage;
 pub use syathir_validation as validation;
 #[cfg(feature = "view")]
 pub use syathir_view as view;
-#[cfg(feature = "inertia")]
-pub use syathir_inertia as inertia;
-
 
 #[cfg(feature = "http")]
-pub use syathir_http::axum;
-#[cfg(feature = "http")]
-pub use boot::{AppAuth, AppFramework};
+pub use boot::{AppAuth, AppCoreExt, AppFramework};
+#[cfg(all(feature = "http", feature = "auth"))]
+pub use boot::AppAuthExt;
+#[cfg(all(feature = "http", feature = "orm"))]
+pub use boot::AppDatabaseExt;
+#[cfg(all(feature = "http", feature = "inertia"))]
+pub use boot::AppInertiaExt;
+#[cfg(all(feature = "http", feature = "view"))]
+pub use boot::AppViewExt;
+#[cfg(all(feature = "http", feature = "mail"))]
+pub use boot::AppMailExt;
+#[cfg(all(feature = "http", feature = "storage"))]
+pub use boot::AppStorageExt;
+#[cfg(all(feature = "http", feature = "queue"))]
+pub use boot::AppQueueExt;
+#[cfg(all(feature = "http", feature = "notify"))]
+pub use boot::AppNotifyExt;
+
 #[cfg(all(feature = "queue", feature = "schedule"))]
 pub use jobs::enqueue;
 pub use syathir_core::{
     env_bool, env_or, env_parse, env_required, AppConfig, AppState, AuthConfig, Config,
-    DatabaseConfig, EventBus, MailConfig, QueueConfig, Result, ServerConfig,
-    ServiceContainer, StorageConfig, SyathirError,
+    DatabaseConfig, EventBus, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer,
+    StorageConfig, SyathirError,
 };
 #[cfg(feature = "http")]
+pub use syathir_http::axum;
+#[cfg(feature = "http")]
 pub use syathir_http::{
-    any, delete, get, head, options, patch, post, put, serve_router, serve_router_on, trace,
-    App, Body, Bytes, ConnectInfo, Extension, Form, FromRequest, FromRequestParts, HeaderMap,
+    any, delete, get, head, options, patch, post, put, serve_router, serve_router_on, trace, App,
+    Body, Bytes, ConnectInfo, Extension, Form, FromRequest, FromRequestParts, HeaderMap,
     HeaderName, HeaderValue, Html, HttpResult, IntoResponse, Json, MatchedPath, Method,
     MethodFilter, MethodRouter, Next, OriginalUri, Path, Query, RawQuery, Redirect, Request,
     Response, Route, Router, State, StatusCode, Uri,
@@ -66,17 +82,34 @@ pub use syathir_module::{AppContracts, AppModules, Contract, ContractRejection, 
 
 /// Prelude for application crates — import everything common in one go.
 pub mod prelude {
-    pub use crate::{
-        env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, Config, DatabaseConfig,
-        EventBus, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer,
-        StorageConfig, SyathirError,
-    };
-    #[cfg(feature = "http")]
-    pub use crate::{AppAuth, AppFramework};
-    #[cfg(feature = "module")]
-    pub use crate::{AppContracts, AppModules, Contract, ContractRejection, Module};
     #[cfg(all(feature = "queue", feature = "schedule"))]
     pub use crate::enqueue;
+    pub use crate::{
+        env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, Config, DatabaseConfig,
+        EventBus, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer, StorageConfig,
+        SyathirError,
+    };
+    #[cfg(feature = "http")]
+    pub use crate::{AppAuth, AppCoreExt, AppFramework};
+    #[cfg(all(feature = "http", feature = "auth"))]
+    pub use crate::AppAuthExt;
+    #[cfg(all(feature = "http", feature = "orm"))]
+    pub use crate::AppDatabaseExt;
+    #[cfg(all(feature = "http", feature = "inertia"))]
+    pub use crate::AppInertiaExt;
+    #[cfg(all(feature = "http", feature = "view"))]
+    pub use crate::AppViewExt;
+    #[cfg(all(feature = "http", feature = "mail"))]
+    pub use crate::AppMailExt;
+    #[cfg(all(feature = "http", feature = "storage"))]
+    pub use crate::AppStorageExt;
+    #[cfg(all(feature = "http", feature = "queue"))]
+    pub use crate::AppQueueExt;
+    #[cfg(all(feature = "http", feature = "notify"))]
+    pub use crate::AppNotifyExt;
+
+    #[cfg(feature = "module")]
+    pub use crate::{AppContracts, AppModules, Contract, ContractRejection, Module};
 
     #[cfg(feature = "auth")]
     pub use syathir_auth::{
@@ -90,53 +123,159 @@ pub mod prelude {
     #[cfg(feature = "http")]
     pub use syathir_http::{
         // Axum routing
-        any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter,
-        Route, Router,
-        // Axum extractors
-        ConnectInfo, Extension, Form, FromRequest, FromRequestParts, MatchedPath, OriginalUri,
-        Path, Query, RawQuery, Request, State,
-        // Axum responses
-        AppendHeaders, Html, IntoResponse, Redirect, Response,
+        any,
+        delete,
+        from_fn,
+        from_fn_with_state,
+        get,
+        head,
         // Axum HTTP primitives
-        header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri,
-        // Axum body & middleware
-        Body, Bytes, Next, from_fn, from_fn_with_state,
+        header,
+        options,
+        patch,
+        post,
+        put,
+        serve_router,
+        serve_router_on,
+        trace,
         // Syathir HTTP framework helpers
-        ApiError, ApiResponse, App, BranchScope, CsrfConfig, CsrfProtection, CsrfToken, HttpResult,
-        IdempotencyStore, Json, LocationContext, LocationScope, MultipartForm, OptionalLocationContext,
-        OptionalScopeContext, OptionalTenantContext, OrganizationScope, RateLimiter, RateLimiterConfig,
-        ScopeContext, ScopeMarker, TenantContext, TenantScope, UploadedFile, WorkspaceScope,
-        serve_router, serve_router_on,
+        ApiError,
+        ApiResponse,
+        App,
+        // Axum responses
+        AppendHeaders,
+        // Axum body & middleware
+        Body,
+        BranchScope,
+        Bytes,
+        // Axum extractors
+        ConnectInfo,
+        CsrfConfig,
+        CsrfProtection,
+        CsrfToken,
+        Extension,
+        Form,
+        FromRequest,
+        FromRequestParts,
+        HeaderMap,
+        HeaderName,
+        HeaderValue,
+        Html,
+        HttpResult,
+        IdempotencyStore,
+        IntoResponse,
+        Json,
+        LocationContext,
+        LocationScope,
+        MatchedPath,
+        Method,
+        MethodFilter,
+        MethodRouter,
+        MultipartForm,
+        Next,
+        OptionalLocationContext,
+        OptionalScopeContext,
+        OptionalTenantContext,
+        OrganizationScope,
+        OriginalUri,
+        Path,
+        Query,
+        RateLimiter,
+        RateLimiterConfig,
+        RawQuery,
+        Redirect,
+        Request,
+        Response,
+        Route,
+        Router,
+        ScopeContext,
+        ScopeMarker,
+        State,
+        StatusCode,
+        TenantContext,
+        TenantScope,
+        UploadedFile,
+        Uri,
+        WorkspaceScope,
     };
-    #[cfg(feature = "mail")]
-    pub use syathir_mail::{Mail, Mailable, Message, SmtpConfig};
+    #[cfg(feature = "inertia")]
+    pub use syathir_inertia::{Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse};
     #[cfg(all(feature = "mail", feature = "smtp"))]
     pub use syathir_mail::SmtpMailer;
+    #[cfg(feature = "mail")]
+    pub use syathir_mail::{Mail, Mailable, Message, SmtpConfig};
+    #[cfg(all(feature = "notify", feature = "orm"))]
+    pub use syathir_notify::SqlDatabaseChannel;
     #[cfg(feature = "notify")]
     pub use syathir_notify::{
         Channel, DatabaseChannel, DatabaseNotification, LogDatabase, MemoryDatabase, Notifiable,
         Notification, Notifier,
     };
-    #[cfg(all(feature = "notify", feature = "orm"))]
-    pub use syathir_notify::SqlDatabaseChannel;
     #[cfg(feature = "orm")]
     pub use syathir_orm::{
-        boot_database, boot_database_url, boot_sqlite, migration_status, rollback, seed_all,
-        Backend, DatabaseTransaction, Db, DbOptions, Factory, MemoryStore, Migrator, Model, Seeder,
+        boot_database,
+        boot_database_url,
+        boot_sqlite,
+        migration_status,
+        rollback,
         // SeaORM core re-exports
-        sea_orm, sea_query, ActiveModelBehavior, ActiveModelTrait, ActiveValue, ColumnTrait,
-        Condition, ConnectionTrait, EntityTrait, IntoActiveModel, JoinType, LoaderTrait,
-        ModelTrait, NotSet, Order, PaginatorTrait, PrimaryKeyTrait, QueryFilter, QueryOrder,
-        QuerySelect, RelationTrait, Related, Set, TransactionTrait,
+        sea_orm,
+        sea_query,
+        seed_all,
+        ActiveModelBehavior,
+        ActiveModelTrait,
+        ActiveValue,
+        Backend,
+        ColumnTrait,
+        Condition,
+        ConnectionTrait,
+        DatabaseTransaction,
+        Db,
+        DbOptions,
+        EntityTrait,
+        Factory,
+        IntoActiveModel,
+        JoinType,
+        LoaderTrait,
+        MemoryStore,
+        Migrator,
+        Model,
+        ModelTrait,
+        NotSet,
+        Order,
+        PaginatorTrait,
+        PrimaryKeyTrait,
+        QueryFilter,
+        QueryOrder,
+        QuerySelect,
+        Related,
+        RelationTrait,
+        Seeder,
+        Set,
+        TransactionTrait,
     };
-    #[cfg(feature = "queue")]
-    pub use syathir_queue::{FailedJob, Job, JobMetadata, JobPayload, JobRegistry, MemoryQueue, Queue};
-    #[cfg(all(feature = "queue", feature = "redis-queue"))]
-    pub use syathir_queue::RedisQueue;
+    #[cfg(feature = "pipeline")]
+    pub use syathir_pipeline::{Pipe, Pipeline};
     #[cfg(all(feature = "queue", feature = "database-queue"))]
     pub use syathir_queue::DatabaseQueue;
+    #[cfg(all(feature = "queue", feature = "redis-queue"))]
+    pub use syathir_queue::RedisQueue;
+    #[cfg(feature = "queue")]
+    pub use syathir_queue::{
+        FailedJob, Job, JobMetadata, JobPayload, JobRegistry, MemoryQueue, Queue,
+    };
     #[cfg(feature = "resource")]
-    pub use syathir_resource::{PaginatedResponse, PaginationMeta, PaginationQuery, Resource, ResourceObject};
+    pub use syathir_resource::{
+        PaginatedResponse, PaginationMeta, PaginationQuery, Resource, ResourceObject,
+    };
+    #[cfg(feature = "schedule")]
+    pub use syathir_schedule::{job, Schedule, Task, Trigger};
+    #[cfg(feature = "sign")]
+    pub use syathir_sign::UrlSigner;
+    #[cfg(all(feature = "storage", feature = "s3"))]
+    pub use syathir_storage::S3Driver;
+    #[cfg(feature = "storage")]
+    pub use syathir_storage::{Disk, Driver, LocalDisk, MemoryDisk, S3Config, Storage};
     #[cfg(feature = "validation")]
     pub use syathir_validation::{
         validator, FormReq, FormRequest, FormRequestRejection, Validate, Validated,
@@ -144,18 +283,4 @@ pub mod prelude {
     };
     #[cfg(feature = "view")]
     pub use syathir_view::{render, render_template, ViewEngine};
-    #[cfg(feature = "inertia")]
-    pub use syathir_inertia::{Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse};
-    #[cfg(feature = "pipeline")]
-    pub use syathir_pipeline::{Pipe, Pipeline};
-    #[cfg(feature = "schedule")]
-    pub use syathir_schedule::{job, Schedule, Task, Trigger};
-    #[cfg(feature = "sign")]
-    pub use syathir_sign::UrlSigner;
-    #[cfg(feature = "storage")]
-    pub use syathir_storage::{Disk, Driver, LocalDisk, MemoryDisk, S3Config, Storage};
-    #[cfg(all(feature = "storage", feature = "s3"))]
-    pub use syathir_storage::S3Driver;
 }
-
-

@@ -117,6 +117,51 @@ CREATE POLICY invoices_tenant_isolation_policy ON invoices
 ```
 Both `tenant_id` and `location_id` are enforced with zero permissive NULL bypasses.
 
+#### 5. Generic Hierarchical Scope Architecture
+Syathir decouples scoping and multi-tenancy from application-specific domain fields (`tenant_id`, `location_id`). Instead, developers define generic, hierarchical scopes in `.syathir` DSL:
+
+```syathir
+scope organization
+scope branch parent organization
+
+model Order {
+    id: uuid primary
+    name: string
+    @scope(branch)
+}
+```
+
+- **Compile-Time IR & RLS**: Syathir IR calculates the scope hierarchy and automatically generates dynamic fail-closed PostgreSQL RLS policies matching the declared scopes (e.g. `organization_id`, `branch_id`).
+- **Generic Scope Context**: In `syathir-http`, `ScopeContext<M: ScopeMarker>` provides type-safe, generic extraction of scope parameters from request headers, subdomains, or claims.
+
+#### 6. Modular App Extension Traits
+To prevent `AppFramework` from becoming a monolithic "god trait", Syathir splits application capabilities into fine-grained, feature-gated extension traits implemented on `App`:
+
+- `AppCoreExt`: Core lifecycle, module registration (`app.module(...)`), and service container access (`app.services()`).
+- `AppDatabaseExt`: Database connection pooling (`app.db()`, `app.migrate()`). Feature: `database`.
+- `AppAuthExt`: Authentication engine and service container integration. Feature: `auth`.
+- `AppInertiaExt`: Inertia.js configuration and SSR assets. Feature: `inertia`.
+- `AppViewExt`: Template rendering and view engine. Feature: `view`.
+- `AppMailExt`: Mail driver and queue dispatching. Feature: `mail`.
+- `AppStorageExt`: Object storage disks (Local, S3). Feature: `storage`.
+- `AppQueueExt`: Job processing and worker pools. Feature: `queue`.
+- `AppNotifyExt`: Multi-channel notification delivery. Feature: `notify`.
+
+Developers can import specific traits or use `syathir::prelude::*` for seamless extension access.
+
+#### 7. Dependency Injection (DI) & Contract Boundaries
+Syathir establishes a clear boundary between application-level dependency injection and HTTP request-scoped extraction:
+
+1. **Application-Level DI (`syathir_module::ServiceContainer`)**:
+   - Manages singleton, transient, and in-process service instances.
+   - Configured in `Module::register(app: &mut App)` and accessed via `app.services()` or `app.resolve::<T>()`.
+   - Used for background workers, command-line jobs, event listeners, and inter-module contracts.
+
+2. **HTTP Request Extraction (`Contract<T>` & `Extension<T>`)**:
+   - `Contract<T>` is an Axum extractor that checks request extensions first. If not found, it falls back to the application `ServiceContainer`.
+   - Allows request-level overriding/mocking of domain contracts for testing or specialized middleware pipelines.
+   - Cross-module contracts (e.g., `OrderContract`, `PaymentContract`) decouple callers from concrete domain implementations.
+
 ---
 
 <a name="bahasa-indonesia"></a>
@@ -224,3 +269,49 @@ CREATE POLICY invoices_tenant_isolation_policy ON invoices
     );
 ```
 Kolom `tenant_id` dan `location_id` ditegakkan secara mutlak tanpa celah bypass NULL permisif.
+
+#### 5. Arsitektur Scope Generik & Hierarkis
+Syathir memisahkan konsep scoping dan multi-tenancy dari istilah domain spesifik aplikasi (`tenant_id`, `location_id`). Developer dapat mendefinisikan scope hierarkis generik secara deklaratif di dalam DSL `.syathir`:
+
+```syathir
+scope organization
+scope branch parent organization
+
+model Order {
+    id: uuid primary
+    name: string
+    @scope(branch)
+}
+```
+
+- **Compile-Time IR & Kebijakan RLS**: IR Syathir menghitung rantai pohon scope dan secara otomatis menghasilkan migrasi SQL PostgreSQL RLS Fail-Closed yang sesuai dengan scope yang dideklarasikan (misalnya `organization_id`, `branch_id`).
+- **Generic Scope Context**: Di `syathir-http`, `ScopeContext<M: ScopeMarker>` menyediakan ekstraksi parameter scope yang type-safe dari header HTTP, subdomain, atau token claims.
+
+#### 6. Modular App Extension Traits
+Untuk mencegah `AppFramework` menjadi "god trait" monolitik, Syathir memecah kemampuan framework menjadi trait ekstensi modular yang diaktifkan melalui Cargo features pada `App`:
+
+- `AppCoreExt`: Lifecycle inti, registrasi modul (`app.module(...)`), dan akses service container (`app.services()`).
+- `AppDatabaseExt`: Pool koneksi database (`app.db()`, `app.migrate()`). Feature: `database`.
+- `AppAuthExt`: Integrasi engine autentikasi dan service auth. Feature: `auth`.
+- `AppInertiaExt`: Konfigurasi Inertia.js dan rendering SSR. Feature: `inertia`.
+- `AppViewExt`: Template engine dan rendering view HTML. Feature: `view`.
+- `AppMailExt`: Driver pengiriman email dan antrean email. Feature: `mail`.
+- `AppStorageExt`: Disk penyimpanan objek (Local, S3). Feature: `storage`.
+- `AppQueueExt`: Pemrosesan antrean job latar belakang. Feature: `queue`.
+- `AppNotifyExt`: Pengiriman notifikasi multi-kanal. Feature: `notify`.
+
+Developer dapat mengimpor trait spesifik yang dibutuhkan atau mengimpor `syathir::prelude::*` untuk akses instan ke seluruh ekstensi aktif.
+
+#### 7. Batasan Dependency Injection (DI) & Kontrak Antar-Modul
+Syathir menegakkan pemisahan yang jelas antara Dependency Injection tingkat aplikasi dan ekstraksi request HTTP:
+
+1. **Application-Level DI (`syathir_module::ServiceContainer`)**:
+   - Mengelola instans singleton, transient, dan in-process service.
+   - Didaftarkan pada siklus hidup `Module::register(app: &mut App)` dan diakses via `app.services()` atau `app.resolve::<T>()`.
+   - Digunakan oleh worker background, runner CLI, event listener, dan penyedia kontrak antar-modul.
+
+2. **HTTP Request Extraction (`Contract<T>` & `Extension<T>`)**:
+   - `Contract<T>` bertindak sebagai extractor Axum yang pertama kali memeriksa request extensions. Jika tidak ditemukan, ia otomatis melakukan fallback ke `ServiceContainer` aplikasi.
+   - Memungkinkan overriding/mocking kontrak domain pada level per-request untuk kebutuhan pengujian integrasi atau pipeline middleware khusus.
+   - Kontrak antar-modul (seperti `OrderContract`, `PaymentContract`) memastikan modul independen dari implementasi konkret modul lain.
+
