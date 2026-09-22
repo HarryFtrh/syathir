@@ -2,50 +2,49 @@
 
 use axum::{
     extract::Path,
-    http::StatusCode,
-    response::IntoResponse,
     routing::get,
-    Json, Router,
+    Router,
 };
+use syathir::http::{ApiResponse, HttpResult, StatusCode};
 use syathir::validation::FormReq;
 use {{ ModelImport }};
 use {{ CreateRequestImport }};
 use {{ UpdateRequestImport }};
+use {{ ResourceImport }};
 
 pub struct {{ ControllerName }};
 
 impl {{ ControllerName }} {
     /// `GET /` — List / paginate records.
-    pub async fn index() -> impl IntoResponse {
-        (StatusCode::OK, Json(serde_json::json!({ "data": [] })))
+    pub async fn index() -> HttpResult<ApiResponse<Vec<{{ ResourceName }}>>> {
+        Ok(ApiResponse::ok(Vec::new()))
     }
 
     /// `GET /:id` — Show single record by ID.
-    pub async fn show(Path(id): Path<i64>) -> impl IntoResponse {
-        (StatusCode::OK, Json(serde_json::json!({ "id": id })))
+    pub async fn show(Path(_id): Path<i64>) -> HttpResult<ApiResponse<Option<{{ ResourceName }}>>> {
+        Ok(ApiResponse::ok(None))
     }
 
     /// `POST /` — Create a new record with validated input.
-    pub async fn store(FormReq(_payload): FormReq<Create{{ ModelName }}Request>) -> impl IntoResponse {
-        (
+    pub async fn store(
+        FormReq(_payload): FormReq<Create{{ ModelName }}Request>,
+    ) -> HttpResult<(StatusCode, ApiResponse<serde_json::Value>)> {
+        Ok((
             StatusCode::CREATED,
-            Json(serde_json::json!({ "message": "Record created successfully" })),
-        )
+            ApiResponse::ok(serde_json::json!({ "created": true })),
+        ))
     }
 
     /// `PATCH /:id` — Partial update existing record.
     pub async fn update(
         Path(_id): Path<i64>,
         FormReq(_payload): FormReq<Update{{ ModelName }}Request>,
-    ) -> impl IntoResponse {
-        (
-            StatusCode::OK,
-            Json(serde_json::json!({ "message": "Record updated successfully" })),
-        )
+    ) -> HttpResult<ApiResponse<serde_json::Value>> {
+        Ok(ApiResponse::ok(serde_json::json!({ "updated": true })))
     }
 
     /// `DELETE /:id` — Remove record by ID.
-    pub async fn destroy(Path(_id): Path<i64>) -> impl IntoResponse {
+    pub async fn destroy(Path(_id): Path<i64>) -> StatusCode {
         StatusCode::NO_CONTENT
     }
 
@@ -59,3 +58,4 @@ impl {{ ControllerName }} {
             .route("/:id", get(Self::show).patch(Self::update).delete(Self::destroy))
     }
 }
+

@@ -154,7 +154,7 @@ pub fn generate_from_schema(
             generated.push(mig_path);
 
             // 2. models.rs
-            let model_rs = codegen::rust::generate_model_rs(model, &stub_manager);
+            let model_rs = codegen::rust::generate_model_rs(model, &stub_manager, true);
             let model_path = domain_dir.join("models.rs");
             fs::write(&model_path, model_rs)?;
             generated.push(model_path);
@@ -237,7 +237,7 @@ pub fn generate_from_schema(
         generated.push(mig_path);
 
         // 2. Generate Rust Model
-        let model_rs = codegen::rust::generate_model_rs(model, &stub_manager);
+        let model_rs = codegen::rust::generate_model_rs(model, &stub_manager, false);
         let model_path = models_dir.join(format!("{snake}.rs"));
         fs::write(&model_path, model_rs)?;
         generated.push(model_path);

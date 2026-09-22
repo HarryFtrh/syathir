@@ -24,7 +24,7 @@ fn test_rust_code_generation() {
     let mgr = StubManager::new(".", None);
 
     // 1. Model
-    let model_code = generate_model_rs(model, &mgr);
+    let model_code = generate_model_rs(model, &mgr, false);
     assert!(model_code.contains("pub struct Product {"));
     assert!(model_code.contains("pub id: i64,"));
     assert!(model_code.contains("pub name: String,"));
@@ -59,6 +59,8 @@ fn test_rust_code_generation() {
     // 5. Controller
     let ctrl_code = generate_controller_rs(model, &mgr, true);
     assert!(ctrl_code.contains("pub struct ProductController;"));
+    assert!(ctrl_code.contains("use super::resources::ProductResource;"));
+    assert!(ctrl_code.contains("HttpResult<ApiResponse<Vec<ProductResource>>>"));
     assert!(ctrl_code.contains("pub fn router<S>() -> Router<S>"));
 
     // 6. Module
@@ -81,8 +83,8 @@ fn test_rust_generation_determinism() {
     let model = &ir.models[0];
     let mgr = StubManager::new(".", None);
 
-    let m1 = generate_model_rs(model, &mgr);
-    let m2 = generate_model_rs(model, &mgr);
+    let m1 = generate_model_rs(model, &mgr, false);
+    let m2 = generate_model_rs(model, &mgr, false);
     assert_eq!(m1, m2);
 
     let c1 = generate_create_request_rs(model, &mgr);

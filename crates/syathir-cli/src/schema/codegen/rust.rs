@@ -37,7 +37,7 @@ pub enum {name} {{
     )
 }
 
-pub fn generate_model_rs(model: &Model, manager: &StubManager) -> String {
+pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) -> String {
     let name = &model.name;
     let mut fields = Vec::new();
 
@@ -59,6 +59,11 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager) -> String {
             let rel_fn = to_snake(target);
             let target_mod = to_snake(target);
             let fk_field = &f.name;
+            let target_type = if modular {
+                format!("crate::modules::{target_mod}::models::{target}")
+            } else {
+                format!("crate::models::{target_mod}::{target}")
+            };
             relations.push(format!(
                 r#"    /// Belongs-to relation to [`{target}`] via `{fk_field}` foreign key.
     pub fn {rel_fn}_id(&self) -> i64 {{
@@ -66,7 +71,7 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager) -> String {
     }}
 
     /// Resolve belongs-to relation model from a memory store.
-    pub async fn {rel_fn}(&self, store: &syathir::orm::MemoryStore<crate::models::{target_mod}::{target}>) -> syathir::core::Result<Option<crate::models::{target_mod}::{target}>> {{
+    pub async fn {rel_fn}(&self, store: &syathir::orm::MemoryStore<{target_type}>) -> syathir::core::Result<Option<{target_type}>> {{
         store.find(&self.{fk_field}).await
     }}"#
             ));
@@ -201,19 +206,22 @@ pub fn generate_resource_rs(model: &Model, manager: &StubManager, modular: bool)
 pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: bool) -> String {
     let name = &model.name;
     let ctrl_name = format!("{name}Controller");
+    let res_name = format!("{name}Resource");
     let model_module = to_snake(name);
 
-    let (model_import, create_import, update_import) = if modular {
+    let (model_import, create_import, update_import, resource_import) = if modular {
         (
             format!("use super::models::{name};"),
             format!("use super::requests::Create{name}Request;"),
             format!("use super::requests::Update{name}Request;"),
+            format!("use super::resources::{res_name};"),
         )
     } else {
         (
             format!("use crate::models::{model_module}::{name};"),
             format!("use crate::http::requests::create_{model_module}_request::Create{name}Request;"),
             format!("use crate::http::requests::update_{model_module}_request::Update{name}Request;"),
+            format!("use crate::resources::{res_name};"),
         )
     };
 
@@ -221,9 +229,11 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
     let mut vars = HashMap::new();
     vars.insert("ControllerName", ctrl_name);
     vars.insert("ModelName", name.clone());
+    vars.insert("ResourceName", res_name);
     vars.insert("ModelImport", model_import);
     vars.insert("CreateRequestImport", create_import);
     vars.insert("UpdateRequestImport", update_import);
+    vars.insert("ResourceImport", resource_import);
 
     StubManager::render(&stub, &vars)
 }
