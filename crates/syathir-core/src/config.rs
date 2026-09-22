@@ -192,6 +192,7 @@ impl Default for ServerConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatabaseConfig {
     pub url: Option<String>,
+    pub read_replica_url: Option<String>,
     pub max_connections: u32,
     pub min_connections: u32,
     pub connect_timeout_secs: u64,
@@ -205,6 +206,7 @@ impl Default for DatabaseConfig {
                 "DATABASE_URL",
                 "postgres://postgres:postgres@localhost:5432/syathir",
             )),
+            read_replica_url: None,
             max_connections: 10,
             min_connections: 1,
             connect_timeout_secs: 8,
@@ -316,6 +318,7 @@ impl AppConfig {
 
         let database = DatabaseConfig {
             url: env::var("DATABASE_URL").ok().filter(|s| !s.trim().is_empty()),
+            read_replica_url: env::var("DATABASE_READ_URL").ok().filter(|s| !s.trim().is_empty()),
             max_connections: env_parse("DB_MAX_CONNECTIONS", 10)?,
             min_connections: env_parse("DB_MIN_CONNECTIONS", 1)?,
             connect_timeout_secs: env_parse("DB_CONNECT_TIMEOUT", 8)?,

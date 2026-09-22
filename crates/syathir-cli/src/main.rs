@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod check;
+mod routes;
 mod schema;
 
 #[derive(Parser)]
@@ -27,6 +29,24 @@ struct Cli {
 enum Commands {
     /// Show framework identity and CLI map
     About,
+
+    /// Run static pre-flight diagnostics on application schema, RLS, and module boundaries
+    Check {
+        /// Target app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Path to schema file (default: schema.syathir)
+        #[arg(long, default_value = "schema.syathir")]
+        schema: PathBuf,
+    },
+
+    /// List registered application routes, handlers, and security scopes
+    #[command(name = "route:list", alias = "routes")]
+    RouteList {
+        /// Target app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
 
     /// Create a new Syathir application
     New {
@@ -310,6 +330,14 @@ pub fn main() -> Result<()> {
     let cli = Cli::parse_from(args);
     match cli.command {
         Commands::About => about(),
+        Commands::Check { path, schema } => {
+            let schema_path = if schema.is_absolute() { schema } else { path.join(schema) };
+            check::run_preflight_check(&path, &schema_path)?;
+        }
+        Commands::RouteList { path } => {
+            let routes = routes::scan_routes(&path)?;
+            routes::print_route_table(&routes);
+        }
         Commands::New { name, path } => new_app(&name, &path)?,
         Commands::Add { kind, name, path } => add(kind, &name, &path)?,
         Commands::Serve { path } => serve_cmd(&path)?,
@@ -475,6 +503,8 @@ fn about() {
   Essential
     syathir new <app>              app + auth stub
     syathir add module <name>      bounded context
+    syathir check                  pre-flight RLS & schema diagnostics
+    syathir route:list             list registered routes & scopes
     syathir migrate / rollback     SQL migrations
     syathir serve                  cargo run this app
     syathir seed                   cargo run --bin seed

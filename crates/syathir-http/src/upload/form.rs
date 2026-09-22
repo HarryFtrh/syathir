@@ -1,0 +1,238 @@
+//! Multipart form parsing with streaming disk-spooling for OOM prevention.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use axum::extract::{FromRequest, Multipart, Request};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+use syathir_core::{Result, SyathirError};
+use tokio::io::AsyncWriteExt;
+
+use crate::upload::file::UploadedFile;
+
+/// Multipart form upload configuration.
+#[derive(Debug, Clone)]
+pub struct UploadConfig {
+    /// Maximum bytes allowed in RAM before spooling to disk. Default: 2MB (2 * 1024 * 1024).
+    pub memory_threshold: usize,
+    /// Absolute maximum file size allowed. Default: 50MB (50 * 1024 * 1024).
+    pub max_file_size: usize,
+    /// Directory for spooled files (default: OS temp dir).
+    pub spool_dir: Option<PathBuf>,
+}
+
+impl Default for UploadConfig {
+    fn default() -> Self {
+        Self {
+            memory_threshold: 2 * 1024 * 1024,   // 2MB
+            max_file_size: 50 * 1024 * 1024,      // 50MB
+            spool_dir: None,
+        }
+    }
+}
+
+/// Extractor for multipart form requests containing fields and files.
+#[derive(Debug, Clone, Default)]
+pub struct MultipartForm {
+    pub fields: HashMap<String, String>,
+    pub files: HashMap<String, Vec<UploadedFile>>,
+}
+
+impl MultipartForm {
+    /// Retrieve text field value by key.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.fields.get(key).map(|s| s.as_str())
+    }
+
+    /// Retrieve required text field value, returning validation error if absent.
+    pub fn require(&self, key: &str) -> Result<&str> {
+        self.get(key).ok_or_else(|| {
+            SyathirError::Validation(format!("Required multipart field '{key}' is missing"))
+        })
+    }
+
+    /// Retrieve first uploaded file for given field name.
+    pub fn file(&self, field_name: &str) -> Option<&UploadedFile> {
+        self.files.get(field_name).and_then(|v| v.first())
+    }
+
+    /// Retrieve all uploaded files for given field name (e.g. `files[]`).
+    pub fn files(&self, field_name: &str) -> &[UploadedFile] {
+        self.files.get(field_name).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+}
+
+impl<S> FromRequest<S> for MultipartForm
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> std::result::Result<Self, Self::Rejection> {
+        let config = req
+            .extensions()
+            .get::<UploadConfig>()
+            .cloned()
+            .unwrap_or_default();
+
+        let mut multipart = Multipart::from_request(req, state)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({
+                        "success": false,
+                        "message": format!("Failed to parse multipart request: {e}")
+                    })),
+                )
+                    .into_response()
+            })?;
+
+        let mut form = MultipartForm::default();
+
+        while let Some(mut field) = multipart.next_field().await.map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({
+                    "success": false,
+                    "message": format!("Error reading multipart field: {e}")
+                })),
+            )
+                .into_response()
+        })? {
+            let field_name = field.name().unwrap_or("").to_string();
+            let file_name = field.file_name().map(|s| s.to_string());
+            let content_type = field.content_type().map(|s| s.to_string());
+
+            if file_name.is_some() {
+                let mut buffer = Vec::new();
+                let mut spooled_file: Option<(tokio::fs::File, PathBuf)> = None;
+                let mut total_size = 0usize;
+
+                while let Some(chunk) = field.chunk().await.map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "success": false,
+                            "message": format!("Error streaming chunk: {e}")
+                        })),
+                    )
+                        .into_response()
+                })? {
+                    total_size += chunk.len();
+
+                    if total_size > config.max_file_size {
+                        return Err((
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            axum::Json(json!({
+                                "success": false,
+                                "message": format!(
+                                    "Uploaded file exceeds maximum allowed size of {} bytes",
+                                    config.max_file_size
+                                )
+                            })),
+                        )
+                            .into_response());
+                    }
+
+                    if let Some((ref mut file, _)) = spooled_file {
+                        file.write_all(&chunk).await.map_err(|e| {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                axum::Json(json!({
+                                    "success": false,
+                                    "message": format!("Error writing to disk spool: {e}")
+                                })),
+                            )
+                                .into_response()
+                        })?;
+                    } else if buffer.len() + chunk.len() > config.memory_threshold {
+                        // Exceeded memory threshold -> Spool into temporary disk file
+                        let temp_path = if let Some(ref dir) = config.spool_dir {
+                            dir.join(format!("syathir_upload_{}.tmp", uuid::Uuid::new_v4()))
+                        } else {
+                            std::env::temp_dir().join(format!("syathir_upload_{}.tmp", uuid::Uuid::new_v4()))
+                        };
+
+                        let mut file = tokio::fs::File::create(&temp_path).await.map_err(|e| {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                axum::Json(json!({
+                                    "success": false,
+                                    "message": format!("Error creating spool file: {e}")
+                                })),
+                            )
+                                .into_response()
+                        })?;
+
+                        // Flush initial buffer
+                        file.write_all(&buffer).await.map_err(|e| {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                axum::Json(json!({
+                                    "success": false,
+                                    "message": format!("Error writing initial buffer to disk spool: {e}")
+                                })),
+                            )
+                                .into_response()
+                        })?;
+
+                        // Flush current chunk
+                        file.write_all(&chunk).await.map_err(|e| {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                axum::Json(json!({
+                                    "success": false,
+                                    "message": format!("Error writing chunk to disk spool: {e}")
+                                })),
+                            )
+                                .into_response()
+                        })?;
+
+                        buffer.clear();
+                        buffer.shrink_to_fit();
+                        spooled_file = Some((file, temp_path));
+                    } else {
+                        buffer.extend_from_slice(&chunk);
+                    }
+                }
+
+                let uploaded = if let Some((mut file, path)) = spooled_file {
+                    let _ = file.flush().await;
+                    UploadedFile::spooled(
+                        field_name.clone(),
+                        file_name,
+                        content_type,
+                        total_size,
+                        path,
+                    )
+                } else {
+                    UploadedFile::memory(
+                        field_name.clone(),
+                        file_name,
+                        content_type,
+                        buffer,
+                    )
+                };
+
+                form.files.entry(field_name).or_default().push(uploaded);
+            } else {
+                let text = field.text().await.map_err(|e| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "success": false,
+                            "message": format!("Error reading field text: {e}")
+                        })),
+                    )
+                        .into_response()
+                })?;
+                form.fields.insert(field_name, text);
+            }
+        }
+
+        Ok(form)
+    }
+}

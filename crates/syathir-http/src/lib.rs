@@ -2,16 +2,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod acme;
 pub mod csrf;
 pub mod idempotency;
+pub mod metrics;
 pub mod middleware;
+pub mod pagination;
 pub mod rate_limit;
 pub mod response;
 pub mod routing;
 pub mod scope;
 pub mod upload;
 
-pub use upload::{MultipartForm, UploadedFile};
+pub use acme::AcmeConfig;
+pub use metrics::{metrics_middleware, prometheus_metrics_handler, MetricsRegistry};
+pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
+pub use upload::{MultipartForm, UploadConfig, UploadedFile};
 
 // Full Axum and HTTP crate re-exports for batteries-included developer experience
 pub use axum;
@@ -200,6 +206,19 @@ impl App {
         let csrf = CsrfProtection::with_config(config);
         self.layer(axum::middleware::from_fn(csrf_middleware))
             .layer(axum::Extension(csrf))
+    }
+
+    /// Register Prometheus metrics middleware and mount `GET /metrics`.
+    pub fn with_metrics(self) -> Self {
+        let registry = crate::metrics::MetricsRegistry::new();
+        self.route("/metrics", crate::routing::get(crate::metrics::prometheus_metrics_handler))
+            .layer(axum::middleware::from_fn(crate::metrics::metrics_middleware))
+            .layer(axum::Extension(registry))
+    }
+
+    /// Configure automatic Let's Encrypt ACME SSL certificate provisioning.
+    pub fn with_acme(self, config: AcmeConfig) -> Self {
+        self.layer(axum::Extension(config))
     }
 }
 

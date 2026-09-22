@@ -30,6 +30,23 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
         );
     }
 
+    // Standard pagination metadata schema
+    schemas_map.insert(
+        "PaginationMeta".to_string(),
+        json!({
+            "type": "object",
+            "properties": {
+                "current_page": { "type": "integer" },
+                "per_page": { "type": "integer" },
+                "total": { "type": "integer" },
+                "last_page": { "type": "integer" },
+                "from": { "type": ["integer", "null"] },
+                "to": { "type": ["integer", "null"] }
+            },
+            "required": ["current_page", "per_page", "total", "last_page"]
+        }),
+    );
+
     // 2. Generate schemas and endpoints for each Model
     for model in &schema.models {
         let model_name = &model.name;
@@ -55,16 +72,49 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
                 "get": {
                     "tags": [model_name],
                     "summary": format!("List all {plural}"),
+                    "parameters": [
+                        {
+                            "name": "page",
+                            "in": "query",
+                            "required": false,
+                            "description": "1-indexed page number (default 1)",
+                            "schema": { "type": "integer", "default": 1 }
+                        },
+                        {
+                            "name": "per_page",
+                            "in": "query",
+                            "required": false,
+                            "description": "Items per page (default 15, max 100)",
+                            "schema": { "type": "integer", "default": 15 }
+                        },
+                        {
+                            "name": "sort",
+                            "in": "query",
+                            "required": false,
+                            "description": "Field to sort by (prefix with '-' for descending)",
+                            "schema": { "type": "string" }
+                        }
+                    ],
                     "responses": {
                         "200": {
                             "description": "Successful retrieval of records",
                             "content": {
                                 "application/json": {
                                     "schema": {
-                                        "type": "array",
-                                        "items": {
-                                            "$ref": format!("#/components/schemas/{model_name}")
-                                        }
+                                        "type": "object",
+                                        "properties": {
+                                            "success": { "type": "boolean" },
+                                            "data": {
+                                                "type": "array",
+                                                "items": {
+                                                    "$ref": format!("#/components/schemas/{model_name}")
+                                                }
+                                            },
+                                            "meta": {
+                                                "$ref": "#/components/schemas/PaginationMeta"
+                                            }
+                                        },
+                                        "required": ["success", "data", "meta"]
                                     }
                                 }
                             }

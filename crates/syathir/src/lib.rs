@@ -72,11 +72,13 @@ pub use syathir_core::{
 pub use syathir_http::axum;
 #[cfg(feature = "http")]
 pub use syathir_http::{
-    any, delete, get, head, options, patch, post, put, serve_router, serve_router_on, trace, App,
-    Body, Bytes, ConnectInfo, Extension, Form, FromRequest, FromRequestParts, HeaderMap,
-    HeaderName, HeaderValue, Html, HttpResult, IntoResponse, Json, MatchedPath, Method,
-    MethodFilter, MethodRouter, Next, OriginalUri, Path, Query, RawQuery, Redirect, Request,
-    Response, Route, Router, State, StatusCode, Uri,
+    any, delete, get, head, options, patch, post, put, serve_router, serve_router_on, trace,
+    AcmeConfig, App, Body, Bytes, ConnectInfo, Extension, Form, FromRequest, FromRequestParts,
+    HeaderMap, HeaderName, HeaderValue, Html, HttpResult, IntoResponse, Json, MatchedPath,
+    Method, MethodFilter, MethodRouter, MetricsRegistry, MultipartForm, Next, OriginalUri,
+    PaginationParams, Path, Query, RateLimiter, RateLimiterConfig,
+    RawQuery, Redirect, Request, Response, Route, Router, SortDirection, State, StatusCode,
+    UploadConfig, UploadedFile, Uri,
 };
 #[cfg(feature = "module")]
 pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
@@ -140,6 +142,7 @@ pub mod prelude {
         serve_router_on,
         trace,
         // Syathir HTTP framework helpers
+        AcmeConfig,
         ApiError,
         ApiResponse,
         App,
@@ -173,6 +176,7 @@ pub mod prelude {
         Method,
         MethodFilter,
         MethodRouter,
+        MetricsRegistry,
         MultipartForm,
         Next,
         OptionalLocationContext,
@@ -180,6 +184,7 @@ pub mod prelude {
         OptionalTenantContext,
         OrganizationScope,
         OriginalUri,
+        PaginationParams,
         Path,
         Query,
         RateLimiter,
@@ -193,10 +198,12 @@ pub mod prelude {
         ScopeContext,
         ScopeMarker,
         ServiceMeshScope,
+        SortDirection,
         State,
         StatusCode,
         TenantContext,
         TenantScope,
+        UploadConfig,
         UploadedFile,
         Uri,
         WorkspaceScope,
@@ -253,6 +260,7 @@ pub mod prelude {
         QuerySelect,
         Related,
         RelationTrait,
+        ReplicatedDb,
         Seeder,
         Set,
         TransactionTrait,
