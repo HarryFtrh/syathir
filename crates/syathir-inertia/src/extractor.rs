@@ -8,7 +8,8 @@ use axum::http::Method;
 
 use super::config::InertiaConfig;
 use super::headers::{
-    X_INERTIA, X_INERTIA_PARTIAL_COMPONENT, X_INERTIA_PARTIAL_DATA, X_INERTIA_VERSION,
+    X_INERTIA, X_INERTIA_PARTIAL_COMPONENT, X_INERTIA_PARTIAL_DATA,
+    X_INERTIA_PARTIAL_EXCEPT, X_INERTIA_RESET, X_INERTIA_VERSION,
 };
 
 /// Axum extractor providing typed Inertia request context.
@@ -26,6 +27,10 @@ pub struct Inertia {
     pub partial_component: Option<String>,
     /// Requested prop keys for partial reloads (`X-Inertia-Partial-Data`).
     pub partial_data: Vec<String>,
+    /// Excluded prop keys for partial reloads (`X-Inertia-Partial-Except`, Inertia v2).
+    pub partial_except: Vec<String>,
+    /// Prop keys to reset rather than merge (`X-Inertia-Reset`, Inertia v2).
+    pub reset_props: Vec<String>,
     /// Global server-side Inertia configuration.
     pub config: Arc<InertiaConfig>,
 }
@@ -39,6 +44,8 @@ impl Default for Inertia {
             method: Method::GET,
             partial_component: None,
             partial_data: Vec::new(),
+            partial_except: Vec::new(),
+            reset_props: Vec::new(),
             config: Arc::new(InertiaConfig::default()),
         }
     }
@@ -112,6 +119,30 @@ where
             })
             .unwrap_or_default();
 
+        let partial_except = parts
+            .headers
+            .get(&X_INERTIA_PARTIAL_EXCEPT)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| {
+                s.split(',')
+                    .map(|k| k.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
+        let reset_props = parts
+            .headers
+            .get(&X_INERTIA_RESET)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| {
+                s.split(',')
+                    .map(|k| k.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
         let config = parts
             .extensions
             .get::<Arc<InertiaConfig>>()
@@ -125,6 +156,8 @@ where
             method,
             partial_component,
             partial_data,
+            partial_except,
+            reset_props,
             config,
         })
     }

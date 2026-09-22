@@ -34,12 +34,51 @@ impl InertiaResponse {
         self.root_template = template.into();
         self
     }
+
+    /// Instruct the client to clear navigation history (Inertia v2).
+    pub fn with_clear_history(mut self, clear: bool) -> Self {
+        self.page = self.page.with_clear_history(clear);
+        self
+    }
+
+    /// Instruct the client to encrypt page state in browser history (Inertia v2).
+    pub fn with_encrypt_history(mut self, encrypt: bool) -> Self {
+        self.page = self.page.with_encrypt_history(encrypt);
+        self
+    }
+
+    /// Mark a prop as deferred in the default group (Inertia v2).
+    ///
+    /// Deferred props are excluded from the initial render and loaded
+    /// asynchronously in the background by the client.
+    pub fn with_defer(self, prop: &str) -> Self {
+        self.with_deferred_group("default", prop)
+    }
+
+    /// Mark a prop as deferred in a specific group bundle (Inertia v2).
+    pub fn with_deferred_group(mut self, group: &str, prop: &str) -> Self {
+        let prop_name = prop.to_string();
+        if let serde_json::Value::Object(ref mut map) = self.page.props {
+            map.remove(&prop_name);
+        }
+        self.page = self.page.with_deferred_prop(group, prop_name);
+        self
+    }
+
+    /// Mark a prop to be merged/appended on the client (Inertia v2).
+    ///
+    /// Ideal for infinite scrolling, pagination, and activity feeds.
+    pub fn with_merge(mut self, prop: impl Into<String>) -> Self {
+        self.page = self.page.with_merge_prop(prop);
+        self
+    }
 }
 
 impl Inertia {
     /// Render an Inertia component with props.
     ///
     /// - Evaluates asset version mismatch on `GET` requests; if mismatched, returns HTTP 409 Conflict.
+    /// - Supports Inertia v2 partial reloads: `only` (`X-Inertia-Partial-Data`) and `except` (`X-Inertia-Partial-Except`).
     /// - Propagates serialization errors explicitly via `Result<..., InertiaError>` (no silent nulls).
     pub fn render<T: Serialize>(&self, component: &str, props: T) -> Result<InertiaResponse, InertiaError> {
         if self.is_version_mismatch() {
@@ -50,12 +89,16 @@ impl Inertia {
         }
 
         let mut props_val = serde_json::to_value(props).map_err(InertiaError::SerializeProps)?;
-        if self.is_inertia
-            && !self.partial_data.is_empty()
-            && self.partial_component.as_deref() == Some(component)
-        {
+        if self.is_inertia && self.partial_component.as_deref() == Some(component) {
             if let serde_json::Value::Object(ref mut map) = props_val {
-                map.retain(|k, _| self.partial_data.iter().any(|d| d == k));
+                // 1. Partial reload "only"
+                if !self.partial_data.is_empty() {
+                    map.retain(|k, _| self.partial_data.iter().any(|d| d == k));
+                }
+                // 2. Partial reload "except" (Inertia v2)
+                if !self.partial_except.is_empty() {
+                    map.retain(|k, _| !self.partial_except.iter().any(|e| e == k));
+                }
             }
         }
 

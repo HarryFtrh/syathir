@@ -16,3 +16,9 @@ pub static X_INERTIA_PARTIAL_DATA: HeaderName = HeaderName::from_static("x-inert
 
 /// `X-Inertia-Partial-Component`: Target component name for partial reloads.
 pub static X_INERTIA_PARTIAL_COMPONENT: HeaderName = HeaderName::from_static("x-inertia-partial-component");
+
+/// `X-Inertia-Partial-Except`: Comma-separated list of props to exclude during partial reloads (Inertia v2).
+pub static X_INERTIA_PARTIAL_EXCEPT: HeaderName = HeaderName::from_static("x-inertia-partial-except");
+
+/// `X-Inertia-Reset`: Comma-separated list of props to reset instead of merge (Inertia v2).
+pub static X_INERTIA_RESET: HeaderName = HeaderName::from_static("x-inertia-reset");

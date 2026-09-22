@@ -187,6 +187,7 @@ mod tests {
             partial_component: Some("Order/Index".into()),
             partial_data: vec!["orders".into()],
             config: Arc::new(InertiaConfig::new("v1.0")),
+            ..Default::default()
         };
 
         let resp = inertia
@@ -206,4 +207,83 @@ mod tests {
         assert!(props.get("heavy_stats").is_none());
         assert!(props.get("user").is_none());
     }
+
+    #[tokio::test]
+    async fn test_inertia_v2_partial_except_filter() {
+        let inertia = Inertia {
+            is_inertia: true,
+            url: "/orders".into(),
+            request_version: Some("v2.0".into()),
+            method: Method::GET,
+            partial_component: Some("Order/Index".into()),
+            partial_except: vec!["heavy_stats".into()],
+            config: Arc::new(InertiaConfig::new("v2.0")),
+            ..Default::default()
+        };
+
+        let resp = inertia
+            .render(
+                "Order/Index",
+                json!({
+                    "orders": [1, 2, 3],
+                    "heavy_stats": { "expensive": "data" },
+                    "user": "Alice"
+                }),
+            )
+            .unwrap();
+
+        let props = &resp.page.props;
+        // "heavy_stats" excluded, others preserved
+        assert!(props.get("orders").is_some());
+        assert!(props.get("user").is_some());
+        assert!(props.get("heavy_stats").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_inertia_v2_deferred_and_merge_props() {
+        let inertia = Inertia {
+            is_inertia: true,
+            url: "/orders".into(),
+            request_version: Some("v2.0".into()),
+            method: Method::GET,
+            config: Arc::new(InertiaConfig::new("v2.0")),
+            ..Default::default()
+        };
+
+        let resp = inertia
+            .render(
+                "Order/Index",
+                json!({
+                    "orders": [1, 2],
+                    "analytics": { "revenue": 1000 },
+                    "recent_activity": ["login"]
+                }),
+            )
+            .unwrap()
+            .with_defer("analytics")
+            .with_merge("orders")
+            .with_clear_history(true)
+            .with_encrypt_history(true);
+
+        // Page props: analytics is deferred so omitted from initial payload
+        assert!(resp.page.props.get("orders").is_some());
+        assert!(resp.page.props.get("recent_activity").is_some());
+        assert!(resp.page.props.get("analytics").is_none());
+
+        // Inertia v2 protocol fields
+        assert_eq!(resp.page.clear_history, Some(true));
+        assert_eq!(resp.page.encrypt_history, Some(true));
+        assert_eq!(resp.page.merge_props, Some(vec!["orders".to_string()]));
+
+        let deferred = resp.page.deferred_props.as_ref().expect("deferredProps");
+        assert_eq!(deferred.get("default").unwrap(), &vec!["analytics".to_string()]);
+
+        // Verify JSON serialization uses camelCase matching Inertia 2.0 protocol
+        let json_str = serde_json::to_string(&resp.page).unwrap();
+        assert!(json_str.contains(r#""clearHistory":true"#));
+        assert!(json_str.contains(r#""encryptHistory":true"#));
+        assert!(json_str.contains(r#""deferredProps":{"default":["analytics"]}"#));
+        assert!(json_str.contains(r#""mergeProps":["orders"]"#));
+    }
 }
+
