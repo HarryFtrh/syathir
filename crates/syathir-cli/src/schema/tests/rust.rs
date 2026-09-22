@@ -1,7 +1,9 @@
 use super::super::codegen::rust::{
-    generate_create_request_rs, generate_model_rs, generate_resource_rs, generate_update_request_rs,
+    generate_controller_rs, generate_create_request_rs, generate_model_rs, generate_module_rs,
+    generate_resource_rs, generate_update_request_rs,
 };
 use super::super::parser::parse_str;
+use super::super::stubs::StubManager;
 use super::super::validate::validate_schema;
 
 #[test]
@@ -19,9 +21,10 @@ fn test_rust_code_generation() {
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
     let model = &ir.models[0];
+    let mgr = StubManager::new(".", None);
 
     // 1. Model
-    let model_code = generate_model_rs(model);
+    let model_code = generate_model_rs(model, &mgr);
     assert!(model_code.contains("pub struct Product {"));
     assert!(model_code.contains("pub id: i64,"));
     assert!(model_code.contains("pub name: String,"));
@@ -29,7 +32,7 @@ fn test_rust_code_generation() {
     assert!(model_code.contains("impl Model for Product {"));
 
     // 2. Create Request DTO
-    let create_req = generate_create_request_rs(model);
+    let create_req = generate_create_request_rs(model, &mgr);
     assert!(create_req.contains("pub struct CreateProductRequest {"));
     assert!(create_req.contains("#[validate(length(max = 100))]"));
     assert!(create_req.contains("pub name: String,"));
@@ -41,17 +44,28 @@ fn test_rust_code_generation() {
     assert!(!create_req.contains("pub created_at:"));
 
     // 3. Update Request DTO
-    let update_req = generate_update_request_rs(model);
+    let update_req = generate_update_request_rs(model, &mgr);
     assert!(update_req.contains("pub struct UpdateProductRequest {"));
     assert!(update_req.contains("pub name: Option<String>,"));
     assert!(update_req.contains("pub price_cents: Option<i64>,"));
     assert!(update_req.contains("impl FormRequest for UpdateProductRequest {"));
 
     // 4. Resource Transformer
-    let resource_code = generate_resource_rs(model);
+    let resource_code = generate_resource_rs(model, &mgr, false);
     assert!(resource_code.contains("pub struct ProductResource;"));
     assert!(resource_code.contains("impl Resource for ProductResource {"));
     assert!(resource_code.contains("fn to_object(model: &Self::Model) -> ResourceObject {"));
+
+    // 5. Controller
+    let ctrl_code = generate_controller_rs(model, &mgr, true);
+    assert!(ctrl_code.contains("pub struct ProductController;"));
+    assert!(ctrl_code.contains("pub fn router<S>() -> Router<S>"));
+
+    // 6. Module
+    let mod_code = generate_module_rs(model, &mgr);
+    assert!(mod_code.contains("pub struct ProductModule;"));
+    assert!(mod_code.contains("impl Module for ProductModule {"));
+    assert!(mod_code.contains(r#"fn name(&self) -> &'static str"#));
 }
 
 #[test]
@@ -65,16 +79,17 @@ fn test_rust_generation_determinism() {
     let ast = parse_str(source).unwrap();
     let ir = validate_schema(&ast).unwrap();
     let model = &ir.models[0];
+    let mgr = StubManager::new(".", None);
 
-    let m1 = generate_model_rs(model);
-    let m2 = generate_model_rs(model);
+    let m1 = generate_model_rs(model, &mgr);
+    let m2 = generate_model_rs(model, &mgr);
     assert_eq!(m1, m2);
 
-    let c1 = generate_create_request_rs(model);
-    let c2 = generate_create_request_rs(model);
+    let c1 = generate_create_request_rs(model, &mgr);
+    let c2 = generate_create_request_rs(model, &mgr);
     assert_eq!(c1, c2);
 
-    let u1 = generate_update_request_rs(model);
-    let u2 = generate_update_request_rs(model);
+    let u1 = generate_update_request_rs(model, &mgr);
+    let u2 = generate_update_request_rs(model, &mgr);
     assert_eq!(u1, u2);
 }

@@ -87,7 +87,25 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
         injected
     };
 
+    if let Some(ref u) = user {
+        if !u.scopes.is_empty() {
+            let mut iso = syathir_core::scope::IsolationScopes::new();
+            for (k, v) in &u.scopes {
+                iso.push(k, v);
+            }
+            req.extensions_mut().insert(iso);
+        }
+    }
+
     req.extensions_mut().insert(CurrentUser(user));
+    // NOTE: If your application uses multi-tenant or multi-scope isolation,
+    // inject ScopeContext<M> and IsolationScopes here after verifying the
+    // JWT claims — e.g.:
+    //   let tenant_id = claims.tenant_id;
+    //   req.extensions_mut().insert(ScopeContext::<TenantScope>::new(&tenant_id));
+    //   let mut iso = IsolationScopes::default();
+    //   iso.push(TenantScope::SCOPE_NAME, &tenant_id);
+    //   req.extensions_mut().insert(iso);
     next.run(req).await
 }
 

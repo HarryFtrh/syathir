@@ -10,6 +10,7 @@ pub mod error;
 pub mod ir;
 pub mod lexer;
 pub mod parser;
+pub mod stubs;
 pub mod symbols;
 pub mod validate;
 
@@ -23,6 +24,31 @@ use anyhow::{bail, Context, Result};
 use codegen::sql::{PostgresDialect, SqlDialect, SqliteDialect};
 use diff::SchemaDiff;
 use ir::Schema;
+use stubs::StubManager;
+
+/// Configuration options for the Syathir schema code generator.
+#[derive(Debug, Clone)]
+pub struct GeneratorOptions {
+    pub dialect: String,
+    pub inertia: bool,
+    pub factories: bool,
+    pub api_only: bool,
+    pub modular: bool,
+    pub stubs_dir: Option<PathBuf>,
+}
+
+impl Default for GeneratorOptions {
+    fn default() -> Self {
+        Self {
+            dialect: "postgres".to_string(),
+            inertia: false,
+            factories: true,
+            api_only: false,
+            modular: false,
+            stubs_dir: None,
+        }
+    }
+}
 
 /// Check a schema file for syntactic and semantic correctness, producing a validated Semantic IR.
 pub fn check_schema(schema_path: &Path) -> Result<Schema> {
@@ -55,13 +81,11 @@ pub fn check_schema(schema_path: &Path) -> Result<Schema> {
 }
 
 
-/// Advanced schema generator supporting optional Vue 3 / Inertia SFCs and Model factories.
-pub fn generate_from_schema_with_options(
+/// Generate models, migrations, DTOs, resources, controllers, and optional frontend pages using [`GeneratorOptions`].
+pub fn generate_from_schema(
     schema_path: &Path,
     project_root: &Path,
-    dialect_name: &str,
-    inertia: bool,
-    factories: bool,
+    options: &GeneratorOptions,
 ) -> Result<Vec<PathBuf>> {
     let schema = check_schema(schema_path)?;
 
@@ -69,7 +93,7 @@ pub fn generate_from_schema_with_options(
         bail!("No models found in {}", schema_path.display());
     }
 
-    let dialect: Box<dyn SqlDialect> = match dialect_name.to_ascii_lowercase().as_str() {
+    let dialect: Box<dyn SqlDialect> = match options.dialect.to_ascii_lowercase().as_str() {
         "postgres" | "postgresql" | "pg" => Box::new(PostgresDialect),
         _ => Box::new(SqliteDialect),
     };
@@ -87,7 +111,7 @@ pub fn generate_from_schema_with_options(
     fs::create_dir_all(&requests_dir)?;
     fs::create_dir_all(&resources_dir)?;
     fs::create_dir_all(&controllers_dir)?;
-    if factories {
+    if options.factories {
         fs::create_dir_all(&factories_dir)?;
     }
 
@@ -109,6 +133,99 @@ pub fn generate_from_schema_with_options(
         model_mod_lines.push(format!("pub mod {snake};\npub use {snake}::*;"));
     }
 
+    let stub_manager = StubManager::new(project_root, options.stubs_dir.clone());
+    let should_generate_frontend = options.inertia && !options.api_only;
+
+    if options.modular {
+        let modules_dir = project_root.join("src/modules");
+        fs::create_dir_all(&modules_dir)?;
+        let mut module_mod_lines = Vec::new();
+
+        for model in &schema.models {
+            let snake = codegen::rust::to_snake(&model.name);
+            let plural = codegen::sql::to_snake_plural(&model.name);
+            let domain_dir = modules_dir.join(&snake);
+            fs::create_dir_all(&domain_dir)?;
+
+            // 1. SQL migration
+            let sql = codegen::sql::generate_migration_sql(model, dialect.as_ref());
+            let mig_path = migrations_dir.join(format!("{stamp}_create_{plural}_table.sql"));
+            fs::write(&mig_path, sql)?;
+            generated.push(mig_path);
+
+            // 2. models.rs
+            let model_rs = codegen::rust::generate_model_rs(model, &stub_manager);
+            let model_path = domain_dir.join("models.rs");
+            fs::write(&model_path, model_rs)?;
+            generated.push(model_path);
+
+            // 3. requests.rs
+            let create_req = codegen::rust::generate_create_request_rs(model, &stub_manager);
+            let update_req = codegen::rust::generate_update_request_rs(model, &stub_manager);
+            let req_content = format!("{create_req}\n\n{update_req}\n");
+            let req_path = domain_dir.join("requests.rs");
+            fs::write(&req_path, req_content)?;
+            generated.push(req_path);
+
+            // 4. resources.rs
+            let res_rs = codegen::rust::generate_resource_rs(model, &stub_manager, true);
+            let res_path = domain_dir.join("resources.rs");
+            fs::write(&res_path, res_rs)?;
+            generated.push(res_path);
+
+            // 5. controllers.rs
+            let ctrl_rs = codegen::rust::generate_controller_rs(model, &stub_manager, true);
+            let ctrl_path = domain_dir.join("controllers.rs");
+            fs::write(&ctrl_path, ctrl_rs)?;
+            generated.push(ctrl_path);
+
+            // 6. mod.rs (Module descriptor)
+            let mod_rs = codegen::rust::generate_module_rs(model, &stub_manager);
+            let mod_path = domain_dir.join("mod.rs");
+            let mod_content = format!(
+                "pub mod controllers;\npub mod models;\npub mod requests;\npub mod resources;\n\n{mod_rs}\n"
+            );
+            fs::write(&mod_path, mod_content)?;
+            generated.push(mod_path);
+
+            module_mod_lines.push(format!("pub mod {snake};\npub use {snake}::{}Module;", model.name));
+
+            // 7. Frontend Vue
+            if should_generate_frontend {
+                let vue_pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
+                let vue_types_dir = project_root.join("resources/js/types");
+                fs::create_dir_all(&vue_pages_dir)?;
+                fs::create_dir_all(&vue_types_dir)?;
+
+                let ts_types = codegen::vue::generate_ts_types(model, &schema.enums, &stub_manager);
+                let ts_path = vue_types_dir.join(format!("{snake}.ts"));
+                fs::write(&ts_path, ts_types)?;
+                generated.push(ts_path);
+
+                let index_vue = codegen::vue::generate_vue_index(model, &stub_manager);
+                let index_path = vue_pages_dir.join("Index.vue");
+                fs::write(&index_path, index_vue)?;
+                generated.push(index_path);
+
+                let show_vue = codegen::vue::generate_vue_show(model, &stub_manager);
+                let show_path = vue_pages_dir.join("Show.vue");
+                fs::write(&show_path, show_vue)?;
+                generated.push(show_path);
+
+                let form_vue = codegen::vue::generate_vue_form(model, &schema.enums, &stub_manager);
+                let form_path = vue_pages_dir.join("Form.vue");
+                fs::write(&form_path, form_vue)?;
+                generated.push(form_path);
+            }
+        }
+
+        let modules_mod_path = modules_dir.join("mod.rs");
+        fs::write(&modules_mod_path, format!("//! Auto-generated domain modules.\n\n{}\n", module_mod_lines.join("\n")))?;
+        generated.push(modules_mod_path);
+
+        return Ok(generated);
+    }
+
     for model in &schema.models {
         let snake = codegen::rust::to_snake(&model.name);
         let plural = codegen::sql::to_snake_plural(&model.name);
@@ -120,42 +237,42 @@ pub fn generate_from_schema_with_options(
         generated.push(mig_path);
 
         // 2. Generate Rust Model
-        let model_rs = codegen::rust::generate_model_rs(model);
+        let model_rs = codegen::rust::generate_model_rs(model, &stub_manager);
         let model_path = models_dir.join(format!("{snake}.rs"));
         fs::write(&model_path, model_rs)?;
         generated.push(model_path);
         model_mod_lines.push(format!("pub mod {snake};\npub use {snake}::*;"));
 
         // 3. Generate Create FormRequest
-        let create_req_rs = codegen::rust::generate_create_request_rs(model);
+        let create_req_rs = codegen::rust::generate_create_request_rs(model, &stub_manager);
         let create_req_path = requests_dir.join(format!("create_{snake}_request.rs"));
         fs::write(&create_req_path, create_req_rs)?;
         generated.push(create_req_path);
         request_mod_lines.push(format!("pub mod create_{snake}_request;\npub use create_{snake}_request::*;"));
 
         // 4. Generate Update FormRequest
-        let update_req_rs = codegen::rust::generate_update_request_rs(model);
+        let update_req_rs = codegen::rust::generate_update_request_rs(model, &stub_manager);
         let update_req_path = requests_dir.join(format!("update_{snake}_request.rs"));
         fs::write(&update_req_path, update_req_rs)?;
         generated.push(update_req_path);
         request_mod_lines.push(format!("pub mod update_{snake}_request;\npub use update_{snake}_request::*;"));
 
         // 5. Generate Resource
-        let res_rs = codegen::rust::generate_resource_rs(model);
+        let res_rs = codegen::rust::generate_resource_rs(model, &stub_manager, false);
         let res_path = resources_dir.join(format!("{snake}_resource.rs"));
         fs::write(&res_path, res_rs)?;
         generated.push(res_path);
         resource_mod_lines.push(format!("pub mod {snake}_resource;\npub use {snake}_resource::*;"));
 
         // 6. Generate Controller
-        let ctrl_rs = codegen::rust::generate_controller_rs(model);
+        let ctrl_rs = codegen::rust::generate_controller_rs(model, &stub_manager, false);
         let ctrl_path = controllers_dir.join(format!("{snake}_controller.rs"));
         fs::write(&ctrl_path, ctrl_rs)?;
         generated.push(ctrl_path);
         controller_mod_lines.push(format!("pub mod {snake}_controller;\npub use {snake}_controller::*;"));
 
         // 7. Generate Factory (if enabled)
-        if factories {
+        if options.factories {
             let factory_rs = codegen::factory::generate_factory_rs(model, &schema.enums);
             let factory_path = factories_dir.join(format!("{snake}_factory.rs"));
             fs::write(&factory_path, factory_rs)?;
@@ -163,33 +280,33 @@ pub fn generate_from_schema_with_options(
             factory_mod_lines.push(format!("pub mod {snake}_factory;\npub use {snake}_factory::*;"));
         }
 
-        // 8. Generate Inertia.js Vue 3 components (if enabled)
-        if inertia {
+        // 8. Generate Inertia.js Vue 3 components (if enabled and not api-only)
+        if should_generate_frontend {
             let vue_pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
             let vue_types_dir = project_root.join("resources/js/types");
             fs::create_dir_all(&vue_pages_dir)?;
             fs::create_dir_all(&vue_types_dir)?;
 
             // Types
-            let ts_types = codegen::vue::generate_ts_types(model, &schema.enums);
+            let ts_types = codegen::vue::generate_ts_types(model, &schema.enums, &stub_manager);
             let ts_path = vue_types_dir.join(format!("{snake}.ts"));
             fs::write(&ts_path, ts_types)?;
             generated.push(ts_path);
 
             // Index.vue
-            let index_vue = codegen::vue::generate_vue_index(model);
+            let index_vue = codegen::vue::generate_vue_index(model, &stub_manager);
             let index_path = vue_pages_dir.join("Index.vue");
             fs::write(&index_path, index_vue)?;
             generated.push(index_path);
 
             // Show.vue
-            let show_vue = codegen::vue::generate_vue_show(model);
+            let show_vue = codegen::vue::generate_vue_show(model, &stub_manager);
             let show_path = vue_pages_dir.join("Show.vue");
             fs::write(&show_path, show_vue)?;
             generated.push(show_path);
 
             // Form.vue
-            let form_vue = codegen::vue::generate_vue_form(model, &schema.enums);
+            let form_vue = codegen::vue::generate_vue_form(model, &schema.enums, &stub_manager);
             let form_path = vue_pages_dir.join("Form.vue");
             fs::write(&form_path, form_vue)?;
             generated.push(form_path);
@@ -213,7 +330,7 @@ pub fn generate_from_schema_with_options(
     fs::write(&controllers_mod_path, format!("//! Auto-generated RESTful controllers.\n\n{}\n", controller_mod_lines.join("\n\n")))?;
     generated.push(controllers_mod_path);
 
-    if factories && !factory_mod_lines.is_empty() {
+    if options.factories && !factory_mod_lines.is_empty() {
         let factories_mod_path = factories_dir.join("mod.rs");
         fs::write(&factories_mod_path, format!("//! Auto-generated Model factories.\n\n{}\n", factory_mod_lines.join("\n\n")))?;
         generated.push(factories_mod_path);

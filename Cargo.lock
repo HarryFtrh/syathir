@@ -2766,6 +2766,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syathir-auth",
+ "syathir-contracts",
  "syathir-core",
  "syathir-http",
  "syathir-inertia",
@@ -2819,6 +2820,19 @@ dependencies = [
  "serde_json",
  "syathir-orm",
  "syathir-schedule",
+ "tokio",
+]
+
+[[package]]
+name = "syathir-contracts"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "serde",
+ "serde_json",
+ "syathir-core",
+ "thiserror 2.0.20",
  "tokio",
 ]
 
@@ -2886,6 +2900,7 @@ dependencies = [
  "async-trait",
  "axum",
  "serde_json",
+ "syathir-contracts",
  "syathir-core",
  "syathir-http",
  "tokio",
@@ -2967,23 +2982,6 @@ dependencies = [
  "syathir-core",
  "tokio",
  "tracing",
-]
-
-[[package]]
-name = "syathir-shop"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "chrono",
- "sea-orm",
- "serde",
- "serde_json",
- "syathir",
- "syathir-test",
- "tokio",
- "tracing",
- "validator",
 ]
 
 [[package]]

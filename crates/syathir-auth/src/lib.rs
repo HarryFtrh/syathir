@@ -53,6 +53,8 @@ pub struct User {
     pub is_active: bool,
     #[serde(default)]
     pub email_verified_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub scopes: HashMap<String, String>,
 }
 
 impl Default for User {
@@ -71,7 +73,13 @@ impl User {
             role: default_role(),
             is_active: true,
             email_verified_at: None,
+            scopes: HashMap::new(),
         }
+    }
+
+    pub fn with_scope(mut self, scope_name: impl Into<String>, scope_id: impl Into<String>) -> Self {
+        self.scopes.insert(scope_name.into(), scope_id.into());
+        self
     }
 
     pub fn with_role(mut self, role: impl Into<String>) -> Self {

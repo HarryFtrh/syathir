@@ -6,6 +6,7 @@ pub mod config;
 pub mod container;
 pub mod error;
 pub mod events;
+pub mod scope;
 
 pub use config::{
     env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, Config, DatabaseConfig, Env,
@@ -14,6 +15,7 @@ pub use config::{
 pub use container::ServiceContainer;
 pub use error::{Result, SyathirError};
 pub use events::EventBus;
+pub use scope::IsolationScopes;
 
 use std::sync::Arc;
 

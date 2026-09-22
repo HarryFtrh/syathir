@@ -5,8 +5,15 @@
 //! - `Create<Model>Request` DTO
 //! - `Update<Model>Request` DTO (for partial updates)
 //! - `<Model>Resource` transformer implementing `syathir::resource::Resource`
+//! - Optional domain `Module` descriptor
+//!
+//! All generation is powered by overridable stub files managed by [`StubManager`].
+
+use std::collections::HashMap;
 
 use super::super::ir::{Enum, Field, Model, ResolvedType};
+use super::super::stubs::StubManager;
+use super::sql::to_snake_plural;
 
 pub fn generate_enum_rs(enum_def: &Enum) -> String {
     let name = &enum_def.name;
@@ -30,7 +37,7 @@ pub enum {name} {{
     )
 }
 
-pub fn generate_model_rs(model: &Model) -> String {
+pub fn generate_model_rs(model: &Model, manager: &StubManager) -> String {
     let name = &model.name;
     let mut fields = Vec::new();
 
@@ -72,29 +79,17 @@ pub fn generate_model_rs(model: &Model) -> String {
         format!("\nimpl {name} {{\n{}\n}}\n", relations.join("\n\n"))
     };
 
-    format!(
-        r#"//! `{name}` domain model generated from `schema.syathir`.
+    let stub = manager.load_stub("rust/model.rs.stub");
+    let mut vars = HashMap::new();
+    vars.insert("ModelName", name.clone());
+    vars.insert("ModelFields", fields_str);
+    vars.insert("PrimaryKeyField", primary_field.to_string());
+    vars.insert("RelationsImpl", relations_impl);
 
-use serde::{{Deserialize, Serialize}};
-use syathir::orm::Model;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct {name} {{
-{fields_str}
-}}
-
-impl Model for {name} {{
-    type Key = i64;
-
-    fn key(&self) -> Self::Key {{
-        self.{primary_field}
-    }}
-}}
-{relations_impl}"#
-    )
+    StubManager::render(&stub, &vars)
 }
 
-pub fn generate_create_request_rs(model: &Model) -> String {
+pub fn generate_create_request_rs(model: &Model, manager: &StubManager) -> String {
     let name = &model.name;
     let req_name = format!("Create{name}Request");
     let mut fields = Vec::new();
@@ -123,31 +118,15 @@ pub fn generate_create_request_rs(model: &Model) -> String {
         }
     }
 
-    let fields_str = fields.join("\n");
+    let stub = manager.load_stub("rust/request.rs.stub");
+    let mut vars = HashMap::new();
+    vars.insert("RequestName", req_name);
+    vars.insert("RequestFields", fields.join("\n"));
 
-    format!(
-        r#"//! `{req_name}` input validation DTO generated from `schema.syathir`.
-
-use async_trait::async_trait;
-use serde::Deserialize;
-use syathir::validation::{{FormRequest, Validate}};
-
-#[derive(Debug, Deserialize, Validate)]
-pub struct {req_name} {{
-{fields_str}
-}}
-
-#[async_trait]
-impl FormRequest for {req_name} {{
-    async fn authorize(&self) -> bool {{
-        true
-    }}
-}}
-"#
-    )
+    StubManager::render(&stub, &vars)
 }
 
-pub fn generate_update_request_rs(model: &Model) -> String {
+pub fn generate_update_request_rs(model: &Model, manager: &StubManager) -> String {
     let name = &model.name;
     let req_name = format!("Update{name}Request");
     let mut fields = Vec::new();
@@ -178,32 +157,15 @@ pub fn generate_update_request_rs(model: &Model) -> String {
         }
     }
 
-    let fields_str = fields.join("\n");
+    let stub = manager.load_stub("rust/request.rs.stub");
+    let mut vars = HashMap::new();
+    vars.insert("RequestName", req_name);
+    vars.insert("RequestFields", fields.join("\n"));
 
-    format!(
-        r#"//! `{req_name}` partial update validation DTO generated from `schema.syathir`.
-//! All fields are optional to support HTTP PATCH / partial updates.
-
-use async_trait::async_trait;
-use serde::Deserialize;
-use syathir::validation::{{FormRequest, Validate}};
-
-#[derive(Debug, Deserialize, Validate)]
-pub struct {req_name} {{
-{fields_str}
-}}
-
-#[async_trait]
-impl FormRequest for {req_name} {{
-    async fn authorize(&self) -> bool {{
-        true
-    }}
-}}
-"#
-    )
+    StubManager::render(&stub, &vars)
 }
 
-pub fn generate_resource_rs(model: &Model) -> String {
+pub fn generate_resource_rs(model: &Model, manager: &StubManager, modular: bool) -> String {
     let name = &model.name;
     let res_name = format!("{name}Resource");
     let model_module = to_snake(name);
@@ -220,95 +182,65 @@ pub fn generate_resource_rs(model: &Model) -> String {
     }
     let puts_str = puts.join("\n");
 
-    format!(
-        r#"//! `{res_name}` API response transformer generated from `schema.syathir`.
+    let model_import = if modular {
+        format!("use super::models::{name};")
+    } else {
+        format!("use crate::models::{model_module}::{name};")
+    };
 
-use syathir::resource::{{Resource, ResourceObject}};
-use crate::models::{model_module}::{name};
+    let stub = manager.load_stub("rust/resource.rs.stub");
+    let mut vars = HashMap::new();
+    vars.insert("ResourceName", res_name);
+    vars.insert("ModelName", name.clone());
+    vars.insert("ModelImport", model_import);
+    vars.insert("ResourcePuts", puts_str);
 
-pub struct {res_name};
-
-impl Resource for {res_name} {{
-    type Model = {name};
-
-    fn to_object(model: &Self::Model) -> ResourceObject {{
-        ResourceObject::new()
-{puts_str}
-    }}
-}}
-"#
-    )
+    StubManager::render(&stub, &vars)
 }
 
-pub fn generate_controller_rs(model: &Model) -> String {
+pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: bool) -> String {
     let name = &model.name;
     let ctrl_name = format!("{name}Controller");
     let model_module = to_snake(name);
 
-    format!(
-        r#"//! `{ctrl_name}` RESTful CRUD endpoints generated from `schema.syathir`.
-
-use axum::{{
-    extract::Path,
-    http::StatusCode,
-    response::IntoResponse,
-    routing::get,
-    Json, Router,
-}};
-use syathir::validation::FormReq;
-use crate::models::{model_module}::{name};
-use crate::http::requests::create_{model_module}_request::Create{name}Request;
-use crate::http::requests::update_{model_module}_request::Update{name}Request;
-
-pub struct {ctrl_name};
-
-impl {ctrl_name} {{
-    /// `GET /` — List / paginate records.
-    pub async fn index() -> impl IntoResponse {{
-        (StatusCode::OK, Json(serde_json::json!({{ "data": [] }})))
-    }}
-
-    /// `GET /:id` — Show single record by ID.
-    pub async fn show(Path(id): Path<i64>) -> impl IntoResponse {{
-        (StatusCode::OK, Json(serde_json::json!({{ "id": id }})))
-    }}
-
-    /// `POST /` — Create a new record with validated input.
-    pub async fn store(FormReq(_payload): FormReq<Create{name}Request>) -> impl IntoResponse {{
+    let (model_import, create_import, update_import) = if modular {
         (
-            StatusCode::CREATED,
-            Json(serde_json::json!({{ "message": "Record created successfully" }})),
+            format!("use super::models::{name};"),
+            format!("use super::requests::Create{name}Request;"),
+            format!("use super::requests::Update{name}Request;"),
         )
-    }}
-
-    /// `PATCH /:id` — Partial update existing record.
-    pub async fn update(
-        Path(_id): Path<i64>,
-        FormReq(_payload): FormReq<Update{name}Request>,
-    ) -> impl IntoResponse {{
+    } else {
         (
-            StatusCode::OK,
-            Json(serde_json::json!({{ "message": "Record updated successfully" }})),
+            format!("use crate::models::{model_module}::{name};"),
+            format!("use crate::http::requests::create_{model_module}_request::Create{name}Request;"),
+            format!("use crate::http::requests::update_{model_module}_request::Update{name}Request;"),
         )
-    }}
+    };
 
-    /// `DELETE /:id` — Remove record by ID.
-    pub async fn destroy(Path(_id): Path<i64>) -> impl IntoResponse {{
-        StatusCode::NO_CONTENT
-    }}
+    let stub = manager.load_stub("rust/controller.rs.stub");
+    let mut vars = HashMap::new();
+    vars.insert("ControllerName", ctrl_name);
+    vars.insert("ModelName", name.clone());
+    vars.insert("ModelImport", model_import);
+    vars.insert("CreateRequestImport", create_import);
+    vars.insert("UpdateRequestImport", update_import);
 
-    /// Pre-wired Axum Router for this model's RESTful resource.
-    pub fn router<S>() -> Router<S>
-    where
-        S: Clone + Send + Sync + 'static,
-    {{
-        Router::new()
-            .route("/", get(Self::index).post(Self::store))
-            .route("/:id", get(Self::show).patch(Self::update).delete(Self::destroy))
-    }}
-}}
-"#
-    )
+    StubManager::render(&stub, &vars)
+}
+
+pub fn generate_module_rs(model: &Model, manager: &StubManager) -> String {
+    let name = &model.name;
+    let plural = to_snake_plural(name);
+    let module_struct = format!("{name}Module");
+
+    let stub = manager.load_stub("rust/module.rs.stub");
+    let mut vars = HashMap::new();
+    vars.insert("ModuleName", name.clone());
+    vars.insert("ModuleStructName", module_struct);
+    vars.insert("ModuleSlug", plural);
+    vars.insert("ModuleRouterCall", format!("controllers::{}Controller::router()", name));
+
+    StubManager::render(&stub, &vars)
 }
 
 fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
@@ -330,27 +262,6 @@ fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
     validates
 }
 
-fn field_base_rust_type(field: &Field) -> String {
-    match &field.field_type {
-        ResolvedType::Id => "i64".to_string(),
-        ResolvedType::String(_) | ResolvedType::Text => "String".to_string(),
-        ResolvedType::Int => "i64".to_string(),
-        ResolvedType::Decimal(_) => "f64".to_string(),
-        ResolvedType::Boolean => "bool".to_string(),
-        ResolvedType::DateTime => "String".to_string(),
-        ResolvedType::Enum { name, .. } => name.clone(),
-    }
-}
-
-fn field_to_rust_type(field: &Field) -> String {
-    let base = field_base_rust_type(field);
-    if field.optional {
-        format!("Option<{base}>")
-    } else {
-        base
-    }
-}
-
 pub fn to_snake(s: &str) -> String {
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
@@ -358,7 +269,7 @@ pub fn to_snake(s: &str) -> String {
             if i > 0 {
                 out.push('_');
             }
-            snake_append(&mut out, ch);
+            out.push(ch.to_ascii_lowercase());
         } else {
             out.push(ch);
         }
@@ -366,8 +277,23 @@ pub fn to_snake(s: &str) -> String {
     out
 }
 
-fn snake_append(out: &mut String, ch: char) {
-    for lower in ch.to_lowercase() {
-        out.push(lower);
+fn field_to_rust_type(f: &Field) -> String {
+    let base = field_base_rust_type(f);
+    if f.optional {
+        format!("Option<{base}>")
+    } else {
+        base
+    }
+}
+
+fn field_base_rust_type(f: &Field) -> String {
+    match &f.field_type {
+        ResolvedType::Id => "i64".to_string(),
+        ResolvedType::String(_) | ResolvedType::Text => "String".to_string(),
+        ResolvedType::Int => "i64".to_string(),
+        ResolvedType::Decimal(_) => "f64".to_string(),
+        ResolvedType::Boolean => "bool".to_string(),
+        ResolvedType::DateTime => "chrono::DateTime<chrono::Utc>".to_string(),
+        ResolvedType::Enum { name, .. } => format!("crate::models::enums::{name}"),
     }
 }

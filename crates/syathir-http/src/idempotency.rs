@@ -13,6 +13,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use tokio::sync::RwLock;
 
+use crate::scope::IsolationScopes;
+
 /// Lifecycle state of an idempotent request.
 #[derive(Clone, Debug)]
 pub enum IdempotencyRecord {
@@ -162,33 +164,13 @@ pub async fn idempotency_middleware(
         return next.run(req).await;
     };
 
-    // Construct isolated scope key: {tenant}:{location}:{auth}:{method}:{path}:{key}
-    let tenant_scope = req
+    // Build the scope isolation prefix from whatever IsolationScopes the auth /
+    // scope middleware has populated. Works for any scope marker — Tenant,
+    // Location, Organization, Branch, custom — with zero hardcoding here.
+    let isolation_prefix = req
         .extensions()
-        .get::<crate::tenant::TenantContext>()
-        .map(|t| t.0.clone())
-        .or_else(|| {
-            req.headers()
-                .get("X-Tenant-ID")
-                .or_else(|| req.headers().get("tenant-id"))
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim().to_string())
-        })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "global".to_string());
-
-    let location_scope = req
-        .extensions()
-        .get::<crate::tenant::LocationContext>()
-        .map(|l| l.0.clone())
-        .or_else(|| {
-            req.headers()
-                .get("X-Location-ID")
-                .or_else(|| req.headers().get("location-id"))
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim().to_string())
-        })
-        .filter(|s| !s.is_empty())
+        .get::<IsolationScopes>()
+        .map(|s| s.as_key())
         .unwrap_or_else(|| "global".to_string());
 
     let auth_scope = req
@@ -217,7 +199,7 @@ pub async fn idempotency_middleware(
 
     let method = req.method().as_str();
     let path = req.uri().path();
-    let scoped_key = format!("{tenant_scope}:{location_scope}:{auth_scope}:{method}:{path}:{idempotency_key}");
+    let scoped_key = format!("{isolation_prefix}:{auth_scope}:{method}:{path}:{idempotency_key}");
 
     // Check existing state
     if let Some(existing) = store.get(&scoped_key).await {
@@ -335,6 +317,7 @@ pub async fn idempotency_middleware(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scope::ScopeMarker;
 
     #[tokio::test]
     async fn test_idempotency_store_lifecycle() {
@@ -376,56 +359,59 @@ mod tests {
         use axum::routing::post;
         use axum::Router;
         use tower::ServiceExt;
+        use crate::scope::{IsolationScopes, ScopeContext, TenantScope};
 
         let store = IdempotencyStore::new();
         let counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let c_clone = counter.clone();
 
-        let app = Router::new()
-            .route(
-                "/pay",
-                post(move || {
-                    let c = c_clone.clone();
-                    async move {
-                        let count = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        axum::Json(serde_json::json!({ "count": count }))
-                    }
-                }),
-            )
-            .layer(axum::middleware::from_fn(idempotency_middleware))
-            .layer(axum::Extension(store));
+        // Build two separate apps — each pre-loaded with a different tenant scope
+        // (simulating what auth middleware would inject after verifying a JWT)
+        let make_app = |tenant_id: &'static str| {
+            let c = counter.clone();
+            let store = store.clone();
+            let mut iso = IsolationScopes::default();
+            iso.push(TenantScope::SCOPE_NAME, tenant_id);
+            Router::new()
+                .route(
+                    "/pay",
+                    post(move || {
+                        let c = c.clone();
+                        async move {
+                            let count = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            axum::Json(serde_json::json!({ "count": count }))
+                        }
+                    }),
+                )
+                .layer(axum::middleware::from_fn(idempotency_middleware))
+                .layer(axum::Extension(store))
+                .layer(axum::Extension(ScopeContext::<TenantScope>::new(tenant_id)))
+                .layer(axum::Extension(iso))
+        };
 
-        // 1. Tenant 1 makes request with key "tx-123"
+        let app1 = make_app("tenant-1");
+        let app2 = make_app("tenant-2");
+
+        // Tenant 1 makes request with key "tx-123"
         let req1 = Request::builder()
             .uri("/pay")
             .method("POST")
             .header("Idempotency-Key", "tx-123")
-            .header("X-Tenant-ID", "tenant-1")
             .body(Body::empty())
             .unwrap();
-        let resp1 = app.clone().oneshot(req1).await.unwrap();
+        let resp1 = app1.oneshot(req1).await.unwrap();
         assert_eq!(resp1.status(), StatusCode::OK);
-        assert_eq!(
-            resp1.headers().get("X-Idempotency-Status").unwrap(),
-            "saved"
-        );
+        assert_eq!(resp1.headers().get("X-Idempotency-Status").unwrap(), "saved");
 
-        // 2. Tenant 2 makes request with SAME key "tx-123"
-        // Under cross-tenant isolation, Tenant 2 MUST NOT receive Tenant 1's cached response!
+        // Tenant 2 makes request with SAME key — must NOT get tenant 1's cached response
         let req2 = Request::builder()
             .uri("/pay")
             .method("POST")
             .header("Idempotency-Key", "tx-123")
-            .header("X-Tenant-ID", "tenant-2")
             .body(Body::empty())
             .unwrap();
-        let resp2 = app.clone().oneshot(req2).await.unwrap();
+        let resp2 = app2.oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
-        // It was processed independently (saved, not cached from tenant 1)
-        assert_eq!(
-            resp2.headers().get("X-Idempotency-Status").unwrap(),
-            "saved"
-        );
+        assert_eq!(resp2.headers().get("X-Idempotency-Status").unwrap(), "saved");
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
@@ -435,53 +421,58 @@ mod tests {
         use axum::routing::post;
         use axum::Router;
         use tower::ServiceExt;
+        use crate::scope::{IsolationScopes, LocationScope, ScopeContext, TenantScope};
 
         let store = IdempotencyStore::new();
         let counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let c_clone = counter.clone();
 
-        let app = Router::new()
-            .route(
-                "/order",
-                post(move || {
-                    let c = c_clone.clone();
-                    async move {
-                        let count = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        axum::Json(serde_json::json!({ "count": count }))
-                    }
-                }),
-            )
-            .layer(axum::middleware::from_fn(idempotency_middleware))
-            .layer(axum::Extension(store));
+        let make_app = |location_id: &'static str| {
+            let c = counter.clone();
+            let store = store.clone();
+            let mut iso = IsolationScopes::default();
+            iso.push(TenantScope::SCOPE_NAME, "tenant-1");
+            iso.push(LocationScope::SCOPE_NAME, location_id);
+            Router::new()
+                .route(
+                    "/order",
+                    post(move || {
+                        let c = c.clone();
+                        async move {
+                            let count = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            axum::Json(serde_json::json!({ "count": count }))
+                        }
+                    }),
+                )
+                .layer(axum::middleware::from_fn(idempotency_middleware))
+                .layer(axum::Extension(store))
+                .layer(axum::Extension(ScopeContext::<TenantScope>::new("tenant-1")))
+                .layer(axum::Extension(ScopeContext::<LocationScope>::new(location_id)))
+                .layer(axum::Extension(iso))
+        };
 
-        // 1. Branch 1 makes request
+        let app_branch_a = make_app("branch-a");
+        let app_branch_b = make_app("branch-b");
+
+        // Branch A makes request with key "inv-001"
         let req1 = Request::builder()
             .uri("/order")
             .method("POST")
             .header("Idempotency-Key", "inv-001")
-            .header("X-Tenant-ID", "tenant-1")
-            .header("X-Location-ID", "branch-a")
             .body(Body::empty())
             .unwrap();
-        let resp1 = app.clone().oneshot(req1).await.unwrap();
+        let resp1 = app_branch_a.oneshot(req1).await.unwrap();
         assert_eq!(resp1.status(), StatusCode::OK);
 
-        // 2. Branch 2 makes request with SAME key "inv-001" and SAME tenant
-        // Under cross-branch isolation, Branch 2 must NOT receive Branch 1's cached response!
+        // Branch B same key — must NOT get branch A's cached response
         let req2 = Request::builder()
             .uri("/order")
             .method("POST")
             .header("Idempotency-Key", "inv-001")
-            .header("X-Tenant-ID", "tenant-1")
-            .header("X-Location-ID", "branch-b")
             .body(Body::empty())
             .unwrap();
-        let resp2 = app.clone().oneshot(req2).await.unwrap();
+        let resp2 = app_branch_b.oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
-        assert_eq!(
-            resp2.headers().get("X-Idempotency-Status").unwrap(),
-            "saved"
-        );
+        assert_eq!(resp2.headers().get("X-Idempotency-Status").unwrap(), "saved");
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 

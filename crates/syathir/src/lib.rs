@@ -42,7 +42,7 @@ pub use syathir_validation as validation;
 pub use syathir_view as view;
 
 #[cfg(feature = "http")]
-pub use boot::{AppAuth, AppCoreExt, AppFramework};
+pub use boot::{AppCoreExt, AppFramework};
 #[cfg(all(feature = "http", feature = "auth"))]
 pub use boot::AppAuthExt;
 #[cfg(all(feature = "http", feature = "orm"))]
@@ -62,9 +62,10 @@ pub use boot::AppNotifyExt;
 
 #[cfg(all(feature = "queue", feature = "schedule"))]
 pub use jobs::enqueue;
+pub use syathir_contracts::{Contract, DomainEvent, ServiceContract};
 pub use syathir_core::{
     env_bool, env_or, env_parse, env_required, AppConfig, AppState, AuthConfig, Config,
-    DatabaseConfig, EventBus, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer,
+    DatabaseConfig, EventBus, IsolationScopes, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer,
     StorageConfig, SyathirError,
 };
 #[cfg(feature = "http")]
@@ -78,7 +79,7 @@ pub use syathir_http::{
     Response, Route, Router, State, StatusCode, Uri,
 };
 #[cfg(feature = "module")]
-pub use syathir_module::{AppContracts, AppModules, Contract, ContractRejection, Module};
+pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
 
 /// Prelude for application crates — import everything common in one go.
 pub mod prelude {
@@ -90,7 +91,7 @@ pub mod prelude {
         SyathirError,
     };
     #[cfg(feature = "http")]
-    pub use crate::{AppAuth, AppCoreExt, AppFramework};
+    pub use crate::{AppCoreExt, AppFramework};
     #[cfg(all(feature = "http", feature = "auth"))]
     pub use crate::AppAuthExt;
     #[cfg(all(feature = "http", feature = "orm"))]
@@ -109,7 +110,7 @@ pub mod prelude {
     pub use crate::AppNotifyExt;
 
     #[cfg(feature = "module")]
-    pub use crate::{AppContracts, AppModules, Contract, ContractRejection, Module};
+    pub use crate::{AppContracts, AppModules, Contract, ContractRejection, DomainEvent, Module, ServiceContract};
 
     #[cfg(feature = "auth")]
     pub use syathir_auth::{
@@ -163,6 +164,7 @@ pub mod prelude {
         Html,
         HttpResult,
         IdempotencyStore,
+        IsolationScopes,
         IntoResponse,
         Json,
         LocationContext,
@@ -190,6 +192,7 @@ pub mod prelude {
         Router,
         ScopeContext,
         ScopeMarker,
+        ServiceMeshScope,
         State,
         StatusCode,
         TenantContext,

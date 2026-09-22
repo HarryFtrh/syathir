@@ -1,0 +1,61 @@
+//! `{{ ControllerName }}` RESTful CRUD endpoints generated from `schema.syathir`.
+
+use axum::{
+    extract::Path,
+    http::StatusCode,
+    response::IntoResponse,
+    routing::get,
+    Json, Router,
+};
+use syathir::validation::FormReq;
+use {{ ModelImport }};
+use {{ CreateRequestImport }};
+use {{ UpdateRequestImport }};
+
+pub struct {{ ControllerName }};
+
+impl {{ ControllerName }} {
+    /// `GET /` — List / paginate records.
+    pub async fn index() -> impl IntoResponse {
+        (StatusCode::OK, Json(serde_json::json!({ "data": [] })))
+    }
+
+    /// `GET /:id` — Show single record by ID.
+    pub async fn show(Path(id): Path<i64>) -> impl IntoResponse {
+        (StatusCode::OK, Json(serde_json::json!({ "id": id })))
+    }
+
+    /// `POST /` — Create a new record with validated input.
+    pub async fn store(FormReq(_payload): FormReq<Create{{ ModelName }}Request>) -> impl IntoResponse {
+        (
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "message": "Record created successfully" })),
+        )
+    }
+
+    /// `PATCH /:id` — Partial update existing record.
+    pub async fn update(
+        Path(_id): Path<i64>,
+        FormReq(_payload): FormReq<Update{{ ModelName }}Request>,
+    ) -> impl IntoResponse {
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "message": "Record updated successfully" })),
+        )
+    }
+
+    /// `DELETE /:id` — Remove record by ID.
+    pub async fn destroy(Path(_id): Path<i64>) -> impl IntoResponse {
+        StatusCode::NO_CONTENT
+    }
+
+    /// Pre-wired Axum Router for this model's RESTful resource.
+    pub fn router<S>() -> Router<S>
+    where
+        S: Clone + Send + Sync + 'static,
+    {
+        Router::new()
+            .route("/", get(Self::index).post(Self::store))
+            .route("/:id", get(Self::show).patch(Self::update).delete(Self::destroy))
+    }
+}

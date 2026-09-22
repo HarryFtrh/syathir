@@ -69,6 +69,26 @@ enum Commands {
         /// Generate Inertia.js Vue 3 pages and TypeScript types
         #[arg(long)]
         inertia: bool,
+        /// Generate backend only (Headless mode: skips Vue pages & TypeScript types)
+        #[arg(long)]
+        api: bool,
+        /// Generate domain-driven modular layout (src/modules/<domain>/)
+        #[arg(long)]
+        modular: bool,
+        /// Custom stubs directory (default: <project_root>/stubs)
+        #[arg(long)]
+        stubs: Option<PathBuf>,
+    },
+
+    /// Publish customizable stub templates to the local project
+    #[command(name = "stub:publish", alias = "stub-publish")]
+    StubPublish {
+        /// Target app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Force overwrite existing published stubs
+        #[arg(long, short)]
+        force: bool,
     },
 
     /// Export OpenAPI v3.1 JSON specification from schema.syathir
@@ -207,6 +227,15 @@ enum SchemaCmd {
         /// Generate Inertia.js Vue 3 pages and TypeScript types
         #[arg(long)]
         inertia: bool,
+        /// Generate backend only (Headless mode: skips Vue pages & TypeScript types)
+        #[arg(long)]
+        api: bool,
+        /// Generate domain-driven modular layout (src/modules/<domain>/)
+        #[arg(long)]
+        modular: bool,
+        /// Custom stubs directory (default: <project_root>/stubs)
+        #[arg(long)]
+        stubs: Option<PathBuf>,
     },
     /// Export OpenAPI v3.1 JSON specification from schema.syathir
     #[command(name = "export-openapi", alias = "openapi")]
@@ -284,16 +313,19 @@ pub fn main() -> Result<()> {
         Commands::New { name, path } => new_app(&name, &path)?,
         Commands::Add { kind, name, path } => add(kind, &name, &path)?,
         Commands::Serve { path } => serve_cmd(&path)?,
-        Commands::Generate { schema, path, dialect, inertia } => {
-            generate_cmd(&schema, &path, &dialect, inertia)?
+        Commands::Generate { schema, path, dialect, inertia, api, modular, stubs } => {
+            generate_cmd(&schema, &path, &dialect, inertia, api, modular, stubs)?
+        }
+        Commands::StubPublish { path, force } => {
+            stub_publish_cmd(&path, force)?
         }
         Commands::OpenApiExport { schema, output, title, version, path } => {
             openapi_export_cmd(&schema, &output, &title, &version, &path)?
         }
         Commands::Schema { action } => match action {
             SchemaCmd::Check { schema, path } => schema_check_cmd(&schema, &path)?,
-            SchemaCmd::Generate { schema, path, dialect, inertia } => {
-                generate_cmd(&schema, &path, &dialect, inertia)?
+            SchemaCmd::Generate { schema, path, dialect, inertia, api, modular, stubs } => {
+                generate_cmd(&schema, &path, &dialect, inertia, api, modular, stubs)?
             }
             SchemaCmd::ExportOpenApi { schema, output, title, version, path } => {
                 openapi_export_cmd(&schema, &output, &title, &version, &path)?
@@ -1054,6 +1086,9 @@ fn generate_cmd(
     project_root: &Path,
     dialect: &str,
     inertia: bool,
+    api_only: bool,
+    modular: bool,
+    stubs: Option<PathBuf>,
 ) -> Result<()> {
     let root = project_root
         .canonicalize()
@@ -1067,15 +1102,48 @@ fn generate_cmd(
     };
 
     println!("Compiling schema: {} [dialect: {dialect}]", schema_file.display());
-    let files = schema::generate_from_schema_with_options(&schema_file, &root, dialect, inertia, true)?;
+    let opts = schema::GeneratorOptions {
+        dialect: dialect.to_string(),
+        inertia: inertia && !api_only,
+        factories: true,
+        api_only,
+        modular,
+        stubs_dir: stubs,
+    };
+    let files = schema::generate_from_schema(&schema_file, &root, &opts)?;
     println!("Generated {} artifact(s):", files.len());
     for f in &files {
         let display = f.strip_prefix(&root).unwrap_or(f);
         println!("  + {}", display.display());
     }
     println!("\nDone! Your models, validation DTOs, resources, factories, and SQL migrations are in sync.");
-    if inertia {
+    if modular {
+        println!("  ✓ Domain-driven modular mode: generated bounded contexts in src/modules/<domain>/");
+    }
+    if opts.inertia {
         println!("  ✓ Generated Vue 3 Inertia SFCs in resources/js/Pages/ and types in resources/js/types/");
+    } else if api_only {
+        println!("  ✓ Headless API mode: generated backend models, migrations, DTOs, resources, and controllers.");
+    }
+    Ok(())
+}
+
+fn stub_publish_cmd(project_root: &Path, force: bool) -> Result<()> {
+    let root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    let target_stubs_dir = root.join("stubs");
+    let mgr = schema::stubs::StubManager::new(&root, None);
+    let published = mgr.publish_to(&target_stubs_dir, force)?;
+    if published.is_empty() {
+        println!("No stubs were published (stubs already exist in {}). Use --force to overwrite.", target_stubs_dir.display());
+    } else {
+        println!("Published {} stub template(s) to {}:", published.len(), target_stubs_dir.display());
+        for p in &published {
+            let rel = p.strip_prefix(&root).unwrap_or(p);
+            println!("  + {}", rel.display());
+        }
+        println!("\nYou can now customize these templates for your UI library (Tailwind, Shadcn-Vue, PrimeVue, etc.)!");
     }
     Ok(())
 }
@@ -1763,7 +1831,7 @@ fn seed_cmd(path: &Path) -> Result<()> {
         cmd.args(["run", "--bin", "seed"]);
     } else {
         println!("No src/bin/seed.rs — run your Seeder from main or add that bin.");
-        println!("Hint: see examples/shop (cargo run -p syathir-shop --bin seed)");
+        println!("Hint: define src/bin/seed.rs to run seeder via 'syathir db seed' or 'cargo run --bin seed'");
         return Ok(());
     }
     let status = cmd.status().context("spawn cargo run --bin seed")?;

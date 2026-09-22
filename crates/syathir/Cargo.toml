@@ -58,6 +58,7 @@ database-queue = ["queue", "orm", "syathir-queue/database-driver"]
 database-notification = ["notify", "orm", "syathir-notify/database-channel"]
 
 [dependencies]
+syathir-contracts = { workspace = true, features = ["http"] }
 syathir-core = { workspace = true }
 syathir-http = { workspace = true, optional = true }
 syathir-validation = { workspace = true, optional = true }

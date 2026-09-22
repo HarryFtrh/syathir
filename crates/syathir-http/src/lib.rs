@@ -8,7 +8,7 @@ pub mod middleware;
 pub mod rate_limit;
 pub mod response;
 pub mod routing;
-pub mod tenant;
+pub mod scope;
 pub mod upload;
 
 pub use upload::{MultipartForm, UploadedFile};
@@ -33,10 +33,10 @@ pub use response::{ApiError, ApiResponse, HttpResult};
 pub use routing::{
     any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,
 };
-pub use tenant::{
-    BranchScope, LocationContext, LocationScope, OptionalLocationContext, OptionalScopeContext,
-    OptionalTenantContext, OrganizationScope, ScopeContext, ScopeMarker, TenantContext,
-    TenantScope, WorkspaceScope,
+pub use scope::{
+    BranchScope, IsolationScopes, LocationContext, LocationScope, OptionalLocationContext,
+    OptionalScopeContext, OptionalTenantContext, OrganizationScope, ScopeContext, ScopeMarker,
+    ServiceMeshScope, TenantContext, TenantScope, WorkspaceScope,
 };
 
 use std::net::SocketAddr;

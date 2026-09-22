@@ -188,9 +188,17 @@ impl Db {
         }
     }
 
-    /// Execute closure inside a tenant-scoped transaction.
-    /// Sets `SET LOCAL app.current_tenant_id = $1` on PostgreSQL to enforce Fail-Closed RLS.
-    pub async fn with_tenant_transaction<F, T>(&self, tenant_id: &str, f: F) -> Result<T>
+    /// Execute closure inside a generic scope-scoped transaction.
+    ///
+    /// For every `(scope_name, scope_value)` in `scopes`, on PostgreSQL this dynamically executes:
+    /// `SELECT set_config($1, $2, true)` with `app.current_<scope_name>_id`,
+    /// enforcing fail-closed Row Level Security for any defined scope hierarchy
+    /// (e.g. `[("organization", "12"), ("branch", "34")]` or `[("tenant", "1"), ("location", "2")]`).
+    pub async fn with_scope_transaction<F, T>(
+        &self,
+        scopes: &[(&str, &str)],
+        f: F,
+    ) -> Result<T>
     where
         F: for<'c> FnOnce(
             &'c sea_orm::DatabaseTransaction,
@@ -198,11 +206,14 @@ impl Db {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
-        let tenant_id = tenant_id.trim();
-        if tenant_id.is_empty() {
-            return Err(SyathirError::Validation(
-                "Tenant ID cannot be empty (fail-closed multi-tenancy enforced)".into(),
-            ));
+        for (scope_name, scope_val) in scopes {
+            let s_name = scope_name.trim();
+            let s_val = scope_val.trim();
+            if s_name.is_empty() || s_val.is_empty() {
+                return Err(SyathirError::Validation(format!(
+                    "Scope key or value cannot be empty (fail-closed scope enforcement): '{s_name}' = '{s_val}'"
+                )));
+            }
         }
 
         use sea_orm::{Statement, TransactionTrait};
@@ -213,14 +224,19 @@ impl Db {
             .map_err(|e| SyathirError::Database(e.to_string()))?;
 
         if self.backend() == Backend::Postgres {
-            let stmt = Statement::from_sql_and_values(
-                sea_orm::DatabaseBackend::Postgres,
-                "SELECT set_config('app.current_tenant_id', $1, true)",
-                [tenant_id.into()],
-            );
-            txn.execute(stmt)
-                .await
-                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            for (scope_name, scope_val) in scopes {
+                let s_name = scope_name.trim();
+                let s_val = scope_val.trim();
+                let config_key = format!("app.current_{s_name}_id");
+                let stmt = Statement::from_sql_and_values(
+                    sea_orm::DatabaseBackend::Postgres,
+                    "SELECT set_config($1, $2, true)",
+                    [config_key.into(), (*s_val).into()],
+                );
+                txn.execute(stmt)
+                    .await
+                    .map_err(|e| SyathirError::Database(e.to_string()))?;
+            }
         }
 
         match f(&txn).await {
@@ -235,6 +251,38 @@ impl Db {
                 Err(err)
             }
         }
+    }
+
+    /// Execute closure inside an isolation-scoped transaction.
+    ///
+    /// Directly applies all scope pairs from [`syathir_core::scope::IsolationScopes`]
+    /// into PostgreSQL Fail-Closed RLS settings (`app.current_<scope>_id`).
+    pub async fn with_isolation_transaction<F, T>(
+        &self,
+        isolation: &syathir_core::scope::IsolationScopes,
+        f: F,
+    ) -> Result<T>
+    where
+        F: for<'c> FnOnce(
+            &'c sea_orm::DatabaseTransaction,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
+        self.with_scope_transaction(&isolation.as_slice(), f).await
+    }
+
+    /// Execute closure inside a tenant-scoped transaction.
+    /// Sets `set_config('app.current_tenant_id', $1, true)` on PostgreSQL to enforce Fail-Closed RLS.
+    pub async fn with_tenant_transaction<F, T>(&self, tenant_id: &str, f: F) -> Result<T>
+    where
+        F: for<'c> FnOnce(
+            &'c sea_orm::DatabaseTransaction,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
+        self.with_scope_transaction(&[("tenant", tenant_id)], f).await
     }
 
     /// Execute closure inside a tenant- and location-scoped transaction.
@@ -253,53 +301,14 @@ impl Db {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
-        let tenant_id = tenant_id.trim();
-        if tenant_id.is_empty() {
-            return Err(SyathirError::Validation(
-                "Tenant ID cannot be empty (fail-closed multi-tenancy enforced)".into(),
-            ));
-        }
-
-        use sea_orm::{Statement, TransactionTrait};
-        let txn = self
-            .conn
-            .begin()
-            .await
-            .map_err(|e| SyathirError::Database(e.to_string()))?;
-
-        if self.backend() == Backend::Postgres {
-            let stmt = Statement::from_sql_and_values(
-                sea_orm::DatabaseBackend::Postgres,
-                "SELECT set_config('app.current_tenant_id', $1, true)",
-                [tenant_id.into()],
-            );
-            txn.execute(stmt)
-                .await
-                .map_err(|e| SyathirError::Database(e.to_string()))?;
-
-            let loc_val = location_id.map(|s| s.trim()).unwrap_or("");
-            let loc_stmt = Statement::from_sql_and_values(
-                sea_orm::DatabaseBackend::Postgres,
-                "SELECT set_config('app.current_location_id', $1, true)",
-                [loc_val.into()],
-            );
-            txn.execute(loc_stmt)
-                .await
-                .map_err(|e| SyathirError::Database(e.to_string()))?;
-        }
-
-        match f(&txn).await {
-            Ok(val) => {
-                txn.commit()
-                    .await
-                    .map_err(|e| SyathirError::Database(e.to_string()))?;
-                Ok(val)
-            }
-            Err(err) => {
-                let _ = txn.rollback().await;
-                Err(err)
+        let mut scopes = vec![("tenant", tenant_id)];
+        if let Some(loc) = location_id {
+            let loc_trimmed = loc.trim();
+            if !loc_trimmed.is_empty() {
+                scopes.push(("location", loc_trimmed));
             }
         }
+        self.with_scope_transaction(&scopes, f).await
     }
 }
 
@@ -399,5 +408,43 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("mysql"), "{msg}");
         assert!(msg.contains("feature"), "{msg}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn scope_transaction_fail_closed_empty_key_or_value() {
+        let db = Db::memory().await.unwrap();
+        let err1 = db
+            .with_scope_transaction(&[("", "100")], |_txn| Box::pin(async { Ok(()) }))
+            .await
+            .unwrap_err();
+        assert!(err1.to_string().contains("fail-closed"));
+
+        let err2 = db
+            .with_scope_transaction(&[("organization", "   ")], |_txn| Box::pin(async { Ok(()) }))
+            .await
+            .unwrap_err();
+        assert!(err2.to_string().contains("fail-closed"));
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn scope_transaction_executes_and_rolls_back() {
+        let db = Db::memory().await.unwrap();
+        let res = db
+            .with_scope_transaction(&[("organization", "1"), ("branch", "2")], |_txn| {
+                Box::pin(async { Ok(42) })
+            })
+            .await
+            .unwrap();
+        assert_eq!(res, 42);
+
+        let err = db
+            .with_scope_transaction(&[("tenant", "10")], |_txn| {
+                Box::pin(async { Err::<(), _>(SyathirError::Database("simulated failure".into())) })
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("simulated failure"));
     }
 }

@@ -222,5 +222,3 @@ pub trait AppFramework: AppCoreExt + Sized {}
 
 impl AppFramework for App {}
 
-#[deprecated(note = "use AppAuthExt, AppFramework, or syathir::prelude::* instead")]
-pub use AppFramework as AppAuth;

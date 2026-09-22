@@ -1,0 +1,15 @@
+//! `{{ ResourceName }}` API response transformer generated from `schema.syathir`.
+
+use syathir::resource::{Resource, ResourceObject};
+use {{ ModelImport }};
+
+pub struct {{ ResourceName }};
+
+impl Resource for {{ ResourceName }} {
+    type Model = {{ ModelName }};
+
+    fn to_object(model: &Self::Model) -> ResourceObject {
+        ResourceObject::new()
+{{ ResourcePuts }}
+    }
+}

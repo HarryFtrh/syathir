@@ -222,34 +222,123 @@ async fn test_generic_scope_context_extractor() {
         }))
     }
 
-    let app = App::with_config(Config::default())
+    // App without any scope injection middleware — fail-closed
+    let app_unscoped = App::with_config(Config::default())
         .route("/workspace-info", get(handler));
-    let router = app.into_router();
+    let router_unscoped = app_unscoped.into_router();
 
-    // 1. Missing scope headers -> 401 Unauthorized (Fail-Closed)
+    // 1. No scope injected → 401 Unauthorized (Fail-Closed)
     let req_unscoped = Request::builder()
         .uri("/workspace-info")
         .body(Body::empty())
         .unwrap();
-    let resp_unscoped = router.clone().oneshot(req_unscoped).await.unwrap();
+    let resp_unscoped = router_unscoped.clone().oneshot(req_unscoped).await.unwrap();
     assert_eq!(resp_unscoped.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. Only organization header provided -> 401 Unauthorized (branch still missing)
-    let req_half_scoped = Request::builder()
+    // 2. Only organization scope injected → 401 Unauthorized (branch still missing)
+    let app_half = App::with_config(Config::default())
+        .route("/workspace-info", get(handler))
+        .layer(axum::Extension(ScopeContext::<OrganizationScope>::new("org-acme-corp")));
+    let router_half = app_half.into_router();
+    let req_half = Request::builder()
         .uri("/workspace-info")
-        .header("x-organization-id", "org-acme-corp")
         .body(Body::empty())
         .unwrap();
-    let resp_half_scoped = router.clone().oneshot(req_half_scoped).await.unwrap();
-    assert_eq!(resp_half_scoped.status(), StatusCode::UNAUTHORIZED);
+    let resp_half = router_half.oneshot(req_half).await.unwrap();
+    assert_eq!(resp_half.status(), StatusCode::UNAUTHORIZED);
 
-    // 3. Both headers provided -> 200 OK
+    // 3. Both scopes injected via extensions (auth middleware pattern) → 200 OK
+    let app_scoped = App::with_config(Config::default())
+        .route("/workspace-info", get(handler))
+        .layer(axum::Extension(ScopeContext::<OrganizationScope>::new("org-acme-corp")))
+        .layer(axum::Extension(ScopeContext::<BranchScope>::new("branch-jakarta-selatan")));
+    let router_scoped = app_scoped.into_router();
     let req_scoped = Request::builder()
         .uri("/workspace-info")
-        .header("x-organization-id", "org-acme-corp")
-        .header("x-branch-id", "branch-jakarta-selatan")
         .body(Body::empty())
         .unwrap();
-    let resp_scoped = router.oneshot(req_scoped).await.unwrap();
+    let resp_scoped = router_scoped.oneshot(req_scoped).await.unwrap();
     assert_eq!(resp_scoped.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn test_claims_multi_scope_isolation_extraction() {
+    use syathir_http::{
+        IsolationScopes, LocationScope, OptionalScopeContext, ScopeContext, ScopeMarker,
+        TenantScope,
+    };
+
+    // Handler needing tenant only
+    async fn tenant_only(tenant: ScopeContext<TenantScope>) -> ApiResponse<String> {
+        ApiResponse::ok(tenant.id().to_string())
+    }
+
+    // Handler needing tenant + location
+    async fn tenant_and_location(
+        tenant: ScopeContext<TenantScope>,
+        loc: ScopeContext<LocationScope>,
+    ) -> ApiResponse<serde_json::Value> {
+        ApiResponse::ok(serde_json::json!({
+            "tenant": tenant.id(),
+            "location": loc.id(),
+        }))
+    }
+
+    // Handler with optional location
+    async fn optional_location(
+        tenant: ScopeContext<TenantScope>,
+        loc: OptionalScopeContext<LocationScope>,
+    ) -> ApiResponse<serde_json::Value> {
+        ApiResponse::ok(serde_json::json!({
+            "tenant": tenant.id(),
+            "location": loc.id(),
+        }))
+    }
+
+    // Auth middleware simulating JWT verification and claim injection.
+    // In real code: decode JWT, read claims, inject ScopeContext<M> and IsolationScopes.
+    async fn fake_auth_middleware(
+        mut req: axum::http::Request<axum::body::Body>,
+        next: axum::middleware::Next,
+    ) -> axum::response::Response {
+        // Claims decoded from verified JWT (tenant_id, location_id):
+        let tenant_id = "acme";
+        let location_id = "branch-5";
+
+        // Inject typed scope contexts — this is what handlers extract from:
+        req.extensions_mut().insert(ScopeContext::<TenantScope>::new(tenant_id));
+        req.extensions_mut().insert(ScopeContext::<LocationScope>::new(location_id));
+
+        // Also populate IsolationScopes bag for idempotency / audit middleware:
+        let mut iso = IsolationScopes::default();
+        iso.push(TenantScope::SCOPE_NAME, tenant_id);
+        iso.push(LocationScope::SCOPE_NAME, location_id);
+        req.extensions_mut().insert(iso);
+
+        next.run(req).await
+    }
+
+    let app = App::with_config(Config::default())
+        .route("/tenant-only", get(tenant_only))
+        .route("/tenant-and-loc", get(tenant_and_location))
+        .route("/optional-loc", get(optional_location))
+        .layer(axum::middleware::from_fn(fake_auth_middleware));
+
+    let router = app.into_router();
+
+    // 1. Tenant-only handler extracts "acme" from injected ScopeContext<TenantScope>
+    let req1 = Request::builder().uri("/tenant-only").body(Body::empty()).unwrap();
+    let resp1 = router.clone().oneshot(req1).await.unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+
+    // 2. Tenant + Location handler extracts both "acme" and "branch-5" from extensions
+    let req2 = Request::builder().uri("/tenant-and-loc").body(Body::empty()).unwrap();
+    let resp2 = router.clone().oneshot(req2).await.unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+
+    // 3. Optional location works cleanly — LocationScope present, yields Some("branch-5")
+    let req3 = Request::builder().uri("/optional-loc").body(Body::empty()).unwrap();
+    let resp3 = router.oneshot(req3).await.unwrap();
+    assert_eq!(resp3.status(), StatusCode::OK);
+}
+

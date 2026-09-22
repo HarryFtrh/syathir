@@ -18,9 +18,9 @@ members = [
     "crates/syathir-mail",
     "crates/syathir-notify",
     "crates/syathir-module",
+    "crates/syathir-contracts",
     "crates/syathir-cli",
     "crates/syathir-inertia",
-    "examples/shop",
 ]
 
 
@@ -45,6 +45,7 @@ all = "warn"
 [workspace.dependencies]
 syathir = { path = "crates/syathir" }
 syathir-core = { path = "crates/syathir-core" }
+syathir-contracts = { path = "crates/syathir-contracts" }
 syathir-http = { path = "crates/syathir-http" }
 syathir-orm = { path = "crates/syathir-orm" }
 syathir-view = { path = "crates/syathir-view" }

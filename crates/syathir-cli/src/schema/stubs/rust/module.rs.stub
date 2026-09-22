@@ -1,0 +1,29 @@
+//! `{{ ModuleName }}` domain bounded context module.
+
+use axum::Router;
+use syathir::module::Module;
+use syathir_http::App;
+
+pub struct {{ ModuleStructName }};
+
+impl Module for {{ ModuleStructName }} {
+    fn name(&self) -> &'static str {
+        "{{ ModuleSlug }}"
+    }
+
+    fn prefix(&self) -> &'static str {
+        "/{{ ModuleSlug }}"
+    }
+
+    fn routes(&self) -> Router {
+        {{ ModuleRouterCall }}
+    }
+
+    fn register(&self, _app: &mut App) {
+        // Register domain contracts, service container dependencies, or sub-routers
+    }
+
+    fn boot(&self, _app: &App) {
+        // Post-boot listeners or workers
+    }
+}
