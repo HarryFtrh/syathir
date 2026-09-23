@@ -101,6 +101,39 @@ pub use syathir_cache::RedisDriver;
 #[cfg(all(feature = "cache", feature = "http"))]
 pub use syathir_cache::swr_cache_control_middleware;
 
+#[cfg(feature = "telemetry")]
+pub use syathir_telemetry as telemetry;
+#[cfg(feature = "telemetry")]
+pub use syathir_telemetry::{
+    init_subscriber, metrics_handler, metrics_middleware, request_id_middleware, LogFormat,
+    MetricsRegistry as TelemetryRegistry, RequestId, TelemetryConfig, REQUEST_ID_HEADER,
+};
+
+#[cfg(feature = "limiter")]
+pub use syathir_limiter as limiter;
+#[cfg(feature = "limiter")]
+pub use syathir_limiter::{
+    rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver, MemoryLimiter, RateLimitStatus,
+};
+
+#[cfg(feature = "event")]
+pub use syathir_event as event;
+#[cfg(feature = "event")]
+pub use syathir_event::{
+    Event as DomainEventContract, EventBus as DomainEventBus, Listener, QueuedEventJob, ShouldQueue,
+};
+
+#[cfg(feature = "seeder")]
+pub use syathir_seeder as seeder;
+#[cfg(feature = "seeder")]
+pub use syathir_seeder::{DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Seeder as DatabaseSeederContract};
+
+#[cfg(feature = "i18n")]
+pub use syathir_i18n as i18n;
+#[cfg(feature = "i18n")]
+pub use syathir_i18n::{locale_middleware, parse_accept_language, Locale, Translator};
+
+
 /// Prelude for application crates — import everything common in one go.
 pub mod prelude {
     #[cfg(all(feature = "queue", feature = "schedule"))]
@@ -333,4 +366,25 @@ pub mod prelude {
     pub use syathir_cache::RedisDriver;
     #[cfg(all(feature = "cache", feature = "http"))]
     pub use syathir_cache::swr_cache_control_middleware;
+    #[cfg(feature = "telemetry")]
+    pub use syathir_telemetry::{
+        init_subscriber, metrics_handler, metrics_middleware, request_id_middleware, LogFormat,
+        MetricsRegistry as TelemetryRegistry, RequestId, TelemetryConfig, REQUEST_ID_HEADER,
+    };
+    #[cfg(feature = "limiter")]
+    pub use syathir_limiter::{
+        rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver, MemoryLimiter,
+        RateLimitStatus,
+    };
+    #[cfg(feature = "event")]
+    pub use syathir_event::{
+        Event as DomainEventContract, EventBus as DomainEventBus, Listener, QueuedEventJob,
+        ShouldQueue,
+    };
+    #[cfg(feature = "seeder")]
+    pub use syathir_seeder::{
+        DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Seeder as DatabaseSeederContract,
+    };
+    #[cfg(feature = "i18n")]
+    pub use syathir_i18n::{locale_middleware, parse_accept_language, Locale, Translator};
 }

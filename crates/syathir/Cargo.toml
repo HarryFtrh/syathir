@@ -31,6 +31,11 @@ default = [
     "pipeline",
     "scout",
     "cache",
+    "telemetry",
+    "limiter",
+    "event",
+    "seeder",
+    "i18n",
     "production-drivers",
 ]
 full = ["default"]
@@ -38,6 +43,11 @@ full = ["default"]
 http = ["dep:syathir-http", "dep:axum"]
 scout = ["dep:syathir-scout"]
 cache = ["dep:syathir-cache"]
+telemetry = ["dep:syathir-telemetry"]
+limiter = ["dep:syathir-limiter"]
+event = ["dep:syathir-event"]
+seeder = ["dep:syathir-seeder"]
+i18n = ["dep:syathir-i18n"]
 auth = ["dep:syathir-auth", "http"]
 orm = ["dep:syathir-orm"]
 validation = ["dep:syathir-validation"]
@@ -82,6 +92,11 @@ syathir-notify = { workspace = true, optional = true }
 syathir-module = { workspace = true, optional = true }
 syathir-scout = { workspace = true, optional = true }
 syathir-cache = { workspace = true, optional = true }
+syathir-telemetry = { workspace = true, optional = true }
+syathir-limiter = { workspace = true, optional = true }
+syathir-event = { workspace = true, optional = true }
+syathir-seeder = { workspace = true, optional = true }
+syathir-i18n = { workspace = true, optional = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }

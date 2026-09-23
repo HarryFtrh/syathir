@@ -1,0 +1,137 @@
+//! Distributed Redis sliding window rate limiter.
+
+#[cfg(feature = "redis-driver")]
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[cfg(feature = "redis-driver")]
+use async_trait::async_trait;
+#[cfg(feature = "redis-driver")]
+use redis::aio::MultiplexedConnection;
+#[cfg(feature = "redis-driver")]
+use syathir_core::{Result, SyathirError};
+
+#[cfg(feature = "redis-driver")]
+use crate::driver::{LimiterDriver, RateLimitStatus};
+
+#[cfg(feature = "redis-driver")]
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// Redis-backed distributed rate limiter using atomic Lua script.
+#[cfg(feature = "redis-driver")]
+#[derive(Clone)]
+pub struct RedisLimiter {
+    client: redis::Client,
+    prefix: String,
+}
+
+#[cfg(feature = "redis-driver")]
+impl RedisLimiter {
+    /// Connect to Redis instance.
+    pub fn new(redis_url: &str) -> Result<Self> {
+        let client = redis::Client::open(redis_url)
+            .map_err(|e| SyathirError::Internal(format!("Redis limiter connection error: {e}")))?;
+        Ok(Self {
+            client,
+            prefix: "syathir:ratelimit:".to_string(),
+        })
+    }
+
+    /// Set custom prefix for Redis keys.
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
+    async fn get_conn(&self) -> Result<MultiplexedConnection> {
+        self.client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis connection failed: {e}")))
+    }
+}
+
+#[cfg(feature = "redis-driver")]
+#[async_trait]
+impl LimiterDriver for RedisLimiter {
+    async fn hit(&self, key: &str, limit: u64, window: Duration) -> Result<RateLimitStatus> {
+        let mut conn = self.get_conn().await?;
+        let redis_key = format!("{}{}", self.prefix, key);
+        let now = now_millis();
+        let window_ms = window.as_millis() as u64;
+        let window_start = now.saturating_sub(window_ms);
+        let expire_secs = (window.as_secs() + 1).max(2);
+
+        // Atomic Lua script for sliding window in Redis ZSET
+        let lua_script = r#"
+            local key = KEYS[1]
+            local now = tonumber(ARGV[1])
+            local window_start = tonumber(ARGV[2])
+            local limit = tonumber(ARGV[3])
+            local expire_secs = tonumber(ARGV[4])
+
+            redis.call('ZREMRANGEBYSCORE', key, '-inf', window_start)
+            local current_count = redis.call('ZCARD', key)
+
+            if current_count >= limit then
+                local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+                local oldest_score = tonumber(oldest[2])
+                return {0, current_count, oldest_score}
+            else
+                redis.call('ZADD', key, now, now)
+                redis.call('EXPIRE', key, expire_secs)
+                return {1, current_count + 1, now}
+            end
+        "#;
+
+        let result: Vec<i64> = redis::cmd("EVAL")
+            .arg(lua_script)
+            .arg(1)
+            .arg(redis_key)
+            .arg(now)
+            .arg(window_start)
+            .arg(limit)
+            .arg(expire_secs)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis script failed: {e}")))?;
+
+        let allowed = result.first().copied().unwrap_or(0) == 1;
+        let count = result.get(1).copied().unwrap_or(0) as u64;
+        let oldest_score = result.get(2).copied().unwrap_or(now as i64) as u64;
+
+        if allowed {
+            let remaining = limit.saturating_sub(count);
+            Ok(RateLimitStatus {
+                allowed: true,
+                limit,
+                remaining,
+                reset_after_secs: window.as_secs().max(1),
+            })
+        } else {
+            let time_until_reset = oldest_score.saturating_add(window_ms).saturating_sub(now);
+            let reset_after_secs = (time_until_reset / 1000).max(1);
+            Ok(RateLimitStatus {
+                allowed: false,
+                limit,
+                remaining: 0,
+                reset_after_secs,
+            })
+        }
+    }
+
+    async fn reset(&self, key: &str) -> Result<()> {
+        let mut conn = self.get_conn().await?;
+        let redis_key = format!("{}{}", self.prefix, key);
+        let () = redis::cmd("DEL")
+            .arg(redis_key)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis reset error: {e}")))?;
+        Ok(())
+    }
+}

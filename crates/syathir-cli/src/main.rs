@@ -193,6 +193,7 @@ enum Commands {
     },
 
     /// Run database seeders
+    #[command(name = "db:seed", alias = "seed")]
     Seed {
         #[arg(long, default_value = ".")]
         path: PathBuf,

@@ -23,6 +23,11 @@ members = [
     "crates/syathir-inertia",
     "crates/syathir-scout",
     "crates/syathir-cache",
+    "crates/syathir-telemetry",
+    "crates/syathir-limiter",
+    "crates/syathir-event",
+    "crates/syathir-seeder",
+    "crates/syathir-i18n",
 ]
 
 
@@ -67,6 +72,11 @@ syathir-notify = { path = "crates/syathir-notify" }
 syathir-module = { path = "crates/syathir-module" }
 syathir-scout = { path = "crates/syathir-scout" }
 syathir-cache = { path = "crates/syathir-cache" }
+syathir-telemetry = { path = "crates/syathir-telemetry" }
+syathir-limiter = { path = "crates/syathir-limiter" }
+syathir-event = { path = "crates/syathir-event" }
+syathir-seeder = { path = "crates/syathir-seeder" }
+syathir-i18n = { path = "crates/syathir-i18n" }
 
 anyhow = "1"
 async-trait = "0.1"
@@ -75,7 +85,7 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 dotenvy = "0.15"
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "builder", "smtp-transport"] }
-redis = { version = "0.27", default-features = false, features = ["tokio-comp", "aio"] }
+redis = { version = "0.27", default-features = false, features = ["tokio-comp", "aio", "script"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rust-s3 = { version = "0.35", default-features = false, features = ["tokio-rustls-tls"] }
 sea-orm = { version = "1.1", default-features = false, features = [

@@ -7,6 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub mod upload;
+pub use upload::UploadedFile;
+
 use async_trait::async_trait;
 use syathir_core::{Result, SyathirError};
 use tokio::fs;

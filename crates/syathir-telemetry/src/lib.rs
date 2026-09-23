@@ -1,0 +1,18 @@
+//! Telemetry, Observability, and Metrics for Syathir Framework.
+//!
+//! Provides:
+//! - Structured tracing subscriber (JSON for production, Pretty for dev)
+//! - Request ID propagation middleware (`X-Request-Id`)
+//! - Prometheus metrics collector & `/metrics` HTTP handler
+
+#![forbid(unsafe_code)]
+
+pub mod handler;
+pub mod metrics;
+pub mod request_id;
+pub mod subscriber;
+
+pub use handler::{metrics_handler, metrics_middleware};
+pub use metrics::MetricsRegistry;
+pub use request_id::{request_id_middleware, RequestId, REQUEST_ID_HEADER};
+pub use subscriber::{init_subscriber, LogFormat, TelemetryConfig};

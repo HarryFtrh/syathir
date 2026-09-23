@@ -1,0 +1,76 @@
+//! Central Event Bus implementation.
+
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use syathir_core::Result;
+use crate::event::Event;
+use crate::listener::{AnyListener, Listener, TypedListenerWrapper};
+
+type ListenerList = Vec<Arc<dyn AnyListener>>;
+type ListenerMap = HashMap<TypeId, ListenerList>;
+
+/// Central Domain Event Bus.
+#[derive(Clone, Default)]
+pub struct EventBus {
+    listeners: Arc<RwLock<ListenerMap>>,
+}
+
+impl EventBus {
+    /// Create a new empty Event Bus.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a typed listener instance for an event type.
+    pub async fn listen<E: Event, L: Listener<E>>(&self, listener: L) {
+        let type_id = TypeId::of::<E>();
+        let wrapper = Arc::new(TypedListenerWrapper::new(listener));
+        let mut map = self.listeners.write().await;
+        map.entry(type_id).or_default().push(wrapper);
+    }
+
+    /// Register an inline closure listener for an event type.
+    pub async fn listen_fn<E, F, Fut>(&self, handler: F)
+    where
+        E: Event,
+        F: Fn(&E) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+    {
+        struct FnListener<F>(F);
+        #[async_trait::async_trait]
+        impl<E: Event, F, Fut> Listener<E> for FnListener<F>
+        where
+            F: Fn(&E) -> Fut + Send + Sync + 'static,
+            Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+        {
+            async fn handle(&self, event: &E) -> Result<()> {
+                (self.0)(event).await
+            }
+        }
+
+        self.listen(FnListener(handler)).await;
+    }
+
+    /// Dispatch an event to all registered listeners.
+    pub async fn dispatch<E: Event>(&self, event: E) -> Result<()> {
+        let type_id = TypeId::of::<E>();
+        let listeners = {
+            let map = self.listeners.read().await;
+            map.get(&type_id).cloned().unwrap_or_default()
+        };
+
+        if listeners.is_empty() {
+            tracing::debug!(event = E::event_name(), "Dispatched event with no listeners");
+            return Ok(());
+        }
+
+        let arc_event: Arc<dyn Any + Send + Sync> = Arc::new(event);
+        for listener in listeners {
+            listener.handle_any(arc_event.clone()).await?;
+        }
+
+        Ok(())
+    }
+}

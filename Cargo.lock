@@ -2102,6 +2102,7 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "ryu",
+ "sha1_smol",
  "tokio",
  "tokio-util",
  "url",
@@ -2596,6 +2597,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2949,8 +2956,11 @@ dependencies = [
  "syathir-cache",
  "syathir-contracts",
  "syathir-core",
+ "syathir-event",
  "syathir-http",
+ "syathir-i18n",
  "syathir-inertia",
+ "syathir-limiter",
  "syathir-mail",
  "syathir-module",
  "syathir-notify",
@@ -2960,8 +2970,10 @@ dependencies = [
  "syathir-resource",
  "syathir-schedule",
  "syathir-scout",
+ "syathir-seeder",
  "syathir-sign",
  "syathir-storage",
+ "syathir-telemetry",
  "syathir-test",
  "syathir-validation",
  "syathir-view",
@@ -3050,6 +3062,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "syathir-event"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "syathir-core",
+ "syathir-queue",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "syathir-http"
 version = "0.1.0"
 dependencies = [
@@ -3068,6 +3093,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "syathir-i18n"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "serde",
+ "serde_json",
+ "syathir-core",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "syathir-inertia"
 version = "0.1.0"
 dependencies = [
@@ -3076,6 +3114,22 @@ dependencies = [
  "serde_json",
  "syathir-core",
  "thiserror 2.0.20",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "syathir-limiter"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "redis",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "syathir-core",
  "tokio",
  "tower",
  "tracing",
@@ -3203,6 +3257,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "syathir-seeder"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "syathir-core",
+ "syathir-orm",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "syathir-sign"
 version = "0.1.0"
 dependencies = [
@@ -3222,6 +3290,25 @@ dependencies = [
  "syathir-core",
  "tempfile",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "syathir-telemetry"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "syathir-core",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -3583,6 +3670,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracing-serde"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "704b1aeb7be0d0a84fc9828cae51dab5970fee5088f83d1dd7ee6f6246fc6ff1"
+dependencies = [
+ "serde",
+ "tracing-core",
+]
+
+[[package]]
 name = "tracing-subscriber"
 version = "0.3.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3592,12 +3689,15 @@ dependencies = [
  "nu-ansi-term",
  "once_cell",
  "regex-automata",
+ "serde",
+ "serde_json",
  "sharded-slab",
  "smallvec",
  "thread_local",
  "tracing",
  "tracing-core",
  "tracing-log",
+ "tracing-serde",
 ]
 
 [[package]]
