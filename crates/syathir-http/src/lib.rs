@@ -40,9 +40,11 @@ pub use routing::{
     any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,
 };
 pub use scope::{
+    query_scope_middleware, subdomain_scope_middleware, trusted_headers_scope_middleware,
     BranchScope, IsolationScopes, LocationContext, LocationScope, OptionalLocationContext,
-    OptionalScopeContext, OptionalTenantContext, OrganizationScope, ScopeContext, ScopeMarker,
-    ServiceMeshScope, TenantContext, TenantScope, WorkspaceScope,
+    OptionalScopeContext, OptionalTenantContext, OrganizationScope, QueryScope, ScopeContext,
+    ScopeMarker, ServiceMeshScope, SubdomainScope, SubdomainTenancyConfig, TenantContext,
+    TenantScope, TrustedScopeHeaders, WorkspaceScope,
 };
 
 use std::net::SocketAddr;
@@ -219,6 +221,44 @@ impl App {
     /// Configure automatic Let's Encrypt ACME SSL certificate provisioning.
     pub fn with_acme(self, config: AcmeConfig) -> Self {
         self.layer(axum::Extension(config))
+    }
+
+    /// Enable subdomain-based multi-tenancy isolation (e.g. `acme.velora.co.id` -> tenant "acme").
+    ///
+    /// Resolves tenant context without JWT from `Host` or `X-Forwarded-Host`.
+    pub fn with_subdomain_tenancy(self, base_domain: impl Into<String>) -> Self {
+        let config = crate::scope::SubdomainTenancyConfig::new(base_domain);
+        self.with_subdomain_tenancy_config(config)
+    }
+
+    /// Enable subdomain-based multi-tenancy with custom configuration (e.g. reserved subdomains).
+    pub fn with_subdomain_tenancy_config(self, config: crate::scope::SubdomainTenancyConfig) -> Self {
+        self.layer(axum::middleware::from_fn(move |req, next| {
+            let config = config.clone();
+            async move { crate::scope::subdomain_scope_middleware(req, next, config).await }
+        }))
+    }
+
+    /// Enable trusted reverse proxy / API gateway scope headers (e.g. `X-Tenant-ID`, `X-Location-ID`).
+    ///
+    /// Injects validated gateway headers into `IsolationScopes` and typed `ScopeContext<M>` without requiring JWT.
+    pub fn with_trusted_scope_headers(self, headers: &[(&'static str, &'static str)]) -> Self {
+        let trusted = crate::scope::TrustedScopeHeaders::from_pairs(headers);
+        self.layer(axum::middleware::from_fn(move |req, next| {
+            let trusted = trusted.clone();
+            async move { crate::scope::trusted_headers_scope_middleware(req, next, trusted).await }
+        }))
+    }
+
+    /// Enable query parameter scope injection (e.g. for webhooks or dev environments).
+    pub fn with_query_param_scope(self, param_name: impl Into<String>, scope_name: impl Into<String>) -> Self {
+        let param = param_name.into();
+        let scope = scope_name.into();
+        self.layer(axum::middleware::from_fn(move |req, next| {
+            let param = param.clone();
+            let scope = scope.clone();
+            async move { crate::scope::query_scope_middleware(req, next, param, scope).await }
+        }))
     }
 }
 

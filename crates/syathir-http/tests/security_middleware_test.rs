@@ -394,3 +394,99 @@ async fn test_service_mesh_scope_explicit_injection() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+async fn test_subdomain_tenancy_without_jwt() {
+    use syathir_http::{ApiResponse, ScopeContext, TenantScope};
+
+    async fn tenant_handler(tenant: ScopeContext<TenantScope>) -> ApiResponse<String> {
+        ApiResponse::ok(tenant.id().to_string())
+    }
+
+    let app = App::with_config(Config::default())
+        .with_subdomain_tenancy("velora.co.id")
+        .route("/tenant-info", get(tenant_handler));
+    let router = app.into_router();
+
+    // 1. Valid subdomain in Host header -> resolves ScopeContext<TenantScope> = "acme" without JWT
+    let req1 = Request::builder()
+        .uri("/tenant-info")
+        .header("Host", "acme.velora.co.id")
+        .body(Body::empty())
+        .unwrap();
+    let resp1 = router.clone().oneshot(req1).await.unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+
+    // 2. Subdomain via X-Forwarded-Host (reverse proxy / ingress)
+    let req2 = Request::builder()
+        .uri("/tenant-info")
+        .header("X-Forwarded-Host", "pharmacy-jaya.velora.co.id:443")
+        .body(Body::empty())
+        .unwrap();
+    let resp2 = router.clone().oneshot(req2).await.unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+
+    // 3. Reserved subdomain (e.g. www, api) -> does not inject tenant, fails closed (401)
+    let req3 = Request::builder()
+        .uri("/tenant-info")
+        .header("Host", "www.velora.co.id")
+        .body(Body::empty())
+        .unwrap();
+    let resp3 = router.oneshot(req3).await.unwrap();
+    assert_eq!(resp3.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_trusted_gateway_headers_without_jwt() {
+    use syathir_http::{ApiResponse, LocationScope, ScopeContext, TenantScope};
+
+    async fn multi_scope_handler(
+        tenant: ScopeContext<TenantScope>,
+        location: ScopeContext<LocationScope>,
+    ) -> ApiResponse<serde_json::Value> {
+        ApiResponse::ok(serde_json::json!({
+            "tenant": tenant.id(),
+            "location": location.id(),
+        }))
+    }
+
+    let app = App::with_config(Config::default())
+        .with_trusted_scope_headers(&[
+            ("X-Tenant-ID", "tenant"),
+            ("X-Location-ID", "location"),
+        ])
+        .route("/gateway-action", get(multi_scope_handler));
+    let router = app.into_router();
+
+    let req = Request::builder()
+        .uri("/gateway-action")
+        .header("X-Tenant-ID", "tenant-hospital-xyz")
+        .header("X-Location-ID", "warehouse-surabaya")
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_query_parameter_scope_without_jwt() {
+    use syathir_http::{ApiResponse, ScopeContext, TenantScope};
+
+    async fn webhook_handler(tenant: ScopeContext<TenantScope>) -> ApiResponse<String> {
+        ApiResponse::ok(tenant.id().to_string())
+    }
+
+    let app = App::with_config(Config::default())
+        .with_query_param_scope("tenant", "tenant")
+        .route("/webhooks/callback", get(webhook_handler));
+    let router = app.into_router();
+
+    let req = Request::builder()
+        .uri("/webhooks/callback?tenant=webhook-tenant-123&signature=abc")
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+

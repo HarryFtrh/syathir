@@ -324,3 +324,73 @@ async fn test_forgot_and_reset_password_flow() {
         .await;
     assert!(new_login.is_ok());
 }
+
+#[tokio::test]
+async fn test_cookie_session_scope_isolation_without_jwt() {
+    let password_hash = hash_password("secret123").expect("hash password");
+    let user_with_scope = User::new(10, "pharmacist@hospital.co.id", "Dr. Jane")
+        .with_role("pharmacist")
+        .with_scope("tenant", "hospital-surabaya")
+        .with_scope("location", "pharmacy-floor-2");
+
+    let provider = MemoryUserProvider::from_users([
+        (user_with_scope, password_hash),
+    ]);
+    let auth = Auth::memory(provider);
+
+    async fn scope_inspector(
+        axum::extract::Extension(iso): axum::extract::Extension<syathir_core::scope::IsolationScopes>,
+    ) -> (StatusCode, axum::Json<Value>) {
+        (
+            StatusCode::OK,
+            axum::Json(json!({
+                "tenant": iso.get("tenant"),
+                "location": iso.get("location"),
+            })),
+        )
+    }
+
+    let router = Router::new()
+        .nest("/auth", auth_router())
+        .route("/my-scopes", axum::routing::get(scope_inspector))
+        .layer(axum::middleware::from_fn(bearer_auth))
+        .layer(axum::Extension(auth.clone()));
+
+    // 1. Log in via cookie session
+    let login_req = Request::builder()
+        .method("POST")
+        .uri("/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "email": "pharmacist@hospital.co.id",
+                "password": "secret123",
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+
+    let login_res = router.clone().oneshot(login_req).await.unwrap();
+    assert_eq!(login_res.status(), StatusCode::OK);
+
+    let bytes = to_bytes(login_res.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let token = body["token"].as_str().expect("token");
+
+    // 2. Access scoped endpoint using ONLY the session cookie (no Authorization Bearer header, NO JWT)
+    let cookie_val = format!("_syathir_session={token}");
+    let scope_req = Request::builder()
+        .method("GET")
+        .uri("/my-scopes")
+        .header(header::COOKIE, cookie_val)
+        .body(Body::empty())
+        .unwrap();
+
+    let scope_res = router.oneshot(scope_req).await.unwrap();
+    assert_eq!(scope_res.status(), StatusCode::OK);
+
+    let scope_bytes = to_bytes(scope_res.into_body(), usize::MAX).await.unwrap();
+    let scope_body: Value = serde_json::from_slice(&scope_bytes).unwrap();
+    assert_eq!(scope_body["tenant"], "hospital-surabaya");
+    assert_eq!(scope_body["location"], "pharmacy-floor-2");
+}
