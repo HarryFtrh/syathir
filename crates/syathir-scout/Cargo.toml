@@ -1,0 +1,37 @@
+[package]
+name = "syathir-scout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords = ["search", "scout", "fulltext", "meilisearch", "postgres"]
+categories.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["database", "meilisearch"]
+database = ["dep:sea-orm", "syathir-orm"]
+meilisearch = ["dep:reqwest"]
+
+[dependencies]
+syathir-core = { workspace = true }
+syathir-contracts = { workspace = true }
+syathir-orm = { workspace = true, optional = true }
+syathir-queue = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+sea-orm = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

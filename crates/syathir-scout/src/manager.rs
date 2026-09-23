@@ -1,0 +1,84 @@
+//! Scout manager coordinating search engine drivers and queries.
+
+use std::sync::Arc;
+use syathir_core::Result;
+
+use crate::document::{SearchDocument, Searchable};
+use crate::engine::SearchEngine;
+use crate::engines::MemoryEngine;
+#[cfg(feature = "database")]
+use crate::engines::DatabaseEngine;
+#[cfg(feature = "meilisearch")]
+use crate::engines::MeilisearchEngine;
+use crate::query::{RawSearchResult, SearchQuery};
+
+/// Main entrypoint for full-text search operations in Syathir.
+#[derive(Clone)]
+pub struct Scout {
+    engine: Arc<dyn SearchEngine>,
+}
+
+impl Scout {
+    /// Create a new `Scout` manager with a custom search engine.
+    pub fn new(engine: Arc<dyn SearchEngine>) -> Self {
+        Self { engine }
+    }
+
+    /// Create a Scout manager with the in-memory engine (zero external dependencies).
+    pub fn memory() -> Self {
+        Self::new(Arc::new(MemoryEngine::new()))
+    }
+
+    /// Create a Scout manager with the database-backed engine.
+    #[cfg(feature = "database")]
+    pub fn database(db: sea_orm::DatabaseConnection) -> Self {
+        Self::new(Arc::new(DatabaseEngine::new(db)))
+    }
+
+    /// Create a Scout manager with the Meilisearch HTTP REST engine.
+    #[cfg(feature = "meilisearch")]
+    pub fn meilisearch(host: impl Into<String>, api_key: Option<String>) -> Self {
+        Self::new(Arc::new(MeilisearchEngine::new(host, api_key)))
+    }
+
+    /// Return reference to the active search engine.
+    pub fn engine(&self) -> &Arc<dyn SearchEngine> {
+        &self.engine
+    }
+
+    /// Start building a search query for a [`Searchable`] entity.
+    pub fn search_for<T: Searchable>(&self, term: impl Into<String>) -> SearchQuery {
+        SearchQuery::for_entity::<T>(term)
+    }
+
+    /// Execute a search query.
+    pub async fn search(&self, query: &SearchQuery) -> Result<RawSearchResult> {
+        self.engine.search(query).await
+    }
+
+    /// Index a slice of [`Searchable`] entities.
+    pub async fn index<T: Searchable>(&self, items: &[T]) -> Result<()> {
+        let docs: Vec<SearchDocument> = items.iter().map(SearchDocument::from_searchable).collect();
+        self.engine.index_documents(T::index_name(), &docs).await
+    }
+
+    /// Index a slice of [`SearchDocument`]s directly into an index.
+    pub async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
+        self.engine.index_documents(index, docs).await
+    }
+
+    /// Delete document IDs from a [`Searchable`]'s index.
+    pub async fn delete<T: Searchable>(&self, ids: &[String]) -> Result<()> {
+        self.engine.delete_documents(T::index_name(), ids).await
+    }
+
+    /// Flush all documents from a [`Searchable`]'s index.
+    pub async fn flush<T: Searchable>(&self) -> Result<()> {
+        self.engine.flush_index(T::index_name()).await
+    }
+
+    /// Flush all documents from an index by name.
+    pub async fn flush_index(&self, index: &str) -> Result<()> {
+        self.engine.flush_index(index).await
+    }
+}

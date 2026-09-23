@@ -82,6 +82,14 @@ pub use syathir_http::{
 };
 #[cfg(feature = "module")]
 pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
+#[cfg(feature = "scout")]
+pub use syathir_scout as scout;
+#[cfg(feature = "scout")]
+pub use syathir_scout::{
+    DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob, MeilisearchEngine,
+    MemoryEngine, RawSearchResult, Scout, SearchDocument, SearchEngine, SearchHit, SearchQuery,
+    SearchResult, Searchable,
+};
 
 /// Prelude for application crates — import everything common in one go.
 pub mod prelude {
@@ -301,4 +309,10 @@ pub mod prelude {
     };
     #[cfg(feature = "view")]
     pub use syathir_view::{render, render_template, ViewEngine};
+    #[cfg(feature = "scout")]
+    pub use syathir_scout::{
+        DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob, MeilisearchEngine,
+        MemoryEngine, RawSearchResult, Scout, SearchDocument, SearchEngine, SearchHit,
+        SearchQuery, SearchResult, Searchable,
+    };
 }

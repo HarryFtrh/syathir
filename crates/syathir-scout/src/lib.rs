@@ -1,0 +1,32 @@
+//! Syathir Scout — full-text search driver abstraction for Rust (inspired by Laravel Scout).
+//!
+//! Provides a clean, driver-based solution for adding full-text search to your entities and models.
+//!
+//! # Supported Engines:
+//! - **Memory**: In-memory inverted index, ideal for fast unit tests without external services.
+//! - **Database**: Native PostgreSQL full-text search (`tsvector` / `websearch_to_tsquery`) or SQLite fallback.
+//! - **Meilisearch**: Lightning-fast, typo-tolerant search via HTTP REST API.
+//!
+//! # Multi-Tenant Scoping:
+//! Supports strict tenant and location isolation via `.with_scope("tenant", tenant_id)`
+//! to ensure search queries never leak data across tenants or branches.
+
+#![forbid(unsafe_code)]
+
+pub mod document;
+pub mod engine;
+pub mod engines;
+pub mod jobs;
+pub mod manager;
+pub mod query;
+
+pub use document::{SearchDocument, Searchable};
+pub use engine::SearchEngine;
+pub use engines::MemoryEngine;
+#[cfg(feature = "database")]
+pub use engines::DatabaseEngine;
+#[cfg(feature = "meilisearch")]
+pub use engines::MeilisearchEngine;
+pub use jobs::{DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob};
+pub use manager::Scout;
+pub use query::{RawSearchResult, SearchHit, SearchQuery, SearchResult};

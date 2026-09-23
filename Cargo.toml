@@ -21,6 +21,7 @@ members = [
     "crates/syathir-contracts",
     "crates/syathir-cli",
     "crates/syathir-inertia",
+    "crates/syathir-scout",
 ]
 
 
@@ -63,6 +64,7 @@ syathir-schedule = { path = "crates/syathir-schedule" }
 syathir-mail = { path = "crates/syathir-mail" }
 syathir-notify = { path = "crates/syathir-notify" }
 syathir-module = { path = "crates/syathir-module" }
+syathir-scout = { path = "crates/syathir-scout" }
 
 anyhow = "1"
 async-trait = "0.1"
@@ -72,6 +74,7 @@ clap = { version = "4", features = ["derive"] }
 dotenvy = "0.15"
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "builder", "smtp-transport"] }
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "aio"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rust-s3 = { version = "0.35", default-features = false, features = ["tokio-rustls-tls"] }
 sea-orm = { version = "1.1", default-features = false, features = [
     "runtime-tokio-rustls",
