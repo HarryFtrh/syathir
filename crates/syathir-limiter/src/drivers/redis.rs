@@ -97,7 +97,7 @@ impl LimiterDriver for RedisLimiter {
         let result: Vec<i64> = redis::cmd("EVAL")
             .arg(lua_script)
             .arg(1)
-            .arg(redis_key)
+            .arg(&redis_key)
             .arg(now)
             .arg(window_start)
             .arg(limit)
