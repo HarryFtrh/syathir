@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 syathir-core = { workspace = true }
+syathir-contracts = { workspace = true }
 syathir-queue = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }

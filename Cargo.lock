@@ -3066,6 +3066,7 @@ dependencies = [
  "async-trait",
  "serde",
  "serde_json",
+ "syathir-contracts",
  "syathir-core",
  "syathir-queue",
  "tokio",

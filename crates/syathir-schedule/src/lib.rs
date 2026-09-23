@@ -179,15 +179,24 @@ impl Schedule {
 
     /// Sleep-loop for scheduled tasks (evaluates interval and cron tasks, calculating optimal sleep wait).
     pub async fn spin_intervals(&self) -> Result<()> {
+        use chrono::Timelike;
+
         loop {
-            let mut min_wait = Duration::from_secs(1);
+            if self.tasks.is_empty() {
+                sleep(Duration::from_secs(10)).await;
+                continue;
+            }
+
+            let mut min_wait = Duration::from_secs(60);
             for task in &self.tasks {
                 match &task.trigger {
                     Trigger::Every(d) => {
                         min_wait = min_wait.min(*d);
                     }
                     Trigger::Cron(_) => {
-                        min_wait = min_wait.min(Duration::from_secs(1));
+                        let now = chrono::Utc::now();
+                        let secs_left = 60u64.saturating_sub(now.second() as u64).max(1);
+                        min_wait = min_wait.min(Duration::from_secs(secs_left));
                     }
                 }
                 match task.is_due().await {

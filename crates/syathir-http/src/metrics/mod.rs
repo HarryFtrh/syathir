@@ -6,9 +6,13 @@ pub mod registry;
 
 pub use handler::prometheus_metrics_handler;
 pub use middleware::metrics_middleware;
+#[allow(deprecated)]
 pub use registry::MetricsRegistry;
+#[allow(deprecated)]
+pub use registry::MetricsRegistry as HttpMetricsRegistry;
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 

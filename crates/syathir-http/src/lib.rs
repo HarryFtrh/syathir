@@ -15,7 +15,10 @@ pub mod scope;
 pub mod upload;
 
 pub use acme::AcmeConfig;
-pub use metrics::{metrics_middleware, prometheus_metrics_handler, MetricsRegistry};
+#[allow(deprecated)]
+pub use metrics::{
+    metrics_middleware, prometheus_metrics_handler, HttpMetricsRegistry, MetricsRegistry,
+};
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
 pub use upload::{MultipartForm, UploadConfig, UploadedFile};
 
@@ -215,6 +218,7 @@ impl App {
     }
 
     /// Register Prometheus metrics middleware and mount `GET /metrics`.
+    #[allow(deprecated)]
     pub fn with_metrics(self) -> Self {
         let registry = crate::metrics::MetricsRegistry::new();
         self.route(

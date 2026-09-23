@@ -44,6 +44,7 @@ impl RouteMetrics {
 }
 
 /// Thread-safe in-memory Prometheus metrics registry.
+#[deprecated(since = "0.2.0", note = "Use syathir_telemetry::MetricsRegistry instead")]
 #[derive(Clone, Default)]
 pub struct MetricsRegistry {
     inner: Arc<MetricsInner>,
@@ -55,6 +56,7 @@ struct MetricsInner {
     request_counts: RwLock<HashMap<(String, u16), RouteMetrics>>,
 }
 
+#[allow(deprecated)]
 impl MetricsRegistry {
     pub fn new() -> Self {
         Self::default()

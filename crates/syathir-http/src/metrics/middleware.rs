@@ -6,9 +6,11 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 
+#[allow(deprecated)]
 use crate::metrics::registry::MetricsRegistry;
 
 /// Middleware measuring request duration and response status for Prometheus metrics.
+#[allow(deprecated)]
 pub async fn metrics_middleware(req: Request, next: Next) -> Response {
     let registry = req
         .extensions()

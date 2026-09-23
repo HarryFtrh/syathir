@@ -15,9 +15,10 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-default = ["database", "meilisearch"]
+default = ["database", "meilisearch", "queue"]
 database = ["dep:sea-orm", "syathir-orm"]
 meilisearch = ["dep:reqwest"]
+queue = ["dep:syathir-queue"]
 
 [dependencies]
 syathir-core = { workspace = true }

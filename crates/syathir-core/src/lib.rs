@@ -14,6 +14,7 @@ pub use config::{
 };
 pub use container::ServiceContainer;
 pub use error::{Result, SyathirError};
+#[allow(deprecated)]
 pub use events::EventBus;
 pub use scope::IsolationScopes;
 

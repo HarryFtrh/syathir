@@ -1,38 +1,79 @@
-//! Uploaded file representation and ergonomic validation.
+//! Uploaded file representation and ergonomic validation supporting Memory and Spooled Disk storage.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use syathir_core::{Result, SyathirError};
 use uuid::Uuid;
 
-use crate::Storage;
+use crate::{Disk, Storage};
 
-/// In-memory representation of an uploaded file.
+/// Underlying storage mechanism for an uploaded file.
+#[derive(Debug, Clone)]
+pub enum FileStorage {
+    /// File payload retained entirely in RAM.
+    Memory(Vec<u8>),
+    /// File payload spooled into a temporary file on disk (to prevent RAM exhaustion / OOM).
+    Spooled(PathBuf),
+}
+
+/// Rich uploaded file abstraction supporting in-memory, disk-spooled storage, validation, and storage persistence.
 #[derive(Debug, Clone)]
 pub struct UploadedFile {
     /// Field name in the HTTP form submission.
-    field_name: String,
+    pub field_name: String,
     /// Client-supplied filename (e.g. "report.pdf").
-    original_name: String,
+    pub client_filename: Option<String>,
     /// MIME content type (e.g. "image/png").
-    content_type: Option<String>,
-    /// File bytes.
-    bytes: Vec<u8>,
+    pub content_type: Option<String>,
+    /// File size in bytes.
+    pub size: usize,
+    /// Underlying storage (Memory or Disk Spool).
+    pub storage: FileStorage,
 }
 
 impl UploadedFile {
-    /// Create a new uploaded file.
+    /// Creates a new uploaded file stored in memory.
+    pub fn memory(
+        field_name: String,
+        client_filename: Option<String>,
+        content_type: Option<String>,
+        bytes: Vec<u8>,
+    ) -> Self {
+        let size = bytes.len();
+        Self {
+            field_name,
+            client_filename,
+            content_type,
+            size,
+            storage: FileStorage::Memory(bytes),
+        }
+    }
+
+    /// Creates a new uploaded file spooled to disk.
+    pub fn spooled(
+        field_name: String,
+        client_filename: Option<String>,
+        content_type: Option<String>,
+        size: usize,
+        path: PathBuf,
+    ) -> Self {
+        Self {
+            field_name,
+            client_filename,
+            content_type,
+            size,
+            storage: FileStorage::Spooled(path),
+        }
+    }
+
+    /// Construct a new in-memory uploaded file (backward compatibility).
     pub fn new(
         field_name: impl Into<String>,
         original_name: impl Into<String>,
         content_type: Option<String>,
         bytes: Vec<u8>,
     ) -> Self {
-        Self {
-            field_name: field_name.into(),
-            original_name: original_name.into(),
-            content_type,
-            bytes,
-        }
+        let orig = original_name.into();
+        Self::memory(field_name.into(), Some(orig), content_type, bytes)
     }
 
     /// Field name in form submission.
@@ -40,9 +81,9 @@ impl UploadedFile {
         &self.field_name
     }
 
-    /// Original client-supplied filename.
+    /// Original client-supplied filename, if provided.
     pub fn original_name(&self) -> &str {
-        &self.original_name
+        self.client_filename.as_deref().unwrap_or("")
     }
 
     /// Detected or declared MIME type.
@@ -52,30 +93,69 @@ impl UploadedFile {
 
     /// File size in bytes.
     pub fn size(&self) -> usize {
-        self.bytes.len()
+        self.size
     }
 
-    /// Raw byte contents.
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+    /// Whether the file contains 0 bytes.
+    pub fn is_empty(&self) -> bool {
+        self.size == 0
     }
 
-    /// File extension without leading dot (in lowercase).
+    /// Whether this file exceeded the memory threshold and was spooled to disk.
+    pub fn is_spooled(&self) -> bool {
+        matches!(self.storage, FileStorage::Spooled(_))
+    }
+
+    /// Spooled disk path if stored on disk.
+    pub fn spooled_path(&self) -> Option<&Path> {
+        match &self.storage {
+            FileStorage::Spooled(path) => Some(path.as_path()),
+            FileStorage::Memory(_) => None,
+        }
+    }
+
+    /// Original file extension without leading dot (lowercase).
     pub fn extension(&self) -> Option<String> {
-        Path::new(&self.original_name)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|s| s.to_lowercase())
+        self.client_filename.as_deref().and_then(|fname| {
+            Path::new(fname)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.to_ascii_lowercase())
+        })
+    }
+
+    /// Clean sanitized filename, preventing directory traversal attacks.
+    pub fn sanitized_filename(&self) -> String {
+        let base = self.client_filename.as_deref().unwrap_or("file").trim();
+
+        let clean = Path::new(base)
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or("file");
+
+        clean.replace(['/', '\\', '\0'], "_")
+    }
+
+    /// Generate a collision-resistant unique filename preserving original extension.
+    ///
+    /// Example: `550e8400-e29b-41d4-a716-446655440000.png`
+    pub fn hash_filename(&self) -> String {
+        let id = Uuid::new_v4();
+        if let Some(ext) = self.extension() {
+            format!("{id}.{ext}")
+        } else {
+            id.to_string()
+        }
     }
 
     /// Validate that file size does not exceed the allowed threshold.
     pub fn validate_max_size(&self, max_bytes: usize) -> Result<()> {
-        if self.bytes.len() > max_bytes {
+        if self.size > max_bytes {
             return Err(SyathirError::Validation(format!(
                 "File '{}' exceeds maximum allowed size of {} bytes (actual: {} bytes)",
-                self.original_name,
+                self.original_name(),
                 max_bytes,
-                self.bytes.len()
+                self.size
             )));
         }
         Ok(())
@@ -86,7 +166,8 @@ impl UploadedFile {
         let ext = self.extension().ok_or_else(|| {
             SyathirError::Validation(format!(
                 "File '{}' has no extension, allowed: {:?}",
-                self.original_name, allowed
+                self.original_name(),
+                allowed
             ))
         })?;
 
@@ -97,6 +178,11 @@ impl UploadedFile {
             )));
         }
         Ok(())
+    }
+
+    /// Alias for `validate_extensions`.
+    pub fn validate_extension(&self, allowed: &[&str]) -> Result<()> {
+        self.validate_extensions(allowed)
     }
 
     /// Validate that MIME type matches one of the allowed MIME types.
@@ -114,14 +200,45 @@ impl UploadedFile {
         Ok(())
     }
 
+    /// Alias for `validate_mime_types`.
+    pub fn validate_mime(&self, allowed: &[&str]) -> Result<()> {
+        self.validate_mime_types(allowed)
+    }
+
+    /// Retrieve full file bytes into memory.
+    pub async fn bytes(&self) -> Result<Vec<u8>> {
+        match &self.storage {
+            FileStorage::Memory(b) => Ok(b.clone()),
+            FileStorage::Spooled(path) => {
+                let data = tokio::fs::read(path).await?;
+                Ok(data)
+            }
+        }
+    }
+
+    /// Write uploaded file directly to local filesystem.
+    /// If spooled to disk, performs an optimized filesystem copy.
+    pub async fn write_to(&self, destination_path: impl AsRef<Path>) -> Result<()> {
+        let dest = destination_path.as_ref();
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+
+        match &self.storage {
+            FileStorage::Memory(b) => {
+                tokio::fs::write(dest, b).await?;
+            }
+            FileStorage::Spooled(src_path) => {
+                tokio::fs::copy(src_path, dest).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Store file with a generated unique UUID filename into target storage disk.
     /// Returns the stored relative path (e.g. "avatars/550e8400-e29b-41d4-a716-446655440000.png").
     pub async fn store(&self, disk_name: &str, folder: &str, storage: &Storage) -> Result<String> {
-        let ext_suffix = self
-            .extension()
-            .map(|ext| format!(".{ext}"))
-            .unwrap_or_default();
-        let filename = format!("{}{}", Uuid::new_v4(), ext_suffix);
+        let filename = self.hash_filename();
         self.store_as(disk_name, folder, &filename, storage).await
     }
 
@@ -142,10 +259,39 @@ impl UploadedFile {
             format!("{clean_folder}/{clean_filename}")
         };
 
+        let bytes = self.bytes().await?;
         storage
             .disk(disk_name)?
-            .put(&target_path, &self.bytes)
+            .put(&target_path, &bytes)
             .await?;
+
+        Ok(target_path)
+    }
+
+    /// Store file onto a [`Disk`] using an auto-generated unique filename.
+    pub async fn store_to_disk(&self, disk: &Disk, folder: &str) -> Result<String> {
+        let filename = self.hash_filename();
+        self.store_as_on_disk(disk, folder, &filename).await
+    }
+
+    /// Store file onto a [`Disk`] with an explicit filename.
+    pub async fn store_as_on_disk(
+        &self,
+        disk: &Disk,
+        folder: &str,
+        filename: &str,
+    ) -> Result<String> {
+        let clean_folder = folder.trim_matches(['/', '\\']);
+        let clean_filename = filename.trim_matches(['/', '\\']);
+
+        let target_path = if clean_folder.is_empty() {
+            clean_filename.to_string()
+        } else {
+            format!("{clean_folder}/{clean_filename}")
+        };
+
+        let bytes = self.bytes().await?;
+        disk.put(&target_path, &bytes).await?;
 
         Ok(target_path)
     }

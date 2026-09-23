@@ -67,7 +67,9 @@ impl<T: Send + Sync + 'static + ?Sized> ServiceContract for T {}
 /// Marker trait for domain events passed between modular bounded contexts.
 pub trait DomainEvent: Send + Sync + 'static {
     /// Unique event name/topic (e.g. `"order.placed"`, `"payment.captured"`).
-    fn event_name(&self) -> &'static str;
+    fn event_name() -> &'static str
+    where
+        Self: Sized;
 }
 
 #[cfg(feature = "http")]

@@ -21,11 +21,13 @@ type Handler = Arc<dyn Fn(Arc<dyn Any + Send + Sync>) -> BoxFuture + Send + Sync
 /// ```
 ///
 /// Not distributed — use a queue/outbox for cross-instance events.
+#[deprecated(since = "0.2.0", note = "Use syathir_event::EventBus instead")]
 #[derive(Clone, Default)]
 pub struct EventBus {
     handlers: Arc<RwLock<HashMap<TypeId, Vec<Handler>>>>,
 }
 
+#[allow(deprecated)]
 impl EventBus {
     pub fn new() -> Self {
         Self::default()
@@ -118,6 +120,7 @@ impl EventBus {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -57,6 +57,20 @@ pub use boot::AppQueueExt;
 pub use boot::AppStorageExt;
 #[cfg(all(feature = "http", feature = "view"))]
 pub use boot::AppViewExt;
+#[cfg(all(feature = "http", feature = "cache"))]
+pub use boot::AppCacheExt;
+#[cfg(all(feature = "http", feature = "limiter"))]
+pub use boot::AppLimiterExt;
+#[cfg(all(feature = "http", feature = "event"))]
+pub use boot::AppEventExt;
+#[cfg(all(feature = "http", feature = "i18n"))]
+pub use boot::AppI18nExt;
+#[cfg(all(feature = "http", feature = "telemetry"))]
+pub use boot::AppTelemetryExt;
+#[cfg(all(feature = "http", feature = "scout"))]
+pub use boot::AppScoutExt;
+#[cfg(all(feature = "http", feature = "schedule"))]
+pub use boot::AppScheduleExt;
 #[cfg(feature = "http")]
 pub use boot::{AppCoreExt, AppFramework};
 
@@ -73,7 +87,7 @@ pub use syathir_cache::{Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlig
 pub use syathir_contracts::{Contract, DomainEvent, ServiceContract};
 pub use syathir_core::{
     current_timestamp_ms, env_bool, env_or, env_parse, env_required, AppConfig, AppState,
-    AuthConfig, Config, DatabaseConfig, EventBus, IsolationScopes, MailConfig, QueueConfig, Result,
+    AuthConfig, Config, DatabaseConfig, IsolationScopes, MailConfig, QueueConfig, Result,
     ServerConfig, ServiceContainer, StorageConfig, SyathirError,
 };
 #[cfg(feature = "http")]
@@ -82,8 +96,8 @@ pub use syathir_http::axum;
 pub use syathir_http::{
     any, delete, get, head, options, patch, post, put, serve_router, serve_router_on, trace,
     AcmeConfig, App, Body, Bytes, ConnectInfo, Extension, Form, FromRequest, FromRequestParts,
-    HeaderMap, HeaderName, HeaderValue, Html, HttpResult, IntoResponse, Json, MatchedPath, Method,
-    MethodFilter, MethodRouter, MetricsRegistry, MultipartForm, Next, OriginalUri,
+    HeaderMap, HeaderName, HeaderValue, Html, HttpResult, IntoResponse, Json,
+    MatchedPath, Method, MethodFilter, MethodRouter, MultipartForm, Next, OriginalUri,
     PaginationParams, Path, Query, RateLimiter, RateLimiterConfig, RawQuery, Redirect, Request,
     Response, Route, Router, SortDirection, State, StatusCode, UploadConfig, UploadedFile, Uri,
 };
@@ -103,7 +117,8 @@ pub use syathir_telemetry as telemetry;
 #[cfg(feature = "telemetry")]
 pub use syathir_telemetry::{
     init_subscriber, metrics_handler, metrics_middleware, request_id_middleware, LogFormat,
-    MetricsRegistry as TelemetryRegistry, RequestId, TelemetryConfig, REQUEST_ID_HEADER,
+    MetricsRegistry, MetricsRegistry as TelemetryRegistry, RequestId, TelemetryConfig,
+    REQUEST_ID_HEADER,
 };
 
 #[cfg(feature = "limiter")]
@@ -117,8 +132,8 @@ pub use syathir_limiter::{
 pub use syathir_event as event;
 #[cfg(feature = "event")]
 pub use syathir_event::{
-    set_queued_event_dispatcher, Event as DomainEventContract, EventBus as DomainEventBus,
-    Listener, QueuedEventDispatcher, QueuedEventJob, ShouldQueue,
+    set_queued_event_dispatcher, Event, Event as DomainEventContract, EventBus,
+    EventBus as DomainEventBus, Listener, QueuedEventDispatcher, QueuedEventJob, ShouldQueue,
 };
 
 #[cfg(feature = "seeder")]
@@ -153,9 +168,23 @@ pub mod prelude {
     pub use crate::AppStorageExt;
     #[cfg(all(feature = "http", feature = "view"))]
     pub use crate::AppViewExt;
+    #[cfg(all(feature = "http", feature = "cache"))]
+    pub use crate::AppCacheExt;
+    #[cfg(all(feature = "http", feature = "limiter"))]
+    pub use crate::AppLimiterExt;
+    #[cfg(all(feature = "http", feature = "event"))]
+    pub use crate::AppEventExt;
+    #[cfg(all(feature = "http", feature = "i18n"))]
+    pub use crate::AppI18nExt;
+    #[cfg(all(feature = "http", feature = "telemetry"))]
+    pub use crate::AppTelemetryExt;
+    #[cfg(all(feature = "http", feature = "scout"))]
+    pub use crate::AppScoutExt;
+    #[cfg(all(feature = "http", feature = "schedule"))]
+    pub use crate::AppScheduleExt;
     pub use crate::{
         env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, Config, DatabaseConfig,
-        EventBus, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer, StorageConfig,
+        MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer, StorageConfig,
         SyathirError,
     };
     #[cfg(feature = "http")]
@@ -183,8 +212,8 @@ pub mod prelude {
     pub use syathir_core::config::Env;
     #[cfg(feature = "event")]
     pub use syathir_event::{
-        Event as DomainEventContract, EventBus as DomainEventBus, Listener, QueuedEventJob,
-        ShouldQueue,
+        Event, Event as DomainEventContract, EventBus, EventBus as DomainEventBus, Listener,
+        QueuedEventJob, ShouldQueue,
     };
     #[cfg(feature = "http")]
     pub use syathir_http::{
@@ -239,7 +268,6 @@ pub mod prelude {
         Method,
         MethodFilter,
         MethodRouter,
-        MetricsRegistry,
         MultipartForm,
         Next,
         OptionalLocationContext,
@@ -376,7 +404,8 @@ pub mod prelude {
     #[cfg(feature = "telemetry")]
     pub use syathir_telemetry::{
         init_subscriber, metrics_handler, metrics_middleware, request_id_middleware, LogFormat,
-        MetricsRegistry as TelemetryRegistry, RequestId, TelemetryConfig, REQUEST_ID_HEADER,
+        MetricsRegistry, MetricsRegistry as TelemetryRegistry, RequestId, TelemetryConfig,
+        REQUEST_ID_HEADER,
     };
     #[cfg(feature = "validation")]
     pub use syathir_validation::{

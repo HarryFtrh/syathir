@@ -33,7 +33,7 @@ fn current_timestamp_ms() -> u64 {
 pub struct JobMetadata {
     pub job_id: String,
     pub queue: String,
-    pub job_name: &'static str,
+    pub job_name: String,
     pub attempts: u32,
     pub max_attempts: u32,
     pub available_at_ms: u64,
@@ -67,18 +67,23 @@ pub trait Job: Send + Sync {
     }
 
     /// Descriptive name for logging and monitoring.
-    fn job_name(&self) -> &'static str {
+    fn job_name(&self) -> &str {
         "job"
     }
 
     /// Queue name destination (default: "default").
-    fn queue_name(&self) -> &'static str {
+    fn queue_name(&self) -> &str {
         "default"
     }
 
     /// Base retry backoff in milliseconds (default: 100ms).
     fn base_backoff_ms(&self) -> u64 {
         100
+    }
+
+    /// Serialize job state to a string/JSON payload for distributed queues (Redis / SQL).
+    fn serialize_payload(&self) -> Result<String> {
+        Ok(String::new())
     }
 }
 
@@ -101,7 +106,7 @@ struct JobEnvelope {
 /// Permanently failed job in the Dead-Letter Queue (DLQ) with rich operational context.
 #[derive(Debug, Clone)]
 pub struct FailedJob {
-    pub job_name: &'static str,
+    pub job_name: String,
     pub attempts: u32,
     pub error: String,
     pub metadata: JobMetadata,
@@ -166,7 +171,7 @@ impl MemoryQueue {
             drop(guard);
 
             envelope.metadata.attempts += 1;
-            let name = envelope.metadata.job_name;
+            let name = envelope.metadata.job_name.clone();
             let max_retries = envelope.metadata.max_attempts;
 
             match envelope.job.handle().await {
@@ -186,7 +191,7 @@ impl MemoryQueue {
 
                         tracing::warn!(
                             job_id = %envelope.metadata.job_id,
-                            job = name,
+                            job = %name,
                             attempt = envelope.metadata.attempts,
                             max = max_retries,
                             retry_in_ms = delay_ms,
@@ -198,7 +203,7 @@ impl MemoryQueue {
                         envelope.metadata.failed_at_ms = Some(current_timestamp_ms());
                         tracing::error!(
                             job_id = %envelope.metadata.job_id,
-                            job = name,
+                            job = %name,
                             attempts = envelope.metadata.attempts,
                             error = %err_msg,
                             "job failed permanently after retries, moving to dead-letter queue"
@@ -249,14 +254,14 @@ impl MemoryQueue {
 impl Queue for MemoryQueue {
     async fn push(&self, job: Box<dyn Job>) -> Result<()> {
         let job_id = format!("job-{}", JOB_COUNTER.fetch_add(1, Ordering::SeqCst));
-        let job_name = job.job_name();
+        let job_name = job.job_name().to_string();
         let queue_name = job.queue_name().to_string();
         let max_retries = job.max_retries();
 
         let metadata = JobMetadata {
             job_id,
             queue: queue_name,
-            job_name,
+            job_name: job_name.clone(),
             attempts: 0,
             max_attempts: max_retries,
             available_at_ms: current_timestamp_ms(),
@@ -264,7 +269,7 @@ impl Queue for MemoryQueue {
             last_error: None,
         };
 
-        tracing::debug!(job_id = %metadata.job_id, job = job_name, "queue push");
+        tracing::debug!(job_id = %metadata.job_id, job = %job_name, "queue push");
         self.inner
             .lock()
             .await
@@ -352,12 +357,58 @@ impl JobRegistry {
     }
 }
 
+impl std::fmt::Debug for JobRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self
+            .handlers
+            .read()
+            .map(|h| h.len())
+            .unwrap_or(0);
+        f.debug_struct("JobRegistry")
+            .field("registered_handlers_count", &count)
+            .finish()
+    }
+}
+
+/// A dynamically reconstructed `Job` popped from a distributed queue (Redis or Database).
+#[derive(Clone, Debug)]
+pub struct DistributedJob {
+    pub metadata: JobMetadata,
+    pub name: String,
+    pub payload: String,
+    pub registry: Arc<JobRegistry>,
+}
+
+#[async_trait]
+impl Job for DistributedJob {
+    async fn handle(&self) -> Result<()> {
+        self.registry.execute(&self.name, &self.payload).await
+    }
+
+    fn max_retries(&self) -> u32 {
+        self.metadata.max_attempts
+    }
+
+    fn job_name(&self) -> &str {
+        &self.name
+    }
+
+    fn queue_name(&self) -> &str {
+        &self.metadata.queue
+    }
+
+    fn serialize_payload(&self) -> Result<String> {
+        Ok(self.payload.clone())
+    }
+}
+
 #[cfg(feature = "redis-driver")]
 #[derive(Clone)]
 pub struct RedisQueue {
     client: redis::Client,
     queue_name: String,
     prefix: String,
+    registry: Arc<JobRegistry>,
 }
 
 #[cfg(feature = "redis-driver")]
@@ -379,6 +430,7 @@ impl RedisQueue {
             client,
             queue_name: "default".into(),
             prefix: "syathir_queue".into(),
+            registry: Arc::new(JobRegistry::new()),
         })
     }
 
@@ -390,6 +442,15 @@ impl RedisQueue {
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();
         self
+    }
+
+    pub fn with_registry(mut self, registry: Arc<JobRegistry>) -> Self {
+        self.registry = registry;
+        self
+    }
+
+    pub fn registry(&self) -> &Arc<JobRegistry> {
+        &self.registry
     }
 
     pub fn queue_name(&self) -> &str {
@@ -404,7 +465,7 @@ impl RedisQueue {
         format!("{}:{}", self.prefix, self.queue_name)
     }
 
-    pub async fn push(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
+    pub async fn push_payload(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
         use redis::AsyncCommands;
         let mut conn = self
             .client
@@ -435,7 +496,7 @@ impl RedisQueue {
         Ok(id)
     }
 
-    pub async fn pop(&self) -> Result<Option<JobPayload>> {
+    pub async fn pop_payload(&self) -> Result<Option<JobPayload>> {
         use redis::AsyncCommands;
         let mut conn = self
             .client
@@ -460,7 +521,7 @@ impl RedisQueue {
         }
     }
 
-    pub async fn len(&self) -> Result<usize> {
+    pub async fn count(&self) -> Result<usize> {
         use redis::AsyncCommands;
         let mut conn = self
             .client
@@ -477,12 +538,54 @@ impl RedisQueue {
     }
 }
 
+#[cfg(feature = "redis-driver")]
+#[async_trait]
+impl Queue for RedisQueue {
+    async fn push(&self, job: Box<dyn Job>) -> Result<()> {
+        let name = job.job_name();
+        let payload = job.serialize_payload()?;
+        let retries = job.max_retries();
+        self.push_payload(name, &payload, retries).await?;
+        Ok(())
+    }
+
+    async fn pop(&self) -> Result<Option<Box<dyn Job>>> {
+        let opt_payload = self.pop_payload().await?;
+        match opt_payload {
+            Some(payload) => {
+                let job = DistributedJob {
+                    metadata: JobMetadata {
+                        job_id: payload.id.clone(),
+                        queue: payload.queue.clone(),
+                        job_name: payload.name.clone(),
+                        attempts: payload.attempts,
+                        max_attempts: payload.max_attempts,
+                        available_at_ms: payload.available_at_ms,
+                        failed_at_ms: None,
+                        last_error: None,
+                    },
+                    name: payload.name,
+                    payload: payload.payload,
+                    registry: self.registry.clone(),
+                };
+                Ok(Some(Box::new(job)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn len(&self) -> usize {
+        self.count().await.unwrap_or(0)
+    }
+}
+
 #[cfg(feature = "database-driver")]
 #[derive(Clone, Debug)]
 pub struct DatabaseQueue {
     db: sea_orm::DatabaseConnection,
     queue_name: String,
     table_name: String,
+    registry: Arc<JobRegistry>,
 }
 
 #[cfg(feature = "database-driver")]
@@ -492,6 +595,7 @@ impl DatabaseQueue {
             db,
             queue_name: "default".into(),
             table_name: "_syathir_jobs".into(),
+            registry: Arc::new(JobRegistry::new()),
         }
     }
 
@@ -503,6 +607,15 @@ impl DatabaseQueue {
     pub fn with_table(mut self, table: impl Into<String>) -> Self {
         self.table_name = table.into();
         self
+    }
+
+    pub fn with_registry(mut self, registry: Arc<JobRegistry>) -> Self {
+        self.registry = registry;
+        self
+    }
+
+    pub fn registry(&self) -> &Arc<JobRegistry> {
+        &self.registry
     }
 
     pub fn queue_name(&self) -> &str {
@@ -555,7 +668,7 @@ impl DatabaseQueue {
         Ok(())
     }
 
-    pub async fn push(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
+    pub async fn push_payload(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
         use sea_orm::{ConnectionTrait, Statement};
         let id = format!("job-{}", Uuid::new_v4());
         let now = current_timestamp_ms() as i64;
@@ -593,7 +706,7 @@ impl DatabaseQueue {
         Ok(id)
     }
 
-    pub async fn pop(&self) -> Result<Option<JobPayload>> {
+    pub async fn pop_payload(&self) -> Result<Option<JobPayload>> {
         use sea_orm::{ConnectionTrait, Statement};
         let now = current_timestamp_ms() as i64;
         let table = &self.table_name;
@@ -669,6 +782,75 @@ impl DatabaseQueue {
         } else {
             Ok(None)
         }
+    }
+
+    pub async fn count(&self) -> Result<usize> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => {
+                format!("SELECT COUNT(*) AS total FROM {table} WHERE queue = $1")
+            }
+            _ => {
+                format!("SELECT COUNT(*) AS total FROM {table} WHERE queue = ?")
+            }
+        };
+        let stmt = Statement::from_sql_and_values(backend, &sql, [self.queue_name.clone().into()]);
+        let row = self
+            .db
+            .query_one(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to count database queue jobs: {e}")))?;
+        if let Some(row) = row {
+            let count: i64 = row
+                .try_get("", "total")
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            Ok(count.max(0) as usize)
+        } else {
+            Ok(0)
+        }
+    }
+}
+
+#[cfg(feature = "database-driver")]
+#[async_trait]
+impl Queue for DatabaseQueue {
+    async fn push(&self, job: Box<dyn Job>) -> Result<()> {
+        let name = job.job_name();
+        let payload = job.serialize_payload()?;
+        let retries = job.max_retries();
+        self.push_payload(name, &payload, retries).await?;
+        Ok(())
+    }
+
+    async fn pop(&self) -> Result<Option<Box<dyn Job>>> {
+        let opt_payload = self.pop_payload().await?;
+        match opt_payload {
+            Some(payload) => {
+                let job = DistributedJob {
+                    metadata: JobMetadata {
+                        job_id: payload.id.clone(),
+                        queue: payload.queue.clone(),
+                        job_name: payload.name.clone(),
+                        attempts: payload.attempts,
+                        max_attempts: payload.max_attempts,
+                        available_at_ms: payload.available_at_ms,
+                        failed_at_ms: None,
+                        last_error: None,
+                    },
+                    name: payload.name,
+                    payload: payload.payload,
+                    registry: self.registry.clone(),
+                };
+                Ok(Some(Box::new(job)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn len(&self) -> usize {
+        self.count().await.unwrap_or(0)
     }
 }
 
@@ -868,16 +1050,22 @@ mod tests {
         // Connect to an unused port on localhost
         let queue = RedisQueue::connect("redis://127.0.0.1:16379").unwrap();
 
-        let push_res = queue.push("test_job", "{}", 3).await;
+        let push_res = queue.push_payload("test_job", "{}", 3).await;
         assert!(push_res.is_err());
         assert!(matches!(push_res.unwrap_err(), SyathirError::Internal(_)));
 
-        let pop_res = queue.pop().await;
+        let pop_res = queue.pop_payload().await;
         assert!(pop_res.is_err());
         assert!(matches!(pop_res.unwrap_err(), SyathirError::Internal(_)));
 
-        let len_res = queue.len().await;
+        let len_res = queue.count().await;
         assert!(len_res.is_err());
         assert!(matches!(len_res.unwrap_err(), SyathirError::Internal(_)));
+
+        // Test Queue trait implementation
+        let queue_trait: &dyn Queue = &queue;
+        assert!(queue_trait.push(Box::new(FailingJob)).await.is_err());
+        assert!(queue_trait.pop().await.is_err());
+        assert_eq!(queue_trait.len().await, 0);
     }
 }

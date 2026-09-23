@@ -4,9 +4,11 @@ use axum::extract::Extension;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
+#[allow(deprecated)]
 use crate::metrics::registry::MetricsRegistry;
 
 /// Axum HTTP handler returning Prometheus exposition metrics.
+#[allow(deprecated)]
 pub async fn prometheus_metrics_handler(
     Extension(registry): Extension<MetricsRegistry>,
 ) -> Response {

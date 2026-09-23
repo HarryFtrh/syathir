@@ -3,6 +3,7 @@
 //! Rather than a single monolithic "god trait", Syathir provides modular, feature-gated
 //! extension traits for each application capability while unifying them under [`AppFramework`].
 
+use std::sync::Arc;
 use axum::Extension;
 use syathir_http::App;
 
@@ -12,8 +13,6 @@ use syathir_auth::{auth_router, bearer_auth, Auth};
 #[cfg(feature = "orm")]
 use syathir_orm::Db;
 
-#[cfg(feature = "inertia")]
-use std::sync::Arc;
 #[cfg(feature = "inertia")]
 use syathir_inertia::InertiaConfig;
 
@@ -37,6 +36,27 @@ use syathir_queue::DatabaseQueue;
 
 #[cfg(feature = "notify")]
 use syathir_notify::Notifier;
+
+#[cfg(feature = "cache")]
+use syathir_cache::Cache;
+
+#[cfg(feature = "limiter")]
+use syathir_limiter::Limiter;
+
+#[cfg(feature = "event")]
+use syathir_event::EventBus;
+
+#[cfg(feature = "i18n")]
+use syathir_i18n::Translator;
+
+#[cfg(feature = "telemetry")]
+use syathir_telemetry::{metrics_handler, metrics_middleware, MetricsRegistry};
+
+#[cfg(feature = "scout")]
+use syathir_scout::Scout;
+
+#[cfg(feature = "schedule")]
+use syathir_schedule::Schedule;
 
 /// Core application extension trait for general typed state wiring.
 pub trait AppCoreExt {
@@ -214,6 +234,120 @@ impl AppNotifyExt for App {
             .with_extension(notifier)
             .set_service(channel.clone())
             .with_extension(channel)
+    }
+}
+
+#[cfg(feature = "cache")]
+/// Cache service extension methods on [`App`].
+pub trait AppCacheExt {
+    /// Wire cache manager: registers [`Cache`] in container & extensions.
+    fn with_cache(self, cache: Cache) -> Self;
+}
+
+#[cfg(feature = "cache")]
+impl AppCacheExt for App {
+    fn with_cache(self, cache: Cache) -> Self {
+        self.set_service(cache.clone()).with_extension(cache)
+    }
+}
+
+#[cfg(feature = "limiter")]
+/// Rate limiter extension methods on [`App`].
+pub trait AppLimiterExt {
+    /// Wire rate limiter: registers [`Limiter`] in container & extensions.
+    fn with_limiter(self, limiter: Limiter) -> Self;
+}
+
+#[cfg(feature = "limiter")]
+impl AppLimiterExt for App {
+    fn with_limiter(self, limiter: Limiter) -> Self {
+        self.set_service(limiter.clone()).with_extension(limiter)
+    }
+}
+
+#[cfg(feature = "event")]
+/// Domain event bus extension methods on [`App`].
+pub trait AppEventExt {
+    /// Wire event bus: registers [`EventBus`] in container & extensions.
+    fn with_event_bus(self, bus: EventBus) -> Self;
+}
+
+#[cfg(feature = "event")]
+impl AppEventExt for App {
+    fn with_event_bus(self, bus: EventBus) -> Self {
+        self.set_service(bus.clone()).with_extension(bus)
+    }
+}
+
+#[cfg(feature = "i18n")]
+/// Internationalization extension methods on [`App`].
+pub trait AppI18nExt {
+    /// Wire translator: registers [`Translator`] in container & extensions.
+    fn with_i18n(self, translator: Translator) -> Self;
+}
+
+#[cfg(feature = "i18n")]
+impl AppI18nExt for App {
+    fn with_i18n(self, translator: Translator) -> Self {
+        self.set_service(translator.clone()).with_extension(translator)
+    }
+}
+
+#[cfg(feature = "telemetry")]
+/// Observability and Prometheus telemetry extension methods on [`App`].
+pub trait AppTelemetryExt {
+    /// Wire telemetry: registers [`MetricsRegistry`] in container & extensions,
+    /// mounts `GET /metrics` Prometheus exposition endpoint, and attaches metrics recording middleware.
+    fn with_telemetry(self, registry: Arc<MetricsRegistry>) -> Self;
+}
+
+#[cfg(feature = "telemetry")]
+impl AppTelemetryExt for App {
+    fn with_telemetry(self, registry: Arc<MetricsRegistry>) -> Self {
+        let reg_for_handler = registry.clone();
+        self.set_service(registry.clone())
+            .with_extension(registry.clone())
+            .route(
+                "/metrics",
+                axum::routing::get(move || {
+                    let r = reg_for_handler.clone();
+                    async move { metrics_handler(axum::extract::State(r)).await }
+                }),
+            )
+            .map_router(|r| {
+                r.layer(axum::middleware::from_fn_with_state(
+                    registry,
+                    metrics_middleware,
+                ))
+            })
+    }
+}
+
+#[cfg(feature = "scout")]
+/// Full-text search engine extension methods on [`App`].
+pub trait AppScoutExt {
+    /// Wire Scout search engine: registers [`Scout`] in container & extensions.
+    fn with_scout(self, scout: Scout) -> Self;
+}
+
+#[cfg(feature = "scout")]
+impl AppScoutExt for App {
+    fn with_scout(self, scout: Scout) -> Self {
+        self.set_service(scout.clone()).with_extension(scout)
+    }
+}
+
+#[cfg(feature = "schedule")]
+/// Task scheduler extension methods on [`App`].
+pub trait AppScheduleExt {
+    /// Wire task scheduler: registers [`Schedule`] in container & extensions.
+    fn with_scheduler(self, schedule: Schedule) -> Self;
+}
+
+#[cfg(feature = "schedule")]
+impl AppScheduleExt for App {
+    fn with_scheduler(self, schedule: Schedule) -> Self {
+        self.set_service(schedule.clone()).with_extension(schedule)
     }
 }
 
