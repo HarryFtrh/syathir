@@ -243,4 +243,15 @@ impl Cache {
             prefix,
         }
     }
+
+    /// Create a tagged cache view for a set of tags (`cache.tags(&["orders", "catalog"])`).
+    pub fn tags(&self, tags: &[&str]) -> crate::tagged::TaggedCache {
+        crate::tagged::TaggedCache::new(
+            self.driver.clone(),
+            self.singleflight.clone(),
+            self.prefix.clone(),
+            tags.iter().map(|s| s.to_string()).collect(),
+        )
+    }
 }
+

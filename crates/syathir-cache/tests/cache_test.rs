@@ -203,3 +203,45 @@ async fn test_scoped_multi_tenant_cache() {
     assert_eq!(val_a, Some("Config-A".to_string()));
     assert_eq!(val_b, Some("Config-B".to_string()));
 }
+
+#[tokio::test]
+async fn test_tagged_cache_lifecycle_and_invalidation() {
+    let cache = Cache::memory();
+
+    // 1. Store items with intersecting tags
+    let users_billing = cache.tags(&["users", "billing"]);
+    users_billing
+        .set("user_1_plan", &"Enterprise".to_string(), Duration::from_secs(60))
+        .await
+        .unwrap();
+
+    let users_only = cache.tags(&["users"]);
+    users_only
+        .set("user_1_name", &"Alice".to_string(), Duration::from_secs(60))
+        .await
+        .unwrap();
+
+    // 2. Both should be accessible
+    let plan: Option<String> = users_billing.get("user_1_plan").await.unwrap();
+    assert_eq!(plan, Some("Enterprise".to_string()));
+
+    let name: Option<String> = users_only.get("user_1_name").await.unwrap();
+    assert_eq!(name, Some("Alice".to_string()));
+
+    // 3. Flush only "billing" tag
+    cache.tags(&["billing"]).flush().await.unwrap();
+
+    // "user_1_plan" was tagged with "billing", so it is instantly invalidated!
+    let plan_after: Option<String> = users_billing.get("user_1_plan").await.unwrap();
+    assert_eq!(plan_after, None);
+
+    // "user_1_name" only had "users" tag, so it remains fresh!
+    let name_after: Option<String> = users_only.get("user_1_name").await.unwrap();
+    assert_eq!(name_after, Some("Alice".to_string()));
+
+    // 4. Now flush "users" tag
+    cache.tags(&["users"]).flush().await.unwrap();
+    let name_after_flush: Option<String> = users_only.get("user_1_name").await.unwrap();
+    assert_eq!(name_after_flush, None);
+}
+

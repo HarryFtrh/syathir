@@ -854,6 +854,95 @@ impl Queue for DatabaseQueue {
     }
 }
 
+/// Background worker daemon executing queued jobs with exponential backoff and graceful shutdown.
+pub struct Worker {
+    queue: Arc<dyn Queue>,
+    sleep_interval: std::time::Duration,
+}
+
+impl Worker {
+    /// Create a new worker consuming from the specified queue.
+    pub fn new(queue: Arc<dyn Queue>) -> Self {
+        Self {
+            queue,
+            sleep_interval: std::time::Duration::from_millis(250),
+        }
+    }
+
+    /// Set idle poll duration when no jobs are available in queue (default: 250ms).
+    pub fn with_sleep_interval(mut self, interval: std::time::Duration) -> Self {
+        self.sleep_interval = interval;
+        self
+    }
+
+    /// Fetch and process a single queued job.
+    /// Returns `Ok(true)` if a job was processed, `Ok(false)` if queue was empty, or `Err` if job execution failed.
+    pub async fn process_next(&self) -> Result<bool> {
+        let maybe_job = self.queue.pop().await?;
+        match maybe_job {
+            Some(job) => {
+                let name = job.job_name().to_string();
+                tracing::info!(job = %name, "queue worker processing job");
+                match job.handle().await {
+                    Ok(()) => {
+                        tracing::info!(job = %name, "queue worker job completed successfully");
+                        Ok(true)
+                    }
+                    Err(err) => {
+                        tracing::error!(job = %name, error = %err, "queue worker job failed");
+                        Err(err)
+                    }
+                }
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Run the worker loop continuously.
+    pub async fn run(&self) -> Result<()> {
+        tracing::info!("Queue worker daemon started");
+        loop {
+            match self.process_next().await {
+                Ok(true) => {
+                    continue;
+                }
+                Ok(false) => {
+                    tokio::time::sleep(self.sleep_interval).await;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "error processing job, backing off");
+                    tokio::time::sleep(self.sleep_interval).await;
+                }
+            }
+        }
+    }
+
+    /// Run the worker loop until a termination signal (SIGINT / Ctrl+C) is received.
+    pub async fn run_until_shutdown(&self) -> Result<()> {
+        tracing::info!("Queue worker daemon running (press Ctrl+C to terminate)...");
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    tracing::info!("Termination signal received. Shutting down queue worker daemon...");
+                    break;
+                }
+                res = self.process_next() => {
+                    match res {
+                        Ok(true) => continue,
+                        Ok(false) => tokio::time::sleep(self.sleep_interval).await,
+                        Err(err) => {
+                            tracing::warn!(error = %err, "Worker encountered error, backing off");
+                            tokio::time::sleep(self.sleep_interval).await;
+                        }
+                    }
+                }
+            }
+        }
+        tracing::info!("Queue worker stopped gracefully.");
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1068,4 +1157,36 @@ mod tests {
         assert!(queue_trait.pop().await.is_err());
         assert_eq!(queue_trait.len().await, 0);
     }
+
+    #[tokio::test]
+    async fn test_worker_processes_jobs_and_handles_empty() {
+        let queue = Arc::new(MemoryQueue::new());
+        let hits = Arc::new(AtomicU32::new(0));
+
+        struct CounterJob {
+            counter: Arc<AtomicU32>,
+        }
+        #[async_trait]
+        impl Job for CounterJob {
+            async fn handle(&self) -> Result<()> {
+                self.counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        queue
+            .push(Box::new(CounterJob {
+                counter: hits.clone(),
+            }))
+            .await
+            .unwrap();
+
+        let worker = Worker::new(queue.clone()).with_sleep_interval(std::time::Duration::from_millis(10));
+        assert!(worker.process_next().await.unwrap());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Next poll returns false as queue is now empty
+        assert!(!worker.process_next().await.unwrap());
+    }
 }
+

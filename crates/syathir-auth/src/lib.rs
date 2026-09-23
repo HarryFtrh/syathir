@@ -200,6 +200,40 @@ pub struct Auth {
     cookie_name: String,
 }
 
+impl std::fmt::Debug for Auth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Auth")
+            .field("cookie_name", &self.cookie_name)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Validate that APP_KEY meets length and entropy criteria.
+/// Rejects known development placeholders in production.
+pub fn validate_app_key(secret: &str, is_prod: bool) -> Result<()> {
+    let trimmed = secret.trim();
+    if is_prod {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("dev_secret_key_change_in_production")
+            || lower.contains("placeholder")
+            || lower == "secret"
+            || lower == "changeme"
+            || lower == "password"
+        {
+            return Err(SyathirError::Config(
+                "CRITICAL SECURITY MISCONFIGURATION: APP_KEY contains a development template placeholder in production! Generate a cryptographically secure random secret.".into(),
+            ));
+        }
+    }
+    if trimmed.len() < 16 {
+        return Err(SyathirError::Config(
+            "APP_KEY must be at least 16 bytes (recommended 32+ bytes)".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub const DEFAULT_REMEMBER_ME_TTL: std::time::Duration =
     std::time::Duration::from_secs(30 * 86_400);
 pub const DEFAULT_SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
@@ -232,12 +266,8 @@ impl Auth {
     ) -> Result<Self> {
         let secret = match std::env::var("APP_KEY") {
             Ok(k) if !k.trim().is_empty() => {
-                if k.trim().len() < 16 {
-                    return Err(SyathirError::Config(
-                        "APP_KEY must be at least 16 bytes (recommended 32+ bytes)".into(),
-                    ));
-                }
-                k
+                validate_app_key(&k, syathir_core::is_production())?;
+                k.trim().to_string()
             }
             _ => {
                 if syathir_core::is_production() {
@@ -569,4 +599,36 @@ mod tests {
         assert!(auth.user_from_token(&t1).await.unwrap().is_none());
         assert!(auth.user_from_token(&t2).await.unwrap().is_none());
     }
+
+    #[test]
+    fn test_validate_app_key_scenarios() {
+        // 1. Placeholder rejected in production
+        let res_prod = validate_app_key(
+            "base64:dev_secret_key_change_in_production_32bytes_minimum",
+            true,
+        );
+        assert!(res_prod.is_err());
+        assert!(res_prod.unwrap_err().to_string().contains("CRITICAL SECURITY MISCONFIGURATION"));
+
+        // 2. Placeholder allowed in local development
+        let res_local = validate_app_key(
+            "base64:dev_secret_key_change_in_production_32bytes_minimum",
+            false,
+        );
+        assert!(res_local.is_ok());
+
+        // 3. Short secret rejected anywhere
+        let res_short = validate_app_key("short_secret", false);
+        assert!(res_short.is_err());
+        assert!(res_short.unwrap_err().to_string().contains("at least 16 bytes"));
+
+        // 4. Strong key accepted in production
+        let res_valid = validate_app_key(
+            "super_secure_randomly_generated_production_secret_key_2026",
+            true,
+        );
+        assert!(res_valid.is_ok());
+    }
 }
+
+

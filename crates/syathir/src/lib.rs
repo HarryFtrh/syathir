@@ -83,7 +83,10 @@ pub use syathir_cache::swr_cache_control_middleware;
 #[cfg(all(feature = "cache", feature = "redis-queue"))]
 pub use syathir_cache::RedisDriver;
 #[cfg(feature = "cache")]
-pub use syathir_cache::{Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight};
+pub use syathir_cache::{
+    Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight, TaggedCache,
+};
+
 pub use syathir_contracts::{Contract, DomainEvent, ServiceContract};
 pub use syathir_core::{
     current_timestamp_ms, env_bool, env_or, env_parse, env_required, AppConfig, AppState,
@@ -208,7 +211,10 @@ pub mod prelude {
     #[cfg(all(feature = "cache", feature = "redis-queue"))]
     pub use syathir_cache::RedisDriver;
     #[cfg(feature = "cache")]
-    pub use syathir_cache::{Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight};
+    pub use syathir_cache::{
+        Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight, TaggedCache,
+    };
+
     pub use syathir_core::config::Env;
     #[cfg(feature = "event")]
     pub use syathir_event::{
@@ -377,8 +383,9 @@ pub mod prelude {
     pub use syathir_queue::RedisQueue;
     #[cfg(feature = "queue")]
     pub use syathir_queue::{
-        FailedJob, Job, JobMetadata, JobPayload, JobRegistry, MemoryQueue, Queue,
+        FailedJob, Job, JobMetadata, JobPayload, JobRegistry, MemoryQueue, Queue, Worker,
     };
+
     #[cfg(feature = "resource")]
     pub use syathir_resource::{
         PaginatedResponse, PaginationMeta, PaginationQuery, Resource, ResourceObject,

@@ -841,11 +841,113 @@ async fn main() -> Result<()> {
 "#,
     )?;
 
+    let bin = src.join("bin");
+    fs::create_dir_all(&bin)?;
+
+    fs::write(
+        bin.join("worker.rs"),
+        r#"use std::sync::Arc;
+use syathir::prelude::*;
+use syathir::queue::{MemoryQueue, Worker};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let _ = AppConfig::from_env()?;
+
+    println!("Starting Syathir Queue Worker daemon...");
+    let queue = Arc::new(MemoryQueue::new());
+    let worker = Worker::new(queue).with_sleep_interval(std::time::Duration::from_millis(250));
+
+    worker.run_until_shutdown().await
+}
+"#,
+    )?;
+
+    fs::write(
+        bin.join("schedule.rs"),
+        r#"use std::env;
+use syathir::prelude::*;
+use syathir::schedule::{every_minute, job, Schedule, Task};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args: Vec<String> = env::args().collect();
+    let action = args.get(1).map(|s| s.as_str()).unwrap_or("run");
+
+    let schedule = Schedule::new().task(Task::cron(
+        "heartbeat",
+        every_minute(),
+        job(|| async {
+            println!("Scheduled heartbeat executed.");
+            Ok(())
+        }),
+    ));
+
+    match action {
+        "list" => {
+            println!("Registered Scheduled Tasks:");
+            for (name, trigger) in schedule.describe() {
+                println!("  - {name}: {trigger}");
+            }
+        }
+        "run" => {
+            let force = args.iter().any(|a| a == "--force");
+            let executed = if force {
+                schedule.run_all().await?
+            } else {
+                schedule.run_due().await?
+            };
+            if executed.is_empty() {
+                println!("No tasks were due.");
+            } else {
+                for task in executed {
+                    println!("Executed: {task}");
+                }
+            }
+        }
+        "daemon" | "work" => {
+            println!("Starting schedule daemon...");
+            schedule.spin_intervals().await?;
+        }
+        other => {
+            eprintln!("Unknown action '{other}'. Use 'list', 'run', or 'daemon'.");
+        }
+    }
+    Ok(())
+}
+"#,
+    )?;
+
+    fs::write(
+        bin.join("seed.rs"),
+        r#"use syathir::orm::Db;
+use syathir::prelude::*;
+use syathir::seeder::DatabaseSeeder;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let config = AppConfig::from_env()?;
+    if let Some(ref url) = config.database.url {
+        let db = Db::connect(url).await?;
+        let seeder = DatabaseSeeder::new();
+        // Register application seeders:
+        // seeder.call::<UsersTableSeeder>();
+        seeder.run(&db.conn).await?;
+        println!("Database seeding completed successfully.");
+    } else {
+        println!("No DATABASE_URL configured in environment. Skipping database seeding.");
+    }
+    Ok(())
+}
+"#,
+    )?;
+
     fs::create_dir_all(src.join("modules"))?;
     fs::write(
         src.join("modules/mod.rs"),
         "// Bounded contexts — `syathir add module <name>`\n// Cross-module imports: only `crate::modules::<name>::api`.\n",
     )?;
+
 
     for dir in [
         "migrations",
@@ -2139,3 +2241,31 @@ fn to_pascal(s: &str) -> String {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_new_app_creates_all_bins() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("syathir_test_{nanos}"));
+        let res = new_app("sample-app", &temp_dir);
+
+        assert!(res.is_ok(), "new_app failed: {:?}", res.err());
+
+        let app_dir = temp_dir.join("sample_app");
+        assert!(app_dir.join("Cargo.toml").exists());
+        assert!(app_dir.join("src/main.rs").exists());
+        assert!(app_dir.join("src/config.rs").exists());
+        assert!(app_dir.join("src/bin/worker.rs").exists());
+        assert!(app_dir.join("src/bin/schedule.rs").exists());
+        assert!(app_dir.join("src/bin/seed.rs").exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+}
+

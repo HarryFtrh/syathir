@@ -31,6 +31,7 @@ pub mod entry;
 pub mod http;
 pub mod manager;
 pub mod singleflight;
+pub mod tagged;
 
 pub use driver::CacheDriver;
 pub use drivers::MemoryDriver;
@@ -41,3 +42,5 @@ pub use entry::CacheEntry;
 pub use http::swr_cache_control_middleware;
 pub use manager::Cache;
 pub use singleflight::SingleFlight;
+pub use tagged::TaggedCache;
+
