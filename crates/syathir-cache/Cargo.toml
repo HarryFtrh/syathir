@@ -1,0 +1,34 @@
+[package]
+name = "syathir-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords = ["cache", "swr", "stale-while-revalidate", "redis", "singleflight"]
+categories.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["redis-driver", "http"]
+redis-driver = ["dep:redis"]
+http = ["dep:axum"]
+
+[dependencies]
+syathir-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+redis = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

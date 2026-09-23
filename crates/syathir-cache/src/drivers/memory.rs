@@ -1,0 +1,58 @@
+//! In-memory concurrent cache driver.
+
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use syathir_core::Result;
+
+use crate::driver::CacheDriver;
+
+/// Concurrent in-memory cache driver with per-item TTL expiration.
+#[derive(Clone, Default)]
+pub struct MemoryDriver {
+    store: Arc<RwLock<HashMap<String, (String, Instant)>>>,
+}
+
+impl MemoryDriver {
+    /// Create a new in-memory cache driver.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl CacheDriver for MemoryDriver {
+    fn name(&self) -> &'static str {
+        "memory"
+    }
+
+    async fn get(&self, key: &str) -> Result<Option<String>> {
+        let store = self.store.read().unwrap();
+        if let Some((val, expires_at)) = store.get(key) {
+            if Instant::now() < *expires_at {
+                return Ok(Some(val.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn set(&self, key: &str, value: &str, ttl: Duration) -> Result<()> {
+        let expires_at = Instant::now() + ttl;
+        let mut store = self.store.write().unwrap();
+        store.insert(key.to_string(), (value.to_string(), expires_at));
+        Ok(())
+    }
+
+    async fn delete(&self, key: &str) -> Result<bool> {
+        let mut store = self.store.write().unwrap();
+        Ok(store.remove(key).is_some())
+    }
+
+    async fn flush(&self) -> Result<()> {
+        let mut store = self.store.write().unwrap();
+        store.clear();
+        Ok(())
+    }
+}

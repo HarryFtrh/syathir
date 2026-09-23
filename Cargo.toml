@@ -22,6 +22,7 @@ members = [
     "crates/syathir-cli",
     "crates/syathir-inertia",
     "crates/syathir-scout",
+    "crates/syathir-cache",
 ]
 
 
@@ -65,6 +66,7 @@ syathir-mail = { path = "crates/syathir-mail" }
 syathir-notify = { path = "crates/syathir-notify" }
 syathir-module = { path = "crates/syathir-module" }
 syathir-scout = { path = "crates/syathir-scout" }
+syathir-cache = { path = "crates/syathir-cache" }
 
 anyhow = "1"
 async-trait = "0.1"

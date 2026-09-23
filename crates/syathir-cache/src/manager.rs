@@ -1,0 +1,234 @@
+//! Cache coordinator managing drivers, SWR lifecycle, and anti-stampede deduplication.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use syathir_core::{Result, SyathirError};
+use tracing::warn;
+
+use crate::driver::CacheDriver;
+use crate::drivers::MemoryDriver;
+#[cfg(feature = "redis-driver")]
+use crate::drivers::RedisDriver;
+use crate::entry::CacheEntry;
+use crate::singleflight::SingleFlight;
+
+/// The central Cache manager in Syathir.
+#[derive(Clone)]
+pub struct Cache {
+    driver: Arc<dyn CacheDriver>,
+    singleflight: SingleFlight,
+    prefix: String,
+}
+
+impl Cache {
+    /// Create a cache instance with a custom storage driver.
+    pub fn new(driver: Arc<dyn CacheDriver>) -> Self {
+        Self {
+            driver,
+            singleflight: SingleFlight::new(),
+            prefix: String::new(),
+        }
+    }
+
+    /// Create an in-memory cache instance (zero external infrastructure).
+    pub fn memory() -> Self {
+        Self::new(Arc::new(MemoryDriver::new()))
+    }
+
+    /// Create a distributed Redis cache instance.
+    #[cfg(feature = "redis-driver")]
+    pub fn redis(url: &str) -> Result<Self> {
+        let driver = RedisDriver::connect(url)?;
+        Ok(Self::new(Arc::new(driver)))
+    }
+
+    /// Access the underlying storage driver.
+    pub fn driver(&self) -> &Arc<dyn CacheDriver> {
+        &self.driver
+    }
+
+    fn prefixed_key(&self, key: &str) -> String {
+        if self.prefix.is_empty() {
+            key.to_string()
+        } else {
+            format!("{}:{}", self.prefix, key)
+        }
+    }
+
+    /// Retrieve a cached value deserialized into `T`.
+    pub async fn get<T>(&self, key: &str) -> Result<Option<T>>
+    where
+        T: DeserializeOwned,
+    {
+        let full_key = self.prefixed_key(key);
+        let raw = self.driver.get(&full_key).await?;
+        match raw {
+            Some(json) => {
+                let entry: CacheEntry<T> = serde_json::from_str(&json)
+                    .map_err(|e| SyathirError::Internal(format!("Cache deserialize failed: {e}")))?;
+                if entry.is_expired() {
+                    Ok(None)
+                } else {
+                    Ok(Some(entry.value))
+                }
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Store a value with a strict TTL duration.
+    pub async fn set<T>(&self, key: &str, value: &T, ttl: Duration) -> Result<()>
+    where
+        T: Serialize,
+    {
+        let full_key = self.prefixed_key(key);
+        let entry = CacheEntry::new(value, ttl, Duration::from_secs(0));
+        let json = serde_json::to_string(&entry)
+            .map_err(|e| SyathirError::Internal(format!("Cache serialize failed: {e}")))?;
+        self.driver.set(&full_key, &json, ttl).await
+    }
+
+    /// Standard Cache-Aside: retrieve if present, otherwise execute `fetcher` and store.
+    pub async fn remember<T, F, Fut>(&self, key: &str, ttl: Duration, fetcher: F) -> Result<T>
+    where
+        T: Serialize + DeserializeOwned + Send + Sync + 'static,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        let full_key = self.prefixed_key(key);
+
+        // 1. Check existing
+        if let Some(val) = self.get::<T>(key).await? {
+            return Ok(val);
+        }
+
+        // 2. Cache miss -> run via SingleFlight to prevent stampede
+        let driver = self.driver.clone();
+        let fk = full_key.clone();
+        let res_json = self
+            .singleflight
+            .execute(&full_key, move || async move {
+                let val = fetcher().await?;
+                let entry = CacheEntry::new(&val, ttl, Duration::from_secs(0));
+                let json = serde_json::to_string(&entry)
+                    .map_err(|e| SyathirError::Internal(format!("Cache serialize error: {e}")))?;
+                driver.set(&fk, &json, ttl).await?;
+                Ok(json)
+            })
+            .await?;
+
+        let entry: CacheEntry<T> = serde_json::from_str(&res_json)
+            .map_err(|e| SyathirError::Internal(format!("Cache deserialize error: {e}")))?;
+        Ok(entry.value)
+    }
+
+    /// **Generic Stale-While-Revalidate (SWR) Cache.**
+    ///
+    /// - **Fresh Window (`window[0]`)**: Returns immediately from cache (<0.1ms).
+    /// - **Stale Grace Window (`window[1]`)**: Returns stale data immediately to the caller,
+    ///   while asynchronously spawning a background task to refresh the cache without latency.
+    /// - **Expired / Miss**: Executes fetcher, caches, and returns.
+    ///
+    /// Features SingleFlight anti-stampede deduplication.
+    pub async fn flexible<T, F, Fut>(&self, key: &str, window: [Duration; 2], fetcher: F) -> Result<T>
+    where
+        T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        let [fresh_ttl, stale_grace] = window;
+        let total_ttl = fresh_ttl + stale_grace;
+        let full_key = self.prefixed_key(key);
+
+        // 1. Check existing entry
+        if let Some(json) = self.driver.get(&full_key).await? {
+            if let Ok(entry) = serde_json::from_str::<CacheEntry<T>>(&json) {
+                if entry.is_fresh() {
+                    // Fresh hit — return instantly
+                    return Ok(entry.value);
+                }
+
+                if entry.is_stale_allowed() {
+                    // Stale hit — return immediately, refresh in background!
+                    let stale_val = entry.value.clone();
+                    let driver = self.driver.clone();
+                    let sf = self.singleflight.clone();
+                    let fk = full_key.clone();
+
+                    tokio::spawn(async move {
+                        let fk_target = fk.clone();
+                        let _ = sf
+                            .execute(&fk, move || async move {
+                                match fetcher().await {
+                                    Ok(fresh) => {
+                                        let new_entry = CacheEntry::new(&fresh, fresh_ttl, stale_grace);
+                                        if let Ok(new_json) = serde_json::to_string(&new_entry) {
+                                            let _ = driver.set(&fk_target, &new_json, total_ttl).await;
+                                        }
+                                        Ok(String::new())
+                                    }
+                                    Err(err) => {
+                                        warn!("SWR background revalidation failed for '{fk_target}': {err}");
+                                        Err(err)
+                                    }
+                                }
+                            })
+                            .await;
+                    });
+
+                    return Ok(stale_val);
+                }
+            }
+        }
+
+        // 2. Cache miss or completely expired — execute fetcher via SingleFlight
+        let driver = self.driver.clone();
+        let fk = full_key.clone();
+        let res_json = self
+            .singleflight
+            .execute(&full_key, move || async move {
+                let fresh = fetcher().await?;
+                let entry = CacheEntry::new(&fresh, fresh_ttl, stale_grace);
+                let json = serde_json::to_string(&entry)
+                    .map_err(|e| SyathirError::Internal(format!("Cache serialize error: {e}")))?;
+                driver.set(&fk, &json, total_ttl).await?;
+                Ok(json)
+            })
+            .await?;
+
+        let entry: CacheEntry<T> = serde_json::from_str(&res_json)
+            .map_err(|e| SyathirError::Internal(format!("Cache deserialize error: {e}")))?;
+        Ok(entry.value)
+    }
+
+    /// Delete a key from the cache.
+    pub async fn forget(&self, key: &str) -> Result<bool> {
+        let full_key = self.prefixed_key(key);
+        self.driver.delete(&full_key).await
+    }
+
+    /// Clear all keys.
+    pub async fn flush(&self) -> Result<()> {
+        self.driver.flush().await
+    }
+
+    /// Create a scoped cache view (e.g. for multi-tenant isolation `cache.with_scope("tenant", "acme")`).
+    pub fn with_scope(&self, scope_name: &str, scope_id: &str) -> Self {
+        let sub_prefix = format!("{}:{}", scope_name, scope_id);
+        let prefix = if self.prefix.is_empty() {
+            sub_prefix
+        } else {
+            format!("{}:{}", self.prefix, sub_prefix)
+        };
+
+        Self {
+            driver: self.driver.clone(),
+            singleflight: self.singleflight.clone(),
+            prefix,
+        }
+    }
+}

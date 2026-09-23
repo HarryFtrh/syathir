@@ -1,0 +1,71 @@
+//! SingleFlight anti-stampede concurrency deduplication.
+//!
+//! Guarantees that only one asynchronous fetcher executes per key at any given time,
+//! even if hundreds of concurrent requests request the same key simultaneously.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+
+use syathir_core::{Result, SyathirError};
+use tokio::sync::broadcast;
+
+type FlightSender = broadcast::Sender<std::result::Result<String, String>>;
+type FlightMap = Arc<Mutex<HashMap<String, FlightSender>>>;
+
+/// Concurrency deduplicator preventing Cache Stampede / Thundering Herd.
+#[derive(Clone, Default)]
+pub struct SingleFlight {
+    in_flight: FlightMap,
+}
+
+impl SingleFlight {
+    /// Create a new `SingleFlight` manager.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Execute the async `fetcher` closure, or wait for an in-progress execution of the same key.
+    pub async fn execute<F, Fut>(&self, key: &str, fetcher: F) -> Result<String>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<String>> + Send + 'static,
+    {
+        // 1. Check if another task is already executing for this key (holding lock briefly)
+        let waiter_rx = {
+            let mut map = self.in_flight.lock().unwrap();
+            if let Some(sender) = map.get(key) {
+                Some(sender.subscribe())
+            } else {
+                let (tx, _rx) = broadcast::channel(1);
+                map.insert(key.to_string(), tx);
+                None
+            }
+        };
+
+        // 2. If we are a waiter, await the leader's broadcast
+        if let Some(mut rx) = waiter_rx {
+            return match rx.recv().await {
+                Ok(Ok(val)) => Ok(val),
+                Ok(Err(err_msg)) => Err(SyathirError::Internal(err_msg)),
+                Err(_) => Err(SyathirError::Internal(
+                    "SingleFlight leader dropped without returning result".to_string(),
+                )),
+            };
+        }
+
+        // 3. We are the leader — execute fetcher without holding any mutex
+        let res = fetcher().await;
+        let broadcast_res = res.as_ref().map(|s| s.clone()).map_err(|e| e.to_string());
+
+        // Broadcast result to all concurrent waiters and cleanup
+        {
+            let mut map = self.in_flight.lock().unwrap();
+            if let Some(tx) = map.remove(key) {
+                let _ = tx.send(broadcast_res);
+            }
+        }
+
+        res
+    }
+}

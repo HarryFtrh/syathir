@@ -1,0 +1,43 @@
+//! Syathir Cache — generic caching engine with Stale-While-Revalidate (SWR) support.
+//!
+//! Inspired by Laravel 11's `Cache::flexible()`, providing zero-latency reads with asynchronous
+//! background revalidation, SingleFlight stampede deduplication, and multi-tenant scoping.
+//!
+//! # Example
+//!
+//! ```rust,ignore
+//! use syathir_cache::Cache;
+//! use std::time::Duration;
+//!
+//! let cache = Cache::memory();
+//!
+//! // Generic SWR: fresh for 60s, stale grace for 300s
+//! let products: Vec<Product> = cache.flexible(
+//!     "catalog",
+//!     [Duration::from_secs(60), Duration::from_secs(300)],
+//!     || async {
+//!         // Slow database query
+//!         fetch_products_from_db().await
+//!     }
+//! ).await?;
+//! ```
+
+#![forbid(unsafe_code)]
+
+pub mod driver;
+pub mod drivers;
+pub mod entry;
+#[cfg(feature = "http")]
+pub mod http;
+pub mod manager;
+pub mod singleflight;
+
+pub use driver::CacheDriver;
+pub use drivers::MemoryDriver;
+#[cfg(feature = "redis-driver")]
+pub use drivers::RedisDriver;
+pub use entry::CacheEntry;
+#[cfg(feature = "http")]
+pub use http::swr_cache_control_middleware;
+pub use manager::Cache;
+pub use singleflight::SingleFlight;

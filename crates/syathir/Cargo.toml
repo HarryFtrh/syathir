@@ -30,12 +30,14 @@ default = [
     "sign",
     "pipeline",
     "scout",
+    "cache",
     "production-drivers",
 ]
 full = ["default"]
 
 http = ["dep:syathir-http", "dep:axum"]
 scout = ["dep:syathir-scout"]
+cache = ["dep:syathir-cache"]
 auth = ["dep:syathir-auth", "http"]
 orm = ["dep:syathir-orm"]
 validation = ["dep:syathir-validation"]
@@ -79,6 +81,7 @@ syathir-mail = { workspace = true, optional = true }
 syathir-notify = { workspace = true, optional = true }
 syathir-module = { workspace = true, optional = true }
 syathir-scout = { workspace = true, optional = true }
+syathir-cache = { workspace = true, optional = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }

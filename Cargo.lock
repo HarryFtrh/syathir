@@ -2946,6 +2946,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syathir-auth",
+ "syathir-cache",
  "syathir-contracts",
  "syathir-core",
  "syathir-http",
@@ -2987,6 +2988,22 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "syathir-cache"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "redis",
+ "serde",
+ "serde_json",
+ "syathir-core",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

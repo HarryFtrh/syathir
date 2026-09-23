@@ -490,3 +490,28 @@ async fn test_query_parameter_scope_without_jwt() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+async fn test_http_swr_cache_control_headers() {
+    let app = App::with_config(Config::default())
+        .with_swr(60, 300)
+        .route("/cached-page", get(|| async { "Hello Cached World" }));
+    let router = app.into_router();
+
+    let req = Request::builder()
+        .uri("/cached-page")
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let cache_control = resp
+        .headers()
+        .get("cache-control")
+        .expect("cache-control header present")
+        .to_str()
+        .unwrap();
+
+    assert_eq!(cache_control, "public, max-age=60, stale-while-revalidate=300");
+}
+

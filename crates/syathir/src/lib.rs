@@ -90,6 +90,16 @@ pub use syathir_scout::{
     MemoryEngine, RawSearchResult, Scout, SearchDocument, SearchEngine, SearchHit, SearchQuery,
     SearchResult, Searchable,
 };
+#[cfg(feature = "cache")]
+pub use syathir_cache as cache;
+#[cfg(feature = "cache")]
+pub use syathir_cache::{
+    Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight,
+};
+#[cfg(all(feature = "cache", feature = "redis-queue"))]
+pub use syathir_cache::RedisDriver;
+#[cfg(all(feature = "cache", feature = "http"))]
+pub use syathir_cache::swr_cache_control_middleware;
 
 /// Prelude for application crates — import everything common in one go.
 pub mod prelude {
@@ -315,4 +325,12 @@ pub mod prelude {
         MemoryEngine, RawSearchResult, Scout, SearchDocument, SearchEngine, SearchHit,
         SearchQuery, SearchResult, Searchable,
     };
+    #[cfg(feature = "cache")]
+    pub use syathir_cache::{
+        Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight,
+    };
+    #[cfg(all(feature = "cache", feature = "redis-queue"))]
+    pub use syathir_cache::RedisDriver;
+    #[cfg(all(feature = "cache", feature = "http"))]
+    pub use syathir_cache::swr_cache_control_middleware;
 }

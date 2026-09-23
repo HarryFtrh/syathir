@@ -260,6 +260,26 @@ impl App {
             async move { crate::scope::query_scope_middleware(req, next, param, scope).await }
         }))
     }
+
+    /// Apply RFC 5861 HTTP Stale-While-Revalidate caching headers to responses.
+    ///
+    /// Sets `Cache-Control: public, max-age={fresh_seconds}, stale-while-revalidate={stale_seconds}`.
+    pub fn with_swr(self, fresh_seconds: u32, stale_seconds: u32) -> Self {
+        self.layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| async move {
+                let mut resp = next.run(req).await;
+                let header_val = format!(
+                    "public, max-age={}, stale-while-revalidate={}",
+                    fresh_seconds, stale_seconds
+                );
+                if let Ok(val) = axum::http::HeaderValue::from_str(&header_val) {
+                    resp.headers_mut()
+                        .insert(axum::http::header::CACHE_CONTROL, val);
+                }
+                resp
+            },
+        ))
+    }
 }
 
 type ReadinessFuture =
