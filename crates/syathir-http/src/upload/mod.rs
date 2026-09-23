@@ -37,7 +37,9 @@ mod tests {
     async fn test_uploaded_file_spooled() {
         let temp_dir = tempfile::tempdir().unwrap();
         let spool_path = temp_dir.path().join("test_spool.tmp");
-        tokio::fs::write(&spool_path, b"large-file-spooled-on-disk").await.unwrap();
+        tokio::fs::write(&spool_path, b"large-file-spooled-on-disk")
+            .await
+            .unwrap();
 
         let file = UploadedFile::spooled(
             "document".into(),

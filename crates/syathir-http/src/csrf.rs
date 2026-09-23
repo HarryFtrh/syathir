@@ -129,7 +129,11 @@ impl CsrfProtection {
     }
 
     fn build_set_cookie_header(&self, token: &str) -> Option<HeaderValue> {
-        let secure_suffix = if self.config.cookie_secure { "; Secure" } else { "" };
+        let secure_suffix = if self.config.cookie_secure {
+            "; Secure"
+        } else {
+            ""
+        };
         let cookie_str = format!(
             "{}={}; Path={}; SameSite=Lax{}",
             self.config.cookie_name, token, self.config.cookie_path, secure_suffix
@@ -150,8 +154,15 @@ where
 {
     type Rejection = std::convert::Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
-        Ok(parts.extensions.get::<CsrfProtection>().cloned().unwrap_or_default())
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        Ok(parts
+            .extensions
+            .get::<CsrfProtection>()
+            .cloned()
+            .unwrap_or_default())
     }
 }
 
@@ -161,7 +172,10 @@ where
 {
     type Rejection = Response;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
         parts
             .extensions
             .get::<CsrfToken>()
@@ -171,11 +185,12 @@ where
 }
 
 /// Axum middleware enforcing CSRF token validation.
-pub async fn csrf_middleware(
-    mut req: Request,
-    next: Next,
-) -> Response {
-    let csrf = req.extensions().get::<CsrfProtection>().cloned().unwrap_or_default();
+pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
+    let csrf = req
+        .extensions()
+        .get::<CsrfProtection>()
+        .cloned()
+        .unwrap_or_default();
     let method = req.method().clone();
     let is_safe = matches!(
         method,
@@ -195,10 +210,8 @@ pub async fn csrf_middleware(
 
         if should_set_cookie {
             if let Some(cookie_val) = csrf.build_set_cookie_header(&token) {
-                resp.headers_mut().append(
-                    HeaderName::from_static("set-cookie"),
-                    cookie_val,
-                );
+                resp.headers_mut()
+                    .append(HeaderName::from_static("set-cookie"), cookie_val);
             }
         }
 
@@ -209,11 +222,8 @@ pub async fn csrf_middleware(
         let cookie_token = match existing_cookie_token {
             Some(tok) if !tok.is_empty() => tok,
             _ => {
-                return ApiError::new(
-                    StatusCode::FORBIDDEN,
-                    "CSRF cookie missing or invalid",
-                )
-                .into_response();
+                return ApiError::new(StatusCode::FORBIDDEN, "CSRF cookie missing or invalid")
+                    .into_response();
             }
         };
 
@@ -229,11 +239,7 @@ pub async fn csrf_middleware(
         };
 
         if !constant_time_eq(cookie_token.as_bytes(), submitted_token.as_bytes()) {
-            return ApiError::new(
-                StatusCode::FORBIDDEN,
-                "CSRF token mismatch",
-            )
-            .into_response();
+            return ApiError::new(StatusCode::FORBIDDEN, "CSRF token mismatch").into_response();
         }
 
         req.extensions_mut().insert(CsrfToken(cookie_token));

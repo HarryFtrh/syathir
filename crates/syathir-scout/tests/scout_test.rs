@@ -80,8 +80,8 @@ async fn test_scout_memory_engine_crud_and_search() {
     assert_eq!(res_all.ids, vec!["1", "3"]);
 
     // 2. Strict multi-tenant scoped search: only tenant-apotek-a
-    let q_tenant_a = SearchQuery::for_entity::<Product>("Paracetamol")
-        .with_scope("tenant", "tenant-apotek-a");
+    let q_tenant_a =
+        SearchQuery::for_entity::<Product>("Paracetamol").with_scope("tenant", "tenant-apotek-a");
     let res_tenant_a = scout.search(&q_tenant_a).await.unwrap();
     assert_eq!(res_tenant_a.total, 1);
     assert_eq!(res_tenant_a.ids, vec!["1"]);
@@ -105,8 +105,7 @@ async fn test_scout_memory_engine_crud_and_search() {
     assert_eq!(typed_res.hits[0].document.name, "Paracetamol 500mg");
 
     // 3. Filter check (category_id = 12)
-    let q_filter = SearchQuery::for_entity::<Product>("")
-        .filter("category_id", 12);
+    let q_filter = SearchQuery::for_entity::<Product>("").filter("category_id", 12);
     let res_filter = scout.search(&q_filter).await.unwrap();
     assert_eq!(res_filter.total, 1);
     assert_eq!(res_filter.ids, vec!["3"]);
@@ -151,7 +150,8 @@ async fn test_scout_background_jobs_serialization() {
         category_id: 10,
         tenant_id: "tenant-apotek-a".into(),
     };
-    let doc = syathir_scout::SearchDocument::from_searchable(&p).with_scope("tenant", "tenant-apotek-a");
+    let doc =
+        syathir_scout::SearchDocument::from_searchable(&p).with_scope("tenant", "tenant-apotek-a");
 
     let job = IndexDocumentsJob::new("products", vec![doc]);
     let json_bytes = serde_json::to_string(&job).unwrap();
@@ -164,13 +164,19 @@ async fn test_scout_background_jobs_serialization() {
     let scout = Scout::memory();
     deserialized.handle(&scout).await.unwrap();
 
-    let res = scout.search(&SearchQuery::new("products", "Ibuprofen")).await.unwrap();
+    let res = scout
+        .search(&SearchQuery::new("products", "Ibuprofen"))
+        .await
+        .unwrap();
     assert_eq!(res.total, 1);
 
     // Delete job
     let del_job = DeleteDocumentsJob::new("products", vec!["101".to_string()]);
     del_job.handle(&scout).await.unwrap();
-    let res2 = scout.search(&SearchQuery::new("products", "Ibuprofen")).await.unwrap();
+    let res2 = scout
+        .search(&SearchQuery::new("products", "Ibuprofen"))
+        .await
+        .unwrap();
     assert_eq!(res2.total, 0);
 
     // Flush job
@@ -187,29 +193,36 @@ async fn test_scout_database_engine_sqlite() {
     let engine = syathir_scout::DatabaseEngine::new(db);
     engine.ensure_table().await.unwrap();
 
-    let doc = syathir_scout::SearchDocument::new("10", json!({
-        "name": "Vitamin C 1000mg",
-        "description": "Suplemen daya tahan tubuh",
-    }).as_object().unwrap().clone())
+    let doc = syathir_scout::SearchDocument::new(
+        "10",
+        json!({
+            "name": "Vitamin C 1000mg",
+            "description": "Suplemen daya tahan tubuh",
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    )
     .with_scope("tenant", "tenant-alpha");
 
     engine.index_documents("supplements", &[doc]).await.unwrap();
 
     // 1. Scoped search finds the item
-    let q = SearchQuery::new("supplements", "Vitamin")
-        .with_scope("tenant", "tenant-alpha");
+    let q = SearchQuery::new("supplements", "Vitamin").with_scope("tenant", "tenant-alpha");
     let res = engine.search(&q).await.unwrap();
     assert_eq!(res.total, 1);
     assert_eq!(res.ids, vec!["10"]);
 
     // 2. Different tenant does NOT see it (fail-closed)
-    let q_other = SearchQuery::new("supplements", "Vitamin")
-        .with_scope("tenant", "tenant-beta");
+    let q_other = SearchQuery::new("supplements", "Vitamin").with_scope("tenant", "tenant-beta");
     let res_other = engine.search(&q_other).await.unwrap();
     assert_eq!(res_other.total, 0);
 
     // 3. Delete & Flush
-    engine.delete_documents("supplements", &["10".to_string()]).await.unwrap();
+    engine
+        .delete_documents("supplements", &["10".to_string()])
+        .await
+        .unwrap();
     let res_after_del = engine.search(&q).await.unwrap();
     assert_eq!(res_after_del.total, 0);
 }

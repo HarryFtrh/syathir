@@ -134,7 +134,10 @@ mod tests {
         let non_inertia = Inertia::default();
         let resp_browser = non_inertia.location("/login");
         assert_eq!(resp_browser.status(), StatusCode::FOUND);
-        assert_eq!(resp_browser.headers().get(header::LOCATION).unwrap(), "/login");
+        assert_eq!(
+            resp_browser.headers().get(header::LOCATION).unwrap(),
+            "/login"
+        );
     }
 
     #[test]
@@ -276,7 +279,10 @@ mod tests {
         assert_eq!(resp.page.merge_props, Some(vec!["orders".to_string()]));
 
         let deferred = resp.page.deferred_props.as_ref().expect("deferredProps");
-        assert_eq!(deferred.get("default").unwrap(), &vec!["analytics".to_string()]);
+        assert_eq!(
+            deferred.get("default").unwrap(),
+            &vec!["analytics".to_string()]
+        );
 
         // Verify JSON serialization uses camelCase matching Inertia 2.0 protocol
         let json_str = serde_json::to_string(&resp.page).unwrap();
@@ -286,4 +292,3 @@ mod tests {
         assert!(json_str.contains(r#""mergeProps":["orders"]"#));
     }
 }
-

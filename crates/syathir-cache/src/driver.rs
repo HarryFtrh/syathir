@@ -1,7 +1,7 @@
 //! Cache driver abstraction.
 
-use std::time::Duration;
 use async_trait::async_trait;
+use std::time::Duration;
 use syathir_core::Result;
 
 /// Pluggable storage driver for raw serialized cache entries.

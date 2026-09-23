@@ -98,11 +98,7 @@ impl UploadedFile {
 
     /// Clean sanitized filename, preventing directory traversal attacks.
     pub fn sanitized_filename(&self) -> String {
-        let base = self
-            .client_filename
-            .as_deref()
-            .unwrap_or("file")
-            .trim();
+        let base = self.client_filename.as_deref().unwrap_or("file").trim();
 
         let clean = Path::new(base)
             .file_name()

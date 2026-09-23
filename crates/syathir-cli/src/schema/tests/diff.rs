@@ -62,14 +62,18 @@ fn test_diff_add_column_alter_table() {
     assert_eq!(p_diff.added_fields[1].name, "stock");
 
     // Test SQLite evolution
-    let sqlite_sql = generate_diff_migration_sql(&diff, "add_sku_and_stock_to_products", &SqliteDialect);
+    let sqlite_sql =
+        generate_diff_migration_sql(&diff, "add_sku_and_stock_to_products", &SqliteDialect);
     assert!(sqlite_sql.contains("ALTER TABLE products ADD COLUMN sku VARCHAR(50) NOT NULL UNIQUE;"));
-    assert!(sqlite_sql.contains("ALTER TABLE products ADD COLUMN stock INTEGER NOT NULL DEFAULT 0;"));
+    assert!(
+        sqlite_sql.contains("ALTER TABLE products ADD COLUMN stock INTEGER NOT NULL DEFAULT 0;")
+    );
     assert!(sqlite_sql.contains("ALTER TABLE products DROP COLUMN sku;"));
     assert!(sqlite_sql.contains("ALTER TABLE products DROP COLUMN stock;"));
 
     // Test Postgres evolution
-    let pg_sql = generate_diff_migration_sql(&diff, "add_sku_and_stock_to_products", &PostgresDialect);
+    let pg_sql =
+        generate_diff_migration_sql(&diff, "add_sku_and_stock_to_products", &PostgresDialect);
     assert!(pg_sql.contains("ALTER TABLE products ADD COLUMN sku VARCHAR(50) NOT NULL UNIQUE;"));
     assert!(pg_sql.contains("ALTER TABLE products ADD COLUMN stock BIGINT NOT NULL DEFAULT 0;"));
 }
@@ -150,9 +154,15 @@ fn test_diff_tenant_model_generates_postgres_rls() {
     assert!(sql.contains("CREATE TABLE tenant_products"));
     assert!(sql.contains("ALTER TABLE tenant_products ENABLE ROW LEVEL SECURITY;"));
     assert!(sql.contains("ALTER TABLE tenant_products FORCE ROW LEVEL SECURITY;"));
-    assert!(sql.contains("CREATE POLICY tenant_products_tenant_isolation_policy ON tenant_products"));
-    assert!(sql.contains("tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"));
-    assert!(sql.contains("location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint);"));
+    assert!(
+        sql.contains("CREATE POLICY tenant_products_tenant_isolation_policy ON tenant_products")
+    );
+    assert!(sql.contains(
+        "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
+    ));
+    assert!(sql.contains(
+        "location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint);"
+    ));
 }
 
 #[test]
@@ -224,5 +234,3 @@ fn test_diff_altered_field_sqlite_table_rebuild() {
     assert!(sql.contains("-- migrate:down"));
     assert!(sql.contains("CREATE TABLE profiles_dg_tmp ("));
 }
-
-

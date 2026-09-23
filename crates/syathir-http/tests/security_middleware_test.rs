@@ -14,6 +14,7 @@ async fn test_rate_limiter_e2e_via_app() {
             max_requests: 3,
             window: Duration::from_millis(200),
             trust_forwarded_headers: true,
+            fallback_key: "unknown_client".to_string(),
         });
 
     let router = app.into_router();
@@ -28,7 +29,11 @@ async fn test_rate_limiter_e2e_via_app() {
     let resp = router.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
-        resp.headers().get("x-ratelimit-remaining").unwrap().to_str().unwrap(),
+        resp.headers()
+            .get("x-ratelimit-remaining")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "2"
     );
 
@@ -42,7 +47,11 @@ async fn test_rate_limiter_e2e_via_app() {
     let resp = router.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
-        resp.headers().get("x-ratelimit-remaining").unwrap().to_str().unwrap(),
+        resp.headers()
+            .get("x-ratelimit-remaining")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "1"
     );
 
@@ -56,7 +65,11 @@ async fn test_rate_limiter_e2e_via_app() {
     let resp = router.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
-        resp.headers().get("x-ratelimit-remaining").unwrap().to_str().unwrap(),
+        resp.headers()
+            .get("x-ratelimit-remaining")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "0"
     );
 
@@ -109,7 +122,10 @@ async fn test_rate_limiter_rejects_spoofed_proxy_header_by_default() {
         .header("x-forwarded-for", "1.1.1.1")
         .body(Body::empty())
         .unwrap();
-    assert_eq!(router.clone().oneshot(req1).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        router.clone().oneshot(req1).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     // 2nd request
     let req2 = Request::builder()
@@ -118,7 +134,10 @@ async fn test_rate_limiter_rejects_spoofed_proxy_header_by_default() {
         .header("x-forwarded-for", "2.2.2.2") // Attacker spoofing a different IP
         .body(Body::empty())
         .unwrap();
-    assert_eq!(router.clone().oneshot(req2).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        router.clone().oneshot(req2).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     // 3rd request with spoofed IP is BLOCKED because proxy headers are untrusted by default
     let req3 = Request::builder()
@@ -223,8 +242,7 @@ async fn test_generic_scope_context_extractor() {
     }
 
     // App without any scope injection middleware — fail-closed
-    let app_unscoped = App::with_config(Config::default())
-        .route("/workspace-info", get(handler));
+    let app_unscoped = App::with_config(Config::default()).route("/workspace-info", get(handler));
     let router_unscoped = app_unscoped.into_router();
 
     // 1. No scope injected → 401 Unauthorized (Fail-Closed)
@@ -238,7 +256,9 @@ async fn test_generic_scope_context_extractor() {
     // 2. Only organization scope injected → 401 Unauthorized (branch still missing)
     let app_half = App::with_config(Config::default())
         .route("/workspace-info", get(handler))
-        .layer(axum::Extension(ScopeContext::<OrganizationScope>::new("org-acme-corp")));
+        .layer(axum::Extension(ScopeContext::<OrganizationScope>::new(
+            "org-acme-corp",
+        )));
     let router_half = app_half.into_router();
     let req_half = Request::builder()
         .uri("/workspace-info")
@@ -250,8 +270,12 @@ async fn test_generic_scope_context_extractor() {
     // 3. Both scopes injected via extensions (auth middleware pattern) → 200 OK
     let app_scoped = App::with_config(Config::default())
         .route("/workspace-info", get(handler))
-        .layer(axum::Extension(ScopeContext::<OrganizationScope>::new("org-acme-corp")))
-        .layer(axum::Extension(ScopeContext::<BranchScope>::new("branch-jakarta-selatan")));
+        .layer(axum::Extension(ScopeContext::<OrganizationScope>::new(
+            "org-acme-corp",
+        )))
+        .layer(axum::Extension(ScopeContext::<BranchScope>::new(
+            "branch-jakarta-selatan",
+        )));
     let router_scoped = app_scoped.into_router();
     let req_scoped = Request::builder()
         .uri("/workspace-info")
@@ -306,8 +330,10 @@ async fn test_claims_multi_scope_isolation_extraction() {
         let location_id = "branch-5";
 
         // Inject typed scope contexts — this is what handlers extract from:
-        req.extensions_mut().insert(ScopeContext::<TenantScope>::new(tenant_id));
-        req.extensions_mut().insert(ScopeContext::<LocationScope>::new(location_id));
+        req.extensions_mut()
+            .insert(ScopeContext::<TenantScope>::new(tenant_id));
+        req.extensions_mut()
+            .insert(ScopeContext::<LocationScope>::new(location_id));
 
         // Also populate IsolationScopes bag for idempotency / audit middleware:
         let mut iso = IsolationScopes::default();
@@ -327,17 +353,26 @@ async fn test_claims_multi_scope_isolation_extraction() {
     let router = app.into_router();
 
     // 1. Tenant-only handler extracts "acme" from injected ScopeContext<TenantScope>
-    let req1 = Request::builder().uri("/tenant-only").body(Body::empty()).unwrap();
+    let req1 = Request::builder()
+        .uri("/tenant-only")
+        .body(Body::empty())
+        .unwrap();
     let resp1 = router.clone().oneshot(req1).await.unwrap();
     assert_eq!(resp1.status(), StatusCode::OK);
 
     // 2. Tenant + Location handler extracts both "acme" and "branch-5" from extensions
-    let req2 = Request::builder().uri("/tenant-and-loc").body(Body::empty()).unwrap();
+    let req2 = Request::builder()
+        .uri("/tenant-and-loc")
+        .body(Body::empty())
+        .unwrap();
     let resp2 = router.clone().oneshot(req2).await.unwrap();
     assert_eq!(resp2.status(), StatusCode::OK);
 
     // 3. Optional location works cleanly — LocationScope present, yields Some("branch-5")
-    let req3 = Request::builder().uri("/optional-loc").body(Body::empty()).unwrap();
+    let req3 = Request::builder()
+        .uri("/optional-loc")
+        .body(Body::empty())
+        .unwrap();
     let resp3 = router.oneshot(req3).await.unwrap();
     assert_eq!(resp3.status(), StatusCode::OK);
 }
@@ -351,8 +386,7 @@ async fn test_scope_context_rejects_untrusted_header_spoofing() {
     }
 
     // Router without fake auth middleware
-    let app = App::with_config(Config::default())
-        .route("/protected", get(handler));
+    let app = App::with_config(Config::default()).route("/protected", get(handler));
     let router = app.into_router();
 
     // Attacker tries to send X-Tenant-ID header directly
@@ -450,10 +484,7 @@ async fn test_trusted_gateway_headers_without_jwt() {
     }
 
     let app = App::with_config(Config::default())
-        .with_trusted_scope_headers(&[
-            ("X-Tenant-ID", "tenant"),
-            ("X-Location-ID", "location"),
-        ])
+        .with_trusted_scope_headers(&[("X-Tenant-ID", "tenant"), ("X-Location-ID", "location")])
         .route("/gateway-action", get(multi_scope_handler));
     let router = app.into_router();
 
@@ -512,6 +543,8 @@ async fn test_http_swr_cache_control_headers() {
         .to_str()
         .unwrap();
 
-    assert_eq!(cache_control, "public, max-age=60, stale-while-revalidate=300");
+    assert_eq!(
+        cache_control,
+        "public, max-age=60, stale-while-revalidate=300"
+    );
 }
-

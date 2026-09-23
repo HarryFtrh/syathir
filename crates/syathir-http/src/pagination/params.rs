@@ -77,10 +77,9 @@ fn url_decode(input: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(
-                std::str::from_utf8(&bytes[i + 1..=i + 2]).unwrap_or(""),
-                16,
-            ) {
+            if let Ok(byte) =
+                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..=i + 2]).unwrap_or(""), 16)
+            {
                 out.push(byte);
                 i += 3;
                 continue;
@@ -153,7 +152,10 @@ where
                     }
                 }
                 _ => {
-                    if let Some(field) = key.strip_prefix("filter[").and_then(|k| k.strip_suffix(']')) {
+                    if let Some(field) = key
+                        .strip_prefix("filter[")
+                        .and_then(|k| k.strip_suffix(']'))
+                    {
                         filter.insert(field.to_string(), val);
                     }
                 }

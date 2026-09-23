@@ -91,11 +91,11 @@ impl AppModules for App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use axum::response::IntoResponse;
     use axum::routing::get;
-    use syathir_http::{Json, Router};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use syathir_http::{Json, Router};
 
     struct Demo;
 
@@ -107,7 +107,10 @@ mod tests {
             "/demo"
         }
         fn routes(&self) -> Router {
-            Router::new().route("/", get(|| async { Json(serde_json::json!({ "ok": true })) }))
+            Router::new().route(
+                "/",
+                get(|| async { Json(serde_json::json!({ "ok": true })) }),
+            )
         }
     }
 

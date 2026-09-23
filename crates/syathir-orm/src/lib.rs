@@ -2,14 +2,17 @@
 
 #![forbid(unsafe_code)]
 
+pub mod clickhouse;
 mod db;
 mod migrate;
-pub mod clickhouse;
 pub mod replicated;
 
 pub use clickhouse::{ClickHouseClient, ClickHouseConfig, ClickHouseDdl};
 pub use db::{Backend, Db, DbOptions};
-pub use migrate::{boot_database, boot_database_url, boot_sqlite, resolve_database_url, MigrationFile, MigrationStatus, Migrator};
+pub use migrate::{
+    boot_database, boot_database_url, boot_sqlite, resolve_database_url, MigrationFile,
+    MigrationStatus, Migrator,
+};
 pub use replicated::{classify_statement, QueryIntent, ReplicatedDb};
 // Full SeaORM re-export for batteries-included query and model capabilities
 pub use sea_orm;
@@ -18,7 +21,7 @@ pub use sea_orm::{
     ActiveModelBehavior, ActiveModelTrait, ActiveValue, ColumnTrait, Condition, ConnectionTrait,
     DatabaseBackend, DatabaseConnection, DatabaseTransaction, EntityTrait, FromQueryResult,
     IntoActiveModel, JoinType, LoaderTrait, ModelTrait, NotSet, Order, PaginatorTrait,
-    PrimaryKeyTrait, QueryFilter, QueryOrder, QuerySelect, RelationTrait, Related, Set, Statement,
+    PrimaryKeyTrait, QueryFilter, QueryOrder, QuerySelect, Related, RelationTrait, Set, Statement,
     TransactionTrait, Unchanged,
 };
 
@@ -38,8 +41,6 @@ pub trait Model: Serialize + DeserializeOwned + Clone + Send + Sync + Sized {
 
     fn key(&self) -> Self::Key;
 }
-
-
 
 /// ergonomic model factory.
 #[async_trait]
@@ -194,7 +195,9 @@ pub async fn rollback(app_root: impl AsRef<std::path::Path>, steps: u32) -> Resu
 }
 
 /// Query status of all migration files under `migrations/` against database state.
-pub async fn migration_status(app_root: impl AsRef<std::path::Path>) -> Result<Vec<MigrationStatus>> {
+pub async fn migration_status(
+    app_root: impl AsRef<std::path::Path>,
+) -> Result<Vec<MigrationStatus>> {
     let root = app_root.as_ref();
     let url = resolve_database_url(root)?;
     let db = Db::connect(&url).await?;

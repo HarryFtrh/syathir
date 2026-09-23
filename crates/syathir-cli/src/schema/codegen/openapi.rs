@@ -11,7 +11,6 @@ use serde_json::{json, Map, Value};
 use super::super::ir::{Field, Model, ResolvedType, Schema};
 use super::sql::to_snake_plural;
 
-
 /// Generate OpenAPI 3.1 JSON specification from validated Syathir Schema.
 pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Value {
     let mut paths_map = Map::new();
@@ -310,7 +309,10 @@ fn field_to_json_schema(field: &Field) -> Value {
             obj.insert("format".to_string(), json!("date-time"));
         }
         ResolvedType::Enum { name, .. } => {
-            obj.insert("$ref".to_string(), json!(format!("#/components/schemas/{name}")));
+            obj.insert(
+                "$ref".to_string(),
+                json!(format!("#/components/schemas/{name}")),
+            );
         }
     }
 
@@ -368,7 +370,11 @@ fn build_create_request_schema(model: &Model) -> Value {
     let mut required = Vec::new();
 
     for f in &model.fields {
-        if f.is_primary || f.name == "created_at" || f.name == "updated_at" || f.name == "deleted_at" {
+        if f.is_primary
+            || f.name == "created_at"
+            || f.name == "updated_at"
+            || f.name == "deleted_at"
+        {
             continue;
         }
         props.insert(f.name.clone(), field_to_json_schema(f));
@@ -376,7 +382,6 @@ fn build_create_request_schema(model: &Model) -> Value {
             required.push(json!(f.name));
         }
     }
-
 
     json!({
         "type": "object",
@@ -390,7 +395,11 @@ fn build_update_request_schema(model: &Model) -> Value {
     let mut props = Map::new();
 
     for f in &model.fields {
-        if f.is_primary || f.name == "created_at" || f.name == "updated_at" || f.name == "deleted_at" {
+        if f.is_primary
+            || f.name == "created_at"
+            || f.name == "updated_at"
+            || f.name == "deleted_at"
+        {
             continue;
         }
         props.insert(f.name.clone(), field_to_json_schema(f));

@@ -26,14 +26,20 @@ pub struct RateLimiterConfig {
     /// Default is `false` to prevent client IP spoofing attacks when directly exposed.
     /// Set to `true` when explicitly deployed behind a trusted reverse proxy (Caddy, K8s Ingress).
     pub trust_forwarded_headers: bool,
+    /// Fallback identifier when peer IP or proxy header is unavailable.
+    pub fallback_key: String,
 }
 
 impl Default for RateLimiterConfig {
     fn default() -> Self {
+        let max_requests = syathir_core::env_parse("RATE_LIMIT_MAX", 60).unwrap_or(60);
+        let window_secs = syathir_core::env_parse("RATE_LIMIT_WINDOW_SECS", 60).unwrap_or(60);
+        let trust_proxy = syathir_core::env_bool("TRUST_PROXY_HEADERS", false);
         Self {
-            max_requests: 60,
-            window: Duration::from_secs(60),
-            trust_forwarded_headers: false,
+            max_requests,
+            window: Duration::from_secs(window_secs),
+            trust_forwarded_headers: trust_proxy,
+            fallback_key: "unknown_client".to_string(),
         }
     }
 }
@@ -66,6 +72,7 @@ impl RateLimiter {
                 max_requests,
                 window,
                 trust_forwarded_headers: false,
+                fallback_key: "unknown_client".to_string(),
             },
             buckets: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -126,6 +133,10 @@ impl RateLimiter {
 
     /// Helper to resolve client key from request headers (`X-Forwarded-For`, `X-Real-IP`, or fallback).
     pub fn extract_client_key(req: &Request) -> String {
+        Self::extract_client_key_with_fallback(req, "unknown_client")
+    }
+
+    pub fn extract_client_key_with_fallback(req: &Request, fallback: &str) -> String {
         if let Some(forwarded) = req.headers().get("x-forwarded-for") {
             if let Ok(val) = forwarded.to_str() {
                 if let Some(first_ip) = val.split(',').next() {
@@ -146,19 +157,19 @@ impl RateLimiter {
             }
         }
 
-        "127.0.0.1".to_string()
+        fallback.to_string()
     }
 
     /// Resolve client key for rate-limiting, honoring trust_forwarded_headers configuration.
     pub fn resolve_key(&self, req: &Request) -> String {
         if self.config.trust_forwarded_headers {
-            Self::extract_client_key(req)
+            Self::extract_client_key_with_fallback(req, &self.config.fallback_key)
         } else {
-            // When proxy headers are untrusted, fall back to peer socket address or loopback default
+            // When proxy headers are untrusted, fall back to peer socket address or configured fallback
             req.extensions()
                 .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
                 .map(|ci| ci.0.ip().to_string())
-                .unwrap_or_else(|| "127.0.0.1".to_string())
+                .unwrap_or_else(|| self.config.fallback_key.clone())
         }
     }
 }
@@ -175,24 +186,35 @@ where
 {
     type Rejection = std::convert::Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> std::result::Result<Self, Self::Rejection> {
-        Ok(parts.extensions.get::<RateLimiter>().cloned().unwrap_or_default())
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        Ok(parts
+            .extensions
+            .get::<RateLimiter>()
+            .cloned()
+            .unwrap_or_default())
     }
 }
 
 /// Axum middleware function for enforcing rate limits.
-pub async fn rate_limit_middleware(
-    req: Request,
-    next: Next,
-) -> Response {
-    let limiter = req.extensions().get::<RateLimiter>().cloned().unwrap_or_default();
+pub async fn rate_limit_middleware(req: Request, next: Next) -> Response {
+    let limiter = req
+        .extensions()
+        .get::<RateLimiter>()
+        .cloned()
+        .unwrap_or_default();
     let key = limiter.resolve_key(&req);
     let decision = limiter.check(&key).await;
 
     if !decision.allowed {
         let mut resp = ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            format!("Too many requests. Please retry after {}s.", decision.retry_after_secs),
+            format!(
+                "Too many requests. Please retry after {}s.",
+                decision.retry_after_secs
+            ),
         )
         .into_response();
 

@@ -60,6 +60,10 @@ impl Cache {
     }
 
     /// Retrieve a cached value deserialized into `T`.
+    ///
+    /// NOTE: `get()` only returns items that are strictly fresh (before expiration).
+    /// For RFC 5861 Stale-While-Revalidate semantics that can serve stale values while revalidating,
+    /// use [`Cache::flexible()`] instead.
     pub async fn get<T>(&self, key: &str) -> Result<Option<T>>
     where
         T: DeserializeOwned,
@@ -68,8 +72,9 @@ impl Cache {
         let raw = self.driver.get(&full_key).await?;
         match raw {
             Some(json) => {
-                let entry: CacheEntry<T> = serde_json::from_str(&json)
-                    .map_err(|e| SyathirError::Internal(format!("Cache deserialize failed: {e}")))?;
+                let entry: CacheEntry<T> = serde_json::from_str(&json).map_err(|e| {
+                    SyathirError::Internal(format!("Cache deserialize failed: {e}"))
+                })?;
                 if entry.is_expired() {
                     Ok(None)
                 } else {
@@ -134,7 +139,12 @@ impl Cache {
     /// - **Expired / Miss**: Executes fetcher, caches, and returns.
     ///
     /// Features SingleFlight anti-stampede deduplication.
-    pub async fn flexible<T, F, Fut>(&self, key: &str, window: [Duration; 2], fetcher: F) -> Result<T>
+    pub async fn flexible<T, F, Fut>(
+        &self,
+        key: &str,
+        window: [Duration; 2],
+        fetcher: F,
+    ) -> Result<T>
     where
         T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
         F: FnOnce() -> Fut + Send + 'static,
@@ -167,7 +177,9 @@ impl Cache {
                                     Ok(fresh) => {
                                         let new_entry = CacheEntry::new(&fresh, fresh_ttl, stale_grace);
                                         if let Ok(new_json) = serde_json::to_string(&new_entry) {
-                                            let _ = driver.set(&fk_target, &new_json, total_ttl).await;
+                                            if let Err(err) = driver.set(&fk_target, &new_json, total_ttl).await {
+                                                warn!("SWR background cache write failed for '{fk_target}': {err}");
+                                            }
                                         }
                                         Ok(String::new())
                                     }

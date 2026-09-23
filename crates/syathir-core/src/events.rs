@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
-use crate::error::Result;
+use crate::error::{Result, SyathirError};
 
 type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 type Handler = Arc<dyn Fn(Arc<dyn Any + Send + Sync>) -> BoxFuture + Send + Sync>;
@@ -42,9 +42,9 @@ impl EventBus {
         let handler: Handler = Arc::new(move |any| {
             let f = f.clone();
             Box::pin(async move {
-                let event = any
-                    .downcast::<E>()
-                    .expect("event type mismatch in EventBus");
+                let event = any.downcast::<E>().map_err(|_| {
+                    SyathirError::Internal("event type mismatch in EventBus".into())
+                })?;
                 f(event).await
             })
         });

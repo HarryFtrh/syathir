@@ -29,16 +29,17 @@ pub struct RedisLimiter {
     prefix: String,
 }
 
+/// Default prefix for Redis rate limiter keys.
+pub const DEFAULT_REDIS_LIMITER_PREFIX: &str = "syathir:ratelimit:";
+
 #[cfg(feature = "redis-driver")]
 impl RedisLimiter {
     /// Connect to Redis instance.
     pub fn new(redis_url: &str) -> Result<Self> {
         let client = redis::Client::open(redis_url)
             .map_err(|e| SyathirError::Internal(format!("Redis limiter connection error: {e}")))?;
-        Ok(Self {
-            client,
-            prefix: "syathir:ratelimit:".to_string(),
-        })
+        let prefix = syathir_core::env_or("RATE_LIMIT_REDIS_PREFIX", DEFAULT_REDIS_LIMITER_PREFIX);
+        Ok(Self { client, prefix })
     }
 
     /// Set custom prefix for Redis keys.
@@ -66,6 +67,10 @@ impl LimiterDriver for RedisLimiter {
         let window_start = now.saturating_sub(window_ms);
         let expire_secs = (window.as_secs() + 1).max(2);
 
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let member = format!("{now}:{seq}");
+
         // Atomic Lua script for sliding window in Redis ZSET
         let lua_script = r#"
             local key = KEYS[1]
@@ -73,6 +78,7 @@ impl LimiterDriver for RedisLimiter {
             local window_start = tonumber(ARGV[2])
             local limit = tonumber(ARGV[3])
             local expire_secs = tonumber(ARGV[4])
+            local member = ARGV[5]
 
             redis.call('ZREMRANGEBYSCORE', key, '-inf', window_start)
             local current_count = redis.call('ZCARD', key)
@@ -82,7 +88,7 @@ impl LimiterDriver for RedisLimiter {
                 local oldest_score = tonumber(oldest[2])
                 return {0, current_count, oldest_score}
             else
-                redis.call('ZADD', key, now, now)
+                redis.call('ZADD', key, now, member)
                 redis.call('EXPIRE', key, expire_secs)
                 return {1, current_count + 1, now}
             end
@@ -96,9 +102,17 @@ impl LimiterDriver for RedisLimiter {
             .arg(window_start)
             .arg(limit)
             .arg(expire_secs)
+            .arg(member)
             .query_async(&mut conn)
             .await
             .map_err(|e| SyathirError::Internal(format!("Redis script failed: {e}")))?;
+
+        if result.len() < 3 {
+            tracing::warn!(
+                "Malformed Redis rate limiter Lua response for key '{redis_key}': expected 3 elements, received {:?}",
+                result
+            );
+        }
 
         let allowed = result.first().copied().unwrap_or(0) == 1;
         let count = result.get(1).copied().unwrap_or(0) as u64;

@@ -97,7 +97,6 @@ impl Task {
             *self.last_run_minute.write().await = Some(current_minute);
             (self.job)().await
         } else {
-            let _guard = self.running.lock().await;
             *self.last_run_instant.write().await = Some(Instant::now());
             *self.last_run_minute.write().await = Some(current_minute);
             (self.job)().await
@@ -150,14 +149,12 @@ impl Schedule {
         let mut ran = Vec::new();
         for task in &self.tasks {
             match task.is_due().await {
-                Ok(true) => {
-                    match task.fire().await {
-                        Ok(()) => ran.push(task.name.clone()),
-                        Err(err) => {
-                            tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed during run_due");
-                        }
+                Ok(true) => match task.fire().await {
+                    Ok(()) => ran.push(task.name.clone()),
+                    Err(err) => {
+                        tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed during run_due");
                     }
-                }
+                },
                 Ok(false) => {}
                 Err(err) => {
                     tracing::error!(task = %task.name, error = %err, "Failed to evaluate schedule due state");

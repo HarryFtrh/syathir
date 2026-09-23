@@ -119,19 +119,31 @@ impl SqlDatabaseChannel {
         self.db
             .execute(Statement::from_string(backend, create_table_sql))
             .await
-            .map_err(|e| SyathirError::Database(format!("Failed to create notification table: {e}")))?;
+            .map_err(|e| {
+                SyathirError::Database(format!("Failed to create notification table: {e}"))
+            })?;
 
         let index_sql = format!(
             "CREATE INDEX IF NOT EXISTS idx_{}_notifiable ON {}(notifiable_id, read, created_at)",
             self.table_name, self.table_name
         );
-        let _ = self.db.execute(Statement::from_string(backend, index_sql)).await;
+        if let Err(e) = self
+            .db
+            .execute(Statement::from_string(backend, index_sql))
+            .await
+        {
+            tracing::warn!(error = %e, "Failed to create notification index (may already exist)");
+        }
 
         Ok(())
     }
 
     /// Fetch notifications for a user, ordered from newest to oldest.
-    pub async fn for_user(&self, notifiable_id: &str, limit: u64) -> Result<Vec<DatabaseNotification>> {
+    pub async fn for_user(
+        &self,
+        notifiable_id: &str,
+        limit: u64,
+    ) -> Result<Vec<DatabaseNotification>> {
         use sea_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let sql = match backend {
@@ -151,36 +163,20 @@ impl SqlDatabaseChannel {
             [notifiable_id.to_string().into(), (limit as i64).into()],
         );
 
-        let rows = self
-            .db
-            .query_all(stmt)
-            .await
-            .map_err(|e| SyathirError::Database(format!("Failed to query notifications: {e}")))?;
+        let rows =
+            self.db.query_all(stmt).await.map_err(|e| {
+                SyathirError::Database(format!("Failed to query notifications: {e}"))
+            })?;
 
-        let mut results = Vec::with_capacity(rows.len());
-        for row in rows {
-            let id: String = row.try_get("", "id").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let notifiable_id: String = row.try_get("", "notifiable_id").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let data_str: String = row.try_get("", "data").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let read_val: i32 = row.try_get("", "read").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let created_at: i64 = row.try_get("", "created_at").map_err(|e| SyathirError::Database(e.to_string()))?;
-
-            let data = serde_json::from_str(&data_str).unwrap_or(Value::Null);
-
-            results.push(DatabaseNotification {
-                id,
-                notifiable_id,
-                data,
-                read: read_val != 0,
-                created_at,
-            });
-        }
-
-        Ok(results)
+        parse_notification_rows(rows)
     }
 
     /// Fetch unread notifications for a user, ordered from newest to oldest.
-    pub async fn unread_for_user(&self, notifiable_id: &str, limit: u64) -> Result<Vec<DatabaseNotification>> {
+    pub async fn unread_for_user(
+        &self,
+        notifiable_id: &str,
+        limit: u64,
+    ) -> Result<Vec<DatabaseNotification>> {
         use sea_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let sql = match backend {
@@ -200,32 +196,11 @@ impl SqlDatabaseChannel {
             [notifiable_id.to_string().into(), (limit as i64).into()],
         );
 
-        let rows = self
-            .db
-            .query_all(stmt)
-            .await
-            .map_err(|e| SyathirError::Database(format!("Failed to query unread notifications: {e}")))?;
+        let rows = self.db.query_all(stmt).await.map_err(|e| {
+            SyathirError::Database(format!("Failed to query unread notifications: {e}"))
+        })?;
 
-        let mut results = Vec::with_capacity(rows.len());
-        for row in rows {
-            let id: String = row.try_get("", "id").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let notifiable_id: String = row.try_get("", "notifiable_id").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let data_str: String = row.try_get("", "data").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let read_val: i32 = row.try_get("", "read").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let created_at: i64 = row.try_get("", "created_at").map_err(|e| SyathirError::Database(e.to_string()))?;
-
-            let data = serde_json::from_str(&data_str).unwrap_or(Value::Null);
-
-            results.push(DatabaseNotification {
-                id,
-                notifiable_id,
-                data,
-                read: read_val != 0,
-                created_at,
-            });
-        }
-
-        Ok(results)
+        parse_notification_rows(rows)
     }
 
     /// Count unread notifications for a user.
@@ -243,20 +218,20 @@ impl SqlDatabaseChannel {
             ),
         };
 
-        let stmt = Statement::from_sql_and_values(
-            backend,
-            sql,
-            [notifiable_id.to_string().into()],
-        );
+        let stmt = Statement::from_sql_and_values(backend, sql, [notifiable_id.to_string().into()]);
 
         let row = self
             .db
             .query_one(stmt)
             .await
-            .map_err(|e| SyathirError::Database(format!("Failed to count unread notifications: {e}")))?
+            .map_err(|e| {
+                SyathirError::Database(format!("Failed to count unread notifications: {e}"))
+            })?
             .ok_or_else(|| SyathirError::Database("Empty count query result".into()))?;
 
-        let count: i64 = row.try_get("", "count").map_err(|e| SyathirError::Database(e.to_string()))?;
+        let count: i64 = row
+            .try_get("", "count")
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(count as u64)
     }
 
@@ -265,18 +240,16 @@ impl SqlDatabaseChannel {
         use sea_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => format!(
-                "UPDATE {} SET read = 1 WHERE id = $1",
-                self.table_name
-            ),
-            _ => format!(
-                "UPDATE {} SET read = 1 WHERE id = ?",
-                self.table_name
-            ),
+            sea_orm::DatabaseBackend::Postgres => {
+                format!("UPDATE {} SET read = 1 WHERE id = $1", self.table_name)
+            }
+            _ => format!("UPDATE {} SET read = 1 WHERE id = ?", self.table_name),
         };
 
         let stmt = Statement::from_sql_and_values(backend, sql, [id.to_string().into()]);
-        self.db.execute(stmt).await.map_err(|e| SyathirError::Database(format!("Failed to mark notification as read: {e}")))?;
+        self.db.execute(stmt).await.map_err(|e| {
+            SyathirError::Database(format!("Failed to mark notification as read: {e}"))
+        })?;
         Ok(())
     }
 
@@ -296,7 +269,9 @@ impl SqlDatabaseChannel {
         };
 
         let stmt = Statement::from_sql_and_values(backend, sql, [notifiable_id.to_string().into()]);
-        self.db.execute(stmt).await.map_err(|e| SyathirError::Database(format!("Failed to mark all notifications as read: {e}")))?;
+        self.db.execute(stmt).await.map_err(|e| {
+            SyathirError::Database(format!("Failed to mark all notifications as read: {e}"))
+        })?;
         Ok(())
     }
 }
@@ -318,8 +293,9 @@ impl DatabaseChannel for SqlDatabaseChannel {
             ),
         };
 
-        let data_str = serde_json::to_string(&row.data)
-            .unwrap_or_else(|_| "{}".to_string());
+        let data_str = serde_json::to_string(&row.data).map_err(|e| {
+            SyathirError::Internal(format!("Failed to serialize notification data: {e}"))
+        })?;
         let read_val = if row.read { 1 } else { 0 };
 
         let stmt = Statement::from_sql_and_values(
@@ -334,10 +310,45 @@ impl DatabaseChannel for SqlDatabaseChannel {
             ],
         );
 
-        self.db
-            .execute(stmt)
-            .await
-            .map_err(|e| SyathirError::Database(format!("Failed to store database notification: {e}")))?;
+        self.db.execute(stmt).await.map_err(|e| {
+            SyathirError::Database(format!("Failed to store database notification: {e}"))
+        })?;
         Ok(())
     }
+}
+
+#[cfg(feature = "database-channel")]
+fn parse_notification_rows(rows: Vec<sea_orm::QueryResult>) -> Result<Vec<DatabaseNotification>> {
+    let mut results = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row
+            .try_get("", "id")
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let notifiable_id: String = row
+            .try_get("", "notifiable_id")
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let data_str: String = row
+            .try_get("", "data")
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let read_val: i32 = row
+            .try_get("", "read")
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let created_at: i64 = row
+            .try_get("", "created_at")
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+
+        let data = serde_json::from_str(&data_str).unwrap_or_else(|e| {
+            tracing::warn!(id = %id, error = %e, "Corrupted notification JSON data in database");
+            Value::Null
+        });
+
+        results.push(DatabaseNotification {
+            id,
+            notifiable_id,
+            data,
+            read: read_val != 0,
+            created_at,
+        });
+    }
+    Ok(results)
 }

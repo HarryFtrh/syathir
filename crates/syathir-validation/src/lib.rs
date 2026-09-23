@@ -78,9 +78,7 @@ where
         let Json(value) = Json::<T>::from_request(req, state)
             .await
             .map_err(|e| ValidationRejection::message_only(e.to_string()))?;
-        value
-            .validate()
-            .map_err(ValidationRejection::from_errors)?;
+        value.validate().map_err(ValidationRejection::from_errors)?;
         Ok(Validated(value))
     }
 }

@@ -35,6 +35,29 @@ impl Env {
     }
 }
 
+/// Default server loopback host address.
+pub const DEFAULT_HOST: &str = "127.0.0.1";
+/// Default application HTTP port.
+pub const DEFAULT_PORT: u16 = 8000;
+/// Default application name.
+pub const DEFAULT_APP_NAME: &str = "Syathir";
+/// Default logging directives.
+pub const DEFAULT_LOG_LEVEL: &str = "info,syathir=debug";
+/// Default authentication token lifetime (30 days in seconds).
+pub const DEFAULT_TOKEN_TTL_SECS: u64 = 86400 * 30;
+/// Default maximum database connection pool size.
+pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 10;
+/// Default minimum database connection pool size.
+pub const DEFAULT_DB_MIN_CONNECTIONS: u32 = 1;
+/// Default database connect timeout in seconds.
+pub const DEFAULT_DB_CONNECT_TIMEOUT_SECS: u64 = 8;
+/// Default queue max retry attempts.
+pub const DEFAULT_QUEUE_MAX_RETRIES: u32 = 3;
+/// Default queue backoff in milliseconds.
+pub const DEFAULT_QUEUE_BACKOFF_MS: u64 = 100;
+/// Default sender email address.
+pub const DEFAULT_MAIL_FROM_ADDRESS: &str = "no-reply@syathir.local";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub app_name: String,
@@ -49,16 +72,15 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            app_name: "Syathir".into(),
+            app_name: env_or("APP_NAME", DEFAULT_APP_NAME),
             env: Env::Local,
             debug: true,
-            host: "127.0.0.1".into(),
-            port: 8000,
-            log_level: "info,syathir=debug".into(),
-            database_url: Some(env_or(
-                "DATABASE_URL",
-                "postgres://postgres:postgres@localhost:5432/syathir",
-            )),
+            host: env_or("APP_HOST", DEFAULT_HOST),
+            port: env_parse("APP_PORT", DEFAULT_PORT).unwrap_or(DEFAULT_PORT),
+            log_level: env_or("LOG_LEVEL", DEFAULT_LOG_LEVEL),
+            database_url: env::var("DATABASE_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
         }
     }
 }
@@ -178,12 +200,12 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            name: "Syathir".into(),
+            name: env_or("APP_NAME", DEFAULT_APP_NAME),
             env: Env::Local,
             debug: true,
-            host: "127.0.0.1".into(),
-            port: 8000,
-            log_level: "info,syathir=debug".into(),
+            host: env_or("APP_HOST", DEFAULT_HOST),
+            port: env_parse("APP_PORT", DEFAULT_PORT).unwrap_or(DEFAULT_PORT),
+            log_level: env_or("LOG_LEVEL", DEFAULT_LOG_LEVEL),
         }
     }
 }
@@ -202,15 +224,19 @@ pub struct DatabaseConfig {
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
-            url: Some(env_or(
-                "DATABASE_URL",
-                "postgres://postgres:postgres@localhost:5432/syathir",
-            )),
-            read_replica_url: None,
-            max_connections: 10,
-            min_connections: 1,
-            connect_timeout_secs: 8,
-            sqlx_logging: false,
+            url: env::var("DATABASE_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            read_replica_url: env::var("DATABASE_READ_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            max_connections: env_parse("DB_MAX_CONNECTIONS", DEFAULT_DB_MAX_CONNECTIONS)
+                .unwrap_or(DEFAULT_DB_MAX_CONNECTIONS),
+            min_connections: env_parse("DB_MIN_CONNECTIONS", DEFAULT_DB_MIN_CONNECTIONS)
+                .unwrap_or(DEFAULT_DB_MIN_CONNECTIONS),
+            connect_timeout_secs: env_parse("DB_CONNECT_TIMEOUT", DEFAULT_DB_CONNECT_TIMEOUT_SECS)
+                .unwrap_or(DEFAULT_DB_CONNECT_TIMEOUT_SECS),
+            sqlx_logging: env_bool("DB_LOGGING", false),
         }
     }
 }
@@ -224,7 +250,10 @@ pub struct AuthConfig {
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
-            token_ttl_secs: Some(86400 * 30), // 30 days
+            token_ttl_secs: Some(
+                env_parse("AUTH_TOKEN_TTL_SECS", DEFAULT_TOKEN_TTL_SECS)
+                    .unwrap_or(DEFAULT_TOKEN_TTL_SECS),
+            ),
         }
     }
 }
@@ -240,9 +269,11 @@ pub struct QueueConfig {
 impl Default for QueueConfig {
     fn default() -> Self {
         Self {
-            default_queue: "default".into(),
-            max_retries: 3,
-            base_backoff_ms: 100,
+            default_queue: env_or("QUEUE_NAME", "default"),
+            max_retries: env_parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)
+                .unwrap_or(DEFAULT_QUEUE_MAX_RETRIES),
+            base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", DEFAULT_QUEUE_BACKOFF_MS)
+                .unwrap_or(DEFAULT_QUEUE_BACKOFF_MS),
         }
     }
 }
@@ -257,8 +288,8 @@ pub struct StorageConfig {
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
-            default_disk: "local".into(),
-            local_root: "storage/app".into(),
+            default_disk: env_or("STORAGE_DISK", "local"),
+            local_root: env_or("STORAGE_ROOT", "storage/app"),
         }
     }
 }
@@ -274,9 +305,9 @@ pub struct MailConfig {
 impl Default for MailConfig {
     fn default() -> Self {
         Self {
-            driver: "log".into(),
-            from_address: "no-reply@localhost".into(),
-            from_name: "Syathir Application".into(),
+            driver: env_or("MAIL_DRIVER", "log"),
+            from_address: env_or("MAIL_FROM_ADDRESS", DEFAULT_MAIL_FROM_ADDRESS),
+            from_name: env_or("MAIL_FROM_NAME", DEFAULT_APP_NAME),
         }
     }
 }
@@ -308,31 +339,39 @@ impl AppConfig {
         let is_prod = env_type.is_production();
 
         let server = ServerConfig {
-            name: env_or("APP_NAME", "Syathir"),
+            name: env_or("APP_NAME", DEFAULT_APP_NAME),
             env: env_type,
-            debug: if is_prod { false } else { env_bool("APP_DEBUG", true) },
-            host: env_or("APP_HOST", "127.0.0.1"),
-            port: env_parse("APP_PORT", 8000)?,
-            log_level: env_or("LOG_LEVEL", "info,syathir=debug"),
+            debug: if is_prod {
+                false
+            } else {
+                env_bool("APP_DEBUG", true)
+            },
+            host: env_or("APP_HOST", DEFAULT_HOST),
+            port: env_parse("APP_PORT", DEFAULT_PORT)?,
+            log_level: env_or("LOG_LEVEL", DEFAULT_LOG_LEVEL),
         };
 
         let database = DatabaseConfig {
-            url: env::var("DATABASE_URL").ok().filter(|s| !s.trim().is_empty()),
-            read_replica_url: env::var("DATABASE_READ_URL").ok().filter(|s| !s.trim().is_empty()),
-            max_connections: env_parse("DB_MAX_CONNECTIONS", 10)?,
-            min_connections: env_parse("DB_MIN_CONNECTIONS", 1)?,
-            connect_timeout_secs: env_parse("DB_CONNECT_TIMEOUT", 8)?,
+            url: env::var("DATABASE_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            read_replica_url: env::var("DATABASE_READ_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            max_connections: env_parse("DB_MAX_CONNECTIONS", DEFAULT_DB_MAX_CONNECTIONS)?,
+            min_connections: env_parse("DB_MIN_CONNECTIONS", DEFAULT_DB_MIN_CONNECTIONS)?,
+            connect_timeout_secs: env_parse("DB_CONNECT_TIMEOUT", DEFAULT_DB_CONNECT_TIMEOUT_SECS)?,
             sqlx_logging: env_bool("DB_LOGGING", false),
         };
 
         let auth = AuthConfig {
-            token_ttl_secs: env_parse::<u64>("AUTH_TOKEN_TTL_SECS", 86400 * 30).ok(),
+            token_ttl_secs: env_parse::<u64>("AUTH_TOKEN_TTL_SECS", DEFAULT_TOKEN_TTL_SECS).ok(),
         };
 
         let queue = QueueConfig {
             default_queue: env_or("QUEUE_NAME", "default"),
-            max_retries: env_parse("QUEUE_MAX_RETRIES", 3)?,
-            base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", 100)?,
+            max_retries: env_parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)?,
+            base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", DEFAULT_QUEUE_BACKOFF_MS)?,
         };
 
         let storage = StorageConfig {
@@ -342,7 +381,7 @@ impl AppConfig {
 
         let mail = MailConfig {
             driver: env_or("MAIL_DRIVER", "log"),
-            from_address: env_or("MAIL_FROM_ADDRESS", "no-reply@localhost"),
+            from_address: env_or("MAIL_FROM_ADDRESS", DEFAULT_MAIL_FROM_ADDRESS),
             from_name: env_or("MAIL_FROM_NAME", &server.name),
         };
 
@@ -425,4 +464,3 @@ mod tests {
         assert_eq!(roundtrip.server.port, app.server.port);
     }
 }
-

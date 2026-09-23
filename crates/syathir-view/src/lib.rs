@@ -11,8 +11,8 @@ use std::sync::{Arc, RwLock};
 
 pub use syathir_inertia as inertia;
 pub use syathir_inertia::{
-    Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse,
-    X_INERTIA, X_INERTIA_LOCATION, X_INERTIA_PARTIAL_COMPONENT, X_INERTIA_PARTIAL_DATA,
+    Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse, X_INERTIA,
+    X_INERTIA_LOCATION, X_INERTIA_PARTIAL_COMPONENT, X_INERTIA_PARTIAL_DATA,
     X_INERTIA_PARTIAL_EXCEPT, X_INERTIA_RESET, X_INERTIA_VERSION,
 };
 
@@ -43,23 +43,22 @@ impl ViewEngine {
 
     /// Register a template string by name.
     pub fn register(&self, name: impl Into<String>, content: impl Into<String>) {
-        if let Ok(mut lock) = self.templates.write() {
-            lock.insert(name.into(), content.into());
-        }
+        self.templates
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.into(), content.into());
     }
 
     /// Render a registered template with serializable data.
     pub fn render<T: Serialize>(&self, name: &str, data: &T) -> Result<String> {
-        let lock = self
-            .templates
-            .read()
-            .map_err(|e| SyathirError::Config(e.to_string()))?;
+        let lock = self.templates.read().unwrap_or_else(|e| e.into_inner());
 
         let template = lock.get(name).ok_or_else(|| {
             SyathirError::NotFound(format!("View template '{name}' not found in registry"))
         })?;
 
-        let val = serde_json::to_value(data).map_err(|e| SyathirError::Config(e.to_string()))?;
+        let val = serde_json::to_value(data)
+            .map_err(|e| SyathirError::Internal(format!("Failed to serialize view data: {e}")))?;
 
         Ok(render_template(template, &val))
     }
@@ -135,7 +134,10 @@ mod tests {
     #[test]
     fn test_view_engine_custom_registration() {
         let engine = ViewEngine::new();
-        engine.register("alert", r#"<div class="alert alert-{{ type }}">{{ message }}</div>"#);
+        engine.register(
+            "alert",
+            r#"<div class="alert alert-{{ type }}">{{ message }}</div>"#,
+        );
 
         let data = json!({
             "type": "success",

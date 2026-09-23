@@ -2,13 +2,18 @@
 
 use axum::http::HeaderMap;
 
-/// Name of the session cookie used by Syathir.
+/// Name of the default session cookie used by Syathir.
 pub const SESSION_COOKIE_NAME: &str = "_syathir_session";
 
-/// Build a `Set-Cookie` header value for the auth session.
-pub fn build_session_cookie(token: &str, max_age_secs: Option<u64>, secure: bool) -> String {
+/// Build a `Set-Cookie` header value with custom cookie name.
+pub fn build_session_cookie_with_name(
+    cookie_name: &str,
+    token: &str,
+    max_age_secs: Option<u64>,
+    secure: bool,
+) -> String {
     let mut parts = vec![
-        format!("{SESSION_COOKIE_NAME}={token}"),
+        format!("{cookie_name}={token}"),
         "Path=/".to_string(),
         "HttpOnly".to_string(),
         "SameSite=Lax".to_string(),
@@ -25,21 +30,30 @@ pub fn build_session_cookie(token: &str, max_age_secs: Option<u64>, secure: bool
     parts.join("; ")
 }
 
-/// Build a `Set-Cookie` header value that expires/clears the session cookie immediately.
-pub fn build_clear_session_cookie() -> String {
-    format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+/// Build a `Set-Cookie` header value for the auth session using default cookie name.
+pub fn build_session_cookie(token: &str, max_age_secs: Option<u64>, secure: bool) -> String {
+    build_session_cookie_with_name(SESSION_COOKIE_NAME, token, max_age_secs, secure)
 }
 
-/// Extract session token from `Cookie` request headers.
-/// Inspects all incoming cookie headers to support HTTP/1.1, HTTP/2, and HTTP/3.
-pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
+/// Build a `Set-Cookie` header value that expires/clears a custom session cookie immediately.
+pub fn build_clear_session_cookie_with_name(cookie_name: &str) -> String {
+    format!("{cookie_name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+}
+
+/// Build a `Set-Cookie` header value that expires/clears the default session cookie immediately.
+pub fn build_clear_session_cookie() -> String {
+    build_clear_session_cookie_with_name(SESSION_COOKIE_NAME)
+}
+
+/// Extract session token from `Cookie` request headers with custom cookie name.
+pub fn extract_session_token_with_name(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
     for cookie_header in headers.get_all(axum::http::header::COOKIE) {
         let Ok(cookie_str) = cookie_header.to_str() else {
             continue;
         };
         for cookie in cookie_str.split(';') {
             let cookie = cookie.trim();
-            if let Some(val) = cookie.strip_prefix(SESSION_COOKIE_NAME) {
+            if let Some(val) = cookie.strip_prefix(cookie_name) {
                 if let Some(val) = val.strip_prefix('=') {
                     let val = val.trim();
                     if !val.is_empty() {
@@ -50,6 +64,11 @@ pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
         }
     }
     None
+}
+
+/// Extract session token from `Cookie` request headers using default cookie name.
+pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
+    extract_session_token_with_name(headers, SESSION_COOKIE_NAME)
 }
 
 #[cfg(test)]

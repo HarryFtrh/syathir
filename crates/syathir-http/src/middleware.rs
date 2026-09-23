@@ -41,4 +41,3 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
     );
     response
 }
-

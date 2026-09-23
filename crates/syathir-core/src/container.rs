@@ -25,7 +25,7 @@ impl ServiceContainer {
     {
         self.map
             .write()
-            .expect("service container lock")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(TypeId::of::<T>(), Arc::new(value));
     }
 
@@ -36,7 +36,7 @@ impl ServiceContainer {
     {
         self.map
             .read()
-            .expect("service container lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&TypeId::of::<T>())
             .and_then(|arc| arc.clone().downcast::<T>().ok())
     }
@@ -47,7 +47,7 @@ impl ServiceContainer {
     {
         self.map
             .read()
-            .expect("service container lock")
+            .unwrap_or_else(|e| e.into_inner())
             .contains_key(&TypeId::of::<T>())
     }
 }

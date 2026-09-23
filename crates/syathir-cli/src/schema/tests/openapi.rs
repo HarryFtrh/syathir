@@ -2,7 +2,6 @@ use super::super::codegen::openapi::generate_openapi_spec;
 use super::super::parser::parse_str;
 use super::super::validate::validate_schema;
 
-
 #[test]
 fn test_openapi_spec_generation() {
     let input = r#"
@@ -63,5 +62,4 @@ model Task {
     assert_eq!(create_props["title"]["maxLength"], 100);
     assert_eq!(create_props["score"]["minimum"], 3);
     assert_eq!(create_props["user_email"]["format"], "email");
-
 }

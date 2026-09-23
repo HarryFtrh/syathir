@@ -83,7 +83,11 @@ impl axum::response::IntoResponse for ContractRejection {
             "error": "ContractNotBound",
             "message": self.message,
         });
-        (axum::http::StatusCode::INTERNAL_SERVER_ERROR, axum::Json(body)).into_response()
+        (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(body),
+        )
+            .into_response()
     }
 }
 

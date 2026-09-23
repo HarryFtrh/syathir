@@ -22,11 +22,11 @@ pub mod query;
 
 pub use document::{SearchDocument, Searchable};
 pub use engine::SearchEngine;
-pub use engines::MemoryEngine;
 #[cfg(feature = "database")]
 pub use engines::DatabaseEngine;
 #[cfg(feature = "meilisearch")]
 pub use engines::MeilisearchEngine;
+pub use engines::MemoryEngine;
 pub use jobs::{DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob};
 pub use manager::Scout;
 pub use query::{RawSearchResult, SearchHit, SearchQuery, SearchResult};

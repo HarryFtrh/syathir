@@ -6,10 +6,10 @@
 //! 2. Project local stubs directory: `<project_root>/stubs/`
 //! 3. Built-in default stubs embedded via `include_str!`
 
+use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use anyhow::{Context, Result};
 
 // Vue / Frontend Stubs
 const DEFAULT_INDEX_VUE: &str = include_str!("stubs/vue/Index.vue.stub");
@@ -101,8 +101,9 @@ impl StubManager {
         for (rel_path, content) in stubs {
             let dest = target_dir.join(rel_path);
             if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("Failed to create stub directory: {}", parent.display()))?;
+                fs::create_dir_all(parent).with_context(|| {
+                    format!("Failed to create stub directory: {}", parent.display())
+                })?;
             }
             if dest.exists() && !force {
                 continue;

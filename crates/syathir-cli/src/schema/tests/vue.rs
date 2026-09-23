@@ -137,8 +137,12 @@ fn test_headless_api_generation() {
 
     // Backend artifacts must exist
     assert!(root.join("src/models/item.rs").exists());
-    assert!(root.join("src/http/controllers/item_controller.rs").exists());
-    assert!(root.join("src/http/requests/create_item_request.rs").exists());
+    assert!(root
+        .join("src/http/controllers/item_controller.rs")
+        .exists());
+    assert!(root
+        .join("src/http/requests/create_item_request.rs")
+        .exists());
 
     // Frontend Vue pages must NOT exist because api_only is true
     assert!(!root.join("resources/js/Pages/Item/Index.vue").exists());
@@ -159,7 +163,11 @@ fn test_modular_domain_driven_generation() {
     std::fs::create_dir_all(&root).unwrap();
 
     let schema_file = root.join("schema.syathir");
-    std::fs::write(&schema_file, "model Order {\n    id\n    total decimal(10,2)\n}\n").unwrap();
+    std::fs::write(
+        &schema_file,
+        "model Order {\n    id\n    total decimal(10,2)\n}\n",
+    )
+    .unwrap();
 
     let opts = GeneratorOptions {
         dialect: "sqlite".to_string(),

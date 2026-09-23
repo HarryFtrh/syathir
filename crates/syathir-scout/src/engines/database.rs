@@ -121,7 +121,8 @@ impl SearchEngine for DatabaseEngine {
         let where_clause = conditions.join(" AND ");
 
         // 1. Count total
-        let count_sql = format!("SELECT COUNT(*) AS total FROM scout_documents WHERE {where_clause}");
+        let count_sql =
+            format!("SELECT COUNT(*) AS total FROM scout_documents WHERE {where_clause}");
         let count_stmt = Statement::from_sql_and_values(
             self.db.get_database_backend(),
             &count_sql,
@@ -149,11 +150,8 @@ impl SearchEngine for DatabaseEngine {
         values.push((limit as i64).into());
         values.push((offset as i64).into());
 
-        let select_stmt = Statement::from_sql_and_values(
-            self.db.get_database_backend(),
-            &query_sql,
-            values,
-        );
+        let select_stmt =
+            Statement::from_sql_and_values(self.db.get_database_backend(), &query_sql, values);
 
         let rows = self
             .db
@@ -163,7 +161,9 @@ impl SearchEngine for DatabaseEngine {
 
         let mut docs = Vec::new();
         for row in rows {
-            let doc_id: String = row.try_get_by_index(0).map_err(|e| SyathirError::Database(e.to_string()))?;
+            let doc_id: String = row
+                .try_get_by_index(0)
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
             let scopes_raw: String = row.try_get_by_index(1).unwrap_or_else(|_| "{}".to_string());
             let fields_raw: String = row.try_get_by_index(2).unwrap_or_else(|_| "{}".to_string());
 
@@ -178,7 +178,12 @@ impl SearchEngine for DatabaseEngine {
             docs.push(doc);
         }
 
-        Ok(RawSearchResult::new(docs, total as u64, query.page, query.per_page))
+        Ok(RawSearchResult::new(
+            docs,
+            total as u64,
+            query.page,
+            query.per_page,
+        ))
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
@@ -187,8 +192,10 @@ impl SearchEngine for DatabaseEngine {
         for doc in docs {
             let tenant_id = doc.scopes.get("tenant").cloned();
             let location_id = doc.scopes.get("location").cloned();
-            let scopes_json = serde_json::to_string(&doc.scopes).unwrap_or_else(|_| "{}".to_string());
-            let fields_json = serde_json::to_string(&doc.fields).unwrap_or_else(|_| "{}".to_string());
+            let scopes_json =
+                serde_json::to_string(&doc.scopes).unwrap_or_else(|_| "{}".to_string());
+            let fields_json =
+                serde_json::to_string(&doc.fields).unwrap_or_else(|_| "{}".to_string());
 
             let mut search_tokens = vec![doc.id.clone()];
             for val in doc.fields.values() {

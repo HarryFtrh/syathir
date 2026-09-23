@@ -1,9 +1,9 @@
 //! Axum middleware for locale resolution.
 
+use crate::locale::{parse_accept_language, Locale};
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
-use crate::locale::{parse_accept_language, Locale};
 
 /// Inspects request query `?lang=...` or `Accept-Language` header and injects `Locale` into request extensions.
 pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
@@ -17,7 +17,11 @@ pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
 
     let detected = if let Some(lang) = query_lang {
         lang
-    } else if let Some(header_val) = req.headers().get("accept-language").and_then(|h| h.to_str().ok()) {
+    } else if let Some(header_val) = req
+        .headers()
+        .get("accept-language")
+        .and_then(|h| h.to_str().ok())
+    {
         parse_accept_language(header_val)
             .into_iter()
             .next()

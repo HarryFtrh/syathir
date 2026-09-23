@@ -90,7 +90,10 @@ impl SearchEngine for MeilisearchEngine {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().await.unwrap_or_default();
+            let err_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
             return Err(SyathirError::Internal(format!(
                 "Meilisearch error ({status}): {err_text}"
             )));
@@ -111,22 +114,27 @@ impl SearchEngine for MeilisearchEngine {
         let mut documents = Vec::new();
         for hit in hits_arr {
             if let Some(obj) = hit.as_object() {
-                let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                let id = obj
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
                 let scopes_val = obj.get("_scopes").cloned().unwrap_or(json!({}));
                 let scopes = serde_json::from_value(scopes_val).unwrap_or_default();
 
                 let mut fields = obj.clone();
                 fields.remove("_scopes");
 
-                documents.push(SearchDocument {
-                    id,
-                    scopes,
-                    fields,
-                });
+                documents.push(SearchDocument { id, scopes, fields });
             }
         }
 
-        Ok(RawSearchResult::new(documents, total, query.page, query.per_page))
+        Ok(RawSearchResult::new(
+            documents,
+            total,
+            query.page,
+            query.per_page,
+        ))
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
@@ -149,7 +157,10 @@ impl SearchEngine for MeilisearchEngine {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().await.unwrap_or_default();
+            let err_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
             return Err(SyathirError::Internal(format!(
                 "Meilisearch indexing error ({status}): {err_text}"
             )));
@@ -170,7 +181,10 @@ impl SearchEngine for MeilisearchEngine {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().await.unwrap_or_default();
+            let err_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
             return Err(SyathirError::Internal(format!(
                 "Meilisearch delete error ({status}): {err_text}"
             )));
@@ -190,7 +204,10 @@ impl SearchEngine for MeilisearchEngine {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().await.unwrap_or_default();
+            let err_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
             return Err(SyathirError::Internal(format!(
                 "Meilisearch flush error ({status}): {err_text}"
             )));

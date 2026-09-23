@@ -44,7 +44,10 @@ impl DeleteDocumentsJob {
 
     /// Execute the deletion operation using the provided `Scout` instance.
     pub async fn handle(&self, scout: &Scout) -> Result<()> {
-        scout.engine().delete_documents(&self.index, &self.ids).await
+        scout
+            .engine()
+            .delete_documents(&self.index, &self.ids)
+            .await
     }
 }
 

@@ -48,10 +48,8 @@ mod tests {
         assert!(!replicated.is_sticky());
 
         // 1. Read query via ConnectionTrait does not trigger sticky
-        let select_stmt = Statement::from_string(
-            sea_orm::DatabaseBackend::Sqlite,
-            "SELECT 1".to_string(),
-        );
+        let select_stmt =
+            Statement::from_string(sea_orm::DatabaseBackend::Sqlite, "SELECT 1".to_string());
         let _ = replicated.query_all(select_stmt).await;
         assert!(!replicated.is_sticky());
 

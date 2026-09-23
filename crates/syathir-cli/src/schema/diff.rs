@@ -98,8 +98,10 @@ pub fn diff_schemas(old: &Schema, new: &Schema) -> SchemaDiff {
 }
 
 fn diff_model(old: &Model, new: &Model) -> ModelDiff {
-    let old_fields: HashMap<&str, &Field> = old.fields.iter().map(|f| (f.name.as_str(), f)).collect();
-    let new_fields: HashMap<&str, &Field> = new.fields.iter().map(|f| (f.name.as_str(), f)).collect();
+    let old_fields: HashMap<&str, &Field> =
+        old.fields.iter().map(|f| (f.name.as_str(), f)).collect();
+    let new_fields: HashMap<&str, &Field> =
+        new.fields.iter().map(|f| (f.name.as_str(), f)).collect();
 
     let mut added_fields = Vec::new();
     let mut dropped_fields = Vec::new();

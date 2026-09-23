@@ -18,13 +18,51 @@ pub struct AcmeConfig {
     pub production: bool,
 }
 
+pub const DEFAULT_ACME_CACHE_DIR: &str = "storage/acme";
+pub const DEFAULT_ACME_CONTACT_EMAIL: &str = "admin@example.com";
+
 impl AcmeConfig {
+    /// Load ACME configuration from environment variables with fail-fast validation.
+    /// Requires `ACME_EMAIL` and `ACME_DOMAINS` (comma-separated).
+    pub fn from_env() -> syathir_core::Result<Self> {
+        let contact_email = syathir_core::env_required("ACME_EMAIL")?;
+        let domains_str = syathir_core::env_required("ACME_DOMAINS")?;
+        let domains: Vec<String> = domains_str
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        if domains.is_empty() {
+            return Err(syathir_core::SyathirError::Config(
+                "ACME_DOMAINS must contain at least one valid domain".into(),
+            ));
+        }
+
+        let cache_dir = PathBuf::from(syathir_core::env_or(
+            "ACME_CACHE_DIR",
+            DEFAULT_ACME_CACHE_DIR,
+        ));
+        let production = syathir_core::env_bool("ACME_PRODUCTION", true);
+
+        Ok(Self {
+            domains,
+            contact_email,
+            cache_dir,
+            production,
+        })
+    }
+
     /// Create new ACME configuration for a primary domain and contact email.
     pub fn new(domain: impl Into<String>, contact_email: impl Into<String>) -> Self {
+        let cache_dir = PathBuf::from(syathir_core::env_or(
+            "ACME_CACHE_DIR",
+            DEFAULT_ACME_CACHE_DIR,
+        ));
         Self {
             domains: vec![domain.into()],
             contact_email: contact_email.into(),
-            cache_dir: PathBuf::from("storage/acme"),
+            cache_dir,
             production: true,
         }
     }
@@ -50,11 +88,17 @@ impl AcmeConfig {
 
 impl Default for AcmeConfig {
     fn default() -> Self {
+        let contact_email = syathir_core::env_or("ACME_EMAIL", DEFAULT_ACME_CONTACT_EMAIL);
+        let cache_dir = PathBuf::from(syathir_core::env_or(
+            "ACME_CACHE_DIR",
+            DEFAULT_ACME_CACHE_DIR,
+        ));
+        let production = syathir_core::env_bool("ACME_PRODUCTION", false);
         Self {
             domains: Vec::new(),
-            contact_email: "admin@localhost".into(),
-            cache_dir: PathBuf::from("storage/acme"),
-            production: false,
+            contact_email,
+            cache_dir,
+            production,
         }
     }
 }

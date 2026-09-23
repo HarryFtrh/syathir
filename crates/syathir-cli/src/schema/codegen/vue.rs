@@ -32,7 +32,9 @@ fn to_title(s: &str) -> String {
 fn field_to_ts_type(field: &Field) -> String {
     let base = match &field.field_type {
         ResolvedType::Id | ResolvedType::Int | ResolvedType::Decimal(_) => "number".to_string(),
-        ResolvedType::String(_) | ResolvedType::Text | ResolvedType::DateTime => "string".to_string(),
+        ResolvedType::String(_) | ResolvedType::Text | ResolvedType::DateTime => {
+            "string".to_string()
+        }
         ResolvedType::Boolean => "boolean".to_string(),
         ResolvedType::Enum { name, .. } => name.clone(),
     };
@@ -44,18 +46,20 @@ fn field_to_ts_type(field: &Field) -> String {
 }
 
 /// Generate TypeScript interfaces for the model using a [`StubManager`].
-pub fn generate_ts_types(
-    model: &Model,
-    enums: &[Enum],
-    manager: &StubManager,
-) -> String {
+pub fn generate_ts_types(model: &Model, enums: &[Enum], manager: &StubManager) -> String {
     let name = &model.name;
 
     let mut used_enums = Vec::new();
     for f in &model.fields {
-        if let ResolvedType::Enum { name: enum_name, .. } = &f.field_type {
+        if let ResolvedType::Enum {
+            name: enum_name, ..
+        } = &f.field_type
+        {
             if let Some(e) = enums.iter().find(|e| &e.name == enum_name) {
-                if !used_enums.iter().any(|existing: &&Enum| existing.name == e.name) {
+                if !used_enums
+                    .iter()
+                    .any(|existing: &&Enum| existing.name == e.name)
+                {
                     used_enums.push(e);
                 }
             }
@@ -193,7 +197,10 @@ pub fn generate_vue_show(model: &Model, manager: &StubManager) -> String {
                     f_name = f.name
                 )
             }
-            _ => format!(r#"<span class="text-gray-900">{{{{ item.{f_name} }}}}</span>"#, f_name = f.name),
+            _ => format!(
+                r#"<span class="text-gray-900">{{{{ item.{f_name} }}}}</span>"#,
+                f_name = f.name
+            ),
         };
 
         rows.push(format!(
@@ -215,11 +222,7 @@ pub fn generate_vue_show(model: &Model, manager: &StubManager) -> String {
 }
 
 /// Generate `Form.vue` create/edit form page using a [`StubManager`].
-pub fn generate_vue_form(
-    model: &Model,
-    enums: &[Enum],
-    manager: &StubManager,
-) -> String {
+pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -> String {
     let name = &model.name;
     let snake = to_snake(name);
     let plural = to_snake_plural(name);
@@ -245,7 +248,9 @@ pub fn generate_vue_form(
         let default_val = match &f.field_type {
             ResolvedType::Boolean => "false".to_string(),
             ResolvedType::Int | ResolvedType::Decimal(_) | ResolvedType::Id => "0".to_string(),
-            ResolvedType::Enum { name: enum_name, .. } => {
+            ResolvedType::Enum {
+                name: enum_name, ..
+            } => {
                 let first_variant = enums
                     .iter()
                     .find(|e| &e.name == enum_name)
@@ -293,7 +298,9 @@ pub fn generate_vue_form(
                     f_name = f.name
                 )
             }
-            ResolvedType::Enum { name: enum_name, .. } => {
+            ResolvedType::Enum {
+                name: enum_name, ..
+            } => {
                 let options = enums
                     .iter()
                     .find(|e| &e.name == enum_name)
@@ -322,7 +329,11 @@ pub fn generate_vue_form(
                 )
             }
             ResolvedType::Int | ResolvedType::Decimal(_) | ResolvedType::Id => {
-                let step = if matches!(f.field_type, ResolvedType::Decimal(_)) { "step=\"0.01\"" } else { "" };
+                let step = if matches!(f.field_type, ResolvedType::Decimal(_)) {
+                    "step=\"0.01\""
+                } else {
+                    ""
+                };
                 format!(
                     r#"        <div>
           <label for="{f_name}" class="block text-sm font-medium text-gray-700">{label}</label>

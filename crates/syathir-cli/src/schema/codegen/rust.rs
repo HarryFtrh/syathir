@@ -117,7 +117,10 @@ pub fn generate_create_request_rs(model: &Model, manager: &StubManager) -> Strin
 
         if !validates.is_empty() {
             let attr = validates.join(", ");
-            fields.push(format!("    #[validate({attr})]\n    pub {}: {},", f.name, rust_type));
+            fields.push(format!(
+                "    #[validate({attr})]\n    pub {}: {},",
+                f.name, rust_type
+            ));
         } else {
             fields.push(format!("    pub {}: {},", f.name, rust_type));
         }
@@ -156,7 +159,10 @@ pub fn generate_update_request_rs(model: &Model, manager: &StubManager) -> Strin
 
         if !validates.is_empty() {
             let attr = validates.join(", ");
-            fields.push(format!("    #[validate({attr})]\n    pub {}: {},", f.name, rust_type));
+            fields.push(format!(
+                "    #[validate({attr})]\n    pub {}: {},",
+                f.name, rust_type
+            ));
         } else {
             fields.push(format!("    pub {}: {},", f.name, rust_type));
         }
@@ -181,9 +187,7 @@ pub fn generate_resource_rs(model: &Model, manager: &StubManager, modular: bool)
             continue;
         }
         let f_name = &f.name;
-        puts.push(format!(
-            r#"            .put("{f_name}", &model.{f_name})"#
-        ));
+        puts.push(format!(r#"            .put("{f_name}", &model.{f_name})"#));
     }
     let puts_str = puts.join("\n");
 
@@ -219,8 +223,12 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
     } else {
         (
             format!("use crate::models::{model_module}::{name};"),
-            format!("use crate::http::requests::create_{model_module}_request::Create{name}Request;"),
-            format!("use crate::http::requests::update_{model_module}_request::Update{name}Request;"),
+            format!(
+                "use crate::http::requests::create_{model_module}_request::Create{name}Request;"
+            ),
+            format!(
+                "use crate::http::requests::update_{model_module}_request::Update{name}Request;"
+            ),
             format!("use crate::resources::{res_name};"),
         )
     };
@@ -248,7 +256,10 @@ pub fn generate_module_rs(model: &Model, manager: &StubManager) -> String {
     vars.insert("ModuleName", name.clone());
     vars.insert("ModuleStructName", module_struct);
     vars.insert("ModuleSlug", plural);
-    vars.insert("ModuleRouterCall", format!("controllers::{}Controller::router()", name));
+    vars.insert(
+        "ModuleRouterCall",
+        format!("controllers::{}Controller::router()", name),
+    );
 
     StubManager::render(&stub, &vars)
 }
@@ -265,7 +276,11 @@ fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
     if f.is_email {
         validates.push("email".to_string());
     }
-    if !is_update && !f.optional && matches!(f.field_type, ResolvedType::String(_) | ResolvedType::Text) && f.max_len.is_none() {
+    if !is_update
+        && !f.optional
+        && matches!(f.field_type, ResolvedType::String(_) | ResolvedType::Text)
+        && f.max_len.is_none()
+    {
         validates.push("length(min = 1)".to_string());
     }
 

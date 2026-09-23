@@ -1,7 +1,7 @@
 //! ClickHouse connection and ingestion configuration.
 
-use std::time::Duration;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 /// ClickHouse client and batch ingestion configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,20 +20,73 @@ pub struct ClickHouseConfig {
     pub flush_interval: Duration,
 }
 
+pub const DEFAULT_CLICKHOUSE_URL: &str = "http://localhost:8123";
+pub const DEFAULT_CLICKHOUSE_DB: &str = "default";
+pub const DEFAULT_CLICKHOUSE_USER: &str = "default";
+pub const DEFAULT_CLICKHOUSE_BATCH_SIZE: usize = 1000;
+pub const DEFAULT_CLICKHOUSE_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
+
 impl Default for ClickHouseConfig {
     fn default() -> Self {
+        let url =
+            std::env::var("CLICKHOUSE_URL").unwrap_or_else(|_| DEFAULT_CLICKHOUSE_URL.to_string());
+        let database =
+            std::env::var("CLICKHOUSE_DB").unwrap_or_else(|_| DEFAULT_CLICKHOUSE_DB.to_string());
+        let user = std::env::var("CLICKHOUSE_USER")
+            .ok()
+            .or_else(|| Some(DEFAULT_CLICKHOUSE_USER.to_string()));
+        let password = std::env::var("CLICKHOUSE_PASSWORD").ok();
         Self {
-            url: "http://localhost:8123".to_string(),
-            database: "default".to_string(),
-            user: Some("default".to_string()),
-            password: None,
-            batch_size: 1000,
-            flush_interval: Duration::from_secs(2),
+            url,
+            database,
+            user,
+            password,
+            batch_size: DEFAULT_CLICKHOUSE_BATCH_SIZE,
+            flush_interval: DEFAULT_CLICKHOUSE_FLUSH_INTERVAL,
         }
     }
 }
 
 impl ClickHouseConfig {
+    /// Load ClickHouse configuration from environment variables with fail-fast validation.
+    /// Returns error if CLICKHOUSE_URL is missing or empty.
+    pub fn try_from_env() -> syathir_core::Result<Self> {
+        let url = std::env::var("CLICKHOUSE_URL").map_err(|_| {
+            syathir_core::SyathirError::Config(
+                "CLICKHOUSE_URL environment variable is required".into(),
+            )
+        })?;
+        if url.trim().is_empty() {
+            return Err(syathir_core::SyathirError::Config(
+                "CLICKHOUSE_URL cannot be empty".into(),
+            ));
+        }
+        let database =
+            std::env::var("CLICKHOUSE_DB").unwrap_or_else(|_| DEFAULT_CLICKHOUSE_DB.to_string());
+        let user = std::env::var("CLICKHOUSE_USER")
+            .ok()
+            .or_else(|| Some(DEFAULT_CLICKHOUSE_USER.to_string()));
+        let password = std::env::var("CLICKHOUSE_PASSWORD").ok();
+        let batch_size =
+            syathir_core::env_parse("CLICKHOUSE_BATCH_SIZE", DEFAULT_CLICKHOUSE_BATCH_SIZE)
+                .unwrap_or(DEFAULT_CLICKHOUSE_BATCH_SIZE);
+        let flush_secs = syathir_core::env_parse("CLICKHOUSE_FLUSH_SECS", 2).unwrap_or(2);
+
+        Ok(Self {
+            url,
+            database,
+            user,
+            password,
+            batch_size,
+            flush_interval: Duration::from_secs(flush_secs),
+        })
+    }
+
+    /// Load ClickHouse configuration from environment variables, falling back to defaults if not set.
+    pub fn from_env() -> Self {
+        Self::try_from_env().unwrap_or_default()
+    }
+
     pub fn new(url: impl Into<String>, database: impl Into<String>) -> Self {
         Self {
             url: url.into(),

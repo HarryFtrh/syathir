@@ -13,8 +13,7 @@ use tower::ServiceExt;
 
 fn setup_test_app() -> (Router, Auth, MemoryUserProvider) {
     let password_hash = hash_password("secret123").expect("hash password");
-    let user = User::new(1, "alice@example.com", "Alice")
-        .with_role("admin");
+    let user = User::new(1, "alice@example.com", "Alice").with_role("admin");
 
     let inactive_user = User::new(2, "bob@example.com", "Bob")
         .with_role("user")
@@ -333,13 +332,13 @@ async fn test_cookie_session_scope_isolation_without_jwt() {
         .with_scope("tenant", "hospital-surabaya")
         .with_scope("location", "pharmacy-floor-2");
 
-    let provider = MemoryUserProvider::from_users([
-        (user_with_scope, password_hash),
-    ]);
+    let provider = MemoryUserProvider::from_users([(user_with_scope, password_hash)]);
     let auth = Auth::memory(provider);
 
     async fn scope_inspector(
-        axum::extract::Extension(iso): axum::extract::Extension<syathir_core::scope::IsolationScopes>,
+        axum::extract::Extension(iso): axum::extract::Extension<
+            syathir_core::scope::IsolationScopes,
+        >,
     ) -> (StatusCode, axum::Json<Value>) {
         (
             StatusCode::OK,

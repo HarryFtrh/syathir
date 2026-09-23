@@ -3,10 +3,14 @@
 use super::ast::{FieldType, Span};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct ModelId(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct FieldId(pub usize);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,7 +71,11 @@ impl SymbolTable {
         self.models.get(name)
     }
 
-    pub fn resolve_field<'a>(&'a self, model: &'a ModelSymbol, field_name: &str) -> Option<&'a FieldSymbol> {
+    pub fn resolve_field<'a>(
+        &'a self,
+        model: &'a ModelSymbol,
+        field_name: &str,
+    ) -> Option<&'a FieldSymbol> {
         model.fields.get(field_name)
     }
 }

@@ -75,7 +75,10 @@ pub fn run_preflight_check(app_root: &Path, schema_file: &Path) -> Result<()> {
     report.print_summary();
 
     if !report.is_clean() {
-        bail!("Pre-flight checks encountered {} error(s)", report.errors.len());
+        bail!(
+            "Pre-flight checks encountered {} error(s)",
+            report.errors.len()
+        );
     }
 
     println!("All pre-flight checks passed cleanly!");
@@ -106,7 +109,9 @@ fn validate_tenant_invariants(schema: &Schema, report: &mut DiagnosticReport) {
     }
 
     if tenant_models > 0 {
-        report.passed_checks.push(format!("Verified {tenant_models} multi-tenant model(s) for RLS compliance"));
+        report.passed_checks.push(format!(
+            "Verified {tenant_models} multi-tenant model(s) for RLS compliance"
+        ));
     }
 }
 
@@ -156,7 +161,9 @@ fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
     }
 
     if module_count > 0 {
-        report.passed_checks.push(format!("Verified {module_count} bounded context module(s) in src/modules/"));
+        report.passed_checks.push(format!(
+            "Verified {module_count} bounded context module(s) in src/modules/"
+        ));
     }
 }
 

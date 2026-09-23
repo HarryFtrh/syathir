@@ -1,9 +1,9 @@
 //! Asynchronous ClickHouse HTTP batch ingestion client.
 
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use serde_json::Value;
 
 use crate::clickhouse::config::ClickHouseConfig;
 
@@ -54,11 +54,7 @@ impl ClickHouseClient {
     }
 
     /// Build the raw HTTP POST request string for ClickHouse HTTP interface.
-    pub fn build_http_request(
-        &self,
-        table: &str,
-        rows: &[Value],
-    ) -> (String, String) {
+    pub fn build_http_request(&self, table: &str, rows: &[Value]) -> (String, String) {
         let body = Self::format_json_each_row(rows);
         let path = format!(
             "/?database={}&query={}",
@@ -82,7 +78,7 @@ mod urlencoding {
                 b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                     out.push(b as char);
                 }
-                b' ' => out.push('+'),
+                b' ' => out.push_str("%20"),
                 _ => {
                     out.push_str(&format!("%{b:02X}"));
                 }
@@ -115,10 +111,7 @@ mod tests {
             )
             .await;
         client
-            .enqueue(
-                "users_audit",
-                json!({ "user_id": 10, "action": "login" }),
-            )
+            .enqueue("users_audit", json!({ "user_id": 10, "action": "login" }))
             .await;
 
         assert_eq!(client.pending_count().await, 3);
@@ -133,5 +126,8 @@ mod tests {
         assert!(formatted.contains("\"id\":1"));
         assert!(formatted.contains("\"id\":2"));
         assert_eq!(formatted.lines().count(), 2);
+
+        let (path, _) = client.build_http_request("orders_log", batches.get("orders_log").unwrap());
+        assert!(path.contains("INSERT%20INTO%20orders_log%20FORMAT%20JSONEachRow"));
     }
 }

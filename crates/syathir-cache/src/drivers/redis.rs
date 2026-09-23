@@ -1,25 +1,18 @@
 //! Redis distributed cache driver.
 
-#[cfg(feature = "redis-driver")]
-use std::time::Duration;
-#[cfg(feature = "redis-driver")]
 use async_trait::async_trait;
-#[cfg(feature = "redis-driver")]
 use redis::AsyncCommands;
-#[cfg(feature = "redis-driver")]
+use std::time::Duration;
 use syathir_core::{Result, SyathirError};
 
-#[cfg(feature = "redis-driver")]
 use crate::driver::CacheDriver;
 
 /// Distributed Redis cache driver backed by a multiplexed async connection.
-#[cfg(feature = "redis-driver")]
 #[derive(Clone)]
 pub struct RedisDriver {
     client: redis::Client,
 }
 
-#[cfg(feature = "redis-driver")]
 impl RedisDriver {
     /// Create a new Redis driver connected to the specified Redis URL (e.g. `"redis://127.0.0.1:6379"`).
     pub fn connect(url: &str) -> Result<Self> {
@@ -36,7 +29,6 @@ impl RedisDriver {
     }
 }
 
-#[cfg(feature = "redis-driver")]
 #[async_trait]
 impl CacheDriver for RedisDriver {
     fn name(&self) -> &'static str {

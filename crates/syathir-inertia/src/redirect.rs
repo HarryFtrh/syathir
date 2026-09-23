@@ -33,7 +33,8 @@ impl Inertia {
             .body(axum::body::Body::empty())
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
 
-        res.headers_mut().insert(&X_INERTIA, HeaderValue::from_static("true"));
+        res.headers_mut()
+            .insert(&X_INERTIA, HeaderValue::from_static("true"));
         if let Ok(val) = HeaderValue::try_from(url) {
             res.headers_mut().insert(&X_INERTIA_LOCATION, val);
         }
@@ -65,7 +66,8 @@ impl Inertia {
         }
 
         if self.is_inertia {
-            res.headers_mut().insert(&X_INERTIA, HeaderValue::from_static("true"));
+            res.headers_mut()
+                .insert(&X_INERTIA, HeaderValue::from_static("true"));
         }
 
         res

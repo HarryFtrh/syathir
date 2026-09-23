@@ -1,7 +1,7 @@
 //! Search query builder and result types.
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::document::{SearchDocument, Searchable};
 
@@ -47,7 +47,11 @@ impl SearchQuery {
     }
 
     /// Add an isolation scope requirement (e.g. `"tenant"`, `"location"`).
-    pub fn with_scope(mut self, scope_name: impl Into<String>, scope_id: impl Into<String>) -> Self {
+    pub fn with_scope(
+        mut self,
+        scope_name: impl Into<String>,
+        scope_id: impl Into<String>,
+    ) -> Self {
         self.scopes.insert(scope_name.into(), scope_id.into());
         self
     }

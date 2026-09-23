@@ -5,6 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
+/// Maximum tracked keys before prune of expired login lockout records.
+pub const MAX_THROTTLE_CACHE_SIZE: usize = 10_000;
+
 /// Configuration for login rate-limiting and lockout.
 #[derive(Debug, Clone)]
 pub struct ThrottleConfig {
@@ -18,10 +21,14 @@ pub struct ThrottleConfig {
 
 impl Default for ThrottleConfig {
     fn default() -> Self {
+        let max_attempts = syathir_core::env_parse("AUTH_THROTTLE_MAX_ATTEMPTS", 5).unwrap_or(5);
+        let window_secs = syathir_core::env_parse("AUTH_THROTTLE_WINDOW_SECS", 60).unwrap_or(60);
+        let lockout_secs =
+            syathir_core::env_parse("AUTH_THROTTLE_LOCKOUT_SECS", 900).unwrap_or(900);
         Self {
-            max_attempts: 5,
-            window: Duration::from_secs(60),
-            lockout: Duration::from_secs(900),
+            max_attempts,
+            window: Duration::from_secs(window_secs),
+            lockout: Duration::from_secs(lockout_secs),
         }
     }
 }
@@ -78,21 +85,25 @@ impl LoginThrottler {
         let mut records = self.records.write().await;
 
         // Bounded memory protection: prune expired entries when map exceeds threshold
-        if records.len() > 10_000 {
+        if records.len() > MAX_THROTTLE_CACHE_SIZE {
             let window = self.config.window;
             records.retain(|_, rec| {
                 if let Some(locked) = rec.locked_until {
                     now < locked
                 } else {
-                    rec.attempts.iter().any(|&t| now.duration_since(t) <= window)
+                    rec.attempts
+                        .iter()
+                        .any(|&t| now.duration_since(t) <= window)
                 }
             });
         }
 
-        let entry = records.entry(key.to_string()).or_insert_with(|| AttemptRecord {
-            attempts: Vec::new(),
-            locked_until: None,
-        });
+        let entry = records
+            .entry(key.to_string())
+            .or_insert_with(|| AttemptRecord {
+                attempts: Vec::new(),
+                locked_until: None,
+            });
 
         // Clear expired lockout if past expiry
         if let Some(locked) = entry.locked_until {
@@ -102,7 +113,9 @@ impl LoginThrottler {
         }
 
         // Clean up attempts outside the sliding window
-        entry.attempts.retain(|&t| now.duration_since(t) <= self.config.window);
+        entry
+            .attempts
+            .retain(|&t| now.duration_since(t) <= self.config.window);
         entry.attempts.push(now);
 
         if entry.attempts.len() as u32 >= self.config.max_attempts {

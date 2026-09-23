@@ -6,7 +6,6 @@
 
 use super::super::ir::{Enum, Field, Model, ResolvedType};
 
-
 /// Generate Rust Factory struct for a Model.
 pub fn generate_factory_rs(model: &Model, enums: &[Enum]) -> String {
     let name = &model.name;
@@ -15,7 +14,11 @@ pub fn generate_factory_rs(model: &Model, enums: &[Enum]) -> String {
     let mut inits = Vec::new();
 
     for f in &model.fields {
-        if f.is_primary || f.name == "created_at" || f.name == "updated_at" || f.name == "deleted_at" {
+        if f.is_primary
+            || f.name == "created_at"
+            || f.name == "updated_at"
+            || f.name == "deleted_at"
+        {
             continue;
         }
 
@@ -118,7 +121,9 @@ fn generate_field_default(field: &Field, enums: &[Enum], model: &Model) -> Strin
         ResolvedType::Text => "json!(\"Sample text content for factory.\")".to_string(),
         ResolvedType::Boolean => "json!(true)".to_string(),
         ResolvedType::DateTime => "json!(\"2026-01-01T00:00:00Z\")".to_string(),
-        ResolvedType::Enum { name: enum_name, .. } => {
+        ResolvedType::Enum {
+            name: enum_name, ..
+        } => {
             let variant = enums
                 .iter()
                 .find(|e| &e.name == enum_name)

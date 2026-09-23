@@ -17,7 +17,10 @@ pub trait AppContracts {
     fn bind_contract<T: ?Sized + Send + Sync + 'static>(self, contract: Arc<T>) -> Self;
 
     /// Bind a contract from a mutable App reference (ideal for `Module::register`).
-    fn provide_contract<T: ?Sized + Send + Sync + 'static>(&mut self, contract: Arc<T>) -> &mut Self;
+    fn provide_contract<T: ?Sized + Send + Sync + 'static>(
+        &mut self,
+        contract: Arc<T>,
+    ) -> &mut Self;
 
     /// Retrieve a bound contract from the application's service container.
     fn get_contract<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>>;
@@ -32,7 +35,10 @@ impl AppContracts for App {
             .map_router(|r| r.layer(Extension(contract)))
     }
 
-    fn provide_contract<T: ?Sized + Send + Sync + 'static>(&mut self, contract: Arc<T>) -> &mut Self {
+    fn provide_contract<T: ?Sized + Send + Sync + 'static>(
+        &mut self,
+        contract: Arc<T>,
+    ) -> &mut Self {
         self.provide(contract)
     }
 

@@ -63,7 +63,10 @@ mod tests {
             classify_statement("DELETE FROM sessions WHERE expired = true"),
             QueryIntent::Write
         );
-        assert_eq!(classify_statement("EXPLAIN ANALYZE SELECT 1"), QueryIntent::Read);
+        assert_eq!(
+            classify_statement("EXPLAIN ANALYZE SELECT 1"),
+            QueryIntent::Read
+        );
         assert_eq!(classify_statement("BEGIN"), QueryIntent::Write);
     }
 }

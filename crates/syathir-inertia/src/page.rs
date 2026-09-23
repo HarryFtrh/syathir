@@ -1,7 +1,7 @@
 //! InertiaPage data transfer contract matching the Inertia.js 2.0 protocol.
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Canonical page object passed to client adapter.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -64,9 +64,7 @@ impl InertiaPage {
     /// Add a deferred prop key to a group (defaults to "default") (Inertia v2).
     pub fn with_deferred_prop(mut self, group: &str, prop: impl Into<String>) -> Self {
         let map = self.deferred_props.get_or_insert_with(HashMap::new);
-        map.entry(group.to_string())
-            .or_default()
-            .push(prop.into());
+        map.entry(group.to_string()).or_default().push(prop.into());
         self
     }
 
@@ -77,4 +75,3 @@ impl InertiaPage {
         self
     }
 }
-

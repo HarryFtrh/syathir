@@ -1,7 +1,9 @@
 //! Model Factory system for generating mock records.
 
 use async_trait::async_trait;
-use sea_orm::{ActiveModelBehavior, ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel};
+use sea_orm::{
+    ActiveModelBehavior, ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel,
+};
 use syathir_core::Result;
 
 /// Factory for generating model instances or inserting mock rows into the database.

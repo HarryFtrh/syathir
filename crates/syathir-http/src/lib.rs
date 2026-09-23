@@ -21,19 +21,19 @@ pub use upload::{MultipartForm, UploadConfig, UploadedFile};
 
 // Full Axum and HTTP crate re-exports for batteries-included developer experience
 pub use axum;
-pub use axum::http;
 pub use axum::body::{Body, Bytes};
 pub use axum::extract::{
     ConnectInfo, Extension, Form, FromRequest, FromRequestParts, MatchedPath, OriginalUri, Path,
     Query, RawQuery, Request, State,
 };
+pub use axum::http;
 pub use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 pub use axum::middleware::{from_fn, from_fn_with_state, Next};
 pub use axum::response::{AppendHeaders, Html, IntoResponse, Redirect, Response};
 pub use axum::{Json, Router};
 
 pub use csrf::{csrf_middleware, CsrfConfig, CsrfProtection, CsrfToken};
-pub use idempotency::{IdempotencyRecord, IdempotencyStore, idempotency_middleware};
+pub use idempotency::{idempotency_middleware, IdempotencyRecord, IdempotencyStore};
 pub use rate_limit::{rate_limit_middleware, RateLimitDecision, RateLimiter, RateLimiterConfig};
 pub use response::{ApiError, ApiResponse, HttpResult};
 pub use routing::{
@@ -47,9 +47,9 @@ pub use scope::{
     TenantScope, TrustedScopeHeaders, WorkspaceScope,
 };
 
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::convert::Infallible;
 use syathir_core::{AppState, Config, Result, ServiceContainer};
 use tower::Layer;
 use tower::Service;
@@ -70,7 +70,10 @@ pub struct App {
 
 impl App {
     pub fn new() -> Self {
-        let config = Config::from_env().unwrap_or_default();
+        let config = Config::from_env().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "Failed to load Config from environment; falling back to default configuration");
+            Config::default()
+        });
         Self::with_config(config)
     }
 
@@ -180,7 +183,8 @@ impl App {
         <L::Service as Service<Request>>::Error: Into<Infallible> + 'static,
         <L::Service as Service<Request>>::Future: Send + 'static,
     {
-        self.middleware_stack.push(Box::new(move |r| r.layer(layer)));
+        self.middleware_stack
+            .push(Box::new(move |r| r.layer(layer)));
         self
     }
 
@@ -213,9 +217,14 @@ impl App {
     /// Register Prometheus metrics middleware and mount `GET /metrics`.
     pub fn with_metrics(self) -> Self {
         let registry = crate::metrics::MetricsRegistry::new();
-        self.route("/metrics", crate::routing::get(crate::metrics::prometheus_metrics_handler))
-            .layer(axum::middleware::from_fn(crate::metrics::metrics_middleware))
-            .layer(axum::Extension(registry))
+        self.route(
+            "/metrics",
+            crate::routing::get(crate::metrics::prometheus_metrics_handler),
+        )
+        .layer(axum::middleware::from_fn(
+            crate::metrics::metrics_middleware,
+        ))
+        .layer(axum::Extension(registry))
     }
 
     /// Configure automatic Let's Encrypt ACME SSL certificate provisioning.
@@ -232,7 +241,10 @@ impl App {
     }
 
     /// Enable subdomain-based multi-tenancy with custom configuration (e.g. reserved subdomains).
-    pub fn with_subdomain_tenancy_config(self, config: crate::scope::SubdomainTenancyConfig) -> Self {
+    pub fn with_subdomain_tenancy_config(
+        self,
+        config: crate::scope::SubdomainTenancyConfig,
+    ) -> Self {
         self.layer(axum::middleware::from_fn(move |req, next| {
             let config = config.clone();
             async move { crate::scope::subdomain_scope_middleware(req, next, config).await }
@@ -251,7 +263,11 @@ impl App {
     }
 
     /// Enable query parameter scope injection (e.g. for webhooks or dev environments).
-    pub fn with_query_param_scope(self, param_name: impl Into<String>, scope_name: impl Into<String>) -> Self {
+    pub fn with_query_param_scope(
+        self,
+        param_name: impl Into<String>,
+        scope_name: impl Into<String>,
+    ) -> Self {
         let param = param_name.into();
         let scope = scope_name.into();
         self.layer(axum::middleware::from_fn(move |req, next| {
@@ -356,7 +372,10 @@ impl App {
     {
         let probe_fn = Arc::new(move || {
             let fut = probe();
-            Box::pin(fut) as std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<(), String>> + Send>>
+            Box::pin(fut)
+                as std::pin::Pin<
+                    Box<dyn std::future::Future<Output = std::result::Result<(), String>> + Send>,
+                >
         });
         self.layer(Extension(ReadinessProbe(probe_fn)))
     }
@@ -490,7 +509,9 @@ async fn shutdown_signal() {
 
     #[cfg(unix)]
     let terminate = async {
-        if let Ok(mut stream) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        if let Ok(mut stream) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
             stream.recv().await;
         } else {
             std::future::pending::<()>().await;
@@ -505,4 +526,3 @@ async fn shutdown_signal() {
         _ = terminate => {},
     }
 }
-

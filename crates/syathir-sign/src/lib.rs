@@ -25,7 +25,12 @@ impl UrlSigner {
 
     /// Sign `path` with query params; expires after `ttl_secs`.
     /// Returns `path?k=v&expires=...&signature=...`
-    pub fn sign(&self, path: &str, params: BTreeMap<String, String>, ttl_secs: u64) -> Result<String> {
+    pub fn sign(
+        &self,
+        path: &str,
+        params: BTreeMap<String, String>,
+        ttl_secs: u64,
+    ) -> Result<String> {
         let expires = now_secs()
             .checked_add(ttl_secs)
             .ok_or_else(|| SyathirError::Config("ttl overflow".into()))?;
@@ -42,8 +47,10 @@ impl UrlSigner {
 
     /// Validate a full path+query string previously produced by [`sign`].
     pub fn validate(&self, path_and_query: &str) -> Result<bool> {
-        let (path, query) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
-        let mut map = decode_query(query);
+        let (path, query) = path_and_query.split_once('?').ok_or_else(|| {
+            SyathirError::Validation("Malformed signed URL: missing query string".into())
+        })?;
+        let mut map = decode_query(query)?;
         let Some(sig) = map.remove("signature") else {
             return Ok(false);
         };
@@ -83,16 +90,26 @@ fn encode_query(params: &BTreeMap<String, String>) -> String {
         .join("&")
 }
 
-fn decode_query(query: &str) -> BTreeMap<String, String> {
+fn decode_query(query: &str) -> Result<BTreeMap<String, String>> {
     let mut map = BTreeMap::new();
     for part in query.split('&').filter(|p| !p.is_empty()) {
-        let (k, v) = part.split_once('=').unwrap_or((part, ""));
+        let (k, v) = part.split_once('=').ok_or_else(|| {
+            SyathirError::Validation(format!("Malformed query parameter '{part}': missing '='"))
+        })?;
         map.insert(
-            urlencoding::decode(k).unwrap_or_default().into_owned(),
-            urlencoding::decode(v).unwrap_or_default().into_owned(),
+            urlencoding::decode(k)
+                .map_err(|e| {
+                    SyathirError::Validation(format!("Invalid URL encoding for key '{k}': {e}"))
+                })?
+                .into_owned(),
+            urlencoding::decode(v)
+                .map_err(|e| {
+                    SyathirError::Validation(format!("Invalid URL encoding for value '{v}': {e}"))
+                })?
+                .into_owned(),
         );
     }
-    map
+    Ok(map)
 }
 
 fn now_secs() -> u64 {
@@ -123,5 +140,14 @@ mod tests {
             .unwrap()
             .replace("download", "other");
         assert!(!signer.validate(&url).unwrap());
+    }
+
+    #[test]
+    fn rejects_malformed_url() {
+        let signer = UrlSigner::new("secret-key");
+        assert!(signer.validate("/download-no-query").is_err());
+        assert!(signer
+            .validate("/download?bad_param_without_equal")
+            .is_err());
     }
 }

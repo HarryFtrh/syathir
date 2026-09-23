@@ -4,9 +4,9 @@ use serde_json::json;
 use syathir_core::Result;
 use syathir_mail::Mail;
 
-use crate::channels::{DatabaseChannel, LogDatabase};
 #[cfg(feature = "database-channel")]
 use crate::channels::SqlDatabaseChannel;
+use crate::channels::{DatabaseChannel, LogDatabase};
 use crate::notification::{Channel, DatabaseNotification, Notifiable, Notification};
 
 /// Dispatcher — `Notification::send(user, n)`.

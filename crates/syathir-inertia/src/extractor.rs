@@ -8,8 +8,8 @@ use axum::http::Method;
 
 use super::config::InertiaConfig;
 use super::headers::{
-    X_INERTIA, X_INERTIA_PARTIAL_COMPONENT, X_INERTIA_PARTIAL_DATA,
-    X_INERTIA_PARTIAL_EXCEPT, X_INERTIA_RESET, X_INERTIA_VERSION,
+    X_INERTIA, X_INERTIA_PARTIAL_COMPONENT, X_INERTIA_PARTIAL_DATA, X_INERTIA_PARTIAL_EXCEPT,
+    X_INERTIA_RESET, X_INERTIA_VERSION,
 };
 
 /// Axum extractor providing typed Inertia request context.

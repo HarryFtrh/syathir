@@ -1,6 +1,4 @@
-use super::super::codegen::sql::{
-    generate_migration_sql, PostgresDialect, SqliteDialect,
-};
+use super::super::codegen::sql::{generate_migration_sql, PostgresDialect, SqliteDialect};
 use super::super::parser::parse_str;
 use super::super::validate::validate_schema;
 
@@ -129,4 +127,3 @@ fn test_sql_postgres_custom_scope_rls_generation() {
     assert!(sql.contains("current_setting('app.current_organization_id', true)"));
     assert!(sql.contains("current_setting('app.current_branch_id', true)"));
 }
-

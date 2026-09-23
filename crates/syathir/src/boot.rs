@@ -221,4 +221,3 @@ impl AppNotifyExt for App {
 pub trait AppFramework: AppCoreExt + Sized {}
 
 impl AppFramework for App {}
-

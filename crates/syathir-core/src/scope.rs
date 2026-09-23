@@ -1,7 +1,7 @@
 //! Generic multi-tenant and multi-scope isolation context.
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// A request-scoped or transaction-scoped collection of `(scope_name, scope_id)` pairs.
 ///
@@ -26,12 +26,18 @@ impl IsolationScopes {
 
     /// Retrieve the scope ID for a given scope name (e.g. `"tenant"`, `"location"`, `"organization"`).
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.0.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.0
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 
     /// Return as a vector of `(&str, &str)` pairs for database transaction scoping.
     pub fn as_slice(&self) -> Vec<(&str, &str)> {
-        self.0.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+        self.0
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect()
     }
 
     /// Whether this container has any scopes configured.
@@ -49,7 +55,11 @@ impl IsolationScopes {
         }
         let mut pairs = self.0.clone();
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
-        pairs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(":")
+        pairs
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(":")
     }
 
     /// Construct `IsolationScopes` from JSON claims (e.g. JWT claims payload).

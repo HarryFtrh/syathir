@@ -141,7 +141,6 @@ impl TestResponse {
         String::from_utf8_lossy(&self.body).to_string()
     }
 
-
     pub fn assert_ok(&self) -> &Self {
         assert!(
             self.status.is_success(),
@@ -154,7 +153,8 @@ impl TestResponse {
 
     pub fn assert_status(&self, expected: StatusCode) -> &Self {
         assert_eq!(
-            self.status, expected,
+            self.status,
+            expected,
             "body={}",
             String::from_utf8_lossy(&self.body)
         );

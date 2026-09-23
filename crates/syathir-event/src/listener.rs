@@ -1,10 +1,10 @@
 //! Domain event listener contracts and type erasure.
 
+use crate::event::Event;
+use async_trait::async_trait;
 use std::any::Any;
 use std::sync::Arc;
-use async_trait::async_trait;
 use syathir_core::Result;
-use crate::event::Event;
 
 /// Asynchronous domain event listener.
 #[async_trait]
@@ -25,7 +25,7 @@ pub(crate) struct TypedListenerWrapper<E: Event, L: Listener<E>> {
 }
 
 impl<E: Event, L: Listener<E>> TypedListenerWrapper<E, L> {
-    pub fn new(listener: L) -> Self {
+    pub(crate) fn new(listener: L) -> Self {
         Self {
             listener,
             _marker: std::marker::PhantomData,

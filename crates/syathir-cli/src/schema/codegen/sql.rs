@@ -190,14 +190,20 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
         let policy_expr = if !scoped.is_empty() {
             scoped
                 .iter()
-                .map(|f| format!("{name} = NULLIF(current_setting('app.current_{name}', true), '')::bigint", name = f.name))
+                .map(|f| {
+                    format!(
+                        "{name} = NULLIF(current_setting('app.current_{name}', true), '')::bigint",
+                        name = f.name
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n                AND ")
         } else if model.fields.iter().any(|f| f.name == "location_id") {
             "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
                 AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint".to_string()
         } else {
-            "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint".to_string()
+            "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
+                .to_string()
         };
         up_sql.push_str(&format!(
             "\n\n-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\
@@ -227,7 +233,12 @@ pub fn generate_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {
     let mut def = format!("{name} ");
 
     match &field.field_type {
-        ResolvedType::Id => def.push_str(dialect.id_column(name, false, false).replace(name, "").trim()),
+        ResolvedType::Id => def.push_str(
+            dialect
+                .id_column(name, false, false)
+                .replace(name, "")
+                .trim(),
+        ),
         ResolvedType::String(len) => def.push_str(&dialect.string_type(*len)),
         ResolvedType::Text => def.push_str(dialect.text_type()),
         ResolvedType::Int => def.push_str(dialect.int_type()),
@@ -250,7 +261,10 @@ pub fn generate_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {
     }
 
     if let Some(def_val) = &field.default_value {
-        def.push_str(&format!(" DEFAULT {}", format_default_clause(def_val, dialect)));
+        def.push_str(&format!(
+            " DEFAULT {}",
+            format_default_clause(def_val, dialect)
+        ));
     }
 
     def
@@ -263,9 +277,17 @@ pub fn format_default_clause(def_val: &ResolvedDefault, dialect: &dyn SqlDialect
         ResolvedDefault::Float(f) => f.to_string(),
         ResolvedDefault::Boolean(b) => {
             if dialect.name() == "sqlite" {
-                if *b { "1".to_string() } else { "0".to_string() }
+                if *b {
+                    "1".to_string()
+                } else {
+                    "0".to_string()
+                }
             } else {
-                if *b { "TRUE".to_string() } else { "FALSE".to_string() }
+                if *b {
+                    "TRUE".to_string()
+                } else {
+                    "FALSE".to_string()
+                }
             }
         }
         ResolvedDefault::String(s) => format!("'{s}'"),
@@ -286,10 +308,18 @@ pub fn to_snake_plural(name: &str) -> String {
         }
     }
 
-    if snake.ends_with('y') && !snake.ends_with("ay") && !snake.ends_with("ey") && !snake.ends_with("oy") {
+    if snake.ends_with('y')
+        && !snake.ends_with("ay")
+        && !snake.ends_with("ey")
+        && !snake.ends_with("oy")
+    {
         snake.pop();
         snake.push_str("ies");
-    } else if snake.ends_with('s') || snake.ends_with("sh") || snake.ends_with("ch") || snake.ends_with('x') {
+    } else if snake.ends_with('s')
+        || snake.ends_with("sh")
+        || snake.ends_with("ch")
+        || snake.ends_with('x')
+    {
         snake.push_str("es");
     } else {
         snake.push('s');

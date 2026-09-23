@@ -80,8 +80,6 @@ impl MemoryUserProvider {
     }
 
     pub fn from_users(users: impl IntoIterator<Item = (User, impl Into<String>)>) -> Self {
-        let provider = Self::new();
-        // block_on not available — use try_write in sync constructor via std
         let mut by_email = HashMap::new();
         let mut by_id = HashMap::new();
         for (user, password) in users {
@@ -94,9 +92,10 @@ impl MemoryUserProvider {
                 },
             );
         }
-        provider.by_email.try_write().expect("lock").extend(by_email);
-        provider.by_id.try_write().expect("lock").extend(by_id);
-        provider
+        Self {
+            by_email: Arc::new(RwLock::new(by_email)),
+            by_id: Arc::new(RwLock::new(by_id)),
+        }
     }
 
     pub async fn insert(&self, user: User, password: impl Into<String>) {

@@ -59,9 +59,7 @@ pub fn init_subscriber(config: TelemetryConfig) -> bool {
 
     match config.format {
         LogFormat::Json => {
-            let fmt_layer = tracing_subscriber::fmt::layer()
-                .json()
-                .flatten_event(true);
+            let fmt_layer = tracing_subscriber::fmt::layer().json().flatten_event(true);
             tracing_subscriber::registry()
                 .with(filter)
                 .with(fmt_layer)

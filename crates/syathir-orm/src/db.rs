@@ -15,7 +15,7 @@
 
 use std::time::Duration;
 
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, TransactionTrait};
 use syathir_core::{Result, SyathirError};
 
 /// Thin wrapper around [`DatabaseConnection`].
@@ -35,14 +35,21 @@ pub struct DbOptions {
     pub sqlx_logging: bool,
 }
 
+/// Default database connection pool configurations.
+pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 10;
+pub const DEFAULT_DB_MIN_CONNECTIONS: u32 = 1;
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+pub const DEFAULT_MAX_LIFETIME: Duration = Duration::from_secs(1800);
+
 impl Default for DbOptions {
     fn default() -> Self {
         Self {
-            max_connections: 10,
-            min_connections: 1,
-            connect_timeout: Duration::from_secs(8),
-            idle_timeout: Some(Duration::from_secs(300)),
-            max_lifetime: Some(Duration::from_secs(1800)),
+            max_connections: DEFAULT_DB_MAX_CONNECTIONS,
+            min_connections: DEFAULT_DB_MIN_CONNECTIONS,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
+            max_lifetime: Some(DEFAULT_MAX_LIFETIME),
             sqlx_logging: false,
         }
     }
@@ -168,7 +175,6 @@ impl Db {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
-        use sea_orm::TransactionTrait;
         let txn = self
             .conn
             .begin()
@@ -194,11 +200,7 @@ impl Db {
     /// `SELECT set_config($1, $2, true)` with `app.current_<scope_name>_id`,
     /// enforcing fail-closed Row Level Security for any defined scope hierarchy
     /// (e.g. `[("organization", "12"), ("branch", "34")]` or `[("tenant", "1"), ("location", "2")]`).
-    pub async fn with_scope_transaction<F, T>(
-        &self,
-        scopes: &[(&str, &str)],
-        f: F,
-    ) -> Result<T>
+    pub async fn with_scope_transaction<F, T>(&self, scopes: &[(&str, &str)], f: F) -> Result<T>
     where
         F: for<'c> FnOnce(
             &'c sea_orm::DatabaseTransaction,
@@ -216,7 +218,7 @@ impl Db {
             }
         }
 
-        use sea_orm::{Statement, TransactionTrait};
+        use sea_orm::Statement;
         let txn = self
             .conn
             .begin()
@@ -282,7 +284,8 @@ impl Db {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
-        self.with_scope_transaction(&[("tenant", tenant_id)], f).await
+        self.with_scope_transaction(&[("tenant", tenant_id)], f)
+            .await
     }
 
     /// Execute closure inside a tenant- and location-scoped transaction.
@@ -421,7 +424,9 @@ mod tests {
         assert!(err1.to_string().contains("fail-closed"));
 
         let err2 = db
-            .with_scope_transaction(&[("organization", "   ")], |_txn| Box::pin(async { Ok(()) }))
+            .with_scope_transaction(&[("organization", "   ")], |_txn| {
+                Box::pin(async { Ok(()) })
+            })
             .await
             .unwrap_err();
         assert!(err2.to_string().contains("fail-closed"));

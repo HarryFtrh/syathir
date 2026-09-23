@@ -68,7 +68,8 @@ pub fn generate_diff_migration_sql(
                 "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
                 AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint".to_string()
             } else {
-                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint".to_string()
+                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
+                    .to_string()
             };
             up_lines.push(format!(
                 "-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\
@@ -133,7 +134,8 @@ pub fn generate_diff_migration_sql(
                 "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
                 AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint".to_string()
             } else {
-                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint".to_string()
+                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
+                    .to_string()
             };
             down_lines.push(format!(
                 "ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
@@ -153,7 +155,10 @@ pub fn generate_diff_migration_sql(
         for field in &model_diff.added_fields {
             let col_def = generate_column_def(field, dialect);
             up_lines.push(format!("ALTER TABLE {table_name} ADD COLUMN {col_def};"));
-            down_lines.insert(0, format!("ALTER TABLE {table_name} DROP COLUMN {};", field.name));
+            down_lines.insert(
+                0,
+                format!("ALTER TABLE {table_name} DROP COLUMN {};", field.name),
+            );
 
             if (field.is_unique || field.is_indexed) && !field.is_primary {
                 let idx_name = format!("idx_{table_name}_{}", field.name);
@@ -168,7 +173,10 @@ pub fn generate_diff_migration_sql(
 
         // Dropped columns (truly reversible down-migration)
         for field in &model_diff.dropped_fields {
-            up_lines.push(format!("ALTER TABLE {table_name} DROP COLUMN {};", field.name));
+            up_lines.push(format!(
+                "ALTER TABLE {table_name} DROP COLUMN {};",
+                field.name
+            ));
             let col_def = generate_column_def(field, dialect);
             down_lines.insert(0, format!("ALTER TABLE {table_name} ADD COLUMN {col_def};"));
 
@@ -276,7 +284,13 @@ pub fn generate_diff_migration_sql(
                 .new_model
                 .fields
                 .iter()
-                .filter(|nf| model_diff.old_model.fields.iter().any(|of| of.name == nf.name))
+                .filter(|nf| {
+                    model_diff
+                        .old_model
+                        .fields
+                        .iter()
+                        .any(|of| of.name == nf.name)
+                })
                 .map(|f| f.name.as_str())
                 .collect();
             let common_cols_str = common_cols.join(", ");

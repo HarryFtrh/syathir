@@ -29,7 +29,7 @@ impl CacheDriver for MemoryDriver {
     }
 
     async fn get(&self, key: &str) -> Result<Option<String>> {
-        let store = self.store.read().unwrap();
+        let store = self.store.read().unwrap_or_else(|e| e.into_inner());
         if let Some((val, expires_at)) = store.get(key) {
             if Instant::now() < *expires_at {
                 return Ok(Some(val.clone()));
@@ -40,18 +40,18 @@ impl CacheDriver for MemoryDriver {
 
     async fn set(&self, key: &str, value: &str, ttl: Duration) -> Result<()> {
         let expires_at = Instant::now() + ttl;
-        let mut store = self.store.write().unwrap();
+        let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
         store.insert(key.to_string(), (value.to_string(), expires_at));
         Ok(())
     }
 
     async fn delete(&self, key: &str) -> Result<bool> {
-        let mut store = self.store.write().unwrap();
+        let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
         Ok(store.remove(key).is_some())
     }
 
     async fn flush(&self) -> Result<()> {
-        let mut store = self.store.write().unwrap();
+        let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
         store.clear();
         Ok(())
     }

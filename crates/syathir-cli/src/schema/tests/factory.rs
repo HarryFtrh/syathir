@@ -2,7 +2,6 @@ use super::super::codegen::factory::generate_factory_rs;
 use super::super::parser::parse_str;
 use super::super::validate::validate_schema;
 
-
 #[test]
 fn test_factory_generation() {
     let input = r#"
@@ -32,7 +31,8 @@ model Invoice {
     assert!(factory_rs.contains("impl InvoiceFactory"));
     assert!(factory_rs.contains("attributes.insert(\"tenant_id\".to_string(), json!(1))"));
     assert!(factory_rs.contains("attributes.insert(\"location_id\".to_string(), json!(1))"));
-    assert!(factory_rs.contains("attributes.insert(\"billing_email\".to_string(), json!(\"user@example.com\"))"));
+    assert!(factory_rs
+        .contains("attributes.insert(\"billing_email\".to_string(), json!(\"user@example.com\"))"));
     assert!(factory_rs.contains("attributes.insert(\"status\".to_string(), json!(\"PENDING\"))"));
     assert!(factory_rs.contains("pub fn set(mut self"));
     assert!(factory_rs.contains("pub fn make(&self) -> Value"));

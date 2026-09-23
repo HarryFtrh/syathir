@@ -218,9 +218,15 @@ fn test_validate_valid_enum_and_composite_constraints() {
     assert_eq!(ir.enums[0].name, "Status");
     assert_eq!(ir.enums[0].variants, vec!["Pending", "Active", "Suspended"]);
     assert_eq!(ir.models[0].composite_uniques.len(), 1);
-    assert_eq!(ir.models[0].composite_uniques[0], vec!["tenant_id", "email"]);
+    assert_eq!(
+        ir.models[0].composite_uniques[0],
+        vec!["tenant_id", "email"]
+    );
     assert_eq!(ir.models[0].composite_indexes.len(), 1);
-    assert_eq!(ir.models[0].composite_indexes[0], vec!["status", "tenant_id"]);
+    assert_eq!(
+        ir.models[0].composite_indexes[0],
+        vec!["status", "tenant_id"]
+    );
 }
 
 #[test]
@@ -253,4 +259,3 @@ fn test_validate_scope_self_parent_error() {
     let diags = res.unwrap_err();
     assert!(diags.iter().any(|d| d.code == "E0106"));
 }
-

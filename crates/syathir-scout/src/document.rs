@@ -1,7 +1,7 @@
 //! Searchable model contract and document representations.
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Trait implemented by models or entities that can be indexed and searched by Scout.
 pub trait Searchable: Send + Sync + 'static {
@@ -53,7 +53,11 @@ impl SearchDocument {
     }
 
     /// Attach an isolation scope to the document (e.g. `"tenant"`, `"location"`).
-    pub fn with_scope(mut self, scope_name: impl Into<String>, scope_id: impl Into<String>) -> Self {
+    pub fn with_scope(
+        mut self,
+        scope_name: impl Into<String>,
+        scope_id: impl Into<String>,
+    ) -> Self {
         self.scopes.insert(scope_name.into(), scope_id.into());
         self
     }

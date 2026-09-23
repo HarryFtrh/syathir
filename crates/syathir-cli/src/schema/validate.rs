@@ -77,10 +77,15 @@ impl<'a> SemanticResolver<'a> {
                     self.diagnostics.push(
                         Diagnostic::error(
                             "E0107",
-                            format!("scope `{}` references unknown parent scope `{}`", scope_def.name, parent),
+                            format!(
+                                "scope `{}` references unknown parent scope `{}`",
+                                scope_def.name, parent
+                            ),
                             scope_def.span,
                         )
-                        .with_help(format!("define `scope {parent}` before referencing it as a parent")),
+                        .with_help(format!(
+                            "define `scope {parent}` before referencing it as a parent"
+                        )),
                     );
                 }
             }
@@ -114,7 +119,9 @@ impl<'a> SemanticResolver<'a> {
                         format!("enum `{}` must define at least one variant", enum_def.name),
                         enum_def.span,
                     )
-                    .with_help("add variants to the enum definition, e.g. `enum Role { Admin, User }`"),
+                    .with_help(
+                        "add variants to the enum definition, e.g. `enum Role { Admin, User }`",
+                    ),
                 );
                 continue;
             }
@@ -201,13 +208,14 @@ impl<'a> SemanticResolver<'a> {
 
             for u_cols in &model.composite_uniques {
                 if u_cols.len() < 2 {
-                    self.diagnostics.push(
-                        Diagnostic::error(
-                            "E0204",
-                            format!("composite @unique in model `{}` must specify at least 2 fields", model.name),
-                            model.span,
-                        )
-                    );
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0204",
+                        format!(
+                            "composite @unique in model `{}` must specify at least 2 fields",
+                            model.name
+                        ),
+                        model.span,
+                    ));
                 }
                 for col in u_cols {
                     if !model.fields.iter().any(|f| &f.name == col) {
@@ -225,13 +233,14 @@ impl<'a> SemanticResolver<'a> {
 
             for idx_cols in &model.composite_indexes {
                 if idx_cols.len() < 2 {
-                    self.diagnostics.push(
-                        Diagnostic::error(
-                            "E0204",
-                            format!("composite @index in model `{}` must specify at least 2 fields", model.name),
-                            model.span,
-                        )
-                    );
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0204",
+                        format!(
+                            "composite @index in model `{}` must specify at least 2 fields",
+                            model.name
+                        ),
+                        model.span,
+                    ));
                 }
                 for col in idx_cols {
                     if !model.fields.iter().any(|f| &f.name == col) {
@@ -266,7 +275,8 @@ impl<'a> SemanticResolver<'a> {
                 }
 
                 if field.is_autoincrement()
-                    && (!field.is_primary() || !matches!(field.field_type, FieldType::Id | FieldType::Int))
+                    && (!field.is_primary()
+                        || !matches!(field.field_type, FieldType::Id | FieldType::Int))
                 {
                     self.diagnostics.push(
                         Diagnostic::error(
@@ -381,7 +391,10 @@ impl<'a> SemanticResolver<'a> {
                                     );
                                 }
                             }
-                        } else if !matches!(field.field_type, FieldType::String(_) | FieldType::Text) {
+                        } else if !matches!(
+                            field.field_type,
+                            FieldType::String(_) | FieldType::Text
+                        ) {
                             self.diagnostics.push(Diagnostic::error(
                                 "E0301",
                                 format!(
@@ -416,14 +429,19 @@ impl<'a> SemanticResolver<'a> {
                                 ),
                                 attr.span,
                             )
-                            .with_help("`@min` constraint can only be used on `int` or `decimal` fields"),
+                            .with_help(
+                                "`@min` constraint can only be used on `int` or `decimal` fields",
+                            ),
                         );
                     }
                 }
                 Attribute::Max(_) => {
                     if !matches!(
                         field.field_type,
-                        FieldType::String(_) | FieldType::Text | FieldType::Int | FieldType::Decimal(_)
+                        FieldType::String(_)
+                            | FieldType::Text
+                            | FieldType::Int
+                            | FieldType::Decimal(_)
                     ) {
                         self.diagnostics.push(Diagnostic::error(
                             "E0304",
@@ -459,7 +477,9 @@ impl<'a> SemanticResolver<'a> {
                                 ),
                                 attr.span,
                             )
-                            .with_help(format!("declare `scope {scope_name}` at the top of your schema")),
+                            .with_help(format!(
+                                "declare `scope {scope_name}` at the top of your schema"
+                            )),
                         );
                     }
                 }
@@ -473,22 +493,35 @@ impl<'a> SemanticResolver<'a> {
             for field in &model.fields {
                 for attr in &field.attributes {
                     if let Attribute::References(fk) = &attr.node {
-                        let Some(target_model_sym) = self.symbols.resolve_model(&fk.target_model) else {
+                        let Some(target_model_sym) = self.symbols.resolve_model(&fk.target_model)
+                        else {
                             self.diagnostics.push(
                                 Diagnostic::error(
                                     "E0201",
-                                    format!("cannot find model `{}` in this schema", fk.target_model),
+                                    format!(
+                                        "cannot find model `{}` in this schema",
+                                        fk.target_model
+                                    ),
                                     attr.span,
                                 )
-                                .with_label(attr.span, format!("model `{}` does not exist", fk.target_model))
+                                .with_label(
+                                    attr.span,
+                                    format!("model `{}` does not exist", fk.target_model),
+                                )
                                 .with_note(format!("referenced by `{}.{}`", model.name, field.name))
-                                .with_help("ensure the referenced model is declared in schema.syathir"),
+                                .with_help(
+                                    "ensure the referenced model is declared in schema.syathir",
+                                ),
                             );
                             continue;
                         };
 
-                        let Some(target_field_sym) = self.symbols.resolve_field(target_model_sym, &fk.target_field) else {
-                            let available: Vec<&str> = target_model_sym.fields.keys().map(|s| s.as_str()).collect();
+                        let Some(target_field_sym) = self
+                            .symbols
+                            .resolve_field(target_model_sym, &fk.target_field)
+                        else {
+                            let available: Vec<&str> =
+                                target_model_sym.fields.keys().map(|s| s.as_str()).collect();
                             self.diagnostics.push(
                                 Diagnostic::error(
                                     "E0202",
@@ -498,9 +531,19 @@ impl<'a> SemanticResolver<'a> {
                                     ),
                                     attr.span,
                                 )
-                                .with_label(attr.span, format!("field `{}` not found in model `{}`", fk.target_field, fk.target_model))
+                                .with_label(
+                                    attr.span,
+                                    format!(
+                                        "field `{}` not found in model `{}`",
+                                        fk.target_field, fk.target_model
+                                    ),
+                                )
                                 .with_note(format!("referenced by `{}.{}`", model.name, field.name))
-                                .with_help(format!("available fields in `{}`: {}", fk.target_model, available.join(", "))),
+                                .with_help(format!(
+                                    "available fields in `{}`: {}",
+                                    fk.target_model,
+                                    available.join(", ")
+                                )),
                             );
                             continue;
                         };
@@ -584,8 +627,13 @@ impl<'a> SemanticResolver<'a> {
                             });
                         }
                         Attribute::References(fk) => {
-                            if let Some(target_model_sym) = self.symbols.resolve_model(&fk.target_model) {
-                                if let Some(target_field_sym) = self.symbols.resolve_field(target_model_sym, &fk.target_field) {
+                            if let Some(target_model_sym) =
+                                self.symbols.resolve_model(&fk.target_model)
+                            {
+                                if let Some(target_field_sym) = self
+                                    .symbols
+                                    .resolve_field(target_model_sym, &fk.target_field)
+                                {
                                     resolved_fk = Some(ResolvedForeignKey {
                                         source_field_id: field_id,
                                         target_model_id: target_model_sym.id,
@@ -614,7 +662,10 @@ impl<'a> SemanticResolver<'a> {
                     scope: ast_field.scope().map(|s| s.to_string()),
                     min_val: ast_field.min_val(),
                     max_len: ast_field.max_length(),
-                    is_email: ast_field.attributes.iter().any(|a| matches!(a.node, Attribute::Email)),
+                    is_email: ast_field
+                        .attributes
+                        .iter()
+                        .any(|a| matches!(a.node, Attribute::Email)),
                     default_value: resolved_default,
                     foreign_key: resolved_fk,
                     span: ast_field.span,

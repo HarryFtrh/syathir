@@ -160,7 +160,9 @@ impl MemoryQueue {
                 break;
             };
 
-            let mut envelope = guard.remove(idx).expect("job envelope exists");
+            let Some(mut envelope) = guard.remove(idx) else {
+                continue;
+            };
             drop(guard);
 
             envelope.metadata.attempts += 1;
@@ -263,10 +265,10 @@ impl Queue for MemoryQueue {
         };
 
         tracing::debug!(job_id = %metadata.job_id, job = job_name, "queue push");
-        self.inner.lock().await.push_back(JobEnvelope {
-            job,
-            metadata,
-        });
+        self.inner
+            .lock()
+            .await
+            .push_back(JobEnvelope { job, metadata });
         Ok(())
     }
 
@@ -329,7 +331,10 @@ impl JobRegistry {
             let fut = handler(payload.to_string());
             Box::pin(fut) as BoxFutureResult
         });
-        self.handlers.write().unwrap().insert(job_name.into(), h);
+        self.handlers
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(job_name.into(), h);
     }
 
     /// Execute a job by name with the given payload string.
@@ -337,7 +342,7 @@ impl JobRegistry {
         let handler = self
             .handlers
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(name)
             .cloned()
             .ok_or_else(|| {
@@ -352,6 +357,7 @@ impl JobRegistry {
 pub struct RedisQueue {
     client: redis::Client,
     queue_name: String,
+    prefix: String,
 }
 
 #[cfg(feature = "redis-driver")]
@@ -359,6 +365,7 @@ impl std::fmt::Debug for RedisQueue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RedisQueue")
             .field("queue_name", &self.queue_name)
+            .field("prefix", &self.prefix)
             .finish()
     }
 }
@@ -371,6 +378,7 @@ impl RedisQueue {
         Ok(Self {
             client,
             queue_name: "default".into(),
+            prefix: "syathir_queue".into(),
         })
     }
 
@@ -379,8 +387,21 @@ impl RedisQueue {
         self
     }
 
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
     pub fn queue_name(&self) -> &str {
         &self.queue_name
+    }
+
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    fn redis_key(&self) -> String {
+        format!("{}:{}", self.prefix, self.queue_name)
     }
 
     pub async fn push(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
@@ -405,7 +426,7 @@ impl RedisQueue {
         let json = serde_json::to_string(&job)
             .map_err(|e| SyathirError::Internal(format!("Failed to serialize job: {e}")))?;
 
-        let key = format!("syathir_queue:{}", self.queue_name);
+        let key = self.redis_key();
         let _: () = conn
             .rpush(key, json)
             .await
@@ -422,7 +443,7 @@ impl RedisQueue {
             .await
             .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
 
-        let key = format!("syathir_queue:{}", self.queue_name);
+        let key = self.redis_key();
         let val: Option<String> = conn
             .lpop(key, None)
             .await
@@ -447,7 +468,7 @@ impl RedisQueue {
             .await
             .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
 
-        let key = format!("syathir_queue:{}", self.queue_name);
+        let key = self.redis_key();
         let len: usize = conn
             .llen(key)
             .await
@@ -461,6 +482,7 @@ impl RedisQueue {
 pub struct DatabaseQueue {
     db: sea_orm::DatabaseConnection,
     queue_name: String,
+    table_name: String,
 }
 
 #[cfg(feature = "database-driver")]
@@ -469,6 +491,7 @@ impl DatabaseQueue {
         Self {
             db,
             queue_name: "default".into(),
+            table_name: "_syathir_jobs".into(),
         }
     }
 
@@ -477,18 +500,80 @@ impl DatabaseQueue {
         self
     }
 
+    pub fn with_table(mut self, table: impl Into<String>) -> Self {
+        self.table_name = table.into();
+        self
+    }
+
     pub fn queue_name(&self) -> &str {
         &self.queue_name
+    }
+
+    pub fn table_name(&self) -> &str {
+        &self.table_name
+    }
+
+    /// Automatically ensure the job queue table and indexes exist.
+    pub async fn ensure_table(&self) -> Result<()> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+
+        let ddl = match backend {
+            sea_orm::DatabaseBackend::Postgres => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    id VARCHAR(64) PRIMARY KEY,
+                    queue VARCHAR(64) NOT NULL,
+                    name VARCHAR(128) NOT NULL,
+                    payload TEXT NOT NULL,
+                    attempts BIGINT NOT NULL DEFAULT 0,
+                    max_attempts BIGINT NOT NULL DEFAULT 3,
+                    available_at BIGINT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_{table}_queue_avail ON {table} (queue, available_at);"
+            ),
+            _ => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    id VARCHAR(64) PRIMARY KEY,
+                    queue VARCHAR(64) NOT NULL,
+                    name VARCHAR(128) NOT NULL,
+                    payload TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL DEFAULT 3,
+                    available_at BIGINT NOT NULL
+                );"
+            ),
+        };
+
+        self.db
+            .execute(Statement::from_string(backend, ddl))
+            .await
+            .map_err(|e| {
+                SyathirError::Database(format!("Failed to create queue table '{table}': {e}"))
+            })?;
+
+        Ok(())
     }
 
     pub async fn push(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
         use sea_orm::{ConnectionTrait, Statement};
         let id = format!("job-{}", Uuid::new_v4());
         let now = current_timestamp_ms() as i64;
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+
+        let sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => {
+                format!("INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at) VALUES ($1, $2, $3, $4, $5, $6, $7)")
+            }
+            _ => {
+                format!("INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            }
+        };
 
         let stmt = Statement::from_sql_and_values(
-            self.db.get_database_backend(),
-            "INSERT INTO _syathir_jobs (id, queue, name, payload, attempts, max_attempts, available_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            backend,
+            &sql,
             [
                 id.clone().into(),
                 self.queue_name.clone().into(),
@@ -511,30 +596,35 @@ impl DatabaseQueue {
     pub async fn pop(&self) -> Result<Option<JobPayload>> {
         use sea_orm::{ConnectionTrait, Statement};
         let now = current_timestamp_ms() as i64;
+        let table = &self.table_name;
 
         let select_sql = match self.db.get_database_backend() {
             sea_orm::DatabaseBackend::Postgres => {
-                "DELETE FROM _syathir_jobs WHERE id = (
-                    SELECT id FROM _syathir_jobs
+                format!(
+                    "DELETE FROM {table} WHERE id = (
+                    SELECT id FROM {table}
                     WHERE queue = $1 AND available_at <= $2
                     ORDER BY id ASC
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
                 ) RETURNING id, queue, name, payload, attempts, max_attempts, available_at"
+                )
             }
             _ => {
-                "DELETE FROM _syathir_jobs WHERE id = (
-                    SELECT id FROM _syathir_jobs
-                    WHERE queue = $1 AND available_at <= $2
+                format!(
+                    "DELETE FROM {table} WHERE id = (
+                    SELECT id FROM {table}
+                    WHERE queue = ? AND available_at <= ?
                     ORDER BY id ASC
                     LIMIT 1
                 ) RETURNING id, queue, name, payload, attempts, max_attempts, available_at"
+                )
             }
         };
 
         let stmt = Statement::from_sql_and_values(
             self.db.get_database_backend(),
-            select_sql,
+            &select_sql,
             [self.queue_name.clone().into(), now.into()],
         );
 
@@ -545,13 +635,27 @@ impl DatabaseQueue {
             .map_err(|e| SyathirError::Database(format!("Failed to pop database job: {e}")))?;
 
         if let Some(row) = query_res {
-            let id: String = row.try_get("", "id").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let queue: String = row.try_get("", "queue").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let name: String = row.try_get("", "name").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let payload: String = row.try_get("", "payload").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let attempts: i64 = row.try_get("", "attempts").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let max_attempts: i64 = row.try_get("", "max_attempts").map_err(|e| SyathirError::Database(e.to_string()))?;
-            let available_at: i64 = row.try_get("", "available_at").map_err(|e| SyathirError::Database(e.to_string()))?;
+            let id: String = row
+                .try_get("", "id")
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            let queue: String = row
+                .try_get("", "queue")
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            let name: String = row
+                .try_get("", "name")
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            let payload: String = row
+                .try_get("", "payload")
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            let attempts: i64 = row
+                .try_get("", "attempts")
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            let max_attempts: i64 = row
+                .try_get("", "max_attempts")
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            let available_at: i64 = row
+                .try_get("", "available_at")
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
 
             Ok(Some(JobPayload {
                 id,

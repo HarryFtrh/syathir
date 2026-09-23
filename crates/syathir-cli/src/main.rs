@@ -203,22 +203,22 @@ enum Commands {
     #[command(name = "clickhouse:ddl", alias = "clickhouse")]
     ClickHouse {
         /// Target database name in ClickHouse
-        #[arg(long, default_value = "analytics")]
+        #[arg(long, default_value = "analytics", env = "CLICKHOUSE_DB")]
         database: String,
         /// PostgreSQL host
-        #[arg(long, default_value = "127.0.0.1")]
+        #[arg(long, default_value = "127.0.0.1", env = "PGHOST")]
         pg_host: String,
         /// PostgreSQL port
-        #[arg(long, default_value_t = 5432)]
+        #[arg(long, default_value_t = 5432, env = "PGPORT")]
         pg_port: u16,
         /// PostgreSQL database name
-        #[arg(long, default_value = "syathir")]
+        #[arg(long, default_value = "syathir", env = "PGDATABASE")]
         pg_db: String,
         /// PostgreSQL username
-        #[arg(long, default_value = "postgres")]
+        #[arg(long, default_value = "postgres", env = "PGUSER")]
         pg_user: String,
         /// PostgreSQL password
-        #[arg(long, default_value = "postgres")]
+        #[arg(long, default_value = "postgres", env = "PGPASSWORD")]
         pg_password: String,
     },
 
@@ -375,7 +375,11 @@ pub fn main() -> Result<()> {
     match cli.command {
         Commands::About => about(),
         Commands::Check { path, schema } => {
-            let schema_path = if schema.is_absolute() { schema } else { path.join(schema) };
+            let schema_path = if schema.is_absolute() {
+                schema
+            } else {
+                path.join(schema)
+            };
             check::run_preflight_check(&path, &schema_path)?;
         }
         Commands::RouteList { path } => {
@@ -385,31 +389,55 @@ pub fn main() -> Result<()> {
         Commands::New { name, path } => new_app(&name, &path)?,
         Commands::Add { kind, name, path } => add(kind, &name, &path)?,
         Commands::Serve { path } => serve_cmd(&path)?,
-        Commands::Generate { schema, path, dialect, inertia, api, modular, stubs } => {
-            generate_cmd(&schema, &path, &dialect, inertia, api, modular, stubs)?
-        }
-        Commands::StubPublish { path, force } => {
-            stub_publish_cmd(&path, force)?
-        }
-        Commands::OpenApiExport { schema, output, title, version, path } => {
-            openapi_export_cmd(&schema, &output, &title, &version, &path)?
-        }
+        Commands::Generate {
+            schema,
+            path,
+            dialect,
+            inertia,
+            api,
+            modular,
+            stubs,
+        } => generate_cmd(&schema, &path, &dialect, inertia, api, modular, stubs)?,
+        Commands::StubPublish { path, force } => stub_publish_cmd(&path, force)?,
+        Commands::OpenApiExport {
+            schema,
+            output,
+            title,
+            version,
+            path,
+        } => openapi_export_cmd(&schema, &output, &title, &version, &path)?,
         Commands::Schema { action } => match action {
             SchemaCmd::Check { schema, path } => schema_check_cmd(&schema, &path)?,
-            SchemaCmd::Generate { schema, path, dialect, inertia, api, modular, stubs } => {
-                generate_cmd(&schema, &path, &dialect, inertia, api, modular, stubs)?
-            }
-            SchemaCmd::ExportOpenApi { schema, output, title, version, path } => {
-                openapi_export_cmd(&schema, &output, &title, &version, &path)?
-            }
-            SchemaCmd::Diff { name, schema, path, dialect } => {
-                migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?
-            }
+            SchemaCmd::Generate {
+                schema,
+                path,
+                dialect,
+                inertia,
+                api,
+                modular,
+                stubs,
+            } => generate_cmd(&schema, &path, &dialect, inertia, api, modular, stubs)?,
+            SchemaCmd::ExportOpenApi {
+                schema,
+                output,
+                title,
+                version,
+                path,
+            } => openapi_export_cmd(&schema, &output, &title, &version, &path)?,
+            SchemaCmd::Diff {
+                name,
+                schema,
+                path,
+                dialect,
+            } => migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?,
         },
         Commands::Migrate { path } => pollster_run(migrate_cmd(path))?,
-        Commands::MigrateDiff { name, schema, path, dialect } => {
-            migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?
-        }
+        Commands::MigrateDiff {
+            name,
+            schema,
+            path,
+            dialect,
+        } => migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?,
         Commands::MigrationStatus { path } => pollster_run(migration_status_cmd(path))?,
         Commands::Rollback { path, steps } => pollster_run(rollback_cmd(path, steps))?,
         Commands::Work { queue, path } => work_cmd(&queue, &path)?,
@@ -442,9 +470,14 @@ pub fn main() -> Result<()> {
 
 fn work_cmd(queue: &str, path: &Path) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let has_worker_bin = root.join("src/bin/worker.rs").exists() || root.join("src/bin/work.rs").exists();
+    let has_worker_bin =
+        root.join("src/bin/worker.rs").exists() || root.join("src/bin/work.rs").exists();
     if has_worker_bin {
-        let bin_name = if root.join("src/bin/worker.rs").exists() { "worker" } else { "work" };
+        let bin_name = if root.join("src/bin/worker.rs").exists() {
+            "worker"
+        } else {
+            "work"
+        };
         println!("syathir work — spawning cargo run --bin {bin_name} -- --queue {queue}");
         let status = std::process::Command::new("cargo")
             .args(["run", "--bin", bin_name, "--", "--queue", queue])
@@ -458,7 +491,10 @@ fn work_cmd(queue: &str, path: &Path) -> Result<()> {
     }
 
     println!("syathir work — queue `{queue}`");
-    println!("No src/bin/worker.rs or src/bin/work.rs found in {}.", root.display());
+    println!(
+        "No src/bin/worker.rs or src/bin/work.rs found in {}.",
+        root.display()
+    );
     println!("To process queued jobs with your application's registered jobs, create `src/bin/worker.rs`");
     println!("or start your queue worker from your application entrypoint.");
     println!("Hint: see `syathir::queue::Queue` and `syathir_queue::MemoryQueue`.");
@@ -552,14 +588,7 @@ where
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-fn clickhouse_ddl_cmd(
-    db: &str,
-    host: &str,
-    port: u16,
-    pg_db: &str,
-    user: &str,
-    pass: &str,
-) {
+fn clickhouse_ddl_cmd(db: &str, host: &str, port: u16, pg_db: &str, user: &str, pass: &str) {
     use syathir_orm::ClickHouseDdl;
 
     println!("-- ==========================================================================");
@@ -572,7 +601,15 @@ fn clickhouse_ddl_cmd(
     println!("{mat_ddl}\n");
 
     println!("-- 2. Federated PostgreSQL Engine Table (direct real-time query without sync):");
-    let fed_ddl = ClickHouseDdl::create_federated_postgres_table("pg_orders", host, port, pg_db, "orders", user, pass);
+    let fed_ddl = ClickHouseDdl::create_federated_postgres_table(
+        "pg_orders",
+        host,
+        port,
+        pg_db,
+        "orders",
+        user,
+        pass,
+    );
     println!("{fed_ddl}\n");
 
     println!("-- 3. High-Throughput Analytics Table (for async application batch ingestion):");
@@ -677,12 +714,69 @@ validator = {{ version = "0.19", features = ["derive"] }}
         ),
     )?;
 
-    fs::write(
-        root.join(".env"),
-        format!(
-            "APP_NAME={slug}\nAPP_ENV=local\nAPP_DEBUG=true\nAPP_HOST=127.0.0.1\nAPP_PORT=8000\nLOG_LEVEL=info,syathir=debug\nDATABASE_URL=postgres://postgres:postgres@localhost:5432/{crate_name}\n"
-        ),
-    )?;
+    let env_content = format!(
+        r#"# Application & Runtime
+APP_NAME={slug}
+APP_ENV=local
+APP_DEBUG=true
+APP_KEY=base64:dev_secret_key_change_in_production_32bytes_minimum
+APP_HOST=127.0.0.1
+APP_PORT=8000
+LOG_LEVEL=info,syathir=debug
+
+# Security & CORS
+CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
+CSRF_COOKIE_NAME=_csrf_token
+CSRF_HEADER_NAME=X-CSRF-Token
+TRUST_PROXY_HEADERS=false
+RATE_LIMIT_MAX=60
+RATE_LIMIT_WINDOW_SECS=60
+
+# Database
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/{crate_name}
+# DATABASE_READ_URL=
+DB_MAX_CONNECTIONS=10
+DB_MIN_CONNECTIONS=1
+DB_CONNECT_TIMEOUT=8
+DB_LOGGING=false
+
+# ClickHouse Analytics
+CLICKHOUSE_URL=http://localhost:8123
+CLICKHOUSE_DB=default
+CLICKHOUSE_USER=default
+CLICKHOUSE_PASSWORD=
+
+# Authentication & Throttle
+AUTH_TOKEN_TTL_SECS=2592000
+AUTH_THROTTLE_MAX_ATTEMPTS=5
+AUTH_THROTTLE_WINDOW_SECS=60
+AUTH_THROTTLE_LOCKOUT_SECS=900
+
+# Queue & Cache
+QUEUE_NAME=default
+QUEUE_MAX_RETRIES=3
+QUEUE_BACKOFF_MS=100
+CACHE_DRIVER=memory
+CACHE_PREFIX={slug}_cache
+# REDIS_URL=redis://127.0.0.1:6379
+
+# Storage
+STORAGE_DISK=local
+STORAGE_ROOT=storage/app
+# AWS_ACCESS_KEY_ID=
+# AWS_SECRET_ACCESS_KEY=
+# AWS_REGION=us-east-1
+# AWS_BUCKET=
+
+# Mail
+MAIL_DRIVER=log
+MAIL_FROM_ADDRESS=no-reply@{slug}.local
+MAIL_FROM_NAME="{slug}"
+"#
+    );
+
+    fs::write(root.join(".env"), &env_content)?;
+    fs::write(root.join(".env.example"), &env_content)?;
 
     fs::write(
         src.join("config.rs"),
@@ -1003,7 +1097,11 @@ spec:
   Precision in Motion — Enterprise Modular Monolith
 "#
     );
-    println!(" [✓] Created Syathir application `{}` at {}", slug, root.display());
+    println!(
+        " [✓] Created Syathir application `{}` at {}",
+        slug,
+        root.display()
+    );
     println!(" [✓] Initialized `src/config.rs` with fail-fast typed configuration");
     println!(" [✓] Initialized `schema.syathir` with `@tenant` Fail-Closed RLS & `@timestamps`");
     println!(" [✓] Initialized Caddyfile, Dockerfile, docker-compose.yml & Kubernetes manifests");
@@ -1012,7 +1110,9 @@ spec:
     println!("  1. cd {}", slug);
     println!("  2. syathir schema generate   # Compile schema into models, DTOs & migrations");
     println!("  3. cargo run                 # Launch HTTP server");
-    println!("  4. docker compose up -d      # Launch anti-downtime stack (App + Caddy + PostgreSQL)\n");
+    println!(
+        "  4. docker compose up -d      # Launch anti-downtime stack (App + Caddy + PostgreSQL)\n"
+    );
     Ok(())
 }
 
@@ -1115,10 +1215,10 @@ DROP TABLE IF EXISTS {table_name};
         format!(
             r#"-- migration: {slug}
 -- migrate:up
--- TODO: write DDL (e.g. ALTER TABLE ... ADD COLUMN ...)
+-- Write DDL statements here (e.g. ALTER TABLE ... ADD COLUMN ...)
 
 -- migrate:down
--- TODO: reverse DDL
+-- Write rollback DDL statements here
 "#
         )
     };
@@ -1133,7 +1233,9 @@ async fn migrate_cmd(path: PathBuf) -> Result<()> {
     let root = path.canonicalize().unwrap_or(path);
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("Database: {url}");
-    let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = Db::connect(&url)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let migrator = Migrator::new(root.join("migrations"));
     let ran = migrator.up(&db).await.map_err(|e| anyhow::anyhow!("{e}"))?;
     if ran.is_empty() {
@@ -1152,9 +1254,14 @@ async fn rollback_cmd(path: PathBuf, steps: u32) -> Result<()> {
     let root = path.canonicalize().unwrap_or(path);
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("Database: {url}");
-    let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = Db::connect(&url)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let migrator = Migrator::new(root.join("migrations"));
-    let rolled = migrator.down(&db, steps).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let rolled = migrator
+        .down(&db, steps)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     if rolled.is_empty() {
         println!("Nothing to roll back.");
     } else {
@@ -1170,9 +1277,14 @@ async fn migration_status_cmd(path: PathBuf) -> Result<()> {
     use syathir_orm::{resolve_database_url, Db, Migrator};
     let root = path.canonicalize().unwrap_or(path);
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = Db::connect(&url)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let migrator = Migrator::new(root.join("migrations"));
-    let statuses = migrator.status(&db).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let statuses = migrator
+        .status(&db)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     if statuses.is_empty() {
         println!("No migrations found in migrations/");
         return Ok(());
@@ -1234,7 +1346,10 @@ fn generate_cmd(
         schema_path.to_path_buf()
     };
 
-    println!("Compiling schema: {} [dialect: {dialect}]", schema_file.display());
+    println!(
+        "Compiling schema: {} [dialect: {dialect}]",
+        schema_file.display()
+    );
     let opts = schema::GeneratorOptions {
         dialect: dialect.to_string(),
         inertia: inertia && !api_only,
@@ -1251,7 +1366,9 @@ fn generate_cmd(
     }
     println!("\nDone! Your models, validation DTOs, resources, factories, and SQL migrations are in sync.");
     if modular {
-        println!("  ✓ Domain-driven modular mode: generated bounded contexts in src/modules/<domain>/");
+        println!(
+            "  ✓ Domain-driven modular mode: generated bounded contexts in src/modules/<domain>/"
+        );
     }
     if opts.inertia {
         println!("  ✓ Generated Vue 3 Inertia SFCs in resources/js/Pages/ and types in resources/js/types/");
@@ -1269,9 +1386,16 @@ fn stub_publish_cmd(project_root: &Path, force: bool) -> Result<()> {
     let mgr = schema::stubs::StubManager::new(&root, None);
     let published = mgr.publish_to(&target_stubs_dir, force)?;
     if published.is_empty() {
-        println!("No stubs were published (stubs already exist in {}). Use --force to overwrite.", target_stubs_dir.display());
+        println!(
+            "No stubs were published (stubs already exist in {}). Use --force to overwrite.",
+            target_stubs_dir.display()
+        );
     } else {
-        println!("Published {} stub template(s) to {}:", published.len(), target_stubs_dir.display());
+        println!(
+            "Published {} stub template(s) to {}:",
+            published.len(),
+            target_stubs_dir.display()
+        );
         for p in &published {
             let rel = p.strip_prefix(&root).unwrap_or(p);
             println!("  + {}", rel.display());
@@ -1305,16 +1429,21 @@ fn openapi_export_cmd(
         output_path.to_path_buf()
     };
 
-    println!("Exporting OpenAPI 3.1 specification for {}", schema_file.display());
+    println!(
+        "Exporting OpenAPI 3.1 specification for {}",
+        schema_file.display()
+    );
     let spec = schema::export_openapi_spec(&schema_file, title, version)?;
     let json_pretty = serde_json::to_string_pretty(&spec)?;
     fs::write(&target_out, json_pretty)?;
 
     let display = target_out.strip_prefix(&root).unwrap_or(&target_out);
-    println!("✓ Successfully exported OpenAPI 3.1 specification to {}", display.display());
+    println!(
+        "✓ Successfully exported OpenAPI 3.1 specification to {}",
+        display.display()
+    );
     Ok(())
 }
-
 
 fn migrate_diff_cmd(
     name: Option<&str>,
@@ -1333,7 +1462,10 @@ fn migrate_diff_cmd(
         schema_path.to_path_buf()
     };
 
-    println!("Diffing schema: {} against .syathir.lock [dialect: {dialect}]", schema_file.display());
+    println!(
+        "Diffing schema: {} against .syathir.lock [dialect: {dialect}]",
+        schema_file.display()
+    );
     let (mig_path, diff) = schema::generate_migration_diff(&schema_file, &root, name, dialect)?;
 
     println!("✓ Computed schema delta:");
@@ -1369,7 +1501,6 @@ fn migrate_diff_cmd(
     println!("Updated lockfile: .syathir.lock");
     Ok(())
 }
-
 
 fn add_job(name: &str, root: &Path) -> Result<()> {
     let type_name = to_pascal(name);
@@ -1569,7 +1700,11 @@ fn add_factory(name: &str, root: &Path) -> Result<()> {
     let schema_file = root.join("schema.syathir");
     let content = if schema_file.exists() {
         if let Ok(schema) = schema::check_schema(&schema_file) {
-            if let Some(m) = schema.models.iter().find(|m| m.name.eq_ignore_ascii_case(&model_name)) {
+            if let Some(m) = schema
+                .models
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(&model_name))
+            {
                 schema::codegen::factory::generate_factory_rs(m, &schema.enums)
             } else {
                 schema_fallback_factory(&type_name)
@@ -1623,7 +1758,6 @@ impl {type_name} {{
 "#
     )
 }
-
 
 fn add_seeder(name: &str, root: &Path) -> Result<()> {
     let type_name = to_pascal(name);
@@ -1888,7 +2022,7 @@ tokio = {{ version = "1", features = ["full"] }}
 
 use syathir::prelude::*;
 
-// TODO: `mod {slug};` after copying the module sources here.
+// Once module sources are copied, declare the module: mod {slug};
 
 #[tokio::main]
 async fn main() -> Result<()> {{

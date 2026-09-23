@@ -4,8 +4,8 @@
 //! Parser enforces syntactic grammar only; semantic validity is verified by `validate.rs`.
 
 use super::ast::{
-    Attribute, DefaultValue, EnumDef, FieldDef, FieldType, ForeignKeyRef, ModelDef, Position, Schema,
-    ScopeDef, Span, Spanned,
+    Attribute, DefaultValue, EnumDef, FieldDef, FieldType, ForeignKeyRef, ModelDef, Position,
+    Schema, ScopeDef, Span, Spanned,
 };
 use super::error::{Diagnostic, DiagnosticResult};
 use super::lexer::{Lexer, Token, TokenKind};
@@ -53,7 +53,11 @@ impl Parser {
             }
         }
 
-        Ok(Schema { scopes, enums, models })
+        Ok(Schema {
+            scopes,
+            enums,
+            models,
+        })
     }
 
     fn parse_scope(&mut self) -> DiagnosticResult<ScopeDef> {
@@ -134,14 +138,20 @@ impl Parser {
                         name: "created_at".to_string(),
                         field_type: FieldType::DateTime,
                         optional: false,
-                        attributes: vec![Spanned::new(Attribute::Default(DefaultValue::Now), dir_span)],
+                        attributes: vec![Spanned::new(
+                            Attribute::Default(DefaultValue::Now),
+                            dir_span,
+                        )],
                         span: dir_span,
                     });
                     fields.push(FieldDef {
                         name: "updated_at".to_string(),
                         field_type: FieldType::DateTime,
                         optional: false,
-                        attributes: vec![Spanned::new(Attribute::Default(DefaultValue::Now), dir_span)],
+                        attributes: vec![Spanned::new(
+                            Attribute::Default(DefaultValue::Now),
+                            dir_span,
+                        )],
                         span: dir_span,
                     });
                 } else if dir_name.eq_ignore_ascii_case("soft_deletes")
@@ -380,7 +390,12 @@ impl Parser {
 
     fn parse_default_value(&mut self) -> DiagnosticResult<DefaultValue> {
         let tok = self.peek().cloned().ok_or_else(|| {
-            Diagnostic::error("E0001", "Expected default value inside `@default(...)`", Span::dummy()).boxed()
+            Diagnostic::error(
+                "E0001",
+                "Expected default value inside `@default(...)`",
+                Span::dummy(),
+            )
+            .boxed()
         })?;
 
         match tok.kind {
@@ -406,12 +421,9 @@ impl Parser {
                     other => Ok(DefaultValue::String(other.to_string())),
                 }
             }
-            _ => Err(Diagnostic::error(
-                "E0001",
-                "Invalid default value expression",
-                tok.span,
-            )
-            .boxed()),
+            _ => Err(
+                Diagnostic::error("E0001", "Invalid default value expression", tok.span).boxed(),
+            ),
         }
     }
 

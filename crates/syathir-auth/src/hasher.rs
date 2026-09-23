@@ -1,9 +1,7 @@
 //! Password hashing and verification using Argon2id with cryptographically secure random salt.
 
 use argon2::{
-    password_hash::{
-        phc::PasswordHash, PasswordHasher, PasswordVerifier,
-    },
+    password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier},
     Argon2,
 };
 use syathir_core::{Result, SyathirError};
@@ -20,18 +18,46 @@ pub trait Hasher: Send + Sync {
 }
 
 /// Production-grade Argon2id password hasher using cryptographically secure random salt.
-#[derive(Clone, Default)]
-pub struct Argon2Hasher;
+#[derive(Clone)]
+pub struct Argon2Hasher {
+    params: argon2::Params,
+    allow_plaintext_dev: bool,
+}
+
+impl Default for Argon2Hasher {
+    fn default() -> Self {
+        Self {
+            params: argon2::Params::default(),
+            allow_plaintext_dev: !syathir_core::is_production(),
+        }
+    }
+}
 
 impl Argon2Hasher {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// Set custom Argon2 parameters (memory cost, iterations, parallelism).
+    pub fn with_params(mut self, params: argon2::Params) -> Self {
+        self.params = params;
+        self
+    }
+
+    /// Explicitly enable or disable plaintext fallback for testing/dev.
+    pub fn with_plaintext_fallback(mut self, allow: bool) -> Self {
+        self.allow_plaintext_dev = allow;
+        self
     }
 }
 
 impl Hasher for Argon2Hasher {
     fn hash(&self, password: &str) -> Result<String> {
-        let argon2 = Argon2::default();
+        let argon2 = Argon2::new(
+            argon2::Algorithm::Argon2id,
+            argon2::Version::V0x13,
+            self.params.clone(),
+        );
         let password_hash = argon2
             .hash_password(password.as_bytes())
             .map_err(|e| SyathirError::Config(format!("password hashing failed: {e}")))?
@@ -42,16 +68,18 @@ impl Hasher for Argon2Hasher {
     fn verify(&self, hash_or_plain: &str, password: &str) -> bool {
         if hash_or_plain.starts_with("$argon2") {
             if let Ok(parsed_hash) = PasswordHash::new(hash_or_plain) {
-                return Argon2::default()
+                let argon2 = Argon2::new(
+                    argon2::Algorithm::Argon2id,
+                    argon2::Version::V0x13,
+                    self.params.clone(),
+                );
+                return argon2
                     .verify_password(password.as_bytes(), &parsed_hash)
                     .is_ok();
             }
             false
         } else {
-            let is_prod = std::env::var("APP_ENV")
-                .map(|e| e.eq_ignore_ascii_case("production"))
-                .unwrap_or(false);
-            if is_prod {
+            if !self.allow_plaintext_dev {
                 tracing::error!("Plaintext password comparison rejected in production environment");
                 return false;
             }
@@ -63,12 +91,12 @@ impl Hasher for Argon2Hasher {
 
 /// Hash a plaintext password with Argon2id and a secure random salt.
 pub fn hash_password(password: &str) -> Result<String> {
-    Argon2Hasher.hash(password)
+    Argon2Hasher::default().hash(password)
 }
 
 /// Verify a plaintext password against an Argon2id hash (or constant-time fallback).
 pub fn verify_password(hash_or_plain: &str, password: &str) -> bool {
-    Argon2Hasher.verify(hash_or_plain, password)
+    Argon2Hasher::default().verify(hash_or_plain, password)
 }
 
 #[cfg(test)]

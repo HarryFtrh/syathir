@@ -8,9 +8,9 @@ pub mod channels;
 pub mod notification;
 pub mod notifier;
 
-pub use channels::{DatabaseChannel, LogDatabase, MemoryDatabase};
 #[cfg(feature = "database-channel")]
 pub use channels::SqlDatabaseChannel;
+pub use channels::{DatabaseChannel, LogDatabase, MemoryDatabase};
 pub use notification::{Channel, DatabaseNotification, Notifiable, Notification, RawMail};
 pub use notifier::Notifier;
 
@@ -57,7 +57,9 @@ mod tests {
 
         async fn to_database(&self, notifiable: &dyn Notifiable) -> Result<Option<Value>> {
             let _ = notifiable;
-            Ok(Some(json!({ "amount": self.amount, "type": "invoice_paid" })))
+            Ok(Some(
+                json!({ "amount": self.amount, "type": "invoice_paid" }),
+            ))
         }
     }
 

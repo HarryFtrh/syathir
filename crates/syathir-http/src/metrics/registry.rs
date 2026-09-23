@@ -76,7 +76,11 @@ impl MetricsRegistry {
 
         // Fast path: read lock
         {
-            let map = self.inner.request_counts.read().unwrap();
+            let map = self
+                .inner
+                .request_counts
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(metrics) = map.get(&key) {
                 metrics.record(duration_ms);
                 return;
@@ -84,7 +88,11 @@ impl MetricsRegistry {
         }
 
         // Slow path: write lock to insert entry
-        let mut map = self.inner.request_counts.write().unwrap();
+        let mut map = self
+            .inner
+            .request_counts
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         let metrics = map.entry(key).or_default();
         metrics.record(duration_ms);
     }
@@ -102,10 +110,16 @@ impl MetricsRegistry {
         // 2. Request count counter & latency histogram
         out.push_str("# HELP http_requests_total Total number of HTTP requests.\n");
         out.push_str("# TYPE http_requests_total counter\n");
-        out.push_str("# HELP http_request_duration_ms HTTP request latency histogram in milliseconds.\n");
+        out.push_str(
+            "# HELP http_request_duration_ms HTTP request latency histogram in milliseconds.\n",
+        );
         out.push_str("# TYPE http_request_duration_ms histogram\n");
 
-        let map = self.inner.request_counts.read().unwrap();
+        let map = self
+            .inner
+            .request_counts
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         for ((method, status), metrics) in map.iter() {
             let total = metrics.count.load(Ordering::Relaxed);
             let sum = metrics.sum_ms.load(Ordering::Relaxed);

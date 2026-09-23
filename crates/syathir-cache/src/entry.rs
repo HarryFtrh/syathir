@@ -1,7 +1,7 @@
 //! Cache entry representation with Stale-While-Revalidate timing metadata.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Generic envelope storing a cached value with exact SWR lifetime boundaries.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

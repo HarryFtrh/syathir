@@ -85,7 +85,11 @@ impl Driver for LocalDisk {
 
     async fn exists(&self, path: &str) -> Result<bool> {
         let full = self.resolve(path)?;
-        Ok(fs::try_exists(full).await.unwrap_or(false))
+        match fs::try_exists(full).await {
+            Ok(exists) => Ok(exists),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 }
 
@@ -200,6 +204,14 @@ impl Storage {
         self.default_disk()?.get(path).await
     }
 
+    pub async fn delete(&self, path: &str) -> Result<()> {
+        self.default_disk()?.delete(path).await
+    }
+
+    pub async fn exists(&self, path: &str) -> Result<bool> {
+        self.default_disk()?.exists(path).await
+    }
+
     #[cfg(feature = "s3")]
     /// Register an S3-compatible cloud storage disk (AWS S3, Cloudflare R2, MinIO).
     pub fn register_s3(&mut self, name: impl Into<String>, config: S3Config) -> Result<&mut Self> {
@@ -306,11 +318,10 @@ impl Driver for S3Driver {
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
         let clean = path.trim_start_matches('/');
-        let response = self
-            .bucket
-            .get_object(clean)
-            .await
-            .map_err(|e| SyathirError::NotFound(format!("S3 object not found '{clean}': {e}")))?;
+        let response =
+            self.bucket.get_object(clean).await.map_err(|e| {
+                SyathirError::NotFound(format!("S3 object not found '{clean}': {e}"))
+            })?;
         Ok(response.into_bytes().to_vec())
     }
 
@@ -328,8 +339,12 @@ impl Driver for S3Driver {
         match self.bucket.head_object(clean).await {
             Ok((_, 200..=299)) => Ok(true),
             Ok((_, 404)) => Ok(false),
-            Ok((_, _)) => Ok(false),
-            Err(_) => Ok(false),
+            Ok((_, status)) => Err(SyathirError::Internal(format!(
+                "S3 head_object unexpected status {status} on '{clean}'"
+            ))),
+            Err(e) => Err(SyathirError::Internal(format!(
+                "S3 head_object error on '{clean}': {e}"
+            ))),
         }
     }
 }
@@ -377,4 +392,3 @@ mod tests {
         assert!(config.path_style);
     }
 }
-

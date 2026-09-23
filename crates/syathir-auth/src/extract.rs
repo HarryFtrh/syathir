@@ -61,6 +61,7 @@ fn unauthorized_response() -> Response {
 ///
 /// Requires `Extension<Auth>` on the router (outer layer).
 pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
+    let auth_opt = req.extensions().get::<Auth>().cloned();
     let token = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -70,7 +71,13 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
                 .or_else(|| v.strip_prefix("bearer "))
         })
         .map(|s| s.trim().to_string())
-        .or_else(|| crate::session::extract_session_token(req.headers()));
+        .or_else(|| {
+            let cookie_name = auth_opt
+                .as_ref()
+                .map(|a| a.cookie_name())
+                .unwrap_or(crate::session::SESSION_COOKIE_NAME);
+            crate::session::extract_session_token_with_name(req.headers(), cookie_name)
+        });
 
     let injected = req
         .extensions()
@@ -78,7 +85,7 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
         .and_then(|c| c.0.clone());
 
     let user = if let Some(token) = token {
-        if let Some(auth) = req.extensions().get::<Auth>().cloned() {
+        if let Some(ref auth) = auth_opt {
             auth.user_from_token(&token).await.ok().flatten()
         } else {
             injected
@@ -108,5 +115,3 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
     //   req.extensions_mut().insert(iso);
     next.run(req).await
 }
-
-

@@ -1,10 +1,10 @@
-use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::middleware::from_fn_with_state;
 use axum::routing::get;
 use axum::Router;
-use syathir_limiter::{Limiter, rate_limit_middleware};
+use std::time::Duration;
+use syathir_limiter::{rate_limit_middleware, Limiter};
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -13,10 +13,7 @@ async fn test_limiter_memory_sliding_window_rejection() {
 
     let app = Router::new()
         .route("/sensitive", get(|| async { "sensitive data" }))
-        .layer(from_fn_with_state(
-            limiter.clone(),
-            rate_limit_middleware,
-        ));
+        .layer(from_fn_with_state(limiter.clone(), rate_limit_middleware));
 
     // Request 1: OK (remaining 2)
     let req1 = Request::builder()
@@ -27,7 +24,11 @@ async fn test_limiter_memory_sliding_window_rejection() {
     let res1 = app.clone().oneshot(req1).await.unwrap();
     assert_eq!(res1.status(), StatusCode::OK);
     assert_eq!(
-        res1.headers().get("x-ratelimit-remaining").unwrap().to_str().unwrap(),
+        res1.headers()
+            .get("x-ratelimit-remaining")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "2"
     );
 
@@ -40,7 +41,11 @@ async fn test_limiter_memory_sliding_window_rejection() {
     let res2 = app.clone().oneshot(req2).await.unwrap();
     assert_eq!(res2.status(), StatusCode::OK);
     assert_eq!(
-        res2.headers().get("x-ratelimit-remaining").unwrap().to_str().unwrap(),
+        res2.headers()
+            .get("x-ratelimit-remaining")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "1"
     );
 
@@ -53,7 +58,11 @@ async fn test_limiter_memory_sliding_window_rejection() {
     let res3 = app.clone().oneshot(req3).await.unwrap();
     assert_eq!(res3.status(), StatusCode::OK);
     assert_eq!(
-        res3.headers().get("x-ratelimit-remaining").unwrap().to_str().unwrap(),
+        res3.headers()
+            .get("x-ratelimit-remaining")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "0"
     );
 

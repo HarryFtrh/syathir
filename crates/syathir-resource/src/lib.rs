@@ -19,11 +19,24 @@ impl ResourceObject {
     }
 
     pub fn put(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
-        self.map.insert(
-            key.into(),
-            serde_json::to_value(value).unwrap_or(Value::Null),
-        );
+        let key_str = key.into();
+        let val = serde_json::to_value(value).unwrap_or_else(|e| {
+            tracing::warn!(key = %key_str, error = %e, "Failed to serialize ResourceObject field value; falling back to null");
+            Value::Null
+        });
+        self.map.insert(key_str, val);
         self
+    }
+
+    /// Try to put a field, returning an error if serialization fails.
+    pub fn try_put(
+        mut self,
+        key: impl Into<String>,
+        value: impl Serialize,
+    ) -> std::result::Result<Self, serde_json::Error> {
+        let val = serde_json::to_value(value)?;
+        self.map.insert(key.into(), val);
+        Ok(self)
     }
 
     /// Include `key` only when `cond` is true.

@@ -105,16 +105,20 @@ impl Diagnostic {
             out.push_str(&format!("{line_idx:3} | {code_line}\n"));
 
             let indent = col_idx.saturating_sub(1);
-            let underline_len = if span.end.line == span.start.line && span.end.column > span.start.column {
-                span.end.column - span.start.column
-            } else {
-                1
-            };
+            let underline_len =
+                if span.end.line == span.start.line && span.end.column > span.start.column {
+                    span.end.column - span.start.column
+                } else {
+                    1
+                };
 
             let underline = "^".repeat(underline_len.max(1));
             let primary_label = self.labels.iter().find(|l| l.span == span);
             if let Some(lbl) = primary_label {
-                out.push_str(&format!("    | {:indent$}{underline} {}\n", "", lbl.message));
+                out.push_str(&format!(
+                    "    | {:indent$}{underline} {}\n",
+                    "", lbl.message
+                ));
             } else {
                 out.push_str(&format!("    | {:indent$}{underline}\n", ""));
             }
@@ -134,13 +138,18 @@ impl Diagnostic {
                 let code_line = lines[l_idx - 1];
                 out.push_str(&format!("{l_idx:3} | {code_line}\n"));
                 let indent = c_idx.saturating_sub(1);
-                let u_len = if label.span.end.line == label.span.start.line && label.span.end.column > label.span.start.column {
+                let u_len = if label.span.end.line == label.span.start.line
+                    && label.span.end.column > label.span.start.column
+                {
                     label.span.end.column - label.span.start.column
                 } else {
                     1
                 };
                 let underline = "-".repeat(u_len.max(1));
-                out.push_str(&format!("    | {:indent$}{underline} {}\n", "", label.message));
+                out.push_str(&format!(
+                    "    | {:indent$}{underline} {}\n",
+                    "", label.message
+                ));
             }
         }
 
@@ -165,11 +174,7 @@ impl fmt::Display for Diagnostic {
             write!(
                 f,
                 "{}[{}]: {}:{}: {}",
-                level_str,
-                self.code,
-                span.start.line,
-                span.start.column,
-                self.message
+                level_str, self.code, span.start.line, span.start.column, self.message
             )
         } else {
             write!(f, "{}[{}]: {}", level_str, self.code, self.message)

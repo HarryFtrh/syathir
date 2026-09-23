@@ -26,8 +26,8 @@ pub struct UploadConfig {
 impl Default for UploadConfig {
     fn default() -> Self {
         Self {
-            memory_threshold: 2 * 1024 * 1024,   // 2MB
-            max_file_size: 50 * 1024 * 1024,      // 50MB
+            memory_threshold: 2 * 1024 * 1024, // 2MB
+            max_file_size: 50 * 1024 * 1024,   // 50MB
             spool_dir: None,
         }
     }
@@ -60,7 +60,10 @@ impl MultipartForm {
 
     /// Retrieve all uploaded files for given field name (e.g. `files[]`).
     pub fn files(&self, field_name: &str) -> &[UploadedFile] {
-        self.files.get(field_name).map(|v| v.as_slice()).unwrap_or(&[])
+        self.files
+            .get(field_name)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
 }
 
@@ -77,18 +80,16 @@ where
             .cloned()
             .unwrap_or_default();
 
-        let mut multipart = Multipart::from_request(req, state)
-            .await
-            .map_err(|e| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    axum::Json(json!({
-                        "success": false,
-                        "message": format!("Failed to parse multipart request: {e}")
-                    })),
-                )
-                    .into_response()
-            })?;
+        let mut multipart = Multipart::from_request(req, state).await.map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({
+                    "success": false,
+                    "message": format!("Failed to parse multipart request: {e}")
+                })),
+            )
+                .into_response()
+        })?;
 
         let mut form = MultipartForm::default();
 
@@ -153,7 +154,8 @@ where
                         let temp_path = if let Some(ref dir) = config.spool_dir {
                             dir.join(format!("syathir_upload_{}.tmp", uuid::Uuid::new_v4()))
                         } else {
-                            std::env::temp_dir().join(format!("syathir_upload_{}.tmp", uuid::Uuid::new_v4()))
+                            std::env::temp_dir()
+                                .join(format!("syathir_upload_{}.tmp", uuid::Uuid::new_v4()))
                         };
 
                         let mut file = tokio::fs::File::create(&temp_path).await.map_err(|e| {
@@ -200,7 +202,16 @@ where
                 }
 
                 let uploaded = if let Some((mut file, path)) = spooled_file {
-                    let _ = file.flush().await;
+                    file.flush().await.map_err(|e| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            axum::Json(json!({
+                                "success": false,
+                                "message": format!("Error flushing spooled temporary file: {e}")
+                            })),
+                        )
+                            .into_response()
+                    })?;
                     UploadedFile::spooled(
                         field_name.clone(),
                         file_name,
@@ -209,12 +220,7 @@ where
                         path,
                     )
                 } else {
-                    UploadedFile::memory(
-                        field_name.clone(),
-                        file_name,
-                        content_type,
-                        buffer,
-                    )
+                    UploadedFile::memory(field_name.clone(), file_name, content_type, buffer)
                 };
 
                 form.files.entry(field_name).or_default().push(uploaded);

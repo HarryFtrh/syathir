@@ -16,9 +16,13 @@ fn test_lexer_basic_tokens() {
     let tokens = lexer.tokenize().expect("tokenization should succeed");
 
     assert!(tokens.iter().any(|t| t.kind == TokenKind::Model));
-    assert!(tokens.iter().any(|t| t.kind == TokenKind::Ident("User".to_string())));
+    assert!(tokens
+        .iter()
+        .any(|t| t.kind == TokenKind::Ident("User".to_string())));
     assert!(tokens.iter().any(|t| t.kind == TokenKind::At));
-    assert!(tokens.iter().any(|t| t.kind == TokenKind::Ident("primary".to_string())));
+    assert!(tokens
+        .iter()
+        .any(|t| t.kind == TokenKind::Ident("primary".to_string())));
     assert!(tokens.iter().any(|t| t.kind == TokenKind::Number(100)));
     assert!(tokens.iter().any(|t| t.kind == TokenKind::FloatNumber(0.0)));
 }

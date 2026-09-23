@@ -23,7 +23,10 @@ async fn test_generic_cache_get_set_remember() {
     };
 
     // 1. Set and Get
-    cache.set("med:1", &med, Duration::from_secs(60)).await.unwrap();
+    cache
+        .set("med:1", &med, Duration::from_secs(60))
+        .await
+        .unwrap();
     let retrieved: Option<Medicine> = cache.get("med:1").await.unwrap();
     assert_eq!(retrieved, Some(med.clone()));
 
@@ -185,8 +188,14 @@ async fn test_scoped_multi_tenant_cache() {
     let tenant_a = cache.with_scope("tenant", "apotek-a");
     let tenant_b = cache.with_scope("tenant", "apotek-b");
 
-    tenant_a.set("config", &"Config-A", Duration::from_secs(60)).await.unwrap();
-    tenant_b.set("config", &"Config-B", Duration::from_secs(60)).await.unwrap();
+    tenant_a
+        .set("config", &"Config-A", Duration::from_secs(60))
+        .await
+        .unwrap();
+    tenant_b
+        .set("config", &"Config-B", Duration::from_secs(60))
+        .await
+        .unwrap();
 
     let val_a: Option<String> = tenant_a.get("config").await.unwrap();
     let val_b: Option<String> = tenant_b.get("config").await.unwrap();

@@ -53,5 +53,6 @@ pub fn default_root_template() -> String {
 <body class="font-sans antialiased bg-gray-50 text-gray-900">
     @inertia
 </body>
-</html>"#.to_string()
+</html>"#
+        .to_string()
 }

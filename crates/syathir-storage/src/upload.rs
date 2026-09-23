@@ -101,7 +101,10 @@ impl UploadedFile {
 
     /// Validate that MIME type matches one of the allowed MIME types.
     pub fn validate_mime_types(&self, allowed: &[&str]) -> Result<()> {
-        let mime = self.content_type.as_deref().unwrap_or("application/octet-stream");
+        let mime = self
+            .content_type
+            .as_deref()
+            .unwrap_or("application/octet-stream");
         if !allowed.iter().any(|&a| a.eq_ignore_ascii_case(mime)) {
             return Err(SyathirError::Validation(format!(
                 "MIME type '{}' is not allowed. Permitted: {:?}",

@@ -55,7 +55,11 @@ pub fn scan_routes(app_root: &Path) -> Result<Vec<RouteEntry>> {
             for entry in entries.flatten() {
                 let mod_path = entry.path();
                 if mod_path.is_dir() {
-                    let mod_name = mod_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let mod_name = mod_path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
                     let controller_file = mod_path.join("controller.rs");
                     if controller_file.exists() {
                         if let Ok(content) = fs::read_to_string(&controller_file) {
@@ -74,7 +78,11 @@ pub fn scan_routes(app_root: &Path) -> Result<Vec<RouteEntry>> {
             for entry in entries.flatten() {
                 let file_path = entry.path();
                 if file_path.extension().and_then(|e| e.to_str()) == Some("rs") {
-                    let file_stem = file_path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                    let file_stem = file_path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
                     if file_stem != "mod" {
                         if let Ok(content) = fs::read_to_string(&file_path) {
                             parse_controller_routes(&content, &file_stem, &mut routes);
@@ -122,7 +130,11 @@ fn parse_route_calls(content: &str, source: &str, routes: &mut Vec<RouteEntry>) 
 fn parse_controller_routes(content: &str, module_name: &str, routes: &mut Vec<RouteEntry>) {
     let base_path = format!("/api/{}", module_name.replace('_', "-"));
     let is_tenant_scoped = content.contains("ScopeContext") || content.contains("TenantContext");
-    let scope_label = if is_tenant_scoped { "Tenant Scoped" } else { "Public/Auth" };
+    let scope_label = if is_tenant_scoped {
+        "Tenant Scoped"
+    } else {
+        "Public/Auth"
+    };
 
     if content.contains("pub async fn index") || content.contains("async fn index") {
         routes.push(RouteEntry {

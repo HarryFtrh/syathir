@@ -57,11 +57,17 @@ pub struct MemoryTokenStore {
     ttl: Option<Duration>,
 }
 
+/// Default token lifetime for memory store (24 hours).
+pub const DEFAULT_TOKEN_LIFETIME: Duration = Duration::from_secs(86_400);
+
+/// Maximum token store cache capacity before bounded eviction kicks in.
+pub const MAX_TOKEN_CACHE_SIZE: usize = 10_000;
+
 impl Default for MemoryTokenStore {
     fn default() -> Self {
         Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
-            ttl: Some(Duration::from_secs(86400)),
+            ttl: Some(DEFAULT_TOKEN_LIFETIME),
         }
     }
 }
@@ -95,11 +101,9 @@ impl TokenStore for MemoryTokenStore {
 
         let mut map = self.inner.write().await;
         // Bounded garbage collection: prune expired sessions when map size exceeds threshold
-        if map.len() > 10_000 {
+        if map.len() > MAX_TOKEN_CACHE_SIZE {
             let now = Instant::now();
-            map.retain(|_, entry| {
-                entry.expires_at.map(|exp| exp > now).unwrap_or(true)
-            });
+            map.retain(|_, entry| entry.expires_at.map(|exp| exp > now).unwrap_or(true));
         }
 
         map.insert(
@@ -183,15 +187,27 @@ mod tests {
         let tok2 = store.issue("user-1").await.unwrap();
         let tok3 = store.issue("user-2").await.unwrap();
 
-        assert_eq!(store.subject(&tok1).await.unwrap().as_deref(), Some("user-1"));
-        assert_eq!(store.subject(&tok2).await.unwrap().as_deref(), Some("user-1"));
-        assert_eq!(store.subject(&tok3).await.unwrap().as_deref(), Some("user-2"));
+        assert_eq!(
+            store.subject(&tok1).await.unwrap().as_deref(),
+            Some("user-1")
+        );
+        assert_eq!(
+            store.subject(&tok2).await.unwrap().as_deref(),
+            Some("user-1")
+        );
+        assert_eq!(
+            store.subject(&tok3).await.unwrap().as_deref(),
+            Some("user-2")
+        );
 
         let revoked = store.revoke_all_for_subject("user-1").await.unwrap();
         assert_eq!(revoked, 2);
 
         assert!(store.subject(&tok1).await.unwrap().is_none());
         assert!(store.subject(&tok2).await.unwrap().is_none());
-        assert_eq!(store.subject(&tok3).await.unwrap().as_deref(), Some("user-2"));
+        assert_eq!(
+            store.subject(&tok3).await.unwrap().as_deref(),
+            Some("user-2")
+        );
     }
 }

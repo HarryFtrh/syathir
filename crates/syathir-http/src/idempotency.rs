@@ -140,17 +140,22 @@ where
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        Ok(parts.extensions.get::<IdempotencyStore>().cloned().unwrap_or_default())
+        Ok(parts
+            .extensions
+            .get::<IdempotencyStore>()
+            .cloned()
+            .unwrap_or_default())
     }
 }
 
 /// Middleware that inspects `Idempotency-Key` or `X-Idempotency-Key` headers.
 /// Scopes keys per-tenant, per-location (branch), per-subject, and per-endpoint.
-pub async fn idempotency_middleware(
-    req: Request,
-    next: Next,
-) -> Response {
-    let store = req.extensions().get::<IdempotencyStore>().cloned().unwrap_or_default();
+pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
+    let store = req
+        .extensions()
+        .get::<IdempotencyStore>()
+        .cloned()
+        .unwrap_or_default();
     let key = req
         .headers()
         .get("Idempotency-Key")
@@ -226,8 +231,8 @@ pub async fn idempotency_middleware(
                 body,
             } => {
                 // Replay cached response
-                let status = StatusCode::from_u16(status_code)
-                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                let status =
+                    StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                 let mut resp = (status, body).into_response();
                 for (name, val) in headers {
                     if let (Ok(hname), Ok(hval)) = (
@@ -237,10 +242,8 @@ pub async fn idempotency_middleware(
                         resp.headers_mut().insert(hname, hval);
                     }
                 }
-                resp.headers_mut().insert(
-                    "X-Idempotency-Status",
-                    HeaderValue::from_static("cached"),
-                );
+                resp.headers_mut()
+                    .insert("X-Idempotency-Status", HeaderValue::from_static("cached"));
                 return resp;
             }
         }
@@ -288,29 +291,22 @@ pub async fn idempotency_middleware(
     if (500..=599).contains(&status_code) {
         store.clear(&scoped_key).await;
         let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
-        final_resp.headers_mut().insert(
-            "X-Idempotency-Status",
-            HeaderValue::from_static("bypassed"),
-        );
+        final_resp
+            .headers_mut()
+            .insert("X-Idempotency-Status", HeaderValue::from_static("bypassed"));
         return final_resp;
     }
 
     // Store completed result for non-5xx responses (2xx, 3xx, 4xx)
     store
-        .complete(
-            &scoped_key,
-            status_code,
-            cached_headers,
-            body_bytes.clone(),
-        )
+        .complete(&scoped_key, status_code, cached_headers, body_bytes.clone())
         .await;
 
     // Reconstruct response for caller
     let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
-    final_resp.headers_mut().insert(
-        "X-Idempotency-Status",
-        HeaderValue::from_static("saved"),
-    );
+    final_resp
+        .headers_mut()
+        .insert("X-Idempotency-Status", HeaderValue::from_static("saved"));
     final_resp
 }
 
@@ -341,7 +337,9 @@ mod tests {
 
         let rec = store.get("key-1").await.unwrap();
         match rec {
-            IdempotencyRecord::Completed { status_code, body, .. } => {
+            IdempotencyRecord::Completed {
+                status_code, body, ..
+            } => {
                 assert_eq!(status_code, 200);
                 assert_eq!(body, Bytes::from_static(b"{\"status\":\"ok\"}"));
             }
@@ -355,11 +353,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_idempotency_cross_tenant_isolation() {
+        use crate::scope::{IsolationScopes, ScopeContext, TenantScope};
         use axum::body::Body;
         use axum::routing::post;
         use axum::Router;
         use tower::ServiceExt;
-        use crate::scope::{IsolationScopes, ScopeContext, TenantScope};
 
         let store = IdempotencyStore::new();
         let counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -400,7 +398,10 @@ mod tests {
             .unwrap();
         let resp1 = app1.oneshot(req1).await.unwrap();
         assert_eq!(resp1.status(), StatusCode::OK);
-        assert_eq!(resp1.headers().get("X-Idempotency-Status").unwrap(), "saved");
+        assert_eq!(
+            resp1.headers().get("X-Idempotency-Status").unwrap(),
+            "saved"
+        );
 
         // Tenant 2 makes request with SAME key — must NOT get tenant 1's cached response
         let req2 = Request::builder()
@@ -411,17 +412,20 @@ mod tests {
             .unwrap();
         let resp2 = app2.oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
-        assert_eq!(resp2.headers().get("X-Idempotency-Status").unwrap(), "saved");
+        assert_eq!(
+            resp2.headers().get("X-Idempotency-Status").unwrap(),
+            "saved"
+        );
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
     async fn test_idempotency_cross_branch_isolation() {
+        use crate::scope::{IsolationScopes, LocationScope, ScopeContext, TenantScope};
         use axum::body::Body;
         use axum::routing::post;
         use axum::Router;
         use tower::ServiceExt;
-        use crate::scope::{IsolationScopes, LocationScope, ScopeContext, TenantScope};
 
         let store = IdempotencyStore::new();
         let counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -445,8 +449,12 @@ mod tests {
                 )
                 .layer(axum::middleware::from_fn(idempotency_middleware))
                 .layer(axum::Extension(store))
-                .layer(axum::Extension(ScopeContext::<TenantScope>::new("tenant-1")))
-                .layer(axum::Extension(ScopeContext::<LocationScope>::new(location_id)))
+                .layer(axum::Extension(ScopeContext::<TenantScope>::new(
+                    "tenant-1",
+                )))
+                .layer(axum::Extension(ScopeContext::<LocationScope>::new(
+                    location_id,
+                )))
                 .layer(axum::Extension(iso))
         };
 
@@ -472,7 +480,10 @@ mod tests {
             .unwrap();
         let resp2 = app_branch_b.oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
-        assert_eq!(resp2.headers().get("X-Idempotency-Status").unwrap(), "saved");
+        assert_eq!(
+            resp2.headers().get("X-Idempotency-Status").unwrap(),
+            "saved"
+        );
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
@@ -481,12 +492,7 @@ mod tests {
         let store = IdempotencyStore::with_ttl(std::time::Duration::from_millis(50));
         assert!(store.acquire("temp-key").await);
         store
-            .complete(
-                "temp-key",
-                200,
-                vec![],
-                Bytes::from_static(b"done"),
-            )
+            .complete("temp-key", 200, vec![], Bytes::from_static(b"done"))
             .await;
 
         assert!(store.get("temp-key").await.is_some());

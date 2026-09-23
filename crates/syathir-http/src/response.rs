@@ -104,9 +104,10 @@ impl From<SyathirError> for ApiError {
             SyathirError::Conflict(m) => Self::conflict(m),
             SyathirError::Unauthorized => Self::unauthorized(),
             SyathirError::Forbidden => Self::forbidden(),
-            SyathirError::TooManyRequests(secs) => {
-                Self::new(StatusCode::TOO_MANY_REQUESTS, format!("Too many requests. Retry after {secs} seconds."))
-            }
+            SyathirError::TooManyRequests(secs) => Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("Too many requests. Retry after {secs} seconds."),
+            ),
             SyathirError::Config(m) | SyathirError::Database(m) => {
                 tracing::error!(error = %m, "Internal server error");
                 let is_prod = std::env::var("APP_ENV")
@@ -153,4 +154,3 @@ impl std::fmt::Display for ApiError {
 }
 
 impl std::error::Error for ApiError {}
-

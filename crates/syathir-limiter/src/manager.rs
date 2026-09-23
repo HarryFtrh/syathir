@@ -9,6 +9,14 @@ use syathir_core::Result;
 use crate::driver::{LimiterDriver, RateLimitStatus};
 use crate::drivers::MemoryLimiter;
 
+/// Default fallback client identifier if IP extraction cannot determine peer.
+pub const DEFAULT_FALLBACK_CLIENT_KEY: &str = "unknown_client";
+
+/// Default window intervals.
+pub const WINDOW_PER_SECOND: Duration = Duration::from_secs(1);
+pub const WINDOW_PER_MINUTE: Duration = Duration::from_secs(60);
+pub const WINDOW_PER_HOUR: Duration = Duration::from_secs(3600);
+
 pub type KeyExtractor = Arc<dyn Fn(&Request) -> String + Send + Sync>;
 
 /// Ergonomic rate limiter configurator and coordinator.
@@ -33,17 +41,17 @@ impl Limiter {
 
     /// Rate limit per second.
     pub fn per_second(limit: u64) -> Self {
-        Self::new(limit, Duration::from_secs(1))
+        Self::new(limit, WINDOW_PER_SECOND)
     }
 
     /// Rate limit per minute.
     pub fn per_minute(limit: u64) -> Self {
-        Self::new(limit, Duration::from_secs(60))
+        Self::new(limit, WINDOW_PER_MINUTE)
     }
 
     /// Rate limit per hour.
     pub fn per_hour(limit: u64) -> Self {
-        Self::new(limit, Duration::from_secs(3600))
+        Self::new(limit, WINDOW_PER_HOUR)
     }
 
     /// Switch underlying driver (e.g. to Redis).
@@ -109,5 +117,8 @@ fn default_ip_extractor(req: &Request) -> String {
             }
         }
     }
-    "127.0.0.1".to_string()
+    req.extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| DEFAULT_FALLBACK_CLIENT_KEY.to_string())
 }

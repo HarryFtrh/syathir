@@ -7,8 +7,14 @@ use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::session::{build_clear_session_cookie, build_session_cookie, extract_session_token};
-use crate::{Auth, AuthUser, Credentials, User};
+use crate::session::{
+    build_clear_session_cookie_with_name, build_session_cookie_with_name,
+    extract_session_token_with_name,
+};
+use crate::{
+    Auth, AuthUser, Credentials, User, DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS,
+    DEFAULT_REMEMBER_ME_MAX_AGE_SECS, DEFAULT_SESSION_MAX_AGE_SECS,
+};
 
 /// Router to nest at `/auth` →
 /// - `POST /auth/login`
@@ -88,17 +94,16 @@ pub async fn login(
                 auth.throttler().clear(ip).await;
             }
 
-            let is_prod = std::env::var("APP_ENV")
-                .map(|v| v.eq_ignore_ascii_case("production"))
-                .unwrap_or(false);
+            let is_prod = syathir_core::is_production();
 
             let max_age = if body.remember_me {
-                Some(30 * 86400)
+                Some(DEFAULT_REMEMBER_ME_MAX_AGE_SECS)
             } else {
-                Some(86400)
+                Some(DEFAULT_SESSION_MAX_AGE_SECS)
             };
 
-            let cookie = build_session_cookie(&token, max_age, is_prod);
+            let cookie =
+                build_session_cookie_with_name(auth.cookie_name(), &token, max_age, is_prod);
 
             let mut res = (
                 StatusCode::OK,
@@ -112,18 +117,16 @@ pub async fn login(
 
             res
         }
-        Err(syathir_core::SyathirError::TooManyRequests(retry_after)) => {
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
-                Json(json!({
-                    "success": false,
-                    "error": "Too many failed login attempts. Please try again later.",
-                    "retry_after": retry_after
-                })),
-            )
-                .into_response()
-        }
+        Err(syathir_core::SyathirError::TooManyRequests(retry_after)) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+            Json(json!({
+                "success": false,
+                "error": "Too many failed login attempts. Please try again later.",
+                "retry_after": retry_after
+            })),
+        )
+            .into_response(),
         Err(syathir_core::SyathirError::Forbidden) => {
             if let Some(ref ip) = client_ip {
                 auth.throttler().record_failure(ip).await;
@@ -153,10 +156,7 @@ pub async fn me(AuthUser(user): AuthUser) -> Json<User> {
 }
 
 /// `POST /auth/logout` — revokes the active token and clears session cookie.
-pub async fn logout(
-    Extension(auth): Extension<Auth>,
-    req: axum::extract::Request,
-) -> Response {
+pub async fn logout(Extension(auth): Extension<Auth>, req: axum::extract::Request) -> Response {
     let token = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -166,25 +166,34 @@ pub async fn logout(
                 .or_else(|| v.strip_prefix("bearer "))
         })
         .map(|s| s.trim().to_string())
-        .or_else(|| extract_session_token(req.headers()));
+        .or_else(|| extract_session_token_with_name(req.headers(), auth.cookie_name()));
 
     if let Some(token) = token {
         let _ = auth.logout(&token).await;
     }
 
     let mut res = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
-    if let Ok(clear_cookie) = HeaderValue::from_str(&build_clear_session_cookie()) {
+    if let Ok(clear_cookie) =
+        HeaderValue::from_str(&build_clear_session_cookie_with_name(auth.cookie_name()))
+    {
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }
     res
 }
 
 /// `POST /auth/logout-all` — revokes all active sessions for the authenticated user and clears cookie.
-pub async fn logout_all(
-    AuthUser(user): AuthUser,
-    Extension(auth): Extension<Auth>,
-) -> Response {
-    let revoked = auth.logout_all(&user).await.unwrap_or(0);
+pub async fn logout_all(AuthUser(user): AuthUser, Extension(auth): Extension<Auth>) -> Response {
+    let revoked = match auth.logout_all(&user).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(error = %e, user = %user.id, "Failed to revoke user sessions in logout_all");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Failed to revoke active sessions" })),
+            )
+                .into_response();
+        }
+    };
 
     let mut res = (
         StatusCode::OK,
@@ -192,7 +201,9 @@ pub async fn logout_all(
     )
         .into_response();
 
-    if let Ok(clear_cookie) = HeaderValue::from_str(&build_clear_session_cookie()) {
+    if let Ok(clear_cookie) =
+        HeaderValue::from_str(&build_clear_session_cookie_with_name(auth.cookie_name()))
+    {
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }
     res
@@ -210,9 +221,7 @@ pub async fn forgot_password(
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
 
-    let is_prod = std::env::var("APP_ENV")
-        .map(|v| v.eq_ignore_ascii_case("production"))
-        .unwrap_or(false);
+    let is_prod = syathir_core::is_production();
 
     let mut res_data = serde_json::Map::new();
     res_data.insert("ok".into(), json!(true));
@@ -222,7 +231,11 @@ pub async fn forgot_password(
     );
 
     if user.is_some() {
-        if let Ok(token) = crate::reset::generate_reset_token(&normalized_email, auth.secret(), 3600) {
+        if let Ok(token) = crate::reset::generate_reset_token(
+            &normalized_email,
+            auth.secret(),
+            DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS,
+        ) {
             // In non-production environments, expose token for automated API/CLI testing
             if !is_prod {
                 res_data.insert("reset_token".into(), json!(token));
@@ -277,7 +290,9 @@ pub async fn reset_password(
 
     // Revoke all existing sessions for this user so old sessions cannot be hijacked
     if let Ok(Some(record)) = auth.users().find_by_email(&email).await {
-        let _ = auth.logout_all(&record.user).await;
+        if let Err(e) = auth.logout_all(&record.user).await {
+            tracing::warn!(error = %e, user = %record.user.id, "Failed to revoke sessions after password reset");
+        }
     }
 
     let mut res = (
@@ -289,7 +304,9 @@ pub async fn reset_password(
     )
         .into_response();
 
-    if let Ok(clear_cookie) = HeaderValue::from_str(&build_clear_session_cookie()) {
+    if let Ok(clear_cookie) =
+        HeaderValue::from_str(&build_clear_session_cookie_with_name(auth.cookie_name()))
+    {
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }
 

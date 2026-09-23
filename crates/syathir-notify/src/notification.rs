@@ -1,17 +1,8 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use syathir_core::Result;
+use syathir_core::{current_timestamp_ms, Result};
 use syathir_mail::{Mailable, Message};
-
-pub fn current_timestamp_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 /// Who can receive notifications.
 pub trait Notifiable: Send + Sync {
@@ -59,7 +50,7 @@ impl DatabaseNotification {
             notifiable_id: notifiable_id.into(),
             data,
             read: false,
-            created_at: current_timestamp_ms() as i64,
+            created_at: current_timestamp_ms(),
         }
     }
 }

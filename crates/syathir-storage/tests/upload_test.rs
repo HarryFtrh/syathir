@@ -29,7 +29,10 @@ async fn test_uploaded_file_validation_and_storage() {
     assert!(file.validate_mime_types(&["application/pdf"]).is_err());
 
     // Storage
-    let saved_path = file.store("local", "uploads/avatars", &storage).await.unwrap();
+    let saved_path = file
+        .store("local", "uploads/avatars", &storage)
+        .await
+        .unwrap();
     assert!(saved_path.starts_with("uploads/avatars/"));
     assert!(saved_path.ends_with(".png"));
 

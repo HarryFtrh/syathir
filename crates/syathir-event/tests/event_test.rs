@@ -1,7 +1,7 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use syathir_core::Result;
 use syathir_event::{Event, EventBus, Listener, ShouldQueue};
 use syathir_queue::Job;
@@ -96,4 +96,32 @@ fn test_should_queue_event_job_serialization() {
     let serialized = serde_json::to_string(&job).unwrap();
     let deserialized: syathir_event::QueuedEventJob = serde_json::from_str(&serialized).unwrap();
     assert_eq!(deserialized.event_name, "order.placed");
+}
+
+#[tokio::test]
+async fn test_queued_event_job_from_event_and_dispatcher() {
+    let order = OrderPlaced {
+        order_id: "ORD-ABC".to_string(),
+    };
+
+    let job = syathir_event::QueuedEventJob::from_event(&order).unwrap();
+    assert_eq!(job.event_name, "order.placed");
+
+    let received = Arc::new(std::sync::Mutex::new(String::new()));
+    let received_clone = received.clone();
+
+    syathir_event::set_queued_event_dispatcher(move |name, payload| {
+        let rec = received_clone.clone();
+        let name_str = name.to_string();
+        let payload_str = payload.to_string();
+        async move {
+            *rec.lock().unwrap() = format!("{name_str}:{payload_str}");
+            Ok(())
+        }
+    });
+
+    job.handle().await.unwrap();
+
+    let value = received.lock().unwrap().clone();
+    assert!(value.starts_with("order.placed:{\"order_id\":\"ORD-ABC\"}"));
 }

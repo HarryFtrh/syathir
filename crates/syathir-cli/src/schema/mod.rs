@@ -80,7 +80,6 @@ pub fn check_schema(schema_path: &Path) -> Result<Schema> {
     Ok(ir_schema)
 }
 
-
 /// Generate models, migrations, DTOs, resources, controllers, and optional frontend pages using [`GeneratorOptions`].
 pub fn generate_from_schema(
     schema_path: &Path,
@@ -188,7 +187,10 @@ pub fn generate_from_schema(
             fs::write(&mod_path, mod_content)?;
             generated.push(mod_path);
 
-            module_mod_lines.push(format!("pub mod {snake};\npub use {snake}::{}Module;", model.name));
+            module_mod_lines.push(format!(
+                "pub mod {snake};\npub use {snake}::{}Module;",
+                model.name
+            ));
 
             // 7. Frontend Vue
             if should_generate_frontend {
@@ -220,7 +222,13 @@ pub fn generate_from_schema(
         }
 
         let modules_mod_path = modules_dir.join("mod.rs");
-        fs::write(&modules_mod_path, format!("//! Auto-generated domain modules.\n\n{}\n", module_mod_lines.join("\n")))?;
+        fs::write(
+            &modules_mod_path,
+            format!(
+                "//! Auto-generated domain modules.\n\n{}\n",
+                module_mod_lines.join("\n")
+            ),
+        )?;
         generated.push(modules_mod_path);
 
         return Ok(generated);
@@ -248,28 +256,36 @@ pub fn generate_from_schema(
         let create_req_path = requests_dir.join(format!("create_{snake}_request.rs"));
         fs::write(&create_req_path, create_req_rs)?;
         generated.push(create_req_path);
-        request_mod_lines.push(format!("pub mod create_{snake}_request;\npub use create_{snake}_request::*;"));
+        request_mod_lines.push(format!(
+            "pub mod create_{snake}_request;\npub use create_{snake}_request::*;"
+        ));
 
         // 4. Generate Update FormRequest
         let update_req_rs = codegen::rust::generate_update_request_rs(model, &stub_manager);
         let update_req_path = requests_dir.join(format!("update_{snake}_request.rs"));
         fs::write(&update_req_path, update_req_rs)?;
         generated.push(update_req_path);
-        request_mod_lines.push(format!("pub mod update_{snake}_request;\npub use update_{snake}_request::*;"));
+        request_mod_lines.push(format!(
+            "pub mod update_{snake}_request;\npub use update_{snake}_request::*;"
+        ));
 
         // 5. Generate Resource
         let res_rs = codegen::rust::generate_resource_rs(model, &stub_manager, false);
         let res_path = resources_dir.join(format!("{snake}_resource.rs"));
         fs::write(&res_path, res_rs)?;
         generated.push(res_path);
-        resource_mod_lines.push(format!("pub mod {snake}_resource;\npub use {snake}_resource::*;"));
+        resource_mod_lines.push(format!(
+            "pub mod {snake}_resource;\npub use {snake}_resource::*;"
+        ));
 
         // 6. Generate Controller
         let ctrl_rs = codegen::rust::generate_controller_rs(model, &stub_manager, false);
         let ctrl_path = controllers_dir.join(format!("{snake}_controller.rs"));
         fs::write(&ctrl_path, ctrl_rs)?;
         generated.push(ctrl_path);
-        controller_mod_lines.push(format!("pub mod {snake}_controller;\npub use {snake}_controller::*;"));
+        controller_mod_lines.push(format!(
+            "pub mod {snake}_controller;\npub use {snake}_controller::*;"
+        ));
 
         // 7. Generate Factory (if enabled)
         if options.factories {
@@ -277,7 +293,9 @@ pub fn generate_from_schema(
             let factory_path = factories_dir.join(format!("{snake}_factory.rs"));
             fs::write(&factory_path, factory_rs)?;
             generated.push(factory_path);
-            factory_mod_lines.push(format!("pub mod {snake}_factory;\npub use {snake}_factory::*;"));
+            factory_mod_lines.push(format!(
+                "pub mod {snake}_factory;\npub use {snake}_factory::*;"
+            ));
         }
 
         // 8. Generate Inertia.js Vue 3 components (if enabled and not api-only)
@@ -315,24 +333,54 @@ pub fn generate_from_schema(
 
     // Auto-export mod.rs files
     let models_mod_path = models_dir.join("mod.rs");
-    fs::write(&models_mod_path, format!("//! Auto-generated domain models and enums.\n\n{}\n", model_mod_lines.join("\n\n")))?;
+    fs::write(
+        &models_mod_path,
+        format!(
+            "//! Auto-generated domain models and enums.\n\n{}\n",
+            model_mod_lines.join("\n\n")
+        ),
+    )?;
     generated.push(models_mod_path);
 
     let requests_mod_path = requests_dir.join("mod.rs");
-    fs::write(&requests_mod_path, format!("//! Auto-generated FormRequest DTOs.\n\n{}\n", request_mod_lines.join("\n\n")))?;
+    fs::write(
+        &requests_mod_path,
+        format!(
+            "//! Auto-generated FormRequest DTOs.\n\n{}\n",
+            request_mod_lines.join("\n\n")
+        ),
+    )?;
     generated.push(requests_mod_path);
 
     let resources_mod_path = resources_dir.join("mod.rs");
-    fs::write(&resources_mod_path, format!("//! Auto-generated API resources.\n\n{}\n", resource_mod_lines.join("\n\n")))?;
+    fs::write(
+        &resources_mod_path,
+        format!(
+            "//! Auto-generated API resources.\n\n{}\n",
+            resource_mod_lines.join("\n\n")
+        ),
+    )?;
     generated.push(resources_mod_path);
 
     let controllers_mod_path = controllers_dir.join("mod.rs");
-    fs::write(&controllers_mod_path, format!("//! Auto-generated RESTful controllers.\n\n{}\n", controller_mod_lines.join("\n\n")))?;
+    fs::write(
+        &controllers_mod_path,
+        format!(
+            "//! Auto-generated RESTful controllers.\n\n{}\n",
+            controller_mod_lines.join("\n\n")
+        ),
+    )?;
     generated.push(controllers_mod_path);
 
     if options.factories && !factory_mod_lines.is_empty() {
         let factories_mod_path = factories_dir.join("mod.rs");
-        fs::write(&factories_mod_path, format!("//! Auto-generated Model factories.\n\n{}\n", factory_mod_lines.join("\n\n")))?;
+        fs::write(
+            &factories_mod_path,
+            format!(
+                "//! Auto-generated Model factories.\n\n{}\n",
+                factory_mod_lines.join("\n\n")
+            ),
+        )?;
         generated.push(factories_mod_path);
     }
 
@@ -346,9 +394,10 @@ pub fn export_openapi_spec(
     version: &str,
 ) -> Result<serde_json::Value> {
     let schema = check_schema(schema_path)?;
-    Ok(codegen::openapi::generate_openapi_spec(&schema, title, version))
+    Ok(codegen::openapi::generate_openapi_spec(
+        &schema, title, version,
+    ))
 }
-
 
 /// Generate incremental migration by diffing current schema against `.syathir.lock`.
 /// Saves the new migration file to `migrations/` and updates `.syathir.lock`.
@@ -394,11 +443,8 @@ pub fn generate_migration_diff(
     let file_name = format!("{stamp}_{name}.sql");
     let file_path = migrations_dir.join(&file_name);
 
-    let sql = codegen::migration::generate_diff_migration_sql(
-        &schema_diff,
-        &name,
-        dialect.as_ref(),
-    );
+    let sql =
+        codegen::migration::generate_diff_migration_sql(&schema_diff, &name, dialect.as_ref());
 
     fs::write(&file_path, sql)?;
 

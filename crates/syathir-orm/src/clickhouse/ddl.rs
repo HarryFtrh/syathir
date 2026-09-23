@@ -1,4 +1,6 @@
-//! ClickHouse DDL statement generators for PostgreSQL replication and OLAP analytics.
+fn escape_sql_literal(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\'', "\\'")
+}
 
 /// ClickHouse DDL generator for zero-Kafka PostgreSQL synchronization.
 pub struct ClickHouseDdl;
@@ -16,9 +18,12 @@ impl ClickHouseDdl {
         pg_user: &str,
         pg_password: &str,
     ) -> String {
+        let db = escape_sql_literal(pg_db);
+        let user = escape_sql_literal(pg_user);
+        let pass = escape_sql_literal(pg_password);
         format!(
             "CREATE DATABASE IF NOT EXISTS {ch_db_name}\n\
-             ENGINE = MaterializedPostgreSQL('{pg_host}:{pg_port}', '{pg_db}', '{pg_user}', '{pg_password}')\n\
+             ENGINE = MaterializedPostgreSQL('{pg_host}:{pg_port}', '{db}', '{user}', '{pass}')\n\
              SETTINGS materialized_postgresql_tables_list = '',\n\
                       materialized_postgresql_max_block_size = 65536;"
         )
@@ -36,9 +41,13 @@ impl ClickHouseDdl {
         pg_user: &str,
         pg_password: &str,
     ) -> String {
+        let db = escape_sql_literal(pg_db);
+        let table = escape_sql_literal(pg_table);
+        let user = escape_sql_literal(pg_user);
+        let pass = escape_sql_literal(pg_password);
         format!(
             "CREATE TABLE IF NOT EXISTS {ch_table_name}\n\
-             ENGINE = PostgreSQL('{pg_host}:{pg_port}', '{pg_db}', '{pg_table}', '{pg_user}', '{pg_password}');"
+             ENGINE = PostgreSQL('{pg_host}:{pg_port}', '{db}', '{table}', '{user}', '{pass}');"
         )
     }
 
@@ -104,7 +113,11 @@ mod tests {
 
     #[test]
     fn test_mergetree_table_ddl() {
-        let cols = [("id", "UInt64"), ("tenant_id", "UInt64"), ("event", "String")];
+        let cols = [
+            ("id", "UInt64"),
+            ("tenant_id", "UInt64"),
+            ("event", "String"),
+        ];
         let ddl = ClickHouseDdl::create_analytics_mergetree_table(
             "audit_logs",
             &cols,

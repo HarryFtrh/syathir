@@ -17,8 +17,7 @@ pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
 pub use reset::{generate_reset_token, verify_reset_token};
 pub use routes::router as auth_router;
 pub use session::{
-    build_clear_session_cookie, build_session_cookie, extract_session_token,
-    SESSION_COOKIE_NAME,
+    build_clear_session_cookie, build_session_cookie, extract_session_token, SESSION_COOKIE_NAME,
 };
 pub use throttle::{LoginThrottler, ThrottleConfig};
 pub use token::{MemoryTokenStore, TokenStore};
@@ -77,7 +76,11 @@ impl User {
         }
     }
 
-    pub fn with_scope(mut self, scope_name: impl Into<String>, scope_id: impl Into<String>) -> Self {
+    pub fn with_scope(
+        mut self,
+        scope_name: impl Into<String>,
+        scope_id: impl Into<String>,
+    ) -> Self {
         self.scopes.insert(scope_name.into(), scope_id.into());
         self
     }
@@ -137,14 +140,14 @@ impl Gate {
     pub fn define(&self, ability: impl Into<String>, check: Ability) {
         self.abilities
             .write()
-            .expect("gate lock")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(ability.into(), check);
     }
 
     pub fn allows(&self, ability: &str, user: Option<&User>) -> bool {
         self.abilities
             .read()
-            .expect("gate lock")
+            .unwrap_or_else(|e| e.into_inner())
             .get(ability)
             .map(|f| f(user))
             .unwrap_or(false)
@@ -194,26 +197,71 @@ pub struct Auth {
     tokens: Arc<dyn TokenStore>,
     throttler: Arc<LoginThrottler>,
     secret: String,
+    cookie_name: String,
 }
+
+pub const DEFAULT_REMEMBER_ME_TTL: std::time::Duration =
+    std::time::Duration::from_secs(30 * 86_400);
+pub const DEFAULT_SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
+pub const DEFAULT_REMEMBER_ME_MAX_AGE_SECS: u64 = 30 * 86_400;
+pub const DEFAULT_SESSION_MAX_AGE_SECS: u64 = 86_400;
+pub const DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS: u64 = 3600;
 
 impl Auth {
     /// Users + in-memory token store (single process).
     pub fn new(users: Arc<dyn UserProvider>) -> Self {
-        Self::with_store(users, Arc::new(MemoryTokenStore::new()))
+        Self::try_new(users).unwrap_or_else(|e| panic!("Failed to initialize Auth: {e}"))
+    }
+
+    /// Try to construct Auth with in-memory token store.
+    pub fn try_new(users: Arc<dyn UserProvider>) -> Result<Self> {
+        Self::try_with_store(users, Arc::new(MemoryTokenStore::new()))
     }
 
     /// Full control — swap token driver without changing login flow.
     pub fn with_store(users: Arc<dyn UserProvider>, tokens: Arc<dyn TokenStore>) -> Self {
-        let secret = syathir_core::env_or(
-            "APP_KEY",
-            "syathir-enterprise-secret-key-must-change-in-production-32bytes",
-        );
-        Self {
+        Self::try_with_store(users, tokens)
+            .unwrap_or_else(|e| panic!("Failed to initialize Auth: {e}"))
+    }
+
+    /// Attempt to build Auth with explicit environment secret checks.
+    /// Fails fast if APP_KEY is missing or insecure in production.
+    pub fn try_with_store(
+        users: Arc<dyn UserProvider>,
+        tokens: Arc<dyn TokenStore>,
+    ) -> Result<Self> {
+        let secret = match std::env::var("APP_KEY") {
+            Ok(k) if !k.trim().is_empty() => {
+                if k.trim().len() < 16 {
+                    return Err(SyathirError::Config(
+                        "APP_KEY must be at least 16 bytes (recommended 32+ bytes)".into(),
+                    ));
+                }
+                k
+            }
+            _ => {
+                if syathir_core::is_production() {
+                    return Err(SyathirError::Config(
+                        "CRITICAL SECURITY MISCONFIGURATION: APP_KEY is required in production environment! Generate a 32+ byte secret key.".into(),
+                    ));
+                }
+                tracing::warn!(
+                    "APP_KEY is not set. Generating an ephemeral random key for local development. Set APP_KEY for persistent sessions!"
+                );
+                format!(
+                    "{}{}",
+                    uuid::Uuid::new_v4().simple(),
+                    uuid::Uuid::new_v4().simple()
+                )
+            }
+        };
+        Ok(Self {
             users,
             tokens,
             throttler: Arc::new(LoginThrottler::default()),
             secret,
-        }
+            cookie_name: session::SESSION_COOKIE_NAME.to_string(),
+        })
     }
 
     /// Create auth instance with custom throttler and HMAC secret.
@@ -228,7 +276,19 @@ impl Auth {
             tokens,
             throttler,
             secret: secret.into(),
+            cookie_name: session::SESSION_COOKIE_NAME.to_string(),
         }
+    }
+
+    /// Set custom session cookie name (default: `_syathir_session`).
+    pub fn with_cookie_name(mut self, name: impl Into<String>) -> Self {
+        self.cookie_name = name.into();
+        self
+    }
+
+    /// Name of the session cookie for this auth instance.
+    pub fn cookie_name(&self) -> &str {
+        &self.cookie_name
     }
 
     pub fn memory(users: MemoryUserProvider) -> Self {
@@ -316,7 +376,7 @@ impl Auth {
         // 6. Issue token
         let user = record.user;
         let ttl = if remember_me {
-            Some(std::time::Duration::from_secs(30 * 86400))
+            Some(DEFAULT_REMEMBER_ME_TTL)
         } else {
             None
         };
@@ -339,9 +399,7 @@ impl Auth {
         let Some(subject) = self.tokens.subject(token).await? else {
             return Ok(None);
         };
-        let id: i64 = subject
-            .parse()
-            .map_err(|_| SyathirError::Unauthorized)?;
+        let id: i64 = subject.parse().map_err(|_| SyathirError::Unauthorized)?;
         self.users.find_by_id(id).await
     }
 }
@@ -449,8 +507,9 @@ mod tests {
             User::new(7, "t@t.t", "T"),
             "pw",
         )])) as Arc<dyn UserProvider>;
-        let store = Arc::new(MemoryTokenStore::with_ttl(std::time::Duration::from_millis(30)))
-            as Arc<dyn TokenStore>;
+        let store = Arc::new(MemoryTokenStore::with_ttl(
+            std::time::Duration::from_millis(30),
+        )) as Arc<dyn TokenStore>;
         let auth = Auth::with_store(users, store);
 
         let (token, _) = auth

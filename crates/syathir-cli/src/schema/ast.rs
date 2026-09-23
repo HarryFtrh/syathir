@@ -1,6 +1,8 @@
 //! Abstract Syntax Tree (AST) for `.syathir` Schema Definition Language.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct Position {
     pub line: usize,
     pub column: usize,
@@ -9,7 +11,11 @@ pub struct Position {
 
 impl Position {
     pub fn new(line: usize, column: usize, offset: usize) -> Self {
-        Self { line, column, offset }
+        Self {
+            line,
+            column,
+            offset,
+        }
     }
 }
 
@@ -131,19 +137,27 @@ pub enum Attribute {
 
 impl FieldDef {
     pub fn is_primary(&self) -> bool {
-        self.attributes.iter().any(|a| matches!(a.node, Attribute::Primary))
+        self.attributes
+            .iter()
+            .any(|a| matches!(a.node, Attribute::Primary))
     }
 
     pub fn is_autoincrement(&self) -> bool {
-        self.attributes.iter().any(|a| matches!(a.node, Attribute::Autoincrement))
+        self.attributes
+            .iter()
+            .any(|a| matches!(a.node, Attribute::Autoincrement))
     }
 
     pub fn is_unique(&self) -> bool {
-        self.attributes.iter().any(|a| matches!(a.node, Attribute::Unique))
+        self.attributes
+            .iter()
+            .any(|a| matches!(a.node, Attribute::Unique))
     }
 
     pub fn is_indexed(&self) -> bool {
-        self.attributes.iter().any(|a| matches!(a.node, Attribute::Index))
+        self.attributes
+            .iter()
+            .any(|a| matches!(a.node, Attribute::Index))
     }
 
     pub fn scope(&self) -> Option<&str> {

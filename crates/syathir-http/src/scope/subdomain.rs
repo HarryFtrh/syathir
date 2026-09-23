@@ -134,11 +134,7 @@ pub struct SubdomainScope;
 
 impl SubdomainScope {
     /// Injects `TenantScope` and `IsolationScopes` into the request based on subdomain.
-    pub async fn inject(
-        req: Request,
-        next: Next,
-        config: SubdomainTenancyConfig,
-    ) -> Response {
+    pub async fn inject(req: Request, next: Next, config: SubdomainTenancyConfig) -> Response {
         subdomain_scope_middleware(req, next, config).await
     }
 }

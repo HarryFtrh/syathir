@@ -80,7 +80,11 @@ impl Inertia {
     /// - Evaluates asset version mismatch on `GET` requests; if mismatched, returns HTTP 409 Conflict.
     /// - Supports Inertia v2 partial reloads: `only` (`X-Inertia-Partial-Data`) and `except` (`X-Inertia-Partial-Except`).
     /// - Propagates serialization errors explicitly via `Result<..., InertiaError>` (no silent nulls).
-    pub fn render<T: Serialize>(&self, component: &str, props: T) -> Result<InertiaResponse, InertiaError> {
+    pub fn render<T: Serialize>(
+        &self,
+        component: &str,
+        props: T,
+    ) -> Result<InertiaResponse, InertiaError> {
         if self.is_version_mismatch() {
             return Ok(InertiaResponse::version_mismatch(
                 &self.url,
@@ -123,7 +127,8 @@ impl IntoResponse for InertiaResponse {
                 .body(axum::body::Body::empty())
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
 
-            res.headers_mut().insert(&X_INERTIA, HeaderValue::from_static("true"));
+            res.headers_mut()
+                .insert(&X_INERTIA, HeaderValue::from_static("true"));
             if let Ok(loc_val) = HeaderValue::try_from(&self.page.url) {
                 res.headers_mut().insert(&X_INERTIA_LOCATION, loc_val);
             }
@@ -144,14 +149,18 @@ impl IntoResponse for InertiaResponse {
                 .body(axum::body::Body::from(json_str))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
 
-            res.headers_mut().insert(&X_INERTIA, HeaderValue::from_static("true"));
+            res.headers_mut()
+                .insert(&X_INERTIA, HeaderValue::from_static("true"));
             if let Ok(ver_val) = HeaderValue::try_from(&self.page.version) {
                 res.headers_mut().insert(&X_INERTIA_VERSION, ver_val);
             }
             res
         } else {
             // 3. Initial browser cold request: return HTML page containing app container
-            let app_element = format!(r#"<div id="app" data-page='{}'></div>"#, escape_html_attribute(&json_str));
+            let app_element = format!(
+                r#"<div id="app" data-page='{}'></div>"#,
+                escape_html_attribute(&json_str)
+            );
             let html_content = if self.root_template.contains("@inertia") {
                 self.root_template.replace("@inertia", &app_element)
             } else {

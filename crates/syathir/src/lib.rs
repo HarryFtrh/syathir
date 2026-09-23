@@ -41,32 +41,40 @@ pub use syathir_validation as validation;
 #[cfg(feature = "view")]
 pub use syathir_view as view;
 
-#[cfg(feature = "http")]
-pub use boot::{AppCoreExt, AppFramework};
 #[cfg(all(feature = "http", feature = "auth"))]
 pub use boot::AppAuthExt;
 #[cfg(all(feature = "http", feature = "orm"))]
 pub use boot::AppDatabaseExt;
 #[cfg(all(feature = "http", feature = "inertia"))]
 pub use boot::AppInertiaExt;
-#[cfg(all(feature = "http", feature = "view"))]
-pub use boot::AppViewExt;
 #[cfg(all(feature = "http", feature = "mail"))]
 pub use boot::AppMailExt;
-#[cfg(all(feature = "http", feature = "storage"))]
-pub use boot::AppStorageExt;
-#[cfg(all(feature = "http", feature = "queue"))]
-pub use boot::AppQueueExt;
 #[cfg(all(feature = "http", feature = "notify"))]
 pub use boot::AppNotifyExt;
+#[cfg(all(feature = "http", feature = "queue"))]
+pub use boot::AppQueueExt;
+#[cfg(all(feature = "http", feature = "storage"))]
+pub use boot::AppStorageExt;
+#[cfg(all(feature = "http", feature = "view"))]
+pub use boot::AppViewExt;
+#[cfg(feature = "http")]
+pub use boot::{AppCoreExt, AppFramework};
 
 #[cfg(all(feature = "queue", feature = "schedule"))]
 pub use jobs::enqueue;
+#[cfg(feature = "cache")]
+pub use syathir_cache as cache;
+#[cfg(all(feature = "cache", feature = "http"))]
+pub use syathir_cache::swr_cache_control_middleware;
+#[cfg(all(feature = "cache", feature = "redis-queue"))]
+pub use syathir_cache::RedisDriver;
+#[cfg(feature = "cache")]
+pub use syathir_cache::{Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight};
 pub use syathir_contracts::{Contract, DomainEvent, ServiceContract};
 pub use syathir_core::{
-    env_bool, env_or, env_parse, env_required, AppConfig, AppState, AuthConfig, Config,
-    DatabaseConfig, EventBus, IsolationScopes, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer,
-    StorageConfig, SyathirError,
+    current_timestamp_ms, env_bool, env_or, env_parse, env_required, AppConfig, AppState,
+    AuthConfig, Config, DatabaseConfig, EventBus, IsolationScopes, MailConfig, QueueConfig, Result,
+    ServerConfig, ServiceContainer, StorageConfig, SyathirError,
 };
 #[cfg(feature = "http")]
 pub use syathir_http::axum;
@@ -74,11 +82,10 @@ pub use syathir_http::axum;
 pub use syathir_http::{
     any, delete, get, head, options, patch, post, put, serve_router, serve_router_on, trace,
     AcmeConfig, App, Body, Bytes, ConnectInfo, Extension, Form, FromRequest, FromRequestParts,
-    HeaderMap, HeaderName, HeaderValue, Html, HttpResult, IntoResponse, Json, MatchedPath,
-    Method, MethodFilter, MethodRouter, MetricsRegistry, MultipartForm, Next, OriginalUri,
-    PaginationParams, Path, Query, RateLimiter, RateLimiterConfig,
-    RawQuery, Redirect, Request, Response, Route, Router, SortDirection, State, StatusCode,
-    UploadConfig, UploadedFile, Uri,
+    HeaderMap, HeaderName, HeaderValue, Html, HttpResult, IntoResponse, Json, MatchedPath, Method,
+    MethodFilter, MethodRouter, MetricsRegistry, MultipartForm, Next, OriginalUri,
+    PaginationParams, Path, Query, RateLimiter, RateLimiterConfig, RawQuery, Redirect, Request,
+    Response, Route, Router, SortDirection, State, StatusCode, UploadConfig, UploadedFile, Uri,
 };
 #[cfg(feature = "module")]
 pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
@@ -90,16 +97,6 @@ pub use syathir_scout::{
     MemoryEngine, RawSearchResult, Scout, SearchDocument, SearchEngine, SearchHit, SearchQuery,
     SearchResult, Searchable,
 };
-#[cfg(feature = "cache")]
-pub use syathir_cache as cache;
-#[cfg(feature = "cache")]
-pub use syathir_cache::{
-    Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight,
-};
-#[cfg(all(feature = "cache", feature = "redis-queue"))]
-pub use syathir_cache::RedisDriver;
-#[cfg(all(feature = "cache", feature = "http"))]
-pub use syathir_cache::swr_cache_control_middleware;
 
 #[cfg(feature = "telemetry")]
 pub use syathir_telemetry as telemetry;
@@ -120,24 +117,42 @@ pub use syathir_limiter::{
 pub use syathir_event as event;
 #[cfg(feature = "event")]
 pub use syathir_event::{
-    Event as DomainEventContract, EventBus as DomainEventBus, Listener, QueuedEventJob, ShouldQueue,
+    set_queued_event_dispatcher, Event as DomainEventContract, EventBus as DomainEventBus,
+    Listener, QueuedEventDispatcher, QueuedEventJob, ShouldQueue,
 };
 
 #[cfg(feature = "seeder")]
 pub use syathir_seeder as seeder;
 #[cfg(feature = "seeder")]
-pub use syathir_seeder::{DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Seeder as DatabaseSeederContract};
+pub use syathir_seeder::{
+    DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Seeder as DatabaseSeederContract,
+};
 
 #[cfg(feature = "i18n")]
 pub use syathir_i18n as i18n;
 #[cfg(feature = "i18n")]
 pub use syathir_i18n::{locale_middleware, parse_accept_language, Locale, Translator};
 
-
 /// Prelude for application crates — import everything common in one go.
 pub mod prelude {
     #[cfg(all(feature = "queue", feature = "schedule"))]
     pub use crate::enqueue;
+    #[cfg(all(feature = "http", feature = "auth"))]
+    pub use crate::AppAuthExt;
+    #[cfg(all(feature = "http", feature = "orm"))]
+    pub use crate::AppDatabaseExt;
+    #[cfg(all(feature = "http", feature = "inertia"))]
+    pub use crate::AppInertiaExt;
+    #[cfg(all(feature = "http", feature = "mail"))]
+    pub use crate::AppMailExt;
+    #[cfg(all(feature = "http", feature = "notify"))]
+    pub use crate::AppNotifyExt;
+    #[cfg(all(feature = "http", feature = "queue"))]
+    pub use crate::AppQueueExt;
+    #[cfg(all(feature = "http", feature = "storage"))]
+    pub use crate::AppStorageExt;
+    #[cfg(all(feature = "http", feature = "view"))]
+    pub use crate::AppViewExt;
     pub use crate::{
         env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, Config, DatabaseConfig,
         EventBus, MailConfig, QueueConfig, Result, ServerConfig, ServiceContainer, StorageConfig,
@@ -145,25 +160,11 @@ pub mod prelude {
     };
     #[cfg(feature = "http")]
     pub use crate::{AppCoreExt, AppFramework};
-    #[cfg(all(feature = "http", feature = "auth"))]
-    pub use crate::AppAuthExt;
-    #[cfg(all(feature = "http", feature = "orm"))]
-    pub use crate::AppDatabaseExt;
-    #[cfg(all(feature = "http", feature = "inertia"))]
-    pub use crate::AppInertiaExt;
-    #[cfg(all(feature = "http", feature = "view"))]
-    pub use crate::AppViewExt;
-    #[cfg(all(feature = "http", feature = "mail"))]
-    pub use crate::AppMailExt;
-    #[cfg(all(feature = "http", feature = "storage"))]
-    pub use crate::AppStorageExt;
-    #[cfg(all(feature = "http", feature = "queue"))]
-    pub use crate::AppQueueExt;
-    #[cfg(all(feature = "http", feature = "notify"))]
-    pub use crate::AppNotifyExt;
 
     #[cfg(feature = "module")]
-    pub use crate::{AppContracts, AppModules, Contract, ContractRejection, DomainEvent, Module, ServiceContract};
+    pub use crate::{
+        AppContracts, AppModules, Contract, ContractRejection, DomainEvent, Module, ServiceContract,
+    };
 
     #[cfg(feature = "auth")]
     pub use syathir_auth::{
@@ -173,7 +174,18 @@ pub mod prelude {
         LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, ThrottleConfig,
         TokenStore, User, UserProvider, UserRecord, SESSION_COOKIE_NAME,
     };
+    #[cfg(all(feature = "cache", feature = "http"))]
+    pub use syathir_cache::swr_cache_control_middleware;
+    #[cfg(all(feature = "cache", feature = "redis-queue"))]
+    pub use syathir_cache::RedisDriver;
+    #[cfg(feature = "cache")]
+    pub use syathir_cache::{Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight};
     pub use syathir_core::config::Env;
+    #[cfg(feature = "event")]
+    pub use syathir_event::{
+        Event as DomainEventContract, EventBus as DomainEventBus, Listener, QueuedEventJob,
+        ShouldQueue,
+    };
     #[cfg(feature = "http")]
     pub use syathir_http::{
         // Axum routing
@@ -218,8 +230,8 @@ pub mod prelude {
         Html,
         HttpResult,
         IdempotencyStore,
-        IsolationScopes,
         IntoResponse,
+        IsolationScopes,
         Json,
         LocationContext,
         LocationScope,
@@ -238,11 +250,11 @@ pub mod prelude {
         PaginationParams,
         Path,
         Query,
+        QueryScope,
         RateLimiter,
         RateLimiterConfig,
         RawQuery,
         Redirect,
-        QueryScope,
         Request,
         Response,
         Route,
@@ -263,8 +275,14 @@ pub mod prelude {
         Uri,
         WorkspaceScope,
     };
+    #[cfg(feature = "i18n")]
+    pub use syathir_i18n::{locale_middleware, parse_accept_language, Locale, Translator};
     #[cfg(feature = "inertia")]
     pub use syathir_inertia::{Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse};
+    #[cfg(feature = "limiter")]
+    pub use syathir_limiter::{
+        rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver, MemoryLimiter, RateLimitStatus,
+    };
     #[cfg(all(feature = "mail", feature = "smtp"))]
     pub use syathir_mail::SmtpMailer;
     #[cfg(feature = "mail")]
@@ -291,6 +309,9 @@ pub mod prelude {
         ActiveModelTrait,
         ActiveValue,
         Backend,
+        ClickHouseClient,
+        ClickHouseConfig,
+        ClickHouseDdl,
         ColumnTrait,
         Condition,
         ConnectionTrait,
@@ -316,9 +337,6 @@ pub mod prelude {
         Related,
         RelationTrait,
         ReplicatedDb,
-        ClickHouseClient,
-        ClickHouseConfig,
-        ClickHouseDdl,
         Seeder,
         Set,
         TransactionTrait,
@@ -339,12 +357,27 @@ pub mod prelude {
     };
     #[cfg(feature = "schedule")]
     pub use syathir_schedule::{job, Schedule, Task, Trigger};
+    #[cfg(feature = "scout")]
+    pub use syathir_scout::{
+        DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob, MeilisearchEngine,
+        MemoryEngine, RawSearchResult, Scout, SearchDocument, SearchEngine, SearchHit, SearchQuery,
+        SearchResult, Searchable,
+    };
+    #[cfg(feature = "seeder")]
+    pub use syathir_seeder::{
+        DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Seeder as DatabaseSeederContract,
+    };
     #[cfg(feature = "sign")]
     pub use syathir_sign::UrlSigner;
     #[cfg(all(feature = "storage", feature = "s3"))]
     pub use syathir_storage::S3Driver;
     #[cfg(feature = "storage")]
     pub use syathir_storage::{Disk, Driver, LocalDisk, MemoryDisk, S3Config, Storage};
+    #[cfg(feature = "telemetry")]
+    pub use syathir_telemetry::{
+        init_subscriber, metrics_handler, metrics_middleware, request_id_middleware, LogFormat,
+        MetricsRegistry as TelemetryRegistry, RequestId, TelemetryConfig, REQUEST_ID_HEADER,
+    };
     #[cfg(feature = "validation")]
     pub use syathir_validation::{
         validator, FormReq, FormRequest, FormRequestRejection, Validate, Validated,
@@ -352,39 +385,4 @@ pub mod prelude {
     };
     #[cfg(feature = "view")]
     pub use syathir_view::{render, render_template, ViewEngine};
-    #[cfg(feature = "scout")]
-    pub use syathir_scout::{
-        DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob, MeilisearchEngine,
-        MemoryEngine, RawSearchResult, Scout, SearchDocument, SearchEngine, SearchHit,
-        SearchQuery, SearchResult, Searchable,
-    };
-    #[cfg(feature = "cache")]
-    pub use syathir_cache::{
-        Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight,
-    };
-    #[cfg(all(feature = "cache", feature = "redis-queue"))]
-    pub use syathir_cache::RedisDriver;
-    #[cfg(all(feature = "cache", feature = "http"))]
-    pub use syathir_cache::swr_cache_control_middleware;
-    #[cfg(feature = "telemetry")]
-    pub use syathir_telemetry::{
-        init_subscriber, metrics_handler, metrics_middleware, request_id_middleware, LogFormat,
-        MetricsRegistry as TelemetryRegistry, RequestId, TelemetryConfig, REQUEST_ID_HEADER,
-    };
-    #[cfg(feature = "limiter")]
-    pub use syathir_limiter::{
-        rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver, MemoryLimiter,
-        RateLimitStatus,
-    };
-    #[cfg(feature = "event")]
-    pub use syathir_event::{
-        Event as DomainEventContract, EventBus as DomainEventBus, Listener, QueuedEventJob,
-        ShouldQueue,
-    };
-    #[cfg(feature = "seeder")]
-    pub use syathir_seeder::{
-        DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Seeder as DatabaseSeederContract,
-    };
-    #[cfg(feature = "i18n")]
-    pub use syathir_i18n::{locale_middleware, parse_accept_language, Locale, Translator};
 }

@@ -5,11 +5,11 @@ use syathir_core::Result;
 
 use crate::document::{SearchDocument, Searchable};
 use crate::engine::SearchEngine;
-use crate::engines::MemoryEngine;
 #[cfg(feature = "database")]
 use crate::engines::DatabaseEngine;
 #[cfg(feature = "meilisearch")]
 use crate::engines::MeilisearchEngine;
+use crate::engines::MemoryEngine;
 use crate::query::{RawSearchResult, SearchQuery};
 
 /// Main entrypoint for full-text search operations in Syathir.

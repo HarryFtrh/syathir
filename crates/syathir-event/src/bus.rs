@@ -1,12 +1,12 @@
 //! Central Event Bus implementation.
 
+use crate::event::Event;
+use crate::listener::{AnyListener, Listener, TypedListenerWrapper};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::RwLock;
 use syathir_core::Result;
-use crate::event::Event;
-use crate::listener::{AnyListener, Listener, TypedListenerWrapper};
+use tokio::sync::RwLock;
 
 type ListenerList = Vec<Arc<dyn AnyListener>>;
 type ListenerMap = HashMap<TypeId, ListenerList>;
@@ -62,7 +62,10 @@ impl EventBus {
         };
 
         if listeners.is_empty() {
-            tracing::debug!(event = E::event_name(), "Dispatched event with no listeners");
+            tracing::debug!(
+                event = E::event_name(),
+                "Dispatched event with no listeners"
+            );
             return Ok(());
         }
 

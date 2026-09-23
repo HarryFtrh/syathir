@@ -1,9 +1,9 @@
 //! DatabaseSeeder coordinator and runner.
 
+use crate::seeder::Seeder;
 use async_trait::async_trait;
 use sea_orm::DatabaseConnection;
 use syathir_core::Result;
-use crate::seeder::Seeder;
 
 /// Main Database Seeder registry and runner.
 #[derive(Default)]

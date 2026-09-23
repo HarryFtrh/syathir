@@ -50,9 +50,7 @@ async fn test_translator_interpolation_and_fallback() {
     assert_eq!(val_id, "Kolom email wajib diisi.");
 
     // Fallback to English when key is missing in German
-    let fallback_msg = translator
-        .trans("de", "auth.failed", &[])
-        .await;
+    let fallback_msg = translator.trans("de", "auth.failed", &[]).await;
     assert_eq!(fallback_msg, "These credentials do not match our records.");
 
     // Pluralization
@@ -67,9 +65,7 @@ async fn test_locale_middleware_detection() {
     let app = Router::new()
         .route(
             "/whoami",
-            get(|axum::Extension(locale): axum::Extension<Locale>| async move {
-                locale.0
-            }),
+            get(|axum::Extension(locale): axum::Extension<Locale>| async move { locale.0 }),
         )
         .layer(from_fn(locale_middleware));
 
@@ -94,6 +90,8 @@ async fn test_locale_middleware_detection() {
 
     let res_override = app.oneshot(req_override).await.unwrap();
     assert_eq!(res_override.status(), StatusCode::OK);
-    let body_override = axum::body::to_bytes(res_override.into_body(), 100).await.unwrap();
+    let body_override = axum::body::to_bytes(res_override.into_body(), 100)
+        .await
+        .unwrap();
     assert_eq!(String::from_utf8(body_override.to_vec()).unwrap(), "ja");
 }

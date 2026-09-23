@@ -1,8 +1,8 @@
 //! Translation storage, parameter substitution, and pluralization.
 
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-use serde_json::Value;
 use syathir_core::{Result, SyathirError};
 use tokio::sync::RwLock;
 
@@ -95,10 +95,10 @@ impl Translator {
         let raw = self.trans(locale, key, params).await;
         let parts: Vec<&str> = raw.split('|').collect();
 
-        let selected = if parts.len() == 1 || count == 1 {
-            parts[0]
+        let selected = if count == 1 || parts.len() <= 1 {
+            parts.first().copied().unwrap_or("")
         } else {
-            parts[1]
+            parts.get(1).copied().unwrap_or(parts[0])
         };
 
         let mut out = selected.to_string();

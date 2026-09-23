@@ -63,9 +63,13 @@ impl Migrator {
             let name = path
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .ok_or_else(|| SyathirError::Config(format!("bad migration name: {}", path.display())))?
+                .ok_or_else(|| {
+                    SyathirError::Config(format!("bad migration name: {}", path.display()))
+                })?
                 .to_string();
-            let body = fs::read_to_string(&path)?.trim_start_matches('\u{feff}').to_string();
+            let body = fs::read_to_string(&path)?
+                .trim_start_matches('\u{feff}')
+                .to_string();
             let (up, down) = split_migration(&body);
             files.push(MigrationFile {
                 name,
@@ -153,8 +157,12 @@ impl Migrator {
     /// Run all pending migrations. Returns names that ran.
     pub async fn up(&self, db: &Db) -> Result<Vec<String>> {
         let files = self.discover()?;
-        let applied: std::collections::HashSet<_> =
-            self.applied(db).await?.into_iter().map(|(n, _)| n).collect();
+        let applied: std::collections::HashSet<_> = self
+            .applied(db)
+            .await?
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
         let batch = self.next_batch(db).await?;
         let mut ran = Vec::new();
 
@@ -293,10 +301,7 @@ enum Section {
 }
 
 async fn exec(db: &Db, sql: &str) -> Result<()> {
-    db.conn
-        .execute_unprepared(sql)
-        .await
-        .map_err(db_err)?;
+    db.conn.execute_unprepared(sql).await.map_err(db_err)?;
     Ok(())
 }
 
@@ -363,12 +368,7 @@ pub async fn boot_sqlite(app_root: impl AsRef<Path>) -> Result<crate::Db> {
         if let Some(parent) = db_file.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let path = db_file.to_string_lossy().replace('\\', "/");
-        if let Some(stripped) = path.strip_prefix("//?/") {
-            std::env::set_var("DATABASE_URL", format!("sqlite:{stripped}?mode=rwc"));
-        } else {
-            std::env::set_var("DATABASE_URL", format!("sqlite:{path}?mode=rwc"));
-        }
+        std::env::set_var("DATABASE_URL", build_sqlite_url(&db_file));
     }
 
     let url = resolve_database_url(root)?;
@@ -417,12 +417,16 @@ pub fn resolve_database_url(app_root: &Path) -> Result<String> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    // Avoid Windows `\\?\` extended paths — they break sqlx URL parsing.
-    let mut path = db_path.to_string_lossy().replace('\\', "/");
-    if let Some(stripped) = path.strip_prefix("//?/") {
-        path = stripped.to_string();
+    Ok(build_sqlite_url(&db_path))
+}
+
+/// Builds a normalized SQLite connection URL (`sqlite:<path>?mode=rwc`), handling Windows verbatim path prefixes.
+pub fn build_sqlite_url(path: impl AsRef<Path>) -> String {
+    let mut s = path.as_ref().to_string_lossy().replace('\\', "/");
+    if let Some(stripped) = s.strip_prefix("//?/") {
+        s = stripped.to_string();
     }
-    Ok(format!("sqlite:{path}?mode=rwc"))
+    format!("sqlite:{s}?mode=rwc")
 }
 
 #[cfg(test)]

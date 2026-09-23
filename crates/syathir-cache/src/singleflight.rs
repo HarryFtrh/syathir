@@ -33,11 +33,11 @@ impl SingleFlight {
     {
         // 1. Check if another task is already executing for this key (holding lock briefly)
         let waiter_rx = {
-            let mut map = self.in_flight.lock().unwrap();
+            let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(sender) = map.get(key) {
                 Some(sender.subscribe())
             } else {
-                let (tx, _rx) = broadcast::channel(1);
+                let (tx, _rx) = broadcast::channel(32);
                 map.insert(key.to_string(), tx);
                 None
             }
@@ -48,7 +48,11 @@ impl SingleFlight {
             return match rx.recv().await {
                 Ok(Ok(val)) => Ok(val),
                 Ok(Err(err_msg)) => Err(SyathirError::Internal(err_msg)),
-                Err(_) => Err(SyathirError::Internal(
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // Receiver lagged behind buffer; fallback to executing directly
+                    fetcher().await
+                }
+                Err(broadcast::error::RecvError::Closed) => Err(SyathirError::Internal(
                     "SingleFlight leader dropped without returning result".to_string(),
                 )),
             };
@@ -60,7 +64,7 @@ impl SingleFlight {
 
         // Broadcast result to all concurrent waiters and cleanup
         {
-            let mut map = self.in_flight.lock().unwrap();
+            let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(tx) = map.remove(key) {
                 let _ = tx.send(broadcast_res);
             }

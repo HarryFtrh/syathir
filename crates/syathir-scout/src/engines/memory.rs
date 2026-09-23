@@ -31,7 +31,7 @@ impl SearchEngine for MemoryEngine {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<RawSearchResult> {
-        let indexes = self.indexes.read().unwrap();
+        let indexes = self.indexes.read().unwrap_or_else(|e| e.into_inner());
         let docs_map = match indexes.get(&query.index) {
             Some(map) => map,
             None => {
@@ -152,7 +152,7 @@ impl SearchEngine for MemoryEngine {
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
-        let mut indexes = self.indexes.write().unwrap();
+        let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
         let map = indexes.entry(index.to_string()).or_default();
         for doc in docs {
             map.insert(doc.id.clone(), doc.clone());
@@ -161,7 +161,7 @@ impl SearchEngine for MemoryEngine {
     }
 
     async fn delete_documents(&self, index: &str, ids: &[String]) -> Result<()> {
-        let mut indexes = self.indexes.write().unwrap();
+        let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
         if let Some(map) = indexes.get_mut(index) {
             for id in ids {
                 map.remove(id);
@@ -171,7 +171,7 @@ impl SearchEngine for MemoryEngine {
     }
 
     async fn flush_index(&self, index: &str) -> Result<()> {
-        let mut indexes = self.indexes.write().unwrap();
+        let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
         indexes.remove(index);
         Ok(())
     }

@@ -1,12 +1,11 @@
-use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::middleware::from_fn_with_state;
 use axum::routing::get;
 use axum::Router;
+use std::sync::Arc;
 use syathir_telemetry::{
-    metrics_handler, metrics_middleware, request_id_middleware, MetricsRegistry,
-    REQUEST_ID_HEADER,
+    metrics_handler, metrics_middleware, request_id_middleware, MetricsRegistry, REQUEST_ID_HEADER,
 };
 use tower::ServiceExt;
 
@@ -17,10 +16,7 @@ async fn test_request_id_generation_and_propagation() {
         .layer(axum::middleware::from_fn(request_id_middleware));
 
     // Case 1: Without incoming X-Request-Id header (should generate new UUID)
-    let req = Request::builder()
-        .uri("/ping")
-        .body(Body::empty())
-        .unwrap();
+    let req = Request::builder().uri("/ping").body(Body::empty()).unwrap();
 
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -39,7 +35,11 @@ async fn test_request_id_generation_and_propagation() {
     let res2 = app.oneshot(req2).await.unwrap();
     assert_eq!(res2.status(), StatusCode::OK);
     assert_eq!(
-        res2.headers().get(REQUEST_ID_HEADER).unwrap().to_str().unwrap(),
+        res2.headers()
+            .get(REQUEST_ID_HEADER)
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "custom-trace-12345"
     );
 }
@@ -78,6 +78,8 @@ async fn test_prometheus_metrics_and_endpoint() {
         .unwrap();
     let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
 
-    assert!(body_str.contains("http_requests_total{method=\"GET\",path=\"/api/hello\",status=\"200\"} 1"));
-    assert!(body_str.contains("http_request_duration_seconds_count{method=\"GET\",path=\"/api/hello\"} 1"));
+    assert!(body_str
+        .contains("http_requests_total{method=\"GET\",path=\"/api/hello\",status=\"200\"} 1"));
+    assert!(body_str
+        .contains("http_request_duration_seconds_count{method=\"GET\",path=\"/api/hello\"} 1"));
 }
