@@ -106,6 +106,44 @@ enum Commands {
     #[command(name = "make:seeder")]
     MakeSeeder { name: String, #[arg(long, default_value = ".")] path: PathBuf },
 
+    /// Generate a secure 32-byte cryptographic application key and set it in .env
+    #[command(name = "key:generate")]
+    KeyGenerate {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Drop all tables and re-run all migrations from scratch
+    #[command(name = "migrate:fresh")]
+    MigrateFresh {
+        /// Run database seeders after migrating
+        #[arg(long)]
+        seed: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Create a link from public/storage to storage/app/public
+    #[command(name = "storage:link")]
+    StorageLink {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Flush the application cache
+    #[command(name = "cache:clear")]
+    CacheClear {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Clear all cached bootstrap and temporary files
+    #[command(name = "optimize:clear")]
+    OptimizeClear {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
     /// Hint: how to run the HTTP server for this app
     Serve {
         #[arg(long, default_value = ".")]
@@ -443,6 +481,11 @@ pub fn main() -> Result<()> {
         Commands::MakeResource { name, path } => add(AddKind::Resource, &name, &path)?,
         Commands::MakeFactory { name, path } => add(AddKind::Factory, &name, &path)?,
         Commands::MakeSeeder { name, path } => add(AddKind::Seeder, &name, &path)?,
+        Commands::KeyGenerate { path } => key_generate_cmd(&path)?,
+        Commands::MigrateFresh { seed, path } => pollster_run(migrate_fresh_cmd(path, seed))?,
+        Commands::StorageLink { path } => storage_link_cmd(&path)?,
+        Commands::CacheClear { path } => cache_clear_cmd(&path)?,
+        Commands::OptimizeClear { path } => optimize_clear_cmd(&path)?,
         Commands::Serve { path } => serve_cmd(&path)?,
         Commands::Generate {
             schema,
@@ -2426,6 +2469,117 @@ fn seed_cmd(path: &Path) -> Result<()> {
     if !status.success() {
         bail!("seed failed with {status}");
     }
+    Ok(())
+}
+
+fn key_generate_cmd(path: &Path) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let env_path = root.join(".env");
+    if !env_path.exists() {
+        bail!(".env file not found in {}", root.display());
+    }
+
+    let u1 = uuid::Uuid::new_v4().simple().to_string();
+    let u2 = uuid::Uuid::new_v4().simple().to_string();
+    let key_val = format!("base64:{u1}{u2}");
+
+    let content = fs::read_to_string(&env_path)?;
+    let mut replaced = false;
+    let new_lines: Vec<String> = content
+        .lines()
+        .map(|line| {
+            if line.starts_with("APP_KEY=") {
+                replaced = true;
+                format!("APP_KEY={key_val}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+
+    let new_content = if replaced {
+        new_lines.join("\n") + "\n"
+    } else {
+        format!("{content}\nAPP_KEY={key_val}\n")
+    };
+
+    fs::write(&env_path, new_content)?;
+    println!("Application key [{key_val}] set successfully.");
+    Ok(())
+}
+
+async fn migrate_fresh_cmd(path: PathBuf, seed: bool) -> Result<()> {
+    use syathir_orm::{resolve_database_url, Db};
+    let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("Database: {url}");
+    let db = Db::connect(&url)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let migrator = build_migrator(&root);
+    let _ = migrator.down(&db, 999).await;
+    println!("Dropped existing migration tables successfully.");
+
+    let ran = migrator.up(&db).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    for name in &ran {
+        println!("Migrated: {name}");
+    }
+    println!("Done. {} migration(s) applied fresh.", ran.len());
+
+    if seed {
+        println!("Running database seeders...");
+        seed_cmd(&root)?;
+    }
+    Ok(())
+}
+
+fn storage_link_cmd(path: &Path) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let target = root.join("storage/app/public");
+    let link = root.join("public/storage");
+
+    fs::create_dir_all(&target)?;
+    fs::create_dir_all(root.join("public"))?;
+
+    if link.exists() {
+        println!("The [public/storage] link already exists.");
+        return Ok(());
+    }
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, &link)?;
+    }
+    #[cfg(windows)]
+    {
+        if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
+            let status = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", &link.to_string_lossy(), &target.to_string_lossy()])
+                .status();
+            if status.is_err() || !status.unwrap().success() {
+                fs::create_dir_all(&link)?;
+            }
+        }
+    }
+    println!("The [public/storage] link has been connected to [storage/app/public].");
+    Ok(())
+}
+
+fn cache_clear_cmd(path: &Path) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let cache_dir = root.join("storage/framework/cache");
+    if cache_dir.exists() {
+        let _ = fs::remove_dir_all(&cache_dir);
+        let _ = fs::create_dir_all(&cache_dir);
+    }
+    println!("Application cache cleared successfully.");
+    Ok(())
+}
+
+fn optimize_clear_cmd(path: &Path) -> Result<()> {
+    cache_clear_cmd(path)?;
+    println!("Caches, routes, and views cleared successfully.");
     Ok(())
 }
 

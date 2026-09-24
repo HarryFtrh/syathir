@@ -384,18 +384,87 @@ impl App {
         self.router = self.router.nest_service(&prefix, ServeDir::new(dir));
         self
     }
+}
+
+async fn default_fallback_handler(
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let accepts_json = headers
+        .get(axum::http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.contains("application/json") && !s.contains("text/html"))
+        .unwrap_or(false);
+
+    if accepts_json {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            serde_json::json!({
+                "error": "NotFound",
+                "message": format!("Route '{}' not found", uri.path()),
+                "status": 404
+            })
+            .to_string(),
+        )
+            .into_response();
+    }
+
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>404 — Page Not Found | Syathir</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/css/app.css">
+  <style>
+    body {{ background: #090d16; color: #f1f5f9; font-family: system-ui, -apple-system, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }}
+    .card {{ text-align: center; max-width: 520px; padding: 48px 36px; border-radius: 20px; background: rgba(17, 24, 39, 0.7); backdrop-filter: blur(16px); border: 1px solid rgba(255,255,255,0.08); box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5); }}
+    .code {{ font-size: 80px; font-weight: 800; line-height: 1; background: linear-gradient(135deg, #38bdf8, #818cf8); -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 12px; }}
+    .title {{ font-size: 22px; font-weight: 700; margin-bottom: 12px; color: #f8fafc; }}
+    .desc {{ font-size: 15px; color: #94a3b8; line-height: 1.6; margin-bottom: 32px; }}
+    .btn {{ display: inline-block; background: #38bdf8; color: #090d16; font-weight: 700; font-size: 14px; text-decoration: none; padding: 12px 28px; border-radius: 10px; transition: all 0.2s; }}
+    .btn:hover {{ background: #7dd3fc; transform: translateY(-2px); }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="code">404</div>
+    <div class="title">Page Not Found</div>
+    <div class="desc">The route <code>{}</code> does not exist on this server.</div>
+    <a href="/" class="btn">Return to Home</a>
+  </div>
+</body>
+</html>"#,
+        uri.path()
+    );
+
+    (axum::http::StatusCode::NOT_FOUND, axum::response::Html(html)).into_response()
+}
+
+impl App {
 
     /// Automatically serve static files from the `public/` directory if it exists:
     /// - Mounted under `/public`
     /// - Attached as fallback service for root static assets (e.g. `/favicon.ico`, `/favicon.svg`, `/robots.txt`)
+    /// - Unmatched non-static requests invoke a styled 404 page or JSON error envelope.
     pub fn with_public_dir(mut self) -> Self {
+        use axum::handler::HandlerWithoutStateExt;
         use tower_http::services::ServeDir;
         let public_path = std::path::Path::new("public");
         if public_path.is_dir() {
             self.router = self
                 .router
                 .nest_service("/public", ServeDir::new(public_path))
-                .fallback_service(ServeDir::new(public_path));
+                .fallback_service(
+                    ServeDir::new(public_path)
+                        .fallback(default_fallback_handler.into_service()),
+                );
+        } else {
+            self.router = self.router.fallback(default_fallback_handler);
         }
         self
     }

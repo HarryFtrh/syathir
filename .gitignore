@@ -9,4 +9,5 @@ target/
 *.sqlite
 *.sqlite-journal
 *.sqlite-wal
-
+public/storage
+**/public/storage

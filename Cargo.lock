@@ -3046,6 +3046,7 @@ dependencies = [
  "syathir-schedule",
  "syathir-scout",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
