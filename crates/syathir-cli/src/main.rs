@@ -852,6 +852,63 @@ async fn main() -> Result<()> {
         include_str!("../../syathir-view/src/templates/welcome.html"),
     )?;
 
+    // Public Assets Directory (auto-served at /public and root assets fallback)
+    let public_dir = root.join("public");
+    fs::create_dir_all(public_dir.join("css"))?;
+    fs::create_dir_all(public_dir.join("js"))?;
+    fs::write(
+        public_dir.join("favicon.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <defs>
+    <linearGradient id="syathir-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#818cf8" />
+    </linearGradient>
+  </defs>
+  <rect width="32" height="32" rx="8" fill="#090d16"/>
+  <path d="M8 22L16 6L24 22L16 18L8 22Z" fill="url(#syathir-grad)"/>
+  <circle cx="16" cy="14" r="2.5" fill="#ffffff" />
+</svg>
+"##,
+    )?;
+    fs::write(
+        public_dir.join("robots.txt"),
+        "User-agent: *\nAllow: /\n",
+    )?;
+    fs::write(
+        public_dir.join("css/app.css"),
+        r#"/* Syathir Framework Global App Styles */
+:root {
+  --bg: #090d16;
+  --card-bg: rgba(17, 24, 39, 0.7);
+  --card-border: rgba(255, 255, 255, 0.08);
+  --accent-primary: #38bdf8;
+  --accent-glow: rgba(56, 189, 248, 0.25);
+  --accent-secondary: #818cf8;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --text: #f1f5f9;
+  --text-muted: #94a3b8;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  background-color: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+"#,
+    )?;
+    fs::write(
+        public_dir.join("js/app.js"),
+        "// Syathir Framework Frontend Runtime Helper\nconsole.log(\"[Syathir] Assets loaded.\");\n",
+    )?;
+
     let bin = src.join("bin");
     fs::create_dir_all(&bin)?;
 

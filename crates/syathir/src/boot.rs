@@ -435,7 +435,7 @@ impl AppBootExt for App {
                             let accepts_json = headers
                                 .get(axum::http::header::ACCEPT)
                                 .and_then(|v| v.to_str().ok())
-                                .map(|s| s.contains("application/json"))
+                                .map(|s| s.contains("application/json") && !s.contains("text/html"))
                                 .unwrap_or(false);
 
                             if accepts_json {
@@ -517,6 +517,9 @@ impl AppBootExt for App {
 
             // 14. Standard Security Headers
             app = app.with_security_headers();
+
+            // 15. Public static assets auto-serving (public/ mounted to /public and root assets fallback)
+            app = app.with_public_dir();
 
             Ok(app)
         })

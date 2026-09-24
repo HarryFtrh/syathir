@@ -122,6 +122,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .with_i18n(translator.clone())
         .with_view_engine(view_engine.clone())
         .with_auth(auth)
+        .with_public_dir()
         // Root view: renders HTML template for browsers, or JSON for API clients
         .route(
             "/",
@@ -133,7 +134,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                         let accepts_json = headers
                             .get(header::ACCEPT)
                             .and_then(|v| v.to_str().ok())
-                            .map(|s| s.contains("application/json"))
+                            .map(|s| s.contains("application/json") && !s.contains("text/html"))
                             .unwrap_or(false);
 
                         if accepts_json {

@@ -373,6 +373,33 @@ impl App {
         self.layer(from_fn(crate::middleware::security_headers_middleware))
     }
 
+    /// Serve static files from a directory at the given URL prefix (e.g. `"/public"`, `"/assets"`).
+    pub fn with_static_dir(mut self, prefix: &str, dir: impl AsRef<std::path::Path>) -> Self {
+        use tower_http::services::ServeDir;
+        let prefix = if prefix.starts_with('/') {
+            prefix.to_string()
+        } else {
+            format!("/{prefix}")
+        };
+        self.router = self.router.nest_service(&prefix, ServeDir::new(dir));
+        self
+    }
+
+    /// Automatically serve static files from the `public/` directory if it exists:
+    /// - Mounted under `/public`
+    /// - Attached as fallback service for root static assets (e.g. `/favicon.ico`, `/favicon.svg`, `/robots.txt`)
+    pub fn with_public_dir(mut self) -> Self {
+        use tower_http::services::ServeDir;
+        let public_path = std::path::Path::new("public");
+        if public_path.is_dir() {
+            self.router = self
+                .router
+                .nest_service("/public", ServeDir::new(public_path))
+                .fallback_service(ServeDir::new(public_path));
+        }
+        self
+    }
+
     /// Attach default middleware stack (Security Headers + CORS + HTTP tracing).
     pub fn with_defaults(self) -> Self {
         let methods = [
