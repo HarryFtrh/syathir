@@ -393,3 +393,50 @@ async fn test_cookie_session_scope_isolation_without_jwt() {
     assert_eq!(scope_body["tenant"], "hospital-surabaya");
     assert_eq!(scope_body["location"], "pharmacy-floor-2");
 }
+
+#[tokio::test]
+async fn test_machine_readable_auth_error_codes() {
+    let (app, _, _) = setup_test_app();
+
+    // 1. Invalid credentials -> AUTH_INVALID_CREDENTIALS
+    let req = Request::builder()
+        .method("POST")
+        .uri("/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "email": "alice@example.com",
+                "password": "wrong_password"
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["success"], false);
+    assert_eq!(body["code"], syathir_auth::ERR_CODE_INVALID_CREDENTIALS);
+
+    // 2. Suspended account -> AUTH_ACCOUNT_SUSPENDED
+    let req = Request::builder()
+        .method("POST")
+        .uri("/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "email": "bob@example.com",
+                "password": "secret123"
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["success"], false);
+    assert_eq!(body["code"], syathir_auth::ERR_CODE_ACCOUNT_SUSPENDED);
+}

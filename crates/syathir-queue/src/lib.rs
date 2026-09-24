@@ -112,6 +112,9 @@ pub struct FailedJob {
     pub metadata: JobMetadata,
 }
 
+/// Default maximum capacity of the in-memory dead-letter queue before oldest entries are evicted.
+pub const DEFAULT_MAX_DLQ_CAPACITY: usize = 2000;
+
 /// In-process FIFO queue with exponential retry policy and Dead-Letter Queue (DLQ).
 #[derive(Clone)]
 pub struct MemoryQueue {
@@ -125,7 +128,7 @@ impl Default for MemoryQueue {
         Self {
             inner: Arc::new(Mutex::new(VecDeque::new())),
             dlq: Arc::new(Mutex::new(Vec::new())),
-            max_dlq_capacity: 2000,
+            max_dlq_capacity: DEFAULT_MAX_DLQ_CAPACITY,
         }
     }
 }
@@ -135,7 +138,7 @@ impl MemoryQueue {
         Self::default()
     }
 
-    /// Set maximum DLQ capacity before oldest records are evicted (default: 2000).
+    /// Set maximum DLQ capacity before oldest records are evicted (default: DEFAULT_MAX_DLQ_CAPACITY).
     pub fn with_max_dlq(mut self, capacity: usize) -> Self {
         self.max_dlq_capacity = capacity.max(1);
         self
@@ -209,7 +212,7 @@ impl MemoryQueue {
                             "job failed permanently after retries, moving to dead-letter queue"
                         );
                         let mut dlq_guard = self.dlq.lock().await;
-                        if dlq_guard.len() >= self.max_dlq_capacity {
+                        if dlq_guard.len() >= self.max_dlq_capacity && !dlq_guard.is_empty() {
                             dlq_guard.remove(0);
                         }
                         dlq_guard.push(FailedJob {
@@ -854,6 +857,9 @@ impl Queue for DatabaseQueue {
     }
 }
 
+/// Default sleep interval when worker is waiting for jobs (250ms).
+pub const DEFAULT_WORKER_SLEEP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Background worker daemon executing queued jobs with exponential backoff and graceful shutdown.
 pub struct Worker {
     queue: Arc<dyn Queue>,
@@ -865,7 +871,7 @@ impl Worker {
     pub fn new(queue: Arc<dyn Queue>) -> Self {
         Self {
             queue,
-            sleep_interval: std::time::Duration::from_millis(250),
+            sleep_interval: DEFAULT_WORKER_SLEEP_INTERVAL,
         }
     }
 

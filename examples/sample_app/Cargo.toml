@@ -1,0 +1,19 @@
+[package]
+name = "sample_app"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+syathir = { path = "C:/Rust/syathir/crates/syathir", features = ["full"] }
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+validator = { version = "0.19", features = ["derive"] }
+axum = "0.8"
+tracing = "0.1"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

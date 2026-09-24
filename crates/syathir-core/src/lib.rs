@@ -5,7 +5,6 @@
 pub mod config;
 pub mod container;
 pub mod error;
-pub mod events;
 pub mod scope;
 
 pub use config::{
@@ -14,9 +13,8 @@ pub use config::{
 };
 pub use container::ServiceContainer;
 pub use error::{Result, SyathirError};
-#[allow(deprecated)]
-pub use events::EventBus;
 pub use scope::IsolationScopes;
+
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};

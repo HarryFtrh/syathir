@@ -72,7 +72,9 @@ impl<'a> Lexer<'a> {
             }
 
             let start_pos = self.current_position();
-            let ch = self.peek().unwrap();
+            let Some(ch) = self.peek() else {
+                break;
+            };
 
             let kind = match ch {
                 '@' => {

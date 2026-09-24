@@ -502,14 +502,18 @@ impl Parser {
     }
 
     fn expect_token(&mut self, kind: TokenKind) -> DiagnosticResult<Token> {
-        if let Some(tok) = self.peek() {
-            if self.check(&kind) {
-                return Ok(self.advance().unwrap().clone());
+        if self.check(&kind) {
+            if let Some(advanced) = self.advance() {
+                return Ok(advanced.clone());
             }
+        }
+        if let Some(tok) = self.peek() {
+            let tok_kind = tok.kind.clone();
+            let tok_span = tok.span;
             Err(Diagnostic::error(
                 "E0001",
-                format!("Expected `{:?}`, found `{:?}`", kind, tok.kind),
-                tok.span,
+                format!("Expected `{:?}`, found `{:?}`", kind, tok_kind),
+                tok_span,
             )
             .boxed())
         } else {
@@ -521,6 +525,7 @@ impl Parser {
             .boxed())
         }
     }
+
 
     fn expect_ident(&mut self) -> DiagnosticResult<String> {
         if let Some(tok) = self.peek() {

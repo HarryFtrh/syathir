@@ -277,7 +277,11 @@ impl Mailer for SmtpMailer {
             .as_ref()
             .or(self.config.from_address.as_ref())
             .cloned()
-            .unwrap_or_else(|| syathir_core::config::DEFAULT_MAIL_FROM_ADDRESS.to_string());
+            .ok_or_else(|| {
+                SyathirError::Config(
+                    "Missing sender email address: configure MAIL_FROM_ADDRESS or set 'from' on Message".into(),
+                )
+            })?;
 
         let from_mailbox: Mailbox = from_addr.parse().map_err(|e| {
             SyathirError::Validation(format!("Invalid 'from' address '{from_addr}': {e}"))

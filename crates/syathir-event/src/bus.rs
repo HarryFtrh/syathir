@@ -4,9 +4,8 @@ use crate::event::Event;
 use crate::listener::{AnyListener, Listener, TypedListenerWrapper};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use syathir_core::Result;
-use tokio::sync::RwLock;
 
 type ListenerList = Vec<Arc<dyn AnyListener>>;
 type ListenerMap = HashMap<TypeId, ListenerList>;
@@ -23,16 +22,16 @@ impl EventBus {
         Self::default()
     }
 
-    /// Register a typed listener instance for an event type.
-    pub async fn listen<E: Event, L: Listener<E>>(&self, listener: L) {
+    /// Register a typed listener instance for an event type (synchronous).
+    pub fn listen<E: Event, L: Listener<E>>(&self, listener: L) {
         let type_id = TypeId::of::<E>();
         let wrapper = Arc::new(TypedListenerWrapper::new(listener));
-        let mut map = self.listeners.write().await;
+        let mut map = self.listeners.write().unwrap_or_else(|e| e.into_inner());
         map.entry(type_id).or_default().push(wrapper);
     }
 
-    /// Register an inline closure listener for an event type.
-    pub async fn listen_fn<E, F, Fut>(&self, handler: F)
+    /// Register an inline closure listener for an event type (synchronous).
+    pub fn listen_fn<E, F, Fut>(&self, handler: F)
     where
         E: Event,
         F: Fn(&E) -> Fut + Send + Sync + 'static,
@@ -50,14 +49,14 @@ impl EventBus {
             }
         }
 
-        self.listen(FnListener(handler)).await;
+        self.listen(FnListener(handler));
     }
 
     /// Dispatch an event to all registered listeners.
     pub async fn dispatch<E: Event>(&self, event: E) -> Result<()> {
         let type_id = TypeId::of::<E>();
         let listeners = {
-            let map = self.listeners.read().await;
+            let map = self.listeners.read().unwrap_or_else(|e| e.into_inner());
             map.get(&type_id).cloned().unwrap_or_default()
         };
 

@@ -11,11 +11,17 @@ use crate::drivers::MemoryLimiter;
 
 /// Default fallback client identifier if IP extraction cannot determine peer.
 pub const DEFAULT_FALLBACK_CLIENT_KEY: &str = "unknown_client";
+/// Alias for `DEFAULT_FALLBACK_CLIENT_KEY`.
+pub const UNKNOWN_CLIENT_ID: &str = DEFAULT_FALLBACK_CLIENT_KEY;
 
 /// Default window intervals.
 pub const WINDOW_PER_SECOND: Duration = Duration::from_secs(1);
 pub const WINDOW_PER_MINUTE: Duration = Duration::from_secs(60);
 pub const WINDOW_PER_HOUR: Duration = Duration::from_secs(3600);
+
+pub const PER_SECOND: Duration = WINDOW_PER_SECOND;
+pub const PER_MINUTE: Duration = WINDOW_PER_MINUTE;
+pub const PER_HOUR: Duration = WINDOW_PER_HOUR;
 
 pub type KeyExtractor = Arc<dyn Fn(&Request) -> String + Send + Sync>;
 

@@ -1,0 +1,360 @@
+use sample_app::build_app;
+use serde_json::json;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use syathir::http::axum;
+use syathir::http::{header, Body, Request, StatusCode};
+use syathir::prelude::*;
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn test_full_framework_lifecycle_and_subsystems() {
+    let app_config = AppConfig::default();
+    let (app, context) = build_app(app_config).await;
+
+    // Hook a listener on event_bus to verify domain event dispatch
+    let event_received = Arc::new(AtomicBool::new(false));
+    let event_received_clone = event_received.clone();
+    context.event_bus.listen_fn::<sample_app::modules::catalog::ProductCreatedEvent, _, _>(
+        move |ev| {
+            let flag = event_received_clone.clone();
+            let name = ev.name.clone();
+            async move {
+                assert_eq!(name, "Mechanical Keyboard");
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        },
+    );
+
+    let router = app.into_router();
+
+    // -------------------------------------------------------------
+    // 1. HEALTH & DATABASE READINESS PROBE (/readyz automatically added by with_database)
+    // -------------------------------------------------------------
+    let res = router
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let ready_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/readyz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(ready_res.status(), StatusCode::OK);
+
+    // -------------------------------------------------------------
+    // 2. INPUT VALIDATION & DATABASE PERSISTENCE (Fail on invalid input -> 422)
+    // -------------------------------------------------------------
+    let invalid_payload = json!({
+        "name": "x", // too short (min 3)
+        "price": 50,  // too low (min 100)
+        "stock": -5   // negative stock
+    });
+    let val_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/catalog/products")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(invalid_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        val_res.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Validator must reject invalid input with 422 Unprocessable Entity"
+    );
+
+    // Valid product creation -> 201 Created and persists to SQLite
+    let valid_payload = json!({
+        "name": "Mechanical Keyboard",
+        "price": 1200000,
+        "stock": 15
+    });
+    let create_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/catalog/products")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(valid_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_res.status(), StatusCode::CREATED);
+
+    // Verify domain event was dispatched and caught by the listener
+    assert!(
+        event_received.load(Ordering::SeqCst),
+        "Domain EventBus must have dispatched and processed the event"
+    );
+
+    // -------------------------------------------------------------
+    // 3. CACHE-ASIDE PERSISTENCE & RETRIEVAL
+    // -------------------------------------------------------------
+    let list_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/catalog/products")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(list_res.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let body_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(body_json["status"], "success");
+    assert_eq!(body_json["data"][0]["name"], "Mechanical Keyboard");
+
+    // -------------------------------------------------------------
+    // 4. ASYNCHRONOUS JOB QUEUE
+    // -------------------------------------------------------------
+    let queue_payload = json!({
+        "action": "ORDER_PLACED_AUDIT",
+        "target_id": 9999
+    });
+    let q_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/queue/dispatch")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(queue_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(q_res.status(), StatusCode::ACCEPTED);
+    assert_eq!(context.queue.len().await, 1);
+
+    // Pop and handle job via worker abstraction
+    let job = context.queue.pop().await.unwrap().expect("Job should exist in queue");
+    assert_eq!(job.job_name(), "process_audit");
+    job.handle().await.expect("Job execution should succeed");
+    assert_eq!(context.queue.len().await, 0);
+
+    // -------------------------------------------------------------
+    // 5. STORAGE DISK MANAGER (PUT / GET / INTEGRITY)
+    // -------------------------------------------------------------
+    let file_content = "Syathir Enterprise File Storage Content 2026";
+    let store_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/storage/file")
+                .body(Body::from(file_content))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(store_res.status(), StatusCode::CREATED);
+
+    let get_file_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/storage/file")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_file_res.status(), StatusCode::OK);
+    let file_bytes = axum::body::to_bytes(get_file_res.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&file_bytes), file_content);
+
+    // -------------------------------------------------------------
+    // 6. ENTERPRISE AUTHENTICATION & FAIL-CLOSED TOKEN REVOCATION
+    // -------------------------------------------------------------
+    let login_payload = json!({
+        "email": "admin@syathir.dev",
+        "password": "secret123"
+    });
+    let login_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(login_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_res.status(), StatusCode::OK);
+
+    let login_bytes = axum::body::to_bytes(login_res.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let login_body: serde_json::Value = serde_json::from_slice(&login_bytes).unwrap();
+    let token = login_body["token"]
+        .as_str()
+        .expect("Token string required");
+
+    // Authenticated request to /auth/me
+    let me_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/auth/me")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(me_res.status(), StatusCode::OK);
+
+    // Logout
+    let logout_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/logout")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logout_res.status(), StatusCode::OK);
+
+    // Revocation Fail-Closed check: accessing /auth/me with revoked token MUST return 401
+    let unauth_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/auth/me")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+
+    // -------------------------------------------------------------
+    // 7. RATE LIMITING MIDDLEWARE (Limit: 2 per minute)
+    // -------------------------------------------------------------
+    let req1 = router
+        .clone()
+        .oneshot(Request::builder().uri("/limited/action").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(req1.status(), StatusCode::OK);
+
+    let req2 = router
+        .clone()
+        .oneshot(Request::builder().uri("/limited/action").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(req2.status(), StatusCode::OK);
+
+    let req3 = router
+        .clone()
+        .oneshot(Request::builder().uri("/limited/action").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        req3.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "3rd request must be blocked with 429 Too Many Requests"
+    );
+    assert!(req3.headers().contains_key("x-ratelimit-limit"));
+
+    // -------------------------------------------------------------
+    // 8. IDEMPOTENCY MIDDLEWARE (Duplicate requests replay cached response)
+    // -------------------------------------------------------------
+    let idem_req1 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/payments/charge")
+                .header("Idempotency-Key", "tx-order-001288")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(idem_req1.status(), StatusCode::OK);
+    assert_ne!(
+        idem_req1.headers().get("X-Idempotency-Status").and_then(|v| v.to_str().ok()),
+        Some("cached")
+    );
+
+    let idem_req2 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/payments/charge")
+                .header("Idempotency-Key", "tx-order-001288")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(idem_req2.status(), StatusCode::OK);
+    assert_eq!(
+        idem_req2.headers().get("X-Idempotency-Status").and_then(|v| v.to_str().ok()),
+        Some("cached"),
+        "Duplicate request must return cached idempotency status"
+    );
+
+    // -------------------------------------------------------------
+    // 9. INTERNATIONALIZATION (i18n)
+    // -------------------------------------------------------------
+    let i18n_en = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/i18n/greet?lang=en")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(i18n_en.status(), StatusCode::OK);
+    let en_bytes = axum::body::to_bytes(i18n_en.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let en_json: serde_json::Value = serde_json::from_slice(&en_bytes).unwrap();
+    assert_eq!(en_json["greeting"], "Welcome to Syathir!");
+
+    let i18n_id = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/i18n/greet?lang=id")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(i18n_id.status(), StatusCode::OK);
+    let id_bytes = axum::body::to_bytes(i18n_id.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let id_json: serde_json::Value = serde_json::from_slice(&id_bytes).unwrap();
+    assert_eq!(id_json["greeting"], "Selamat datang di Syathir!");
+}

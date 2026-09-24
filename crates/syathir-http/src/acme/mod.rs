@@ -39,10 +39,12 @@ impl AcmeConfig {
             ));
         }
 
-        let cache_dir = PathBuf::from(syathir_core::env_or(
-            "ACME_CACHE_DIR",
-            DEFAULT_ACME_CACHE_DIR,
-        ));
+        let storage_root = syathir_core::env_or("STORAGE_ROOT", "storage");
+        let default_cache = PathBuf::from(storage_root).join("acme");
+        let cache_dir = match std::env::var("ACME_CACHE_DIR") {
+            Ok(p) if !p.trim().is_empty() => PathBuf::from(p.trim()),
+            _ => default_cache,
+        };
         let production = syathir_core::env_bool("ACME_PRODUCTION", true);
 
         Ok(Self {
@@ -54,17 +56,39 @@ impl AcmeConfig {
     }
 
     /// Create new ACME configuration for a primary domain and contact email.
+    /// Panics if contact_email or domain is empty.
     pub fn new(domain: impl Into<String>, contact_email: impl Into<String>) -> Self {
-        let cache_dir = PathBuf::from(syathir_core::env_or(
-            "ACME_CACHE_DIR",
-            DEFAULT_ACME_CACHE_DIR,
-        ));
-        Self {
-            domains: vec![domain.into()],
-            contact_email: contact_email.into(),
+        Self::try_new(domain, contact_email).unwrap_or_else(|e| panic!("Invalid AcmeConfig: {e}"))
+    }
+
+    /// Try to create new ACME configuration with fail-fast validation.
+    pub fn try_new(domain: impl Into<String>, contact_email: impl Into<String>) -> syathir_core::Result<Self> {
+        let domain = domain.into();
+        let contact_email = contact_email.into();
+        if domain.trim().is_empty() {
+            return Err(syathir_core::SyathirError::Config(
+                "ACME domain cannot be empty".into(),
+            ));
+        }
+        if contact_email.trim().is_empty() {
+            return Err(syathir_core::SyathirError::Config(
+                "ACME contact_email is required and cannot be empty".into(),
+            ));
+        }
+
+        let storage_root = syathir_core::env_or("STORAGE_ROOT", "storage");
+        let default_cache = PathBuf::from(storage_root).join("acme");
+        let cache_dir = match std::env::var("ACME_CACHE_DIR") {
+            Ok(p) if !p.trim().is_empty() => PathBuf::from(p.trim()),
+            _ => default_cache,
+        };
+
+        Ok(Self {
+            domains: vec![domain],
+            contact_email,
             cache_dir,
             production: true,
-        }
+        })
     }
 
     /// Add an alternative domain name (SAN).

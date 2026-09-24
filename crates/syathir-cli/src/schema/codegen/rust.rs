@@ -53,19 +53,33 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
         .unwrap_or("id");
 
     let mut relations = Vec::new();
+    let current_mod = to_snake(&model.name);
     for f in &model.fields {
         if let Some(fk) = &f.foreign_key {
             let target = &fk.target_model_name;
             let rel_fn = to_snake(target);
             let target_mod = to_snake(target);
             let fk_field = &f.name;
-            let target_type = if modular {
-                format!("crate::modules::{target_mod}::models::{target}")
+            let is_cross_module = modular && (target_mod != current_mod);
+
+            if is_cross_module {
+                relations.push(format!(
+                    r#"    /// Belongs-to relation to [`{target}`] via `{fk_field}` foreign key.
+    ///
+    /// Cross-domain relation: resolve via `{target_mod}` contract interface
+    /// (`crate::modules::{target_mod}::api`) rather than direct model memory store.
+    pub fn {rel_fn}_id(&self) -> i64 {{
+        self.{fk_field}
+    }}"#
+                ));
             } else {
-                format!("crate::models::{target_mod}::{target}")
-            };
-            relations.push(format!(
-                r#"    /// Belongs-to relation to [`{target}`] via `{fk_field}` foreign key.
+                let target_type = if modular {
+                    format!("crate::modules::{target_mod}::models::{target}")
+                } else {
+                    format!("crate::models::{target_mod}::{target}")
+                };
+                relations.push(format!(
+                    r#"    /// Belongs-to relation to [`{target}`] via `{fk_field}` foreign key.
     pub fn {rel_fn}_id(&self) -> i64 {{
         self.{fk_field}
     }}
@@ -74,7 +88,8 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
     pub async fn {rel_fn}(&self, store: &syathir::orm::MemoryStore<{target_type}>) -> syathir::core::Result<Option<{target_type}>> {{
         store.find(&self.{fk_field}).await
     }}"#
-            ));
+                ));
+            }
         }
     }
 

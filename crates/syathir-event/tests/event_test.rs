@@ -53,8 +53,7 @@ async fn test_event_bus_dispatch_and_multiple_listeners() {
     // Register typed listener
     bus.listen(WelcomeEmailListener {
         counter: email_counter.clone(),
-    })
-    .await;
+    });
 
     // Register inline closure listener
     let audit_clone = audit_counter.clone();
@@ -66,8 +65,7 @@ async fn test_event_bus_dispatch_and_multiple_listeners() {
             cnt.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-    })
-    .await;
+    });
 
     // Dispatch event
     let event = UserRegistered {

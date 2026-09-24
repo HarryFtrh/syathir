@@ -15,7 +15,12 @@ pub use extract::{bearer_auth, AuthUser, CurrentUser, MaybeUser};
 pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
 pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
 pub use reset::{generate_reset_token, verify_reset_token};
-pub use routes::router as auth_router;
+pub use routes::{
+    router as auth_router, ERR_CODE_ACCOUNT_SUSPENDED, ERR_CODE_HASHING_FAILED,
+    ERR_CODE_INTERNAL_ERROR, ERR_CODE_INVALID_CREDENTIALS, ERR_CODE_INVALID_RESET_TOKEN,
+    ERR_CODE_PASSWORD_UPDATE_FAILED, ERR_CODE_SESSION_REVOCATION_FAILED,
+    ERR_CODE_TOO_MANY_REQUESTS,
+};
 pub use session::{
     build_clear_session_cookie, build_session_cookie, extract_session_token, SESSION_COOKIE_NAME,
 };
@@ -215,51 +220,67 @@ pub fn validate_app_key(secret: &str, is_prod: bool) -> Result<()> {
     let trimmed = secret.trim();
     if is_prod {
         let lower = trimmed.to_ascii_lowercase();
-        if lower.contains("dev_secret_key_change_in_production")
-            || lower.contains("placeholder")
-            || lower == "secret"
-            || lower == "changeme"
-            || lower == "password"
+        // Known insecure placeholder patterns — reject all in production
+        let banned = [
+            "dev_secret_key_change_in_production",
+            "placeholder",
+            "example",
+            "changethis",
+            "yoursecrethere",
+            "base64:dev_",
+        ];
+        if banned.iter().any(|b| lower.contains(b))
+            || matches!(lower.as_str(), "secret" | "changeme" | "password" | "test" | "default")
         {
             return Err(SyathirError::Config(
-                "CRITICAL SECURITY MISCONFIGURATION: APP_KEY contains a development template placeholder in production! Generate a cryptographically secure random secret.".into(),
+                "CRITICAL SECURITY MISCONFIGURATION: APP_KEY contains a development template placeholder in production! Run `openssl rand -base64 32` to generate a secure key.".into(),
             ));
         }
     }
-    if trimmed.len() < 16 {
-        return Err(SyathirError::Config(
-            "APP_KEY must be at least 16 bytes (recommended 32+ bytes)".into(),
-        ));
+    if trimmed.len() < 32 {
+        let level = if is_prod { "production" } else { "development" };
+        return Err(SyathirError::Config(format!(
+            "APP_KEY must be at least 32 bytes for {level} (recommended: `openssl rand -base64 32`)"
+        )));
     }
     Ok(())
 }
 
+/// 30-day remember-me TTL as a Duration (aligns with `syathir_core::config::DEFAULT_TOKEN_TTL_SECS`).
 pub const DEFAULT_REMEMBER_ME_TTL: std::time::Duration =
-    std::time::Duration::from_secs(30 * 86_400);
-pub const DEFAULT_SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
-pub const DEFAULT_REMEMBER_ME_MAX_AGE_SECS: u64 = 30 * 86_400;
-pub const DEFAULT_SESSION_MAX_AGE_SECS: u64 = 86_400;
-pub const DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS: u64 = 3600;
+    std::time::Duration::from_secs(syathir_core::config::DEFAULT_TOKEN_TTL_SECS);
+/// Standard 24-hour session TTL as a Duration (aligns with `syathir_core::config::DEFAULT_SESSION_TTL_SECS`).
+pub const DEFAULT_SESSION_TTL: std::time::Duration =
+    std::time::Duration::from_secs(syathir_core::config::DEFAULT_SESSION_TTL_SECS);
+/// 30-day remember-me max-age in seconds for cookie `Max-Age` header.
+pub const DEFAULT_REMEMBER_ME_MAX_AGE_SECS: u64 = syathir_core::config::DEFAULT_TOKEN_TTL_SECS;
+/// 24-hour session max-age in seconds for cookie `Max-Age` header.
+pub const DEFAULT_SESSION_MAX_AGE_SECS: u64 = syathir_core::config::DEFAULT_SESSION_TTL_SECS;
+/// 1-hour password reset token TTL in seconds.
+pub const DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS: u64 = 3_600;
 
 impl Auth {
     /// Users + in-memory token store (single process).
-    pub fn new(users: Arc<dyn UserProvider>) -> Self {
-        Self::try_new(users).unwrap_or_else(|e| panic!("Failed to initialize Auth: {e}"))
+    ///
+    /// Returns `Err` if `APP_KEY` is not configured or fails validation.
+    pub fn new(users: Arc<dyn UserProvider>) -> Result<Self> {
+        Self::with_store(users, Arc::new(MemoryTokenStore::new()))
     }
 
-    /// Try to construct Auth with in-memory token store.
+    /// Try to construct Auth with in-memory token store (alias for [`Auth::new`]).
     pub fn try_new(users: Arc<dyn UserProvider>) -> Result<Self> {
-        Self::try_with_store(users, Arc::new(MemoryTokenStore::new()))
+        Self::new(users)
     }
 
     /// Full control — swap token driver without changing login flow.
-    pub fn with_store(users: Arc<dyn UserProvider>, tokens: Arc<dyn TokenStore>) -> Self {
+    ///
+    /// Returns `Err` if `APP_KEY` is not configured or fails validation.
+    pub fn with_store(users: Arc<dyn UserProvider>, tokens: Arc<dyn TokenStore>) -> Result<Self> {
         Self::try_with_store(users, tokens)
-            .unwrap_or_else(|e| panic!("Failed to initialize Auth: {e}"))
     }
 
     /// Attempt to build Auth with explicit environment secret checks.
-    /// Fails fast if APP_KEY is missing or insecure in production.
+    /// Fails fast if APP_KEY is missing or insecure.
     pub fn try_with_store(
         users: Arc<dyn UserProvider>,
         tokens: Arc<dyn TokenStore>,
@@ -270,19 +291,9 @@ impl Auth {
                 k.trim().to_string()
             }
             _ => {
-                if syathir_core::is_production() {
-                    return Err(SyathirError::Config(
-                        "CRITICAL SECURITY MISCONFIGURATION: APP_KEY is required in production environment! Generate a 32+ byte secret key.".into(),
-                    ));
-                }
-                tracing::warn!(
-                    "APP_KEY is not set. Generating an ephemeral random key for local development. Set APP_KEY for persistent sessions!"
-                );
-                format!(
-                    "{}{}",
-                    uuid::Uuid::new_v4().simple(),
-                    uuid::Uuid::new_v4().simple()
-                )
+                return Err(SyathirError::Config(
+                    "APP_KEY tidak dikonfigurasi. Pastikan APP_KEY diset minimal 32 byte di environment.".into(),
+                ));
             }
         };
         Ok(Self {
@@ -322,7 +333,12 @@ impl Auth {
     }
 
     pub fn memory(users: MemoryUserProvider) -> Self {
-        Self::new(Arc::new(users))
+        Self::with_all(
+            Arc::new(users),
+            Arc::new(MemoryTokenStore::new()),
+            Arc::new(LoginThrottler::default()),
+            format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()),
+        )
     }
 
     /// One local user — handy for scaffolds and demos.
@@ -512,7 +528,12 @@ mod tests {
             "pw",
         )])) as Arc<dyn UserProvider>;
         let store = Arc::new(MemoryTokenStore::new()) as Arc<dyn TokenStore>;
-        let auth = Auth::with_store(users, store.clone());
+        let auth = Auth::with_all(
+            users,
+            store.clone(),
+            Arc::new(LoginThrottler::default()),
+            "test-secret-key-32bytes-long-for-testing-purposes",
+        );
 
         let (token, user) = auth
             .attempt(&Credentials {
@@ -540,7 +561,12 @@ mod tests {
         let store = Arc::new(MemoryTokenStore::with_ttl(
             std::time::Duration::from_millis(30),
         )) as Arc<dyn TokenStore>;
-        let auth = Auth::with_store(users, store);
+        let auth = Auth::with_all(
+            users,
+            store,
+            Arc::new(LoginThrottler::default()),
+            "test-secret-key-32bytes-long-for-testing-purposes",
+        );
 
         let (token, _) = auth
             .attempt(&Credentials {
@@ -620,7 +646,7 @@ mod tests {
         // 3. Short secret rejected anywhere
         let res_short = validate_app_key("short_secret", false);
         assert!(res_short.is_err());
-        assert!(res_short.unwrap_err().to_string().contains("at least 16 bytes"));
+        assert!(res_short.unwrap_err().to_string().contains("at least 32 bytes"));
 
         // 4. Strong key accepted in production
         let res_valid = validate_app_key(

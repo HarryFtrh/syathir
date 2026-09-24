@@ -36,10 +36,14 @@ pub struct DbOptions {
 }
 
 /// Default database connection pool configurations.
+/// Values align with `syathir_core::config::DEFAULT_DB_*` constants.
 pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 10;
 pub const DEFAULT_DB_MIN_CONNECTIONS: u32 = 1;
+/// 8 seconds — configurable via `DB_CONNECT_TIMEOUT` env.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// 5 minutes — configurable via `DB_IDLE_TIMEOUT` env.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// 30 minutes — configurable via `DB_MAX_LIFETIME` env.
 pub const DEFAULT_MAX_LIFETIME: Duration = Duration::from_secs(1800);
 
 impl Default for DbOptions {

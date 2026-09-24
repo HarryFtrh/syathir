@@ -5,7 +5,6 @@
 pub mod acme;
 pub mod csrf;
 pub mod idempotency;
-pub mod metrics;
 pub mod middleware;
 pub mod pagination;
 pub mod rate_limit;
@@ -15,11 +14,8 @@ pub mod scope;
 pub mod upload;
 
 pub use acme::AcmeConfig;
-#[allow(deprecated)]
-pub use metrics::{
-    metrics_middleware, prometheus_metrics_handler, HttpMetricsRegistry, MetricsRegistry,
-};
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
+
 pub use upload::{MultipartForm, UploadConfig, UploadedFile};
 
 // Full Axum and HTTP crate re-exports for batteries-included developer experience
@@ -36,7 +32,9 @@ pub use axum::response::{AppendHeaders, Html, IntoResponse, Redirect, Response};
 pub use axum::{Json, Router};
 
 pub use csrf::{csrf_middleware, CsrfConfig, CsrfProtection, CsrfToken};
-pub use idempotency::{idempotency_middleware, IdempotencyRecord, IdempotencyStore};
+pub use idempotency::{
+    idempotency_middleware, IdempotencyRecord, IdempotencyStore, DEFAULT_IDEMPOTENCY_TTL_SECS,
+};
 pub use rate_limit::{rate_limit_middleware, RateLimitDecision, RateLimiter, RateLimiterConfig};
 pub use response::{ApiError, ApiResponse, HttpResult};
 pub use routing::{
@@ -215,20 +213,6 @@ impl App {
         let csrf = CsrfProtection::with_config(config);
         self.layer(axum::middleware::from_fn(csrf_middleware))
             .layer(axum::Extension(csrf))
-    }
-
-    /// Register Prometheus metrics middleware and mount `GET /metrics`.
-    #[allow(deprecated)]
-    pub fn with_metrics(self) -> Self {
-        let registry = crate::metrics::MetricsRegistry::new();
-        self.route(
-            "/metrics",
-            crate::routing::get(crate::metrics::prometheus_metrics_handler),
-        )
-        .layer(axum::middleware::from_fn(
-            crate::metrics::metrics_middleware,
-        ))
-        .layer(axum::Extension(registry))
     }
 
     /// Configure automatic Let's Encrypt ACME SSL certificate provisioning.
@@ -450,7 +434,7 @@ impl App {
 
     /// Bind and serve HTTP.
     pub async fn serve(self) -> Result<()> {
-        let addr = self.state.config.listen_addr();
+        let addr = self.state.config.try_listen_addr()?;
         let name = self.state.config.app_name.clone();
         let router = self.with_defaults().into_router();
         serve_router(name, addr, router).await

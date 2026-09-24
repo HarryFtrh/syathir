@@ -82,21 +82,8 @@ pub trait Factory: Send + Sync {
     }
 }
 
-/// Database seeder.
-#[async_trait]
-pub trait Seeder: Send + Sync {
-    async fn run(&self) -> Result<()>;
-}
-
-/// Run seeders in order.
-pub async fn seed_all(seeders: &[Arc<dyn Seeder>]) -> Result<()> {
-    for s in seeders {
-        s.run().await?;
-    }
-    Ok(())
-}
-
 /// In-memory repository — useful for tests & factories.
+
 #[derive(Clone)]
 pub struct MemoryStore<T: Model> {
     rows: Arc<RwLock<HashMap<T::Key, T>>>,

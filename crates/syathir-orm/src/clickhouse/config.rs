@@ -82,9 +82,10 @@ impl ClickHouseConfig {
         })
     }
 
-    /// Load ClickHouse configuration from environment variables, falling back to defaults if not set.
-    pub fn from_env() -> Self {
-        Self::try_from_env().unwrap_or_default()
+    /// Load ClickHouse configuration from environment variables with fail-fast validation.
+    /// Returns error if `CLICKHOUSE_URL` is missing or empty.
+    pub fn from_env() -> syathir_core::Result<Self> {
+        Self::try_from_env()
     }
 
     pub fn new(url: impl Into<String>, database: impl Into<String>) -> Self {

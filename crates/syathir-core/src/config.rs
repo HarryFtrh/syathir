@@ -43,20 +43,28 @@ pub const DEFAULT_PORT: u16 = 8000;
 pub const DEFAULT_APP_NAME: &str = "Syathir";
 /// Default logging directives.
 pub const DEFAULT_LOG_LEVEL: &str = "info,syathir=debug";
-/// Default authentication token lifetime (30 days in seconds).
-pub const DEFAULT_TOKEN_TTL_SECS: u64 = 86400 * 30;
+/// Default authentication token lifetime: 30 days in seconds.
+pub const DEFAULT_TOKEN_TTL_SECS: u64 = 30 * 86_400;
+/// Default session lifetime: 24 hours in seconds.
+pub const DEFAULT_SESSION_TTL_SECS: u64 = 86_400;
 /// Default maximum database connection pool size.
 pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 10;
 /// Default minimum database connection pool size.
 pub const DEFAULT_DB_MIN_CONNECTIONS: u32 = 1;
 /// Default database connect timeout in seconds.
 pub const DEFAULT_DB_CONNECT_TIMEOUT_SECS: u64 = 8;
+/// Default database idle connection timeout in seconds.
+pub const DEFAULT_DB_IDLE_TIMEOUT_SECS: u64 = 300;
+/// Default database connection max lifetime in seconds.
+pub const DEFAULT_DB_MAX_LIFETIME_SECS: u64 = 1800;
 /// Default queue max retry attempts.
 pub const DEFAULT_QUEUE_MAX_RETRIES: u32 = 3;
 /// Default queue backoff in milliseconds.
 pub const DEFAULT_QUEUE_BACKOFF_MS: u64 = 100;
-/// Default sender email address.
-pub const DEFAULT_MAIL_FROM_ADDRESS: &str = "no-reply@syathir.local";
+/// Default sender email address. MUST be overridden via `MAIL_FROM_ADDRESS` in production.
+/// Using `.local` domain is intentional — it will be rejected by real SMTP servers, forcing
+/// framework users to configure a valid address before deployment.
+pub const DEFAULT_MAIL_FROM_ADDRESS: &str = "no-reply@example.localhost";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -98,45 +106,55 @@ impl Config {
     }
 
     fn from_process_env() -> Result<Self> {
-        let mut cfg = Config::default();
-
-        if let Ok(name) = env::var("APP_NAME") {
-            cfg.app_name = name;
-        }
-        if let Ok(v) = env::var("APP_ENV") {
-            cfg.env = Env::parse(&v);
-        }
-        if let Ok(v) = env::var("APP_DEBUG") {
-            cfg.debug = parse_bool(&v);
-        }
-        if let Ok(v) = env::var("APP_HOST") {
-            cfg.host = v;
-        }
-        if let Ok(v) = env::var("APP_PORT") {
-            cfg.port = v
+        let app_name = env_or("APP_NAME", DEFAULT_APP_NAME);
+        let env_type = env::var("APP_ENV")
+            .map(|v| Env::parse(&v))
+            .unwrap_or(Env::Local);
+        let raw_debug = env::var("APP_DEBUG")
+            .map(|v| parse_bool(&v))
+            .unwrap_or(true);
+        let debug = if env_type.is_production() {
+            false
+        } else {
+            raw_debug
+        };
+        let host = env_or("APP_HOST", DEFAULT_HOST);
+        let port = match env::var("APP_PORT") {
+            Ok(v) => v
                 .parse()
-                .map_err(|_| SyathirError::Config(format!("invalid APP_PORT: {v}")))?;
-        }
-        if let Ok(v) = env::var("LOG_LEVEL") {
-            cfg.log_level = v;
-        }
-        if let Ok(v) = env::var("DATABASE_URL") {
-            cfg.database_url = Some(v);
-        }
+                .map_err(|_| SyathirError::Config(format!("invalid APP_PORT: {v}")))?,
+            Err(_) => DEFAULT_PORT,
+        };
+        let log_level = env_or("LOG_LEVEL", DEFAULT_LOG_LEVEL);
+        let database_url = env::var("DATABASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
 
-        if cfg.env.is_production() {
-            cfg.debug = false;
-        }
-
-        Ok(cfg)
+        Ok(Config {
+            app_name,
+            env: env_type,
+            debug,
+            host,
+            port,
+            log_level,
+            database_url,
+        })
     }
 
-    pub fn listen_addr(&self) -> SocketAddr {
+    /// Try to parse host and port into a `SocketAddr`, failing fast if `host` is invalid.
+    pub fn try_listen_addr(&self) -> Result<SocketAddr> {
         let ip: std::net::IpAddr = self
             .host
             .parse()
-            .unwrap_or_else(|_| std::net::IpAddr::from([127, 0, 0, 1]));
-        SocketAddr::from((ip, self.port))
+            .map_err(|e| SyathirError::Config(format!("Invalid APP_HOST `{}`: {e}", self.host)))?;
+        Ok(SocketAddr::from((ip, self.port)))
+    }
+
+    /// Returns the parsed `SocketAddr`, falling back to 127.0.0.1 if invalid.
+    /// Prefer `try_listen_addr()` in server startup contexts to fail fast on invalid host configuration.
+    pub fn listen_addr(&self) -> SocketAddr {
+        self.try_listen_addr()
+            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], self.port)))
     }
 }
 
@@ -462,5 +480,26 @@ mod tests {
         let roundtrip: AppConfig = legacy.into();
         assert_eq!(roundtrip.server.name, app.server.name);
         assert_eq!(roundtrip.server.port, app.server.port);
+    }
+
+    #[test]
+    fn test_try_listen_addr_fail_fast() {
+        let valid_cfg = Config {
+            host: "192.168.1.100".to_string(),
+            port: 8080,
+            ..Default::default()
+        };
+        let addr = valid_cfg.try_listen_addr().unwrap();
+        assert_eq!(addr.to_string(), "192.168.1.100:8080");
+
+        let invalid_cfg = Config {
+            host: "invalid-ip-string".to_string(),
+            port: 8080,
+            ..Default::default()
+        };
+        assert!(invalid_cfg.try_listen_addr().is_err());
+        // listen_addr fallback maintains backwards compatibility
+        let fallback = invalid_cfg.listen_addr();
+        assert_eq!(fallback.to_string(), "127.0.0.1:8080");
     }
 }

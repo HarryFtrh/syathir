@@ -35,6 +35,9 @@ pub struct StoredRecord {
     pub created_at: std::time::Instant,
 }
 
+/// Default TTL for idempotency records (24 hours).
+pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 = 86_400;
+
 /// Thread-safe in-memory store for tracking request idempotency.
 #[derive(Clone)]
 pub struct IdempotencyStore {
@@ -46,7 +49,7 @@ impl Default for IdempotencyStore {
     fn default() -> Self {
         Self {
             records: Arc::new(RwLock::new(HashMap::new())),
-            ttl: std::time::Duration::from_secs(86400), // 24-hour default TTL
+            ttl: std::time::Duration::from_secs(DEFAULT_IDEMPOTENCY_TTL_SECS),
         }
     }
 }

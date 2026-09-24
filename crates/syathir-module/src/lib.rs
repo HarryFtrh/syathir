@@ -43,6 +43,11 @@ pub trait Module: Send + Sync {
 
     /// Phase 2 — after this module's routes are mounted.
     fn boot(&self, _app: &App) {}
+
+    /// Optional path to this module's SQL migrations directory (e.g. `src/modules/<name>/migrations`).
+    fn migrations(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// Mount a [`Module`] onto an [`App`] (register → nest/merge routes → boot).

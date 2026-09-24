@@ -338,8 +338,8 @@ pub mod prelude {
         // SeaORM core re-exports
         sea_orm,
         sea_query,
-        seed_all,
         ActiveModelBehavior,
+
         ActiveModelTrait,
         ActiveValue,
         Backend,
@@ -371,9 +371,9 @@ pub mod prelude {
         Related,
         RelationTrait,
         ReplicatedDb,
-        Seeder,
         Set,
         TransactionTrait,
+
     };
     #[cfg(feature = "pipeline")]
     pub use syathir_pipeline::{Pipe, Pipeline};

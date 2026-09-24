@@ -57,8 +57,9 @@ pub struct MemoryTokenStore {
     ttl: Option<Duration>,
 }
 
-/// Default token lifetime for memory store (24 hours).
-pub const DEFAULT_TOKEN_LIFETIME: Duration = Duration::from_secs(86_400);
+/// Default token lifetime for memory store (24 hours, aligns with core session TTL).
+pub const DEFAULT_TOKEN_LIFETIME: Duration =
+    Duration::from_secs(syathir_core::config::DEFAULT_SESSION_TTL_SECS);
 
 /// Maximum token store cache capacity before bounded eviction kicks in.
 pub const MAX_TOKEN_CACHE_SIZE: usize = 10_000;

@@ -19,9 +19,9 @@ use syathir_core::{Result, SyathirError};
 
 use crate::db::{Backend, Db};
 
-/// Runs SQL migrations from a directory.
+/// Runs SQL migrations from one or multiple directories.
 pub struct Migrator {
-    dir: PathBuf,
+    dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -40,43 +40,70 @@ pub struct MigrationStatus {
 }
 
 impl Migrator {
+    /// Create a Migrator scanning a single directory.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    /// Discover `*.sql` files sorted by name (timestamp prefix).
-    pub fn discover(&self) -> Result<Vec<MigrationFile>> {
-        if !self.dir.exists() {
-            return Ok(Vec::new());
+        Self {
+            dirs: vec![dir.into()],
         }
+    }
+
+    /// Create a Migrator scanning multiple directories.
+    pub fn with_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self {
+            dirs: dirs.into_iter().collect(),
+        }
+    }
+
+    /// Add an additional directory to scan for migrations.
+    pub fn add_dir(&mut self, dir: impl Into<PathBuf>) -> &mut Self {
+        self.dirs.push(dir.into());
+        self
+    }
+
+    /// Primary migration directory (first directory registered, or current dir if empty).
+    pub fn dir(&self) -> &Path {
+        self.dirs
+            .first()
+            .map(|p| p.as_path())
+            .unwrap_or_else(|| Path::new("."))
+    }
+
+    /// All registered migration directories.
+    pub fn dirs(&self) -> &[PathBuf] {
+        &self.dirs
+    }
+
+    /// Discover `*.sql` files from all registered directories sorted by name (timestamp prefix).
+    pub fn discover(&self) -> Result<Vec<MigrationFile>> {
         let mut files = Vec::new();
-        for entry in fs::read_dir(&self.dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("sql") {
+        for dir in &self.dirs {
+            if !dir.exists() {
                 continue;
             }
-            let name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .ok_or_else(|| {
-                    SyathirError::Config(format!("bad migration name: {}", path.display()))
-                })?
-                .to_string();
-            let body = fs::read_to_string(&path)?
-                .trim_start_matches('\u{feff}')
-                .to_string();
-            let (up, down) = split_migration(&body);
-            files.push(MigrationFile {
-                name,
-                path,
-                up,
-                down,
-            });
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("sql") {
+                    continue;
+                }
+                let name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| {
+                        SyathirError::Config(format!("bad migration name: {}", path.display()))
+                    })?
+                    .to_string();
+                let body = fs::read_to_string(&path)?
+                    .trim_start_matches('\u{feff}')
+                    .to_string();
+                let (up, down) = split_migration(&body);
+                files.push(MigrationFile {
+                    name,
+                    path,
+                    up,
+                    down,
+                });
+            }
         }
         files.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(files)
@@ -208,7 +235,7 @@ impl Migrator {
             let Some(file) = by_name.get(&name) else {
                 return Err(SyathirError::Config(format!(
                     "applied migration `{name}` missing from {}",
-                    self.dir.display()
+                    self.dir().display()
                 )));
             };
             if file.down.trim().is_empty() {
@@ -417,16 +444,31 @@ pub fn resolve_database_url(app_root: &Path) -> Result<String> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    Ok(build_sqlite_url(&db_path))
+    let flags = syathir_core::env_or("SQLITE_FLAGS", DEFAULT_SQLITE_MODE);
+    Ok(build_sqlite_url_with_flags(&db_path, &flags))
 }
 
-/// Builds a normalized SQLite connection URL (`sqlite:<path>?mode=rwc`), handling Windows verbatim path prefixes.
-pub fn build_sqlite_url(path: impl AsRef<Path>) -> String {
+/// Default SQLite mode and pragma flags for local SQLite connections.
+pub const DEFAULT_SQLITE_MODE: &str = "mode=rwc";
+
+/// Builds a normalized SQLite connection URL with custom query flags, handling Windows verbatim path prefixes.
+pub fn build_sqlite_url_with_flags(path: impl AsRef<Path>, flags: &str) -> String {
     let mut s = path.as_ref().to_string_lossy().replace('\\', "/");
     if let Some(stripped) = s.strip_prefix("//?/") {
         s = stripped.to_string();
     }
-    format!("sqlite:{s}?mode=rwc")
+    let trimmed = flags.trim().trim_start_matches('?');
+    if trimmed.is_empty() {
+        format!("sqlite:{s}")
+    } else {
+        format!("sqlite:{s}?{trimmed}")
+    }
+}
+
+/// Builds a normalized SQLite connection URL (`sqlite:<path>?mode=rwc`), handling Windows verbatim path prefixes.
+pub fn build_sqlite_url(path: impl AsRef<Path>) -> String {
+    let flags = syathir_core::env_or("SQLITE_FLAGS", DEFAULT_SQLITE_MODE);
+    build_sqlite_url_with_flags(path, &flags)
 }
 
 #[cfg(test)]
@@ -481,5 +523,31 @@ DROP TABLE users;
         );
         assert!(up.contains("CREATE TABLE"));
         assert!(down.contains("DROP TABLE"));
+    }
+
+    #[tokio::test]
+    async fn multi_directory_migration_discovery() {
+        let dir1 = tempfile::tempdir().unwrap();
+        let dir2 = tempfile::tempdir().unwrap();
+
+        fs::write(
+            dir1.path().join("20260101_core.sql"),
+            "-- migrate:up\nCREATE TABLE core (id INT);\n-- migrate:down\nDROP TABLE core;\n",
+        )
+        .unwrap();
+
+        fs::write(
+            dir2.path().join("20260102_billing.sql"),
+            "-- migrate:up\nCREATE TABLE billing (id INT);\n-- migrate:down\nDROP TABLE billing;\n",
+        )
+        .unwrap();
+
+        let mut migrator = Migrator::new(dir1.path());
+        migrator.add_dir(dir2.path());
+
+        let files = migrator.discover().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "20260101_core");
+        assert_eq!(files[1].name, "20260102_billing");
     }
 }

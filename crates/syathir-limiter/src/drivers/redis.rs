@@ -112,6 +112,10 @@ impl LimiterDriver for RedisLimiter {
                 "Malformed Redis rate limiter Lua response for key '{redis_key}': expected 3 elements, received {:?}",
                 result
             );
+            return Err(SyathirError::Internal(format!(
+                "Malformed Redis rate limiter Lua response for key '{redis_key}': expected at least 3 elements, got {:?}",
+                result
+            )));
         }
 
         let allowed = result.first().copied().unwrap_or(0) == 1;

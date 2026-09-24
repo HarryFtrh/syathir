@@ -88,11 +88,6 @@ async fn main() -> Result<()> {
 }
 ```
 
-### Reference Application (Modular Monolith)
-
-```bash
-cargo run -p syathir-shop   # E-commerce store: Users · Orders · Payments with SQLite/PostgreSQL
-```
 
 ### License
 [MIT](LICENSE)
@@ -168,11 +163,6 @@ async fn main() -> Result<()> {
 }
 ```
 
-### Contoh Aplikasi Nyata (Modular Monolith)
-
-```bash
-cargo run -p syathir-shop   # Toko daring: Users · Orders · Payments dengan database SQLite/PostgreSQL
-```
 
 ### Lisensi
 [MIT](LICENSE)

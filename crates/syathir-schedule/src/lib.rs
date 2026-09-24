@@ -112,6 +112,11 @@ where
     Arc::new(move || Box::pin(f()))
 }
 
+/// Default sleep duration when scheduler has no tasks registered (10s).
+pub const DEFAULT_EMPTY_SCHEDULE_INTERVAL: Duration = Duration::from_secs(10);
+/// Maximum sleep interval ceiling before scheduler wakes up to re-evaluate cron triggers (60s).
+pub const DEFAULT_MAX_SCHEDULE_INTERVAL: Duration = Duration::from_secs(60);
+
 #[derive(Default, Clone)]
 pub struct Schedule {
     tasks: Vec<Task>,
@@ -183,11 +188,11 @@ impl Schedule {
 
         loop {
             if self.tasks.is_empty() {
-                sleep(Duration::from_secs(10)).await;
+                sleep(DEFAULT_EMPTY_SCHEDULE_INTERVAL).await;
                 continue;
             }
 
-            let mut min_wait = Duration::from_secs(60);
+            let mut min_wait = DEFAULT_MAX_SCHEDULE_INTERVAL;
             for task in &self.tasks {
                 match &task.trigger {
                     Trigger::Every(d) => {

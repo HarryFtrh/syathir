@@ -5,13 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "HTTP layer for syathir — routing, middleware, responses (Axum-powered)"
 
-[features]
-default = ["storage"]
-storage = ["dep:syathir-storage"]
-
 [dependencies]
 syathir-core = { workspace = true }
-syathir-storage = { workspace = true, optional = true }
+syathir-storage = { workspace = true }
+
 
 anyhow = { workspace = true }
 axum = { workspace = true }

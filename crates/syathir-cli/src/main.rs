@@ -521,59 +521,14 @@ fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-    use syathir_schedule::{daily_at, job, Schedule, Task};
-
-    let hits = Arc::new(AtomicUsize::new(0));
-    let h = hits.clone();
-    // Demo registry so CLI works before apps wire their own Schedule.
-    let schedule = Schedule::new()
-        .task(Task::cron(
-            "demo:heartbeat",
-            "* * * * *",
-            job(move || {
-                let h = h.clone();
-                async move {
-                    h.fetch_add(1, Ordering::SeqCst);
-                    println!("  → demo:heartbeat");
-                    Ok(())
-                }
-            }),
-        ))
-        .task(Task::cron(
-            "demo:daily-clean",
-            daily_at(2, 0),
-            job(|| async {
-                println!("  → demo:daily-clean");
-                Ok(())
-            }),
-        ));
-
-    match action {
-        ScheduleCmd::List => {
-            println!("Scheduled tasks (demo registry — add src/bin/schedule.rs for custom tasks):");
-            for (name, trig) in schedule.describe() {
-                println!("  {name:24} {trig}");
-            }
-        }
-        ScheduleCmd::Run { force } => {
-            let ran = if force {
-                println!("Running all tasks (--force)...");
-                pollster_run(schedule.run_all())?
-            } else {
-                println!("Running due tasks...");
-                pollster_run(schedule.run_due())?
-            };
-            if ran.is_empty() {
-                println!("No tasks due.");
-            } else {
-                println!("Ran: {}", ran.join(", "));
-            }
-        }
-    }
+    println!("syathir schedule — @ {}", root.display());
+    println!("No src/bin/schedule.rs found.");
+    println!("To execute scheduled tasks with your application's schedule, create `src/bin/schedule.rs`");
+    println!("or run `syathir new` to scaffold it automatically.");
+    println!("Hint: see `syathir::schedule::Schedule` and `syathir::schedule::Task`.");
     Ok(())
 }
+
 
 fn pollster_run<F, T, E>(fut: F) -> Result<T>
 where
@@ -637,7 +592,6 @@ fn about() {
 
   Opinionated app kit on Axum.
   Start: docs/GUIDE.md
-  Demo:  cargo run -p syathir-shop
 
   Essential
     syathir new <app>              app + auth stub
@@ -719,12 +673,14 @@ validator = {{ version = "0.19", features = ["derive"] }}
 APP_NAME={slug}
 APP_ENV=local
 APP_DEBUG=true
-APP_KEY=base64:dev_secret_key_change_in_production_32bytes_minimum
+# REQUIRED: Generate with `openssl rand -base64 32` and set before deploying.
+APP_KEY=
 APP_HOST=127.0.0.1
 APP_PORT=8000
 LOG_LEVEL=info,syathir=debug
 
 # Security & CORS
+# TODO: Replace with your actual frontend origins before deploying to production.
 CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
 CSRF_COOKIE_NAME=_csrf_token
 CSRF_HEADER_NAME=X-CSRF-Token
@@ -740,11 +696,12 @@ DB_MIN_CONNECTIONS=1
 DB_CONNECT_TIMEOUT=8
 DB_LOGGING=false
 
-# ClickHouse Analytics
-CLICKHOUSE_URL=http://localhost:8123
-CLICKHOUSE_DB=default
-CLICKHOUSE_USER=default
-CLICKHOUSE_PASSWORD=
+# ClickHouse Analytics (optional — only needed if using syathir-orm ClickHouse driver)
+# TODO: Replace with your actual ClickHouse URL before enabling.
+# CLICKHOUSE_URL=http://localhost:8123
+# CLICKHOUSE_DB=default
+# CLICKHOUSE_USER=default
+# CLICKHOUSE_PASSWORD=
 
 # Authentication & Throttle
 AUTH_TOKEN_TTL_SECS=2592000
@@ -770,7 +727,8 @@ STORAGE_ROOT=storage/app
 
 # Mail
 MAIL_DRIVER=log
-MAIL_FROM_ADDRESS=no-reply@{slug}.local
+# TODO: Set to a real address from your domain before enabling SMTP.
+MAIL_FROM_ADDRESS=no-reply@example.localhost
 MAIL_FROM_NAME="{slug}"
 "#
     );
@@ -1008,8 +966,11 @@ COPY --chown=syathir:syathir .env /app/.env
 COPY --chown=syathir:syathir migrations /app/migrations
 
 USER syathir
-EXPOSE 8000
-HEALTHCHECK --interval=5s --timeout=3s --retries=3 CMD wget -qO- http://127.0.0.1:8000/readyz || exit 1
+# APP_PORT defaults to 8000 — override in docker-compose.yml or .env
+ARG APP_PORT=8000
+ENV APP_PORT=${{APP_PORT}}
+EXPOSE ${{APP_PORT}}
+HEALTHCHECK --interval=5s --timeout=3s --retries=3 CMD wget -qO- http://127.0.0.1:${{APP_PORT}}/readyz || exit 1
 
 CMD ["/app/server"]
 "#
@@ -1330,15 +1291,31 @@ DROP TABLE IF EXISTS {table_name};
     Ok(())
 }
 
+fn build_migrator(root: &Path) -> syathir_orm::Migrator {
+    let mut migrator = syathir_orm::Migrator::new(root.join("migrations"));
+    let modules_dir = root.join("src/modules");
+    if modules_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&modules_dir) {
+            for entry in entries.flatten() {
+                let mod_mig = entry.path().join("migrations");
+                if mod_mig.is_dir() {
+                    migrator.add_dir(mod_mig);
+                }
+            }
+        }
+    }
+    migrator
+}
+
 async fn migrate_cmd(path: PathBuf) -> Result<()> {
-    use syathir_orm::{resolve_database_url, Db, Migrator};
+    use syathir_orm::{resolve_database_url, Db};
     let root = path.canonicalize().unwrap_or(path);
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("Database: {url}");
     let db = Db::connect(&url)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let migrator = Migrator::new(root.join("migrations"));
+    let migrator = build_migrator(&root);
     let ran = migrator.up(&db).await.map_err(|e| anyhow::anyhow!("{e}"))?;
     if ran.is_empty() {
         println!("Nothing to migrate.");
@@ -1352,14 +1329,14 @@ async fn migrate_cmd(path: PathBuf) -> Result<()> {
 }
 
 async fn rollback_cmd(path: PathBuf, steps: u32) -> Result<()> {
-    use syathir_orm::{resolve_database_url, Db, Migrator};
+    use syathir_orm::{resolve_database_url, Db};
     let root = path.canonicalize().unwrap_or(path);
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("Database: {url}");
     let db = Db::connect(&url)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let migrator = Migrator::new(root.join("migrations"));
+    let migrator = build_migrator(&root);
     let rolled = migrator
         .down(&db, steps)
         .await
@@ -1376,19 +1353,19 @@ async fn rollback_cmd(path: PathBuf, steps: u32) -> Result<()> {
 }
 
 async fn migration_status_cmd(path: PathBuf) -> Result<()> {
-    use syathir_orm::{resolve_database_url, Db, Migrator};
+    use syathir_orm::{resolve_database_url, Db};
     let root = path.canonicalize().unwrap_or(path);
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     let db = Db::connect(&url)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let migrator = Migrator::new(root.join("migrations"));
+    let migrator = build_migrator(&root);
     let statuses = migrator
         .status(&db)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     if statuses.is_empty() {
-        println!("No migrations found in migrations/");
+        println!("No migrations found.");
         return Ok(());
     }
 

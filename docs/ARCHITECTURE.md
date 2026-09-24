@@ -99,10 +99,11 @@ impl Module for BillingModule {
   let product = catalog_api::get_product(&db, product_id).await?;
   ```
 
-#### 3. Domain Event Bus (`syathir_core::events::EventBus`)
+#### 3. Domain Event Bus (`syathir::event::EventBus`)
 ```rust
-event_bus.publish(InvoicePaid { invoice_id: 101, tenant_id: 1, amount: 250.0 });
+event_bus.dispatch(InvoicePaid { invoice_id: 101, tenant_id: 1, amount: 250.0 }).await?;
 ```
+
 
 #### 4. Fail-Closed PostgreSQL Multi-Tenancy & Multi-Branch RLS
 Syathir provides kernel-level PostgreSQL Row Level Security (RLS) via the `@tenant` directive:
@@ -252,10 +253,11 @@ impl Module for BillingModule {
   let product = catalog_api::get_product(&db, product_id).await?;
   ```
 
-#### 3. Domain Event Bus (`syathir_core::events::EventBus`)
+#### 3. Domain Event Bus (`syathir::event::EventBus`)
 ```rust
-event_bus.publish(InvoicePaid { invoice_id: 101, tenant_id: 1, amount: 250.0 });
+event_bus.dispatch(InvoicePaid { invoice_id: 101, tenant_id: 1, amount: 250.0 }).await?;
 ```
+
 
 #### 4. Multi-Tenancy & Multi-Branch Fail-Closed PostgreSQL RLS
 Syathir menyediakan isolasi data tingkat kernel PostgreSQL Row Level Security (RLS) melalui direktif `@tenant`:

@@ -1,9 +1,12 @@
-/target
+target/
+**/target/
 **/*.rs.bk
 .env
+**/.env
 .idea
 .vscode
 *.pdb
 *.sqlite
 *.sqlite-journal
 *.sqlite-wal
+

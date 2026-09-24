@@ -1,0 +1,21 @@
+:80, :443 {
+    # Modern Zstandard & Gzip compression
+    encode zstd gzip
+
+    # Offload static assets directly from disk
+    root * /var/www/public
+    file_server
+
+    # Anti-downtime reverse proxy with active health check
+    try_files {path} @backend
+    @backend {
+        reverse_proxy app:8000 {
+            # Active probe checking Syathir /readyz
+            health_uri /readyz
+            health_interval 3s
+            health_timeout 2s
+            health_status 200
+            fail_duration 5s
+        }
+    }
+}

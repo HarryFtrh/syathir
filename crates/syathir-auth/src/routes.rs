@@ -52,6 +52,16 @@ pub struct ResetPasswordRequest {
     pub password: String,
 }
 
+/// Machine-readable authentication error codes.
+pub const ERR_CODE_TOO_MANY_REQUESTS: &str = "AUTH_TOO_MANY_REQUESTS";
+pub const ERR_CODE_ACCOUNT_SUSPENDED: &str = "AUTH_ACCOUNT_SUSPENDED";
+pub const ERR_CODE_INVALID_CREDENTIALS: &str = "AUTH_INVALID_CREDENTIALS";
+pub const ERR_CODE_SESSION_REVOCATION_FAILED: &str = "AUTH_SESSION_REVOCATION_FAILED";
+pub const ERR_CODE_INVALID_RESET_TOKEN: &str = "AUTH_INVALID_RESET_TOKEN";
+pub const ERR_CODE_HASHING_FAILED: &str = "AUTH_HASHING_FAILED";
+pub const ERR_CODE_PASSWORD_UPDATE_FAILED: &str = "AUTH_PASSWORD_UPDATE_FAILED";
+pub const ERR_CODE_INTERNAL_ERROR: &str = "AUTH_INTERNAL_ERROR";
+
 /// `POST /auth/login` body: `{ "email", "password", "remember_me"?: bool }`.
 ///
 /// Sets `Set-Cookie: _syathir_session=...` and returns `{ "token": "...", "user": {...} }`.
@@ -75,6 +85,7 @@ pub async fn login(
                 [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
                 Json(json!({
                     "success": false,
+                    "code": ERR_CODE_TOO_MANY_REQUESTS,
                     "error": "Too many failed login attempts from your IP. Please try again later.",
                     "retry_after": retry_after
                 })),
@@ -122,6 +133,7 @@ pub async fn login(
             [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
             Json(json!({
                 "success": false,
+                "code": ERR_CODE_TOO_MANY_REQUESTS,
                 "error": "Too many failed login attempts. Please try again later.",
                 "retry_after": retry_after
             })),
@@ -133,7 +145,11 @@ pub async fn login(
             }
             (
                 StatusCode::FORBIDDEN,
-                Json(json!({ "success": false, "error": "Account is inactive or suspended" })),
+                Json(json!({
+                    "success": false,
+                    "code": ERR_CODE_ACCOUNT_SUSPENDED,
+                    "error": "Account is inactive or suspended"
+                })),
             )
                 .into_response()
         }
@@ -143,7 +159,11 @@ pub async fn login(
             }
             (
                 StatusCode::UNAUTHORIZED,
-                Json(json!({ "success": false, "error": "Invalid email or password" })),
+                Json(json!({
+                    "success": false,
+                    "code": ERR_CODE_INVALID_CREDENTIALS,
+                    "error": "Invalid email or password"
+                })),
             )
                 .into_response()
         }
@@ -189,7 +209,11 @@ pub async fn logout_all(AuthUser(user): AuthUser, Extension(auth): Extension<Aut
             tracing::error!(error = %e, user = %user.id, "Failed to revoke user sessions in logout_all");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "Failed to revoke active sessions" })),
+                Json(json!({
+                    "success": false,
+                    "code": ERR_CODE_SESSION_REVOCATION_FAILED,
+                    "error": "Failed to revoke active sessions"
+                })),
             )
                 .into_response();
         }
@@ -218,7 +242,17 @@ pub async fn forgot_password(
     let normalized_email = body.email.trim().to_lowercase();
     let user = match auth.users().find_by_email(&normalized_email).await {
         Ok(u) => u,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "success": false,
+                    "code": ERR_CODE_INTERNAL_ERROR,
+                    "error": "Failed to process forgot password request"
+                })),
+            )
+                .into_response();
+        }
     };
 
     let is_prod = syathir_core::is_production();
@@ -256,7 +290,11 @@ pub async fn reset_password(
         Err(_) => {
             return (
                 StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "Invalid or expired password reset token" })),
+                Json(json!({
+                    "success": false,
+                    "code": ERR_CODE_INVALID_RESET_TOKEN,
+                    "error": "Invalid or expired password reset token"
+                })),
             )
                 .into_response();
         }
@@ -268,7 +306,11 @@ pub async fn reset_password(
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("Hashing failure: {e}") })),
+                Json(json!({
+                    "success": false,
+                    "code": ERR_CODE_HASHING_FAILED,
+                    "error": format!("Hashing failure: {e}")
+                })),
             )
                 .into_response();
         }
@@ -283,7 +325,11 @@ pub async fn reset_password(
     if !updated {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "Unable to update password for specified account" })),
+            Json(json!({
+                "success": false,
+                "code": ERR_CODE_PASSWORD_UPDATE_FAILED,
+                "error": "Unable to update password for specified account"
+            })),
         )
             .into_response();
     }
