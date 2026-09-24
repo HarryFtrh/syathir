@@ -72,7 +72,20 @@ pub use boot::AppScoutExt;
 #[cfg(all(feature = "http", feature = "schedule"))]
 pub use boot::AppScheduleExt;
 #[cfg(feature = "http")]
-pub use boot::{AppCoreExt, AppFramework};
+pub use boot::{AppBootExt, AppCoreExt, AppFramework};
+
+#[cfg(feature = "http")]
+/// Opinionated one-liner framework boot: auto-loads configuration, database, cache,
+/// queues, event bus, storage, and view engine with full convention-over-configuration.
+pub async fn boot() -> core::Result<syathir_http::App> {
+    <syathir_http::App as AppBootExt>::boot().await
+}
+
+#[cfg(feature = "http")]
+/// Boot framework with an explicit [`AppConfig`].
+pub async fn boot_with_config(config: core::AppConfig) -> core::Result<syathir_http::App> {
+    <syathir_http::App as AppBootExt>::boot_with_config(config).await
+}
 
 #[cfg(all(feature = "queue", feature = "schedule"))]
 pub use jobs::enqueue;
@@ -420,5 +433,9 @@ pub mod prelude {
         ValidationError, ValidationErrors, ValidationRejection,
     };
     #[cfg(feature = "view")]
-    pub use syathir_view::{render, render_template, ViewEngine};
+    pub use syathir_view::{render, render_template, view, ViewEngine};
+    #[cfg(feature = "http")]
+    pub use crate::boot::AppBootExt;
+    #[cfg(feature = "http")]
+    pub use crate::{boot, boot_with_config};
 }

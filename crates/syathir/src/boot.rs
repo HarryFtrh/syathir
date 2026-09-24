@@ -355,3 +355,132 @@ impl AppScheduleExt for App {
 pub trait AppFramework: AppCoreExt + Sized {}
 
 impl AppFramework for App {}
+
+/// Automated, opinionated application bootstrapping trait.
+pub trait AppBootExt {
+    /// Boot an application instance with full convention-over-configuration auto-wiring.
+    fn boot() -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>;
+
+    /// Boot an application instance using an explicit [`syathir_core::config::AppConfig`].
+    fn boot_with_config(
+        config: syathir_core::config::AppConfig,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>;
+}
+
+impl AppBootExt for App {
+    fn boot() -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>> {
+        Box::pin(async {
+            let config = syathir_core::config::AppConfig::from_env()?;
+            Self::boot_with_config(config).await
+        })
+    }
+
+    fn boot_with_config(
+        config: syathir_core::config::AppConfig,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>> {
+        Box::pin(async move {
+            let mut app = App::with_app_config(config.clone()).with_health_checks();
+
+            // 1. Storage
+            #[cfg(feature = "storage")]
+            {
+                let storage = syathir_storage::Storage::with_local(&config.storage.local_root);
+                app = app.with_storage(storage);
+            }
+
+            // 2. Database
+            #[cfg(feature = "orm")]
+            if let Some(ref db_url) = config.database.url {
+                if !db_url.trim().is_empty() {
+                    let db = syathir_orm::Db::connect(db_url).await?;
+                    app = app.with_database(db);
+                }
+            }
+
+            // 3. Cache
+            #[cfg(feature = "cache")]
+            {
+                let cache = syathir_cache::Cache::memory();
+                app = app.with_cache(cache);
+            }
+
+            // 4. Event Bus
+            #[cfg(feature = "event")]
+            {
+                let bus = syathir_event::EventBus::new();
+                app = app.with_event_bus(bus);
+            }
+
+            // 5. Job Queue
+            #[cfg(feature = "queue")]
+            {
+                let queue = syathir_queue::MemoryQueue::new();
+                app = app.with_memory_queue(queue);
+            }
+
+            // 6. View Engine & default welcome landing page
+            #[cfg(feature = "view")]
+            {
+                use axum::response::IntoResponse;
+                let engine = syathir_view::ViewEngine::default();
+                let engine_clone = engine.clone();
+                let app_name = config.server.name.clone();
+
+                app = app.with_view_engine(engine).route(
+                    "/",
+                    axum::routing::get(move |headers: axum::http::HeaderMap| {
+                        let ve = engine_clone.clone();
+                        let app_name = app_name.clone();
+                        async move {
+                            let accepts_json = headers
+                                .get(axum::http::header::ACCEPT)
+                                .and_then(|v| v.to_str().ok())
+                                .map(|s| s.contains("application/json"))
+                                .unwrap_or(false);
+
+                            if accepts_json {
+                                return (
+                                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                                    serde_json::json!({
+                                        "framework": "Syathir",
+                                        "app": app_name,
+                                        "status": "healthy"
+                                    })
+                                    .to_string(),
+                                )
+                                    .into_response();
+                            }
+
+                            let html = ve
+                                .render(
+                                    "welcome",
+                                    &serde_json::json!({
+                                        "app_name": app_name,
+                                        "status": "Healthy & Operational"
+                                    }),
+                                )
+                                .unwrap_or_else(|e| format!("<h1>Error rendering template: {e}</h1>"));
+                            axum::response::Html(html).into_response()
+                        }
+                    }),
+                );
+            }
+
+            // 7. i18n
+            #[cfg(feature = "i18n")]
+            {
+                let translator = syathir_i18n::Translator::new();
+                app = app.with_i18n(translator);
+            }
+
+            // 8. Auth
+            #[cfg(feature = "auth")]
+            {
+                let auth = syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password");
+                app = app.with_auth(auth);
+            }
+
+            Ok(app)
+        })
+    }
+}

@@ -778,26 +778,23 @@ use syathir::prelude::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Fail-fast schema validation of all required environment variables
-    let config = config::Config::load()?;
+    // 1-liner framework boot: auto-wires .env, database, cache, queue, events, views & health checks
+    let app = syathir::boot().await?;
 
-    // docs/GUIDE.md — framework mounts /auth/login + /auth/me for you.
-    let auth = Auth::memory_user("dev@localhost", "Dev", "password");
+    // Mount additional custom routes or bounded contexts:
+    // let app = app.module(&modules::orders::OrdersModule);
 
-    App::with_app_config(config.app)
-        .route("/", get(|| async {
-            Json(serde_json::json!({
-                "framework": "Syathir",
-                "demo": { "email": "dev@localhost", "password": "password" },
-                "try": ["POST /auth/login", "GET /auth/me"]
-            }))
-        }))
-        // .module(&modules::orders::OrdersModule)
-        .with_auth(auth)
-        .serve()
-        .await
+    app.serve().await
 }
 "#,
+    )?;
+
+    // Views Directory & Welcome Landing Page
+    let views_dir = root.join("views");
+    fs::create_dir_all(&views_dir)?;
+    fs::write(
+        views_dir.join("welcome.html"),
+        include_str!("../../syathir-view/src/templates/welcome.html"),
     )?;
 
     let bin = src.join("bin");

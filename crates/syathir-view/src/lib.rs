@@ -29,6 +29,9 @@ impl Default for ViewEngine {
     fn default() -> Self {
         let engine = Self::new();
         engine.register("app", include_str!("templates/app.html"));
+        engine.register("welcome", include_str!("templates/welcome.html"));
+        engine.load_directory("views");
+        engine.load_directory("resources/views");
         engine
     }
 }
@@ -38,6 +41,40 @@ impl ViewEngine {
     pub fn new() -> Self {
         Self {
             templates: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Automatically scan a directory and register all `.html` files as named templates.
+    /// E.g. `views/welcome.html` -> registered as `"welcome"`.
+    /// `views/auth/login.html` -> registered as `"auth/login"` and `"auth.login"`.
+    pub fn load_directory(&self, dir_path: impl AsRef<std::path::Path>) {
+        let dir = dir_path.as_ref();
+        if !dir.exists() || !dir.is_dir() {
+            return;
+        }
+        self.scan_and_register(dir, dir);
+    }
+
+    fn scan_and_register(&self, root: &std::path::Path, current: &std::path::Path) {
+        let Ok(entries) = std::fs::read_dir(current) else { return; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                self.scan_and_register(root, &path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("html") {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    if let Some(stem_path) = rel.with_extension("").to_str() {
+                        let normalized = stem_path.replace('\\', "/");
+                        let dot_notated = normalized.replace('/', ".");
+                        if let Ok(content) = std::fs::read_to_string(&path) {
+                            self.register(normalized.clone(), content.clone());
+                            if dot_notated != normalized {
+                                self.register(dot_notated, content);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -68,6 +105,12 @@ impl ViewEngine {
 pub fn render<T: Serialize>(name: &str, data: &T) -> Result<String> {
     let engine = ViewEngine::default();
     engine.render(name, data)
+}
+
+/// Convenience helper: render a named view directly into an Axum `Html<String>` response.
+pub fn view<T: Serialize>(name: &str, data: &T) -> Result<axum::response::Html<String>> {
+    let content = render(name, data)?;
+    Ok(axum::response::Html(content))
 }
 
 /// Escape HTML special characters to prevent XSS.
