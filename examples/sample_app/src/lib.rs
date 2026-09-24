@@ -32,6 +32,7 @@ pub struct AppStateContext {
     pub storage: Storage,
     pub limiter: Limiter,
     pub translator: Translator,
+    pub view_engine: syathir::view::ViewEngine,
 }
 
 pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
@@ -92,7 +93,11 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .await
         .expect("Failed to load id translations");
 
-    // 8. Initialize Enterprise Authentication
+    // 8. Initialize HTML View Engine
+    let view_engine = syathir::view::ViewEngine::new();
+    view_engine.register("welcome", include_str!("views/welcome.html"));
+
+    // 9. Initialize Enterprise Authentication
     let auth = Auth::memory_user("admin@syathir.dev", "Administrator", "secret123");
 
     let context = Arc::new(AppStateContext {
@@ -103,9 +108,10 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         storage: storage.clone(),
         limiter: limiter.clone(),
         translator: translator.clone(),
+        view_engine: view_engine.clone(),
     });
 
-    // 9. Scaffold App with unified extensions
+    // 10. Scaffold App with unified extensions
     let app = App::with_app_config(app_config)
         .with_health_checks()
         .with_database(db.clone())
@@ -114,15 +120,46 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .with_memory_queue(queue.clone())
         .with_storage(storage.clone())
         .with_i18n(translator.clone())
+        .with_view_engine(view_engine.clone())
         .with_auth(auth)
-        // Root health
+        // Root view: renders HTML template for browsers, or JSON for API clients
         .route(
             "/",
-            get(|| async {
-                Json(serde_json::json!({
-                    "framework": "Syathir",
-                    "status": "healthy"
-                }))
+            get({
+                let ve = view_engine.clone();
+                move |headers: HeaderMap| {
+                    let ve = ve.clone();
+                    async move {
+                        let accepts_json = headers
+                            .get(header::ACCEPT)
+                            .and_then(|v| v.to_str().ok())
+                            .map(|s| s.contains("application/json"))
+                            .unwrap_or(false);
+
+                        if accepts_json {
+                            return (
+                                [(header::CONTENT_TYPE, "application/json")],
+                                serde_json::json!({
+                                    "framework": "Syathir",
+                                    "status": "healthy"
+                                })
+                                .to_string(),
+                            )
+                                .into_response();
+                        }
+
+                        let html = ve
+                            .render(
+                                "welcome",
+                                &serde_json::json!({
+                                    "app_name": "Syathir Console",
+                                    "status": "Healthy & Operational"
+                                }),
+                            )
+                            .unwrap_or_else(|e| format!("<h1>Error rendering template: {e}</h1>"));
+                        Html(html).into_response()
+                    }
+                }
             }),
         )
         // Queue dispatch test endpoint

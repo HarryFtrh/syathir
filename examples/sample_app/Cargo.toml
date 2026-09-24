@@ -2,6 +2,7 @@
 name = "sample_app"
 version = "0.1.0"
 edition = "2021"
+default-run = "sample_app"
 
 [workspace]
 

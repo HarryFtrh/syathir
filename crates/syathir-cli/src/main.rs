@@ -654,6 +654,7 @@ fn new_app(name: &str, parent: &Path) -> Result<()> {
 name = "{crate_name}"
 version = "0.1.0"
 edition = "2021"
+default-run = "{crate_name}"
 
 [workspace]
 
