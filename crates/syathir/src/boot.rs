@@ -480,6 +480,44 @@ impl AppBootExt for App {
                 app = app.with_auth(auth);
             }
 
+            // 9. Mail Service
+            #[cfg(feature = "mail")]
+            {
+                let mail = syathir_mail::Mail::log();
+                app = app.with_mail(mail);
+            }
+
+            // 10. Rate Limiter
+            #[cfg(feature = "limiter")]
+            {
+                let limiter = syathir_limiter::Limiter::per_minute(60);
+                app = app.with_limiter(limiter);
+            }
+
+            // 11. Telemetry & Metrics (/metrics)
+            #[cfg(feature = "telemetry")]
+            {
+                let registry = std::sync::Arc::new(syathir_telemetry::MetricsRegistry::new());
+                app = app.with_telemetry(registry);
+            }
+
+            // 12. Task Scheduler
+            #[cfg(feature = "schedule")]
+            {
+                let scheduler = syathir_schedule::Schedule::new();
+                app = app.with_scheduler(scheduler);
+            }
+
+            // 13. Full-text Search (Scout)
+            #[cfg(feature = "scout")]
+            {
+                let scout = syathir_scout::Scout::memory();
+                app = app.with_scout(scout);
+            }
+
+            // 14. Standard Security Headers
+            app = app.with_security_headers();
+
             Ok(app)
         })
     }
