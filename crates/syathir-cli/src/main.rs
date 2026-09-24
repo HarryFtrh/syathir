@@ -68,6 +68,44 @@ enum Commands {
         path: PathBuf,
     },
 
+    /// Scaffold a project piece (Laravel-style `make` syntax)
+    Make {
+        /// What to scaffold (controller, model, migration, job, event, mail, middleware, request, policy, resource, seeder)
+        kind: AddKind,
+        /// Name, e.g. User or users_controller
+        name: String,
+        /// Target app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    #[command(name = "make:controller")]
+    MakeController { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:model")]
+    MakeModel { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:migration")]
+    MakeMigration { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:job")]
+    MakeJob { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:event")]
+    MakeEvent { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:listener")]
+    MakeListener { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:mail")]
+    MakeMail { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:middleware")]
+    MakeMiddleware { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:request")]
+    MakeRequest { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:policy")]
+    MakePolicy { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:resource")]
+    MakeResource { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:factory")]
+    MakeFactory { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:seeder")]
+    MakeSeeder { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+
     /// Hint: how to run the HTTP server for this app
     Serve {
         #[arg(long, default_value = ".")]
@@ -349,6 +387,9 @@ enum AddKind {
     Model,
     Migration,
     Job,
+    Event,
+    Listener,
+    Mail,
     Middleware,
     /// ergonomic authorized + validated request
     Request,
@@ -388,6 +429,20 @@ pub fn main() -> Result<()> {
         }
         Commands::New { name, path } => new_app(&name, &path)?,
         Commands::Add { kind, name, path } => add(kind, &name, &path)?,
+        Commands::Make { kind, name, path } => add(kind, &name, &path)?,
+        Commands::MakeController { name, path } => add(AddKind::Controller, &name, &path)?,
+        Commands::MakeModel { name, path } => add(AddKind::Model, &name, &path)?,
+        Commands::MakeMigration { name, path } => add(AddKind::Migration, &name, &path)?,
+        Commands::MakeJob { name, path } => add(AddKind::Job, &name, &path)?,
+        Commands::MakeEvent { name, path } => add(AddKind::Event, &name, &path)?,
+        Commands::MakeListener { name, path } => add(AddKind::Listener, &name, &path)?,
+        Commands::MakeMail { name, path } => add(AddKind::Mail, &name, &path)?,
+        Commands::MakeMiddleware { name, path } => add(AddKind::Middleware, &name, &path)?,
+        Commands::MakeRequest { name, path } => add(AddKind::Request, &name, &path)?,
+        Commands::MakePolicy { name, path } => add(AddKind::Policy, &name, &path)?,
+        Commands::MakeResource { name, path } => add(AddKind::Resource, &name, &path)?,
+        Commands::MakeFactory { name, path } => add(AddKind::Factory, &name, &path)?,
+        Commands::MakeSeeder { name, path } => add(AddKind::Seeder, &name, &path)?,
         Commands::Serve { path } => serve_cmd(&path)?,
         Commands::Generate {
             schema,
@@ -1183,6 +1238,9 @@ fn add(kind: AddKind, name: &str, root: &Path) -> Result<()> {
         AddKind::Model => add_model(name, root)?,
         AddKind::Migration => add_migration(name, root)?,
         AddKind::Job => add_job(name, root)?,
+        AddKind::Event => add_event(name, root)?,
+        AddKind::Listener => add_listener(name, root)?,
+        AddKind::Mail => add_mail(name, root)?,
         AddKind::Middleware => add_middleware(name, root)?,
         AddKind::Request => add_request(name, root)?,
         AddKind::Policy => add_policy(name, root)?,
@@ -1223,6 +1281,11 @@ pub async fn index() -> Json<serde_json::Value> {{
 fn add_model(name: &str, root: &Path) -> Result<()> {
     let type_name = to_pascal(name);
     let file_stem = to_snake(&type_name);
+    let table_name = if file_stem.ends_with('s') {
+        file_stem.clone()
+    } else {
+        format!("{file_stem}s")
+    };
     let dir = root.join("src/models");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
@@ -1232,14 +1295,24 @@ fn add_model(name: &str, root: &Path) -> Result<()> {
     fs::write(
         &path,
         format!(
-            r#"//! {type_name} model (ORM wiring comes next)
+            r#"//! {type_name} model (SeaORM ActiveModel)
 
+use syathir::orm::sea_orm::entity::prelude::*;
 use serde::{{Deserialize, Serialize}};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct {type_name} {{
+#[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize)]
+#[sea_orm(table_name = "{table_name}")]
+pub struct Model {{
+    #[sea_orm(primary_key)]
     pub id: i64,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
 }}
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {{}}
+
+impl ActiveModelBehavior for ActiveModel {{}}
 "#
         ),
     )?;
@@ -1608,6 +1681,120 @@ impl Job for {type_name} {{
         ),
     )?;
     println!("Added job {}", path.display());
+    Ok(())
+}
+
+fn add_event(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let file_stem = to_snake(&type_name);
+    let event_topic = file_stem.replace('_', ".");
+    let dir = root.join("src/events");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"//! {type_name} domain event
+
+use serde::{{Deserialize, Serialize}};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct {type_name} {{
+    pub id: String,
+}}
+
+impl syathir::event::Event for {type_name} {{
+    fn event_name() -> &'static str {{
+        "{event_topic}"
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added event {}", path.display());
+    Ok(())
+}
+
+fn add_listener(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let file_stem = to_snake(&type_name);
+    let dir = root.join("src/listeners");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"//! {type_name} event listener
+
+use async_trait::async_trait;
+use syathir::prelude::*;
+
+pub struct {type_name};
+
+#[async_trait]
+impl<E: syathir::event::Event> syathir::event::Listener<E> for {type_name} {{
+    async fn handle(&self, _event: &E) -> Result<()> {{
+        tracing::info!("Handled event in {{}}", stringify!({type_name}));
+        Ok(())
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added listener {}", path.display());
+    Ok(())
+}
+
+fn add_mail(name: &str, root: &Path) -> Result<()> {
+    let type_name = to_pascal(name);
+    let file_stem = to_snake(&type_name);
+    let dir = root.join("src/mail");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"//! {type_name} mailable
+
+use async_trait::async_trait;
+use syathir::mail::{{Mailable, Message}};
+use syathir::prelude::*;
+
+pub struct {type_name} {{
+    pub to: String,
+    pub subject: String,
+}}
+
+impl {type_name} {{
+    pub fn new(to: impl Into<String>, subject: impl Into<String>) -> Self {{
+        Self {{
+            to: to.into(),
+            subject: subject.into(),
+        }}
+    }}
+}}
+
+#[async_trait]
+impl Mailable for {type_name} {{
+    async fn envelope(&self) -> Result<Message> {{
+        Ok(Message::to(&self.to)
+            .subject(&self.subject)
+            .html(format!("<h1>Hello</h1><p>Mailable message from {{}}.</p>", stringify!({type_name}))))
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added mail {}", path.display());
     Ok(())
 }
 
