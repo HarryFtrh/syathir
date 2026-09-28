@@ -655,6 +655,12 @@ impl DatabaseQueue {
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
 
+        if !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(SyathirError::Config(format!(
+                "Invalid queue table name '{table}': only ASCII alphanumeric and underscore characters are permitted."
+            )));
+        }
+
         let ddl = match backend {
             sea_orm::DatabaseBackend::Postgres => format!(
                 "CREATE TABLE IF NOT EXISTS {table} (

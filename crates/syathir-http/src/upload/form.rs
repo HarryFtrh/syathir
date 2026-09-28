@@ -23,12 +23,32 @@ pub struct UploadConfig {
     pub spool_dir: Option<PathBuf>,
 }
 
+pub const DEFAULT_UPLOAD_MEMORY_THRESHOLD: usize = 2 * 1024 * 1024; // 2MB
+pub const DEFAULT_UPLOAD_MAX_FILE_SIZE: usize = 50 * 1024 * 1024;   // 50MB
+
 impl Default for UploadConfig {
     fn default() -> Self {
+        let memory_threshold = syathir_core::env_parse(
+            "UPLOAD_MEMORY_THRESHOLD",
+            DEFAULT_UPLOAD_MEMORY_THRESHOLD,
+        )
+        .unwrap_or(DEFAULT_UPLOAD_MEMORY_THRESHOLD);
+
+        let max_file_size = syathir_core::env_parse(
+            "UPLOAD_MAX_FILE_SIZE",
+            DEFAULT_UPLOAD_MAX_FILE_SIZE,
+        )
+        .unwrap_or(DEFAULT_UPLOAD_MAX_FILE_SIZE);
+
+        let spool_dir = std::env::var("UPLOAD_SPOOL_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+
         Self {
-            memory_threshold: 2 * 1024 * 1024, // 2MB
-            max_file_size: 50 * 1024 * 1024,   // 50MB
-            spool_dir: None,
+            memory_threshold,
+            max_file_size,
+            spool_dir,
         }
     }
 }

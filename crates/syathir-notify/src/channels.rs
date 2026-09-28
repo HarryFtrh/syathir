@@ -106,6 +106,13 @@ impl SqlDatabaseChannel {
         use sea_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
 
+        if !self.table_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(SyathirError::Config(format!(
+                "Invalid notification table name '{}': only ASCII alphanumeric and underscore characters are permitted.",
+                self.table_name
+            )));
+        }
+
         let create_table_sql = format!(
             "CREATE TABLE IF NOT EXISTS {} (
                 id VARCHAR(64) PRIMARY KEY,

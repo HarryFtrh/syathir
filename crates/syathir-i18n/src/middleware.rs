@@ -15,6 +15,17 @@ pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
             .map(|(_, v)| v.to_string())
     });
 
+    let default_locale = req
+        .extensions()
+        .get::<std::sync::Arc<syathir_core::AppState>>()
+        .map(|s| s.app_config.i18n.default_locale.clone())
+        .unwrap_or_else(|| {
+            syathir_core::env_or(
+                "APP_LOCALE",
+                crate::translator::DEFAULT_LOCALE,
+            )
+        });
+
     let detected = if let Some(lang) = query_lang {
         lang
     } else if let Some(header_val) = req
@@ -22,13 +33,13 @@ pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
         .get("accept-language")
         .and_then(|h| h.to_str().ok())
     {
-            parse_accept_language(header_val)
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| crate::translator::DEFAULT_LOCALE.to_string())
-        } else {
-            crate::translator::DEFAULT_LOCALE.to_string()
-        };
+        parse_accept_language(header_val)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| default_locale.clone())
+    } else {
+        default_locale
+    };
 
     req.extensions_mut().insert(Locale(detected));
     next.run(req).await

@@ -10,6 +10,9 @@ pub const DEFAULT_BUCKETS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
+/// Maximum number of distinct metric label sets to prevent unbounded memory growth / DoS.
+pub const DEFAULT_MAX_METRICS_CARDINALITY: usize = 5000;
+
 #[derive(Default)]
 struct HistogramData {
     buckets: Vec<f64>,
@@ -84,6 +87,16 @@ impl MetricsRegistry {
             c.fetch_add(1, Ordering::Relaxed);
         } else {
             let mut write = self.request_counters.write().await;
+            if write.len() >= DEFAULT_MAX_METRICS_CARDINALITY {
+                let overflow_label =
+                    "http_requests_total{method=\"overflow\",path=\"overflow\",status=\"0\"}"
+                        .to_string();
+                let entry = write
+                    .entry(overflow_label)
+                    .or_insert_with(|| Arc::new(AtomicU64::new(0)));
+                entry.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
             let entry = write
                 .entry(label)
                 .or_insert_with(|| Arc::new(AtomicU64::new(0)));
@@ -100,6 +113,14 @@ impl MetricsRegistry {
             h.observe(duration_secs);
         } else {
             let mut write = self.histograms.write().await;
+            if write.len() >= DEFAULT_MAX_METRICS_CARDINALITY {
+                let overflow_label = "method=\"overflow\",path=\"overflow\"".to_string();
+                let entry = write
+                    .entry(overflow_label)
+                    .or_insert_with(|| Arc::new(HistogramData::new(DEFAULT_BUCKETS)));
+                entry.observe(duration_secs);
+                return;
+            }
             let entry = write
                 .entry(label)
                 .or_insert_with(|| Arc::new(HistogramData::new(DEFAULT_BUCKETS)));
