@@ -14,12 +14,17 @@ pub struct Translator {
     fallback_locale: String,
 }
 
+pub const DEFAULT_LOCALE: &str = syathir_core::config::DEFAULT_LOCALE;
+pub const DEFAULT_FALLBACK_LOCALE: &str = syathir_core::config::DEFAULT_FALLBACK_LOCALE;
+
 impl Default for Translator {
     fn default() -> Self {
+        let default_locale = syathir_core::env_or("APP_LOCALE", DEFAULT_LOCALE);
+        let fallback_locale = syathir_core::env_or("APP_FALLBACK_LOCALE", DEFAULT_FALLBACK_LOCALE);
         Self {
             translations: Arc::new(RwLock::new(HashMap::new())),
-            default_locale: "en".to_string(),
-            fallback_locale: "en".to_string(),
+            default_locale,
+            fallback_locale,
         }
     }
 }
@@ -28,6 +33,15 @@ impl Translator {
     /// Create a new translator with default "en" locale.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create a translator from typed [`syathir_core::config::I18nConfig`].
+    pub fn from_config(config: &syathir_core::config::I18nConfig) -> Self {
+        Self {
+            translations: Arc::new(RwLock::new(HashMap::new())),
+            default_locale: config.default_locale.clone(),
+            fallback_locale: config.fallback_locale.clone(),
+        }
     }
 
     /// Set default locale.

@@ -548,3 +548,72 @@ async fn test_http_swr_cache_control_headers() {
         "public, max-age=60, stale-while-revalidate=300"
     );
 }
+
+#[tokio::test]
+async fn test_security_headers_dynamic_config() {
+    use syathir_core::{AppConfig, SecurityConfig};
+
+    let mut app_config = AppConfig::default();
+    app_config.security = SecurityConfig {
+        body_limit_bytes: 1024,
+        hsts_max_age_secs: 63072000,
+        hsts_include_subdomains: false,
+        frame_options: "DENY".to_string(),
+        referrer_policy: "no-referrer".to_string(),
+        permissions_policy: "geolocation=()".to_string(),
+    };
+
+    let app = App::with_app_config(app_config)
+        .with_defaults()
+        .route("/test-sec", get(|| async { "ok" }));
+    let router = app.into_router();
+
+    let req = Request::builder()
+        .uri("/test-sec")
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let headers = resp.headers();
+    assert_eq!(headers.get("x-frame-options").unwrap().to_str().unwrap(), "DENY");
+    assert_eq!(headers.get("referrer-policy").unwrap().to_str().unwrap(), "no-referrer");
+    assert_eq!(headers.get("permissions-policy").unwrap().to_str().unwrap(), "geolocation=()");
+    assert_eq!(headers.get("strict-transport-security").unwrap().to_str().unwrap(), "max-age=63072000");
+}
+
+#[tokio::test]
+async fn test_body_limit_enforcement() {
+    use syathir_core::AppConfig;
+
+    let mut app_config = AppConfig::default();
+    app_config.security.body_limit_bytes = 64; // small 64 bytes limit
+
+    let app = App::with_app_config(app_config)
+        .with_defaults()
+        .route("/upload", post(|_body: String| async { StatusCode::OK }));
+    let router = app.into_router();
+
+    // 1. Request within limit (32 bytes)
+    let payload_ok = "a".repeat(32);
+    let req_ok = Request::builder()
+        .uri("/upload")
+        .method("POST")
+        .header("content-type", "text/plain")
+        .body(Body::from(payload_ok))
+        .unwrap();
+    let resp_ok = router.clone().oneshot(req_ok).await.unwrap();
+    assert_eq!(resp_ok.status(), StatusCode::OK);
+
+    // 2. Request exceeding limit (128 bytes)
+    let payload_oversized = "a".repeat(128);
+    let req_oversized = Request::builder()
+        .uri("/upload")
+        .method("POST")
+        .header("content-type", "text/plain")
+        .body(Body::from(payload_oversized))
+        .unwrap();
+    let resp_oversized = router.oneshot(req_oversized).await.unwrap();
+    assert_eq!(resp_oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}

@@ -74,35 +74,40 @@ impl Module for OrdersModule {
 
 ### 4. Canonical `src/main.rs` Layout
 
+#### Option A: Full-Stack Convention Boot (Recommended)
+Automatically loads `.env`, configures database connection pool, Redis/memory queues, cache, event bus, storage disks, rate limiters, full-text search (Scout), i18n, and readiness/liveness probes (`/healthz`, `/livez`, `/readyz`):
 ```rust
 use syathir::prelude::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let auth = Auth::memory_user("dev@localhost", "Dev", "password");
+    let app = syathir::boot().await?
+        .module(&modules::orders::OrdersModule);
 
-    App::new()
-        .route("/", get(home))
-        .module(&modules::orders::OrdersModule)
-        .with_request_log()
-        .with_auth(auth)
-        .serve()
-        .await
+    app.serve().await
+}
+```
+
+#### Option B: Granular Custom Typed Boot
+Inspect and customize typed configuration with fail-fast validation before booting:
+```rust
+use syathir::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut config = AppConfig::from_env()?;
+    config.server.port = 8080;
+    config.scout.driver = "database".into();
+
+    let app = syathir::boot_with_config(config).await?
+        .route("/", get(home));
+
+    app.serve().await
 }
 
 async fn home() -> HttpResult<serde_json::Value> {
     ApiResponse::ok(serde_json::json!({ "message": "Welcome to Syathir" }))
 }
-```
-
-With a database connection:
-```rust
-let db = boot_sqlite(env!("CARGO_MANIFEST_DIR")).await?;
-App::new()
-    .with_extension(db)
-    .with_auth(auth)
-    .serve()
-    .await?;
 ```
 
 ### 5. Task Scheduling & Background Queue
@@ -137,10 +142,124 @@ bus.listen(|e: Arc<OrderPaid>| async move {
 bus.dispatch(OrderPaid { id: 101 }).await?;
 ```
 
-### 7. Golden Rules
-1. **Module Boundaries**: Cross-module communication must only pass through `crate::modules::<name>::api`. Never import internal `domain` or `routes` across modules.
-2. **Lean Architecture**: Build features in your application modules rather than creating ad-hoc framework crates prematurely.
-3. **Reference Example**: Check `examples/shop` for a complete production-grade implementation.
+### 7. Zero-Argument Module Pattern
+
+Modules should **not** store `db`, `cache`, or `event_bus` as struct fields.
+Instead, resolve them from the App's ServiceContainer inside `register()` — they
+are placed there by the corresponding `.with_*()` boot calls:
+
+```rust
+// ✅ Correct — zero-field struct, deps resolved at boot time
+pub struct OrdersModule;
+
+impl Module for OrdersModule {
+    fn name(&self) -> &'static str { "orders" }
+    fn prefix(&self) -> &'static str { "/orders" }
+
+    fn register(&self, app: &mut App) {
+        // app.require::<T>() panics at boot with a helpful message if not wired.
+        // This is intentional — missing deps are programmer errors, caught on startup.
+        let db: Db = app.require::<Db>().as_ref().clone();
+        let cache: Cache = app.require::<Cache>().as_ref().clone();
+        let svc = Arc::new(OrdersService::new(db, cache));
+        app.provide(svc);                        // registers in container AND Extension
+    }
+
+    fn routes(&self) -> Router {
+        Router::new().route("/", get(handle_list_orders).post(handle_create_order))
+        // No .layer(Extension(...)) — already wired by provide() in register()
+    }
+}
+
+// Mount with zero arguments:
+App::new()
+    .with_database(db)
+    .with_cache(cache)
+    .module(&OrdersModule)   // ← just this
+    .serve().await
+```
+
+### 8. Parameterized Queries — No Raw SQL Formatting
+
+**Never build SQL strings with `format!()`.** Use SeaORM ActiveModel or typed queries:
+
+```rust
+// ❌ WRONG — SQL injection risk even with manual escaping
+let sql = format!("INSERT INTO products (name) VALUES ('{}')", req.name.replace('\'', "''"));
+
+// ✅ CORRECT — SeaORM generates parameterized SQL automatically
+use sea_orm::ActiveValue::Set;
+
+let active = product::ActiveModel {
+    id: NotSet,
+    name: Set(req.name.clone()),
+    price: Set(req.price),
+};
+let result = product::Entity::insert(active).exec(&db.conn).await?;
+
+// ✅ CORRECT — typed find query, no raw SQL needed
+let products = product::Entity::find()
+    .order_by_asc(product::Column::Id)
+    .all(&db.conn)
+    .await?;
+```
+
+### 9. Handler Error Pattern — Use `HttpResult<T>`
+
+```rust
+// ✅ Correct — use framework HttpResult and ApiError
+async fn handle_create_order(
+    Extension(svc): Extension<Arc<OrdersService>>,
+    Validated(payload): Validated<CreateOrderRequest>,
+) -> HttpResult<(StatusCode, Json<serde_json::Value>)> {
+    let order = svc.create_order(payload).await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+
+    Ok((StatusCode::CREATED, Json(json!({ "data": order }))))
+}
+
+// ❌ Wrong — manual match + duplicate error shape
+async fn handle_create_order(...) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    match svc.create_order(payload).await {
+        Ok(o) => Ok((StatusCode::CREATED, Json(json!({ "data": o })))),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))),
+    }
+}
+```
+
+### 10. Cross-Module Contracts
+
+Other modules **must not** import internal structs from a module.
+Expose a `contract.rs` trait and implement it on your service:
+
+```rust
+// src/modules/orders/contract.rs
+#[async_trait]
+pub trait OrdersContract: Send + Sync {
+    async fn get_order_total(&self, order_id: i64) -> Option<i64>;
+}
+
+// src/modules/orders/mod.rs — register the contract
+fn register(&self, app: &mut App) {
+    let svc = Arc::new(OrdersService::new(...));
+    app.provide(svc.clone());
+    app.provide_contract::<dyn OrdersContract>(svc);  // ← expose to other modules
+}
+
+// src/modules/billing/routes.rs — consume from another module
+async fn handler(Contract(orders): Contract<dyn OrdersContract>) -> impl IntoResponse {
+    let total = orders.get_order_total(1).await;
+    Json(json!({ "total": total }))
+}
+```
+
+### 11. Golden Rules
+
+1. **Module Boundary**: Cross-module communication must only go through `contract.rs` traits — never import internal structs across modules.
+2. **Zero-Field Modules**: Never store `db`/`cache`/`event_bus` in Module struct fields — use `app.require::<T>()` in `register()`.
+3. **Single Service Instance**: Call `app.provide(service)` once in `register()` — the same `Arc<Service>` is automatically available to HTTP handlers via Axum `Extension`.
+4. **Parameterized Queries Always**: Use SeaORM typed queries or `Statement::from_sql_and_values`. Never format SQL strings with user input.
+5. **`HttpResult<T>` for Handlers**: Use the framework's `HttpResult<T>` and `ApiError` — never hand-roll `Result<T, (StatusCode, Json<Value>)>` error shapes.
 
 ---
 
@@ -212,35 +331,40 @@ impl Module for OrdersModule {
 
 ### 4. Struktur Standar `src/main.rs`
 
+#### Opsi A: Boot Otomatis Full-Stack Konvensional (Direkomendasikan)
+Secara otomatis memuat `.env`, mengonfigurasi pool koneksi database, antrean Redis/memory, cache, event bus, disk penyimpanan, rate limiter, pencarian teks lengkap (Scout), i18n, serta probe kesiapan/kesehatan (`/healthz`, `/livez`, `/readyz`):
 ```rust
 use syathir::prelude::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let auth = Auth::memory_user("dev@localhost", "Dev", "password");
+    let app = syathir::boot().await?
+        .module(&modules::orders::OrdersModule);
 
-    App::new()
-        .route("/", get(home))
-        .module(&modules::orders::OrdersModule)
-        .with_request_log()
-        .with_auth(auth)
-        .serve()
-        .await
+    app.serve().await
+}
+```
+
+#### Opsi B: Boot Kustom dengan Typed Config
+Inspeksi dan kustomisasi konfigurasi bertipe dengan validasi fail-fast sebelum proses boot:
+```rust
+use syathir::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut config = AppConfig::from_env()?;
+    config.server.port = 8080;
+    config.scout.driver = "database".into();
+
+    let app = syathir::boot_with_config(config).await?
+        .route("/", get(home));
+
+    app.serve().await
 }
 
 async fn home() -> HttpResult<serde_json::Value> {
     ApiResponse::ok(serde_json::json!({ "message": "Selamat datang di Syathir" }))
 }
-```
-
-Dengan koneksi database:
-```rust
-let db = boot_sqlite(env!("CARGO_MANIFEST_DIR")).await?;
-App::new()
-    .with_extension(db)
-    .with_auth(auth)
-    .serve()
-    .await?;
 ```
 
 ### 5. Penjadwalan Tugas (Scheduler) & Antrean Background

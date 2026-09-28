@@ -8,6 +8,11 @@ use tokio::sync::RwLock;
 /// Maximum tracked keys before prune of expired login lockout records.
 pub const MAX_THROTTLE_CACHE_SIZE: usize = 10_000;
 
+/// Default auth throttle parameters referencing core configuration.
+pub const DEFAULT_MAX_ATTEMPTS: u32 = syathir_core::DEFAULT_AUTH_THROTTLE_MAX_ATTEMPTS;
+pub const DEFAULT_WINDOW_SECS: u64 = syathir_core::DEFAULT_AUTH_THROTTLE_WINDOW_SECS;
+pub const DEFAULT_LOCKOUT_SECS: u64 = syathir_core::DEFAULT_AUTH_THROTTLE_LOCKOUT_SECS;
+
 /// Configuration for login rate-limiting and lockout.
 #[derive(Debug, Clone)]
 pub struct ThrottleConfig {
@@ -21,10 +26,15 @@ pub struct ThrottleConfig {
 
 impl Default for ThrottleConfig {
     fn default() -> Self {
-        let max_attempts = syathir_core::env_parse("AUTH_THROTTLE_MAX_ATTEMPTS", 5).unwrap_or(5);
-        let window_secs = syathir_core::env_parse("AUTH_THROTTLE_WINDOW_SECS", 60).unwrap_or(60);
+        let max_attempts =
+            syathir_core::env_parse("AUTH_THROTTLE_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS)
+                .unwrap_or(DEFAULT_MAX_ATTEMPTS);
+        let window_secs =
+            syathir_core::env_parse("AUTH_THROTTLE_WINDOW_SECS", DEFAULT_WINDOW_SECS)
+                .unwrap_or(DEFAULT_WINDOW_SECS);
         let lockout_secs =
-            syathir_core::env_parse("AUTH_THROTTLE_LOCKOUT_SECS", 900).unwrap_or(900);
+            syathir_core::env_parse("AUTH_THROTTLE_LOCKOUT_SECS", DEFAULT_LOCKOUT_SECS)
+                .unwrap_or(DEFAULT_LOCKOUT_SECS);
         Self {
             max_attempts,
             window: Duration::from_secs(window_secs),

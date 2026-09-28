@@ -440,7 +440,9 @@ pub fn resolve_database_url(app_root: &Path) -> Result<String> {
             return Ok(url);
         }
     }
-    let db_path = app_root.join("database").join("syathir.sqlite");
+    let db_path = app_root
+        .join(syathir_core::DEFAULT_DATABASE_DIR)
+        .join(syathir_core::DEFAULT_SQLITE_FILENAME);
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)?;
     }

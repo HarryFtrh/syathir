@@ -11,6 +11,11 @@ use syathir_core::{Result, SyathirError};
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// Query parameter name carrying the UNIX timestamp expiration for signed URLs.
+pub const SIGNED_URL_EXPIRES_PARAM: &str = syathir_core::config::DEFAULT_SIGNED_URL_EXPIRES_PARAM;
+/// Query parameter name carrying the HMAC signature for signed URLs.
+pub const SIGNED_URL_SIGNATURE_PARAM: &str = syathir_core::config::DEFAULT_SIGNED_URL_SIGNATURE_PARAM;
+
 #[derive(Clone)]
 pub struct UrlSigner {
     key: Vec<u8>,
@@ -36,11 +41,11 @@ impl UrlSigner {
             .ok_or_else(|| SyathirError::Config("ttl overflow".into()))?;
 
         let mut all = params;
-        all.insert("expires".into(), expires.to_string());
+        all.insert(SIGNED_URL_EXPIRES_PARAM.into(), expires.to_string());
 
         let payload = canonical(path, &all);
         let sig = hex::encode(self.mac(&payload)?);
-        all.insert("signature".into(), sig);
+        all.insert(SIGNED_URL_SIGNATURE_PARAM.into(), sig);
 
         Ok(format!("{path}?{}", encode_query(&all)))
     }
@@ -51,13 +56,13 @@ impl UrlSigner {
             SyathirError::Validation("Malformed signed URL: missing query string".into())
         })?;
         let mut map = decode_query(query)?;
-        let Some(sig) = map.remove("signature") else {
+        let Some(sig) = map.remove(SIGNED_URL_SIGNATURE_PARAM) else {
             return Ok(false);
         };
         let Ok(sig_bytes) = hex::decode(&sig) else {
             return Ok(false);
         };
-        let Some(expires) = map.get("expires").and_then(|e| e.parse::<u64>().ok()) else {
+        let Some(expires) = map.get(SIGNED_URL_EXPIRES_PARAM).and_then(|e| e.parse::<u64>().ok()) else {
             return Ok(false);
         };
         if now_secs() > expires {

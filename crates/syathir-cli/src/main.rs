@@ -2557,7 +2557,8 @@ fn storage_link_cmd(path: &Path) -> Result<()> {
             let status = std::process::Command::new("cmd")
                 .args(["/c", "mklink", "/J", &link.to_string_lossy(), &target.to_string_lossy()])
                 .status();
-            if status.is_err() || !status.unwrap().success() {
+            let success = status.map(|s| s.success()).unwrap_or(false);
+            if !success {
                 fs::create_dir_all(&link)?;
             }
         }

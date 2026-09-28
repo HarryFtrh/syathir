@@ -431,10 +431,23 @@ impl RedisQueue {
             .map_err(|e| SyathirError::Config(format!("Invalid Redis connection URL: {e}")))?;
         Ok(Self {
             client,
-            queue_name: "default".into(),
-            prefix: "syathir_queue".into(),
+            queue_name: syathir_core::config::DEFAULT_QUEUE_NAME.into(),
+            prefix: syathir_core::config::DEFAULT_QUEUE_PREFIX.into(),
             registry: Arc::new(JobRegistry::new()),
         })
+    }
+
+    /// Try to initialize RedisQueue from environment (`REDIS_URL`, `QUEUE_NAME`, `QUEUE_PREFIX`).
+    pub fn try_from_env() -> Result<Self> {
+        let url = std::env::var("REDIS_URL").map_err(|_| {
+            SyathirError::Config("REDIS_URL environment variable is required to initialize RedisQueue".into())
+        })?;
+        let queue_name = syathir_core::env_or("QUEUE_NAME", syathir_core::config::DEFAULT_QUEUE_NAME);
+        let prefix = syathir_core::env_or("QUEUE_PREFIX", syathir_core::config::DEFAULT_QUEUE_PREFIX);
+        let queue = Self::connect(&url)?
+            .with_queue(queue_name)
+            .with_prefix(prefix);
+        Ok(queue)
     }
 
     pub fn with_queue(mut self, queue: impl Into<String>) -> Self {
@@ -596,10 +609,17 @@ impl DatabaseQueue {
     pub fn new(db: sea_orm::DatabaseConnection) -> Self {
         Self {
             db,
-            queue_name: "default".into(),
-            table_name: "_syathir_jobs".into(),
+            queue_name: syathir_core::config::DEFAULT_QUEUE_NAME.into(),
+            table_name: syathir_core::config::DEFAULT_QUEUE_TABLE_NAME.into(),
             registry: Arc::new(JobRegistry::new()),
         }
+    }
+
+    /// Try to initialize DatabaseQueue from environment (`QUEUE_NAME`, `QUEUE_TABLE`).
+    pub fn try_from_env(db: sea_orm::DatabaseConnection) -> Result<Self> {
+        let queue_name = syathir_core::env_or("QUEUE_NAME", syathir_core::config::DEFAULT_QUEUE_NAME);
+        let table_name = syathir_core::env_or("QUEUE_TABLE", syathir_core::config::DEFAULT_QUEUE_TABLE_NAME);
+        Ok(Self::new(db).with_queue(queue_name).with_table(table_name))
     }
 
     pub fn with_queue(mut self, queue: impl Into<String>) -> Self {

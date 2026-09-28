@@ -27,6 +27,13 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         },
     );
 
+    // Verify cross-module contract was registered in app
+    use sample_app::modules::catalog::contract::CatalogContract;
+    use syathir::module::AppContracts;
+    let catalog_contract = app
+        .require_contract::<dyn CatalogContract>()
+        .expect("CatalogContract must be registered in the ServiceContainer");
+
     let router = app.into_router();
 
     // -------------------------------------------------------------
@@ -97,6 +104,17 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         event_received.load(Ordering::SeqCst),
         "Domain EventBus must have dispatched and processed the event"
     );
+
+    // Cross-module CatalogContract verification
+    let product_summary = catalog_contract.get_product(1).await;
+    assert!(product_summary.is_some(), "Product with id 1 must exist via CatalogContract");
+    let summary = product_summary.unwrap();
+    assert_eq!(summary.name, "Mechanical Keyboard");
+    assert_eq!(summary.price, 1200000);
+    assert!(summary.in_stock);
+
+    let stock = catalog_contract.check_stock(1).await;
+    assert_eq!(stock, 15, "CatalogContract::check_stock must return 15");
 
     // -------------------------------------------------------------
     // 3. CACHE-ASIDE PERSISTENCE & RETRIEVAL

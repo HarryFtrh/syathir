@@ -27,13 +27,17 @@ pub struct CsrfConfig {
     pub cookie_path: String,
 }
 
+pub const DEFAULT_CSRF_COOKIE_NAME: &str = syathir_core::config::DEFAULT_CSRF_COOKIE_NAME;
+pub const DEFAULT_CSRF_HEADER_NAME: &str = syathir_core::config::DEFAULT_CSRF_HEADER_NAME;
+pub const DEFAULT_CSRF_COOKIE_PATH: &str = syathir_core::config::DEFAULT_CSRF_COOKIE_PATH;
+
 impl Default for CsrfConfig {
     fn default() -> Self {
         Self {
-            cookie_name: "_syathir_csrf".to_string(),
-            header_name: "x-csrf-token".to_string(),
+            cookie_name: DEFAULT_CSRF_COOKIE_NAME.to_string(),
+            header_name: DEFAULT_CSRF_HEADER_NAME.to_string(),
             cookie_secure: false,
-            cookie_path: "/".to_string(),
+            cookie_path: DEFAULT_CSRF_COOKIE_PATH.to_string(),
         }
     }
 }
@@ -41,16 +45,12 @@ impl Default for CsrfConfig {
 impl CsrfConfig {
     /// Build CSRF configuration inspecting environment (`APP_ENV=production` enables `cookie_secure`).
     pub fn from_env() -> Self {
-        let is_prod = std::env::var("APP_ENV")
-            .map(|e| e.eq_ignore_ascii_case("production"))
-            .unwrap_or(false);
+        let is_prod = syathir_core::is_production();
         Self {
-            cookie_name: std::env::var("CSRF_COOKIE_NAME")
-                .unwrap_or_else(|_| "_syathir_csrf".to_string()),
-            header_name: std::env::var("CSRF_HEADER_NAME")
-                .unwrap_or_else(|_| "x-csrf-token".to_string()),
+            cookie_name: syathir_core::env_or("CSRF_COOKIE_NAME", DEFAULT_CSRF_COOKIE_NAME),
+            header_name: syathir_core::env_or("CSRF_HEADER_NAME", DEFAULT_CSRF_HEADER_NAME),
             cookie_secure: is_prod,
-            cookie_path: "/".to_string(),
+            cookie_path: syathir_core::env_or("CSRF_COOKIE_PATH", DEFAULT_CSRF_COOKIE_PATH),
         }
     }
 

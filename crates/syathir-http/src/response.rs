@@ -94,6 +94,10 @@ impl ApiError {
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
     }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, message)
+    }
 }
 
 impl From<SyathirError> for ApiError {
@@ -110,10 +114,7 @@ impl From<SyathirError> for ApiError {
             ),
             SyathirError::Config(m) | SyathirError::Database(m) => {
                 tracing::error!(error = %m, "Internal server error");
-                let is_prod = std::env::var("APP_ENV")
-                    .map(|e| e.eq_ignore_ascii_case("production"))
-                    .unwrap_or(false);
-                let msg = if is_prod {
+                let msg = if syathir_core::is_production() {
                     "Internal server error".to_string()
                 } else {
                     m
@@ -123,10 +124,7 @@ impl From<SyathirError> for ApiError {
             other => {
                 let err_str = other.to_string();
                 tracing::error!(error = %err_str, "Internal server error");
-                let is_prod = std::env::var("APP_ENV")
-                    .map(|e| e.eq_ignore_ascii_case("production"))
-                    .unwrap_or(false);
-                let msg = if is_prod {
+                let msg = if syathir_core::is_production() {
                     "Internal server error".to_string()
                 } else {
                     err_str

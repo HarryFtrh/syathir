@@ -36,15 +36,18 @@ pub struct DbOptions {
 }
 
 /// Default database connection pool configurations.
-/// Values align with `syathir_core::config::DEFAULT_DB_*` constants.
-pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 10;
-pub const DEFAULT_DB_MIN_CONNECTIONS: u32 = 1;
-/// 8 seconds — configurable via `DB_CONNECT_TIMEOUT` env.
-pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-/// 5 minutes — configurable via `DB_IDLE_TIMEOUT` env.
-pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
-/// 30 minutes — configurable via `DB_MAX_LIFETIME` env.
-pub const DEFAULT_MAX_LIFETIME: Duration = Duration::from_secs(1800);
+/// Values directly alias the central `syathir_core::config::DEFAULT_DB_*` constants.
+pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = syathir_core::config::DEFAULT_DB_MAX_CONNECTIONS;
+pub const DEFAULT_DB_MIN_CONNECTIONS: u32 = syathir_core::config::DEFAULT_DB_MIN_CONNECTIONS;
+/// Default connect timeout — configurable via `DB_CONNECT_TIMEOUT` env.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration =
+    Duration::from_secs(syathir_core::config::DEFAULT_DB_CONNECT_TIMEOUT_SECS);
+/// Default idle timeout — configurable via `DB_IDLE_TIMEOUT` env.
+pub const DEFAULT_IDLE_TIMEOUT: Duration =
+    Duration::from_secs(syathir_core::config::DEFAULT_DB_IDLE_TIMEOUT_SECS);
+/// Default max connection lifetime — configurable via `DB_MAX_LIFETIME` env.
+pub const DEFAULT_MAX_LIFETIME: Duration =
+    Duration::from_secs(syathir_core::config::DEFAULT_DB_MAX_LIFETIME_SECS);
 
 impl Default for DbOptions {
     fn default() -> Self {
@@ -218,6 +221,11 @@ impl Db {
             if s_name.is_empty() || s_val.is_empty() {
                 return Err(SyathirError::Validation(format!(
                     "Scope key or value cannot be empty (fail-closed scope enforcement): '{s_name}' = '{s_val}'"
+                )));
+            }
+            if !s_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(SyathirError::Validation(format!(
+                    "Invalid scope identifier name '{s_name}': only ASCII alphanumeric and underscore characters are allowed"
                 )));
             }
         }

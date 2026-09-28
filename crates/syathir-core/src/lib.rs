@@ -5,11 +5,34 @@
 pub mod config;
 pub mod container;
 pub mod error;
+pub mod proxy;
 pub mod scope;
 
+pub use proxy::{default_trusted_proxies, extract_client_ip, is_trusted_proxy, DEFAULT_TRUSTED_PROXIES};
+
 pub use config::{
-    env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, Config, DatabaseConfig, Env,
-    MailConfig, QueueConfig, ServerConfig, StorageConfig,
+    env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, CacheConfig, Config,
+    CorsConfig, DatabaseConfig, Env, I18nConfig, LimiterConfig, MailConfig, QueueConfig,
+    ScoutConfig, SecurityConfig, ServerConfig, StorageConfig, DEFAULT_APP_NAME,
+    DEFAULT_AUTH_COOKIE_PATH, DEFAULT_AUTH_COOKIE_SAME_SITE,
+    DEFAULT_AUTH_THROTTLE_LOCKOUT_SECS, DEFAULT_AUTH_THROTTLE_MAX_ATTEMPTS,
+    DEFAULT_AUTH_THROTTLE_WINDOW_SECS, DEFAULT_BODY_LIMIT_BYTES, DEFAULT_CACHE_DRIVER,
+    DEFAULT_CACHE_PREFIX, DEFAULT_CACHE_TTL_SECS, DEFAULT_CORS_ALLOWED_METHODS,
+    DEFAULT_CSRF_COOKIE_NAME, DEFAULT_CSRF_COOKIE_PATH, DEFAULT_CSRF_HEADER_NAME,
+    DEFAULT_DATABASE_DIR, DEFAULT_DB_CONNECT_TIMEOUT_SECS, DEFAULT_DB_IDLE_TIMEOUT_SECS,
+    DEFAULT_DB_MAX_CONNECTIONS, DEFAULT_DB_MAX_LIFETIME_SECS, DEFAULT_DB_MIN_CONNECTIONS,
+    DEFAULT_FALLBACK_LOCALE, DEFAULT_FRAME_OPTIONS, DEFAULT_HOST, DEFAULT_HSTS_MAX_AGE_SECS,
+    DEFAULT_IDEMPOTENCY_TTL_SECS, DEFAULT_INERTIA_VERSION, DEFAULT_LOCALE, DEFAULT_LOG_LEVEL,
+    DEFAULT_MAIL_DRIVER, DEFAULT_MAIL_FROM_ADDRESS, DEFAULT_MEILISEARCH_HOST,
+    DEFAULT_NOTIFICATIONS_TABLE_NAME, DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS,
+    DEFAULT_PERMISSIONS_POLICY, DEFAULT_PORT, DEFAULT_QUEUE_BACKOFF_MS,
+    DEFAULT_QUEUE_MAX_RETRIES, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PREFIX,
+    DEFAULT_QUEUE_TABLE_NAME, DEFAULT_RATE_LIMIT_FALLBACK_KEY, DEFAULT_RATE_LIMIT_MAX,
+    DEFAULT_RATE_LIMIT_WINDOW_SECS, DEFAULT_REFERRER_POLICY, DEFAULT_REMEMBER_ME_MAX_AGE_SECS,
+    DEFAULT_REQUEST_ID_HEADER, DEFAULT_SCOUT_DRIVER, DEFAULT_SESSION_COOKIE_NAME,
+    DEFAULT_SESSION_TTL_SECS, DEFAULT_SIGNED_URL_EXPIRES_PARAM,
+    DEFAULT_SIGNED_URL_SIGNATURE_PARAM, DEFAULT_SQLITE_FILENAME, DEFAULT_STORAGE_DIR,
+    DEFAULT_STORAGE_DISK, DEFAULT_STORAGE_ROOT, DEFAULT_TOKEN_TTL_SECS,
 };
 pub use container::ServiceContainer;
 pub use error::{Result, SyathirError};
@@ -63,6 +86,12 @@ impl AppState {
         services.set(app_config.queue.clone());
         services.set(app_config.storage.clone());
         services.set(app_config.mail.clone());
+        services.set(app_config.cache.clone());
+        services.set(app_config.limiter.clone());
+        services.set(app_config.i18n.clone());
+        services.set(app_config.cors.clone());
+        services.set(app_config.scout.clone());
+        services.set(app_config.security.clone());
         Self {
             config: Arc::new(legacy),
             app_config: Arc::new(app_config),

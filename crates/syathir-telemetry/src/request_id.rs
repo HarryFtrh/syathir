@@ -7,7 +7,7 @@ use axum::response::Response;
 use uuid::Uuid;
 
 /// HTTP header name for request correlation.
-pub const REQUEST_ID_HEADER: &str = "x-request-id";
+pub const REQUEST_ID_HEADER: &str = syathir_core::config::DEFAULT_REQUEST_ID_HEADER;
 
 /// Strongly-typed request identifier stored in Axum request extensions.
 #[derive(Clone, Debug, PartialEq, Eq)]

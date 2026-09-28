@@ -93,13 +93,24 @@ fn validate_tenant_invariants(schema: &Schema, report: &mut DiagnosticReport) {
             tenant_models += 1;
             let field_names: Vec<&str> = model.fields.iter().map(|f| f.name.as_str()).collect();
 
-            // Check location_id for multi-branch isolation
-            if !field_names.contains(&"location_id") {
-                report.warnings.push(format!(
-                    "Model `{}` is @tenant but lacks `location_id`. Under Fail-Closed RLS, multi-branch operations may be unrestricted.",
+            let has_tenant = field_names.contains(&"tenant_id") || field_names.contains(&"pbf_id");
+            let has_location = field_names.contains(&"location_id");
+
+            if !has_tenant {
+                report.errors.push(format!(
+                    "Model `{}` is marked @tenant but lacks `tenant_id` or `pbf_id`. Under Fail-Closed RLS, records without a tenant identifier are inaccessible.",
                     model.name
                 ));
-            } else {
+            }
+
+            if !has_location {
+                report.errors.push(format!(
+                    "Model `{}` is marked @tenant but lacks `location_id`. Under Multi-Branch Fail-Closed RLS, branch isolation cannot be guaranteed.",
+                    model.name
+                ));
+            }
+
+            if has_tenant && has_location {
                 report.passed_checks.push(format!(
                     "Model `{}` complies with Multi-Tenant & Multi-Branch Fail-Closed RLS",
                     model.name

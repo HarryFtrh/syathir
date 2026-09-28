@@ -390,17 +390,22 @@ impl AppBootExt for App {
 
             // 2. Database
             #[cfg(feature = "orm")]
-            if let Some(ref db_url) = config.database.url {
+            let maybe_db: Option<syathir_orm::Db> = if let Some(ref db_url) = config.database.url {
                 if !db_url.trim().is_empty() {
                     let db = syathir_orm::Db::connect(db_url).await?;
-                    app = app.with_database(db);
+                    app = app.with_database(db.clone());
+                    Some(db)
+                } else {
+                    None
                 }
-            }
+            } else {
+                None
+            };
 
             // 3. Cache
             #[cfg(feature = "cache")]
             {
-                let cache = syathir_cache::Cache::memory();
+                let cache = syathir_cache::Cache::from_config(&config.cache)?;
                 app = app.with_cache(cache);
             }
 
@@ -414,8 +419,23 @@ impl AppBootExt for App {
             // 5. Job Queue
             #[cfg(feature = "queue")]
             {
-                let queue = syathir_queue::MemoryQueue::new();
-                app = app.with_memory_queue(queue);
+                #[cfg(feature = "redis-queue")]
+                let is_redis = config.queue.default_queue.eq_ignore_ascii_case("redis")
+                    || std::env::var("REDIS_URL").is_ok();
+
+                #[cfg(not(feature = "redis-queue"))]
+                let is_redis = false;
+
+                if is_redis {
+                    #[cfg(feature = "redis-queue")]
+                    {
+                        let queue = syathir_queue::RedisQueue::try_from_env()?;
+                        app = app.with_redis_queue(queue);
+                    }
+                } else {
+                    let queue = syathir_queue::MemoryQueue::new();
+                    app = app.with_memory_queue(queue);
+                }
             }
 
             // 6. View Engine & default welcome landing page
@@ -469,28 +489,32 @@ impl AppBootExt for App {
             // 7. i18n
             #[cfg(feature = "i18n")]
             {
-                let translator = syathir_i18n::Translator::new();
+                let translator = syathir_i18n::Translator::from_config(&config.i18n);
                 app = app.with_i18n(translator);
             }
 
             // 8. Auth
             #[cfg(feature = "auth")]
             {
-                let auth = syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password");
-                app = app.with_auth(auth);
+                if !syathir_core::is_production() {
+                    let auth = syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password");
+                    app = app.with_auth(auth);
+                } else {
+                    tracing::warn!("Production environment detected: skipping ephemeral dev memory_user in boot(). Wire a production UserProvider via with_auth().");
+                }
             }
 
             // 9. Mail Service
             #[cfg(feature = "mail")]
             {
-                let mail = syathir_mail::Mail::log();
+                let mail = syathir_mail::Mail::from_config(&config.mail)?;
                 app = app.with_mail(mail);
             }
 
             // 10. Rate Limiter
             #[cfg(feature = "limiter")]
             {
-                let limiter = syathir_limiter::Limiter::per_minute(60);
+                let limiter = syathir_limiter::Limiter::from_config(&config.limiter);
                 app = app.with_limiter(limiter);
             }
 
@@ -511,7 +535,20 @@ impl AppBootExt for App {
             // 13. Full-text Search (Scout)
             #[cfg(feature = "scout")]
             {
-                let scout = syathir_scout::Scout::memory();
+                #[cfg(feature = "orm")]
+                let scout = if config.scout.driver.eq_ignore_ascii_case("database") {
+                    if let Some(ref db) = maybe_db {
+                        syathir_scout::Scout::database(db.conn.clone())
+                    } else {
+                        syathir_scout::Scout::from_config(&config.scout)
+                    }
+                } else {
+                    syathir_scout::Scout::from_config(&config.scout)
+                };
+
+                #[cfg(not(feature = "orm"))]
+                let scout = syathir_scout::Scout::from_config(&config.scout);
+
                 app = app.with_scout(scout);
             }
 

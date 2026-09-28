@@ -39,7 +39,7 @@ impl AcmeConfig {
             ));
         }
 
-        let storage_root = syathir_core::env_or("STORAGE_ROOT", "storage");
+        let storage_root = syathir_core::env_or("STORAGE_ROOT", syathir_core::config::DEFAULT_STORAGE_DIR);
         let default_cache = PathBuf::from(storage_root).join("acme");
         let cache_dir = match std::env::var("ACME_CACHE_DIR") {
             Ok(p) if !p.trim().is_empty() => PathBuf::from(p.trim()),
@@ -76,7 +76,7 @@ impl AcmeConfig {
             ));
         }
 
-        let storage_root = syathir_core::env_or("STORAGE_ROOT", "storage");
+        let storage_root = syathir_core::env_or("STORAGE_ROOT", syathir_core::config::DEFAULT_STORAGE_DIR);
         let default_cache = PathBuf::from(storage_root).join("acme");
         let cache_dir = match std::env::var("ACME_CACHE_DIR") {
             Ok(p) if !p.trim().is_empty() => PathBuf::from(p.trim()),

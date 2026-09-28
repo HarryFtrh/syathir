@@ -35,8 +35,9 @@ pub struct StoredRecord {
     pub created_at: std::time::Instant,
 }
 
-/// Default TTL for idempotency records (24 hours).
-pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 = 86_400;
+/// Default TTL for idempotency records (24 hours in seconds).
+pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 =
+    syathir_core::config::DEFAULT_IDEMPOTENCY_TTL_SECS;
 
 /// Thread-safe in-memory store for tracking request idempotency.
 #[derive(Clone)]
@@ -47,9 +48,11 @@ pub struct IdempotencyStore {
 
 impl Default for IdempotencyStore {
     fn default() -> Self {
+        let ttl_secs = syathir_core::env_parse("IDEMPOTENCY_TTL_SECS", DEFAULT_IDEMPOTENCY_TTL_SECS)
+            .unwrap_or(DEFAULT_IDEMPOTENCY_TTL_SECS);
         Self {
             records: Arc::new(RwLock::new(HashMap::new())),
-            ttl: std::time::Duration::from_secs(DEFAULT_IDEMPOTENCY_TTL_SECS),
+            ttl: std::time::Duration::from_secs(ttl_secs),
         }
     }
 }
@@ -181,6 +184,18 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         .map(|s| s.as_key())
         .unwrap_or_else(|| "global".to_string());
 
+    let cookie_name = req
+        .extensions()
+        .get::<std::sync::Arc<syathir_core::AppState>>()
+        .map(|s| s.app_config.auth.cookie_name.clone())
+        .unwrap_or_else(|| {
+            syathir_core::env_or(
+                "AUTH_COOKIE_NAME",
+                syathir_core::config::DEFAULT_SESSION_COOKIE_NAME,
+            )
+        });
+    let cookie_prefix = format!("{cookie_name}=");
+
     let auth_scope = req
         .headers()
         .get("Authorization")
@@ -191,7 +206,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
                 if let Ok(cookie_str) = cookie_header.to_str() {
                     for cookie in cookie_str.split(';') {
                         let cookie = cookie.trim();
-                        if let Some(val) = cookie.strip_prefix("_syathir_session=") {
+                        if let Some(val) = cookie.strip_prefix(&cookie_prefix) {
                             let val = val.trim();
                             if !val.is_empty() {
                                 return Some(format!("session:{val}"));

@@ -22,13 +22,13 @@ pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
         .get("accept-language")
         .and_then(|h| h.to_str().ok())
     {
-        parse_accept_language(header_val)
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| "en".to_string())
-    } else {
-        "en".to_string()
-    };
+            parse_accept_language(header_val)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| crate::translator::DEFAULT_LOCALE.to_string())
+        } else {
+            crate::translator::DEFAULT_LOCALE.to_string()
+        };
 
     req.extensions_mut().insert(Locale(detected));
     next.run(req).await

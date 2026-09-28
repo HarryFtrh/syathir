@@ -92,7 +92,7 @@ impl SqlDatabaseChannel {
     pub fn new(db: sea_orm::DatabaseConnection) -> Self {
         Self {
             db,
-            table_name: "_syathir_notifications".into(),
+            table_name: syathir_core::config::DEFAULT_NOTIFICATIONS_TABLE_NAME.into(),
         }
     }
 

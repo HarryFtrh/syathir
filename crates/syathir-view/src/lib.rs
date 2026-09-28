@@ -135,34 +135,103 @@ pub fn escape_html(s: &str) -> String {
 ///
 /// - `{{ key }}`: Safely HTML-escaped output (XSS-safe).
 /// - `{{{ key }}}` or `{!! key !!}`: Raw unescaped HTML output.
+///
+/// Uses a single-pass scanner to completely prevent secondary template injection
+/// (e.g. user input containing `{{ secret }}` will NEVER be evaluated).
 pub fn render_template(template: &str, data: &serde_json::Value) -> String {
-    let mut out = template.to_string();
-    if let serde_json::Value::Object(map) = data {
-        for (key, val) in map {
-            let raw_val_str = match val {
-                serde_json::Value::String(s) => s.clone(),
-                _ => val.to_string(),
-            };
-            let escaped_val_str = escape_html(&raw_val_str);
+    let empty_map = serde_json::Map::new();
+    let map = match data {
+        serde_json::Value::Object(m) => m,
+        _ => &empty_map,
+    };
 
-            // Raw unescaped replacement: {{{ key }}} or {!! key !!}
-            let raw_triple = format!("{{{{{{ {key} }}}}}}");
-            let raw_triple_tight = format!("{{{{{{{key}}}}}}}");
-            let raw_bang = format!("{{!! {key} !!}}");
-            let raw_bang_tight = format!("{{!!{key}!!}}");
+    let mut out = String::with_capacity(template.len());
+    let mut chars = template.char_indices().peekable();
 
-            out = out.replace(&raw_triple, &raw_val_str);
-            out = out.replace(&raw_triple_tight, &raw_val_str);
-            out = out.replace(&raw_bang, &raw_val_str);
-            out = out.replace(&raw_bang_tight, &raw_val_str);
+    while let Some((i, c)) = chars.next() {
+        let remainder = &template[i..];
 
-            // Escaped replacement: {{ key }}
-            let placeholder_double = format!("{{{{ {key} }}}}");
-            let placeholder_single = format!("{{{{{key}}}}}");
-            out = out.replace(&placeholder_double, &escaped_val_str);
-            out = out.replace(&placeholder_single, &escaped_val_str);
+        // 1. Raw unescaped: {{{ key }}}
+        if remainder.starts_with("{{{") {
+            if let Some(end) = remainder[3..].find("}}}") {
+                let skip_len = 3 + end + 3;
+                let key = remainder[3..3 + end].trim();
+                if let Some(val) = map.get(key) {
+                    let s = match val {
+                        serde_json::Value::String(s) => s.clone(),
+                        _ => val.to_string(),
+                    };
+                    out.push_str(&s);
+                } else {
+                    out.push_str(&remainder[..skip_len]);
+                }
+
+                while let Some(&(next_idx, _)) = chars.peek() {
+                    if next_idx < i + skip_len {
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                continue;
+            }
         }
+
+        // 2. Raw unescaped: {!! key !!}
+        if remainder.starts_with("{!!") {
+            if let Some(end) = remainder[3..].find("!!}") {
+                let skip_len = 3 + end + 3;
+                let key = remainder[3..3 + end].trim();
+                if let Some(val) = map.get(key) {
+                    let s = match val {
+                        serde_json::Value::String(s) => s.clone(),
+                        _ => val.to_string(),
+                    };
+                    out.push_str(&s);
+                } else {
+                    out.push_str(&remainder[..skip_len]);
+                }
+
+                while let Some(&(next_idx, _)) = chars.peek() {
+                    if next_idx < i + skip_len {
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+
+        // 3. Escaped: {{ key }}
+        if remainder.starts_with("{{") {
+            if let Some(end) = remainder[2..].find("}}") {
+                let skip_len = 2 + end + 2;
+                let key = remainder[2..2 + end].trim();
+                if let Some(val) = map.get(key) {
+                    let s = match val {
+                        serde_json::Value::String(s) => s.clone(),
+                        _ => val.to_string(),
+                    };
+                    out.push_str(&escape_html(&s));
+                } else {
+                    out.push_str(&remainder[..skip_len]);
+                }
+
+                while let Some(&(next_idx, _)) = chars.peek() {
+                    if next_idx < i + skip_len {
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+
+        out.push(c);
     }
+
     out
 }
 
@@ -226,5 +295,22 @@ mod tests {
         // Assert raw
         assert!(rendered.contains("Raw: <strong>safe badge</strong>"));
         assert!(rendered.contains("Bang: <strong>safe badge</strong>"));
+    }
+
+    #[test]
+    fn test_view_secondary_template_injection_prevented() {
+        let data = json!({
+            "user_comment": "Malicious payload: {{ secret_token }} and {{{ admin_secret }}}",
+            "secret_token": "EXPOSED_SUPER_SECRET_123",
+            "admin_secret": "EXPOSED_ADMIN_456"
+        });
+
+        let template = "User says: {{ user_comment }}";
+        let rendered = render_template(template, &data);
+
+        // The template placeholders inside user_comment must NOT be evaluated or leaked!
+        assert!(!rendered.contains("EXPOSED_SUPER_SECRET_123"));
+        assert!(!rendered.contains("EXPOSED_ADMIN_456"));
+        assert!(rendered.contains("User says: Malicious payload: {{ secret_token }} and {{{ admin_secret }}}"));
     }
 }

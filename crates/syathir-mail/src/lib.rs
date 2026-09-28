@@ -211,12 +211,44 @@ impl SmtpConfig {
         self.starttls = enabled;
         self
     }
+
+    /// Try to construct SMTP configuration from standard environment variables (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM_ADDRESS`, `SMTP_STARTTLS`).
+    pub fn try_from_env() -> Result<Self> {
+        let host = std::env::var("SMTP_HOST").map_err(|_| {
+            syathir_core::SyathirError::Config("SMTP_HOST environment variable is required for SMTP mailer".into())
+        })?;
+        let port = syathir_core::env_parse("SMTP_PORT", 587)?;
+        let mut cfg = Self::new(host, port);
+        if let Ok(user) = std::env::var("SMTP_USERNAME") {
+            if let Ok(pass) = std::env::var("SMTP_PASSWORD") {
+                cfg = cfg.with_credentials(user, pass);
+            }
+        }
+        if let Ok(from) = std::env::var("MAIL_FROM_ADDRESS") {
+            cfg = cfg.from_address(from);
+        }
+        let starttls = syathir_core::env_bool("SMTP_STARTTLS", true);
+        cfg = cfg.starttls(starttls);
+        Ok(cfg)
+    }
 }
 
 impl Mail {
     #[cfg(feature = "smtp")]
     pub fn smtp(config: SmtpConfig) -> Self {
         Self::new(Arc::new(SmtpMailer::new(config)))
+    }
+
+    /// Construct a Mail service from a typed [`syathir_core::config::MailConfig`].
+    pub fn from_config(config: &syathir_core::config::MailConfig) -> Result<Self> {
+        match config.driver.to_ascii_lowercase().as_str() {
+            #[cfg(feature = "smtp")]
+            "smtp" => {
+                let smtp_cfg = SmtpConfig::try_from_env()?;
+                Ok(Self::smtp(smtp_cfg))
+            }
+            _ => Ok(Self::log()),
+        }
     }
 }
 

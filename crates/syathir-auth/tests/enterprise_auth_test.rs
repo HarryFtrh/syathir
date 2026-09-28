@@ -440,3 +440,86 @@ async fn test_machine_readable_auth_error_codes() {
     assert_eq!(body["success"], false);
     assert_eq!(body["code"], syathir_auth::ERR_CODE_ACCOUNT_SUSPENDED);
 }
+
+#[tokio::test]
+async fn test_custom_auth_config_propagation() {
+    let password_hash = hash_password("secret123").expect("hash password");
+    let user = User::new(1, "alice@example.com", "Alice");
+    let provider = MemoryUserProvider::from_users([(user, password_hash)]);
+
+    let mut auth_cfg = syathir_core::AuthConfig::default();
+    auth_cfg.cookie_name = "custom_enterprise_session".to_string();
+    auth_cfg.cookie_path = "/app".to_string();
+    auth_cfg.cookie_same_site = "Strict".to_string();
+    auth_cfg.cookie_domain = Some("velora.co.id".to_string());
+    auth_cfg.session_max_age_secs = 7200; // 2 hours
+    auth_cfg.remember_me_max_age_secs = 864000; // 10 days
+
+    let auth = Auth::memory(provider).with_config(auth_cfg);
+
+    let router = Router::new()
+        .nest("/auth", auth_router())
+        .layer(axum::Extension(auth.clone()));
+
+    // Test non-remember login: should use custom cookie name, domain, path, samesite, and 7200 Max-Age
+    let req = Request::builder()
+        .method("POST")
+        .uri("/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "email": "alice@example.com",
+                "password": "secret123",
+                "remember_me": false
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let set_cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie header present")
+        .to_str()
+        .unwrap();
+
+    assert!(set_cookie.starts_with("custom_enterprise_session="));
+    assert!(set_cookie.contains("Path=/app"));
+    assert!(set_cookie.contains("SameSite=Strict"));
+    assert!(set_cookie.contains("Domain=velora.co.id"));
+    assert!(set_cookie.contains("Max-Age=7200"));
+
+    // Test remember login: should use 864000 Max-Age
+    let req_rem = Request::builder()
+        .method("POST")
+        .uri("/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "email": "alice@example.com",
+                "password": "secret123",
+                "remember_me": true
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+
+    let res_rem = router.oneshot(req_rem).await.unwrap();
+    assert_eq!(res_rem.status(), StatusCode::OK);
+
+    let set_cookie_rem = res_rem
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie header present")
+        .to_str()
+        .unwrap();
+
+    assert!(set_cookie_rem.starts_with("custom_enterprise_session="));
+    assert!(set_cookie_rem.contains("Path=/app"));
+    assert!(set_cookie_rem.contains("SameSite=Strict"));
+    assert!(set_cookie_rem.contains("Domain=velora.co.id"));
+    assert!(set_cookie_rem.contains("Max-Age=864000"));
+}

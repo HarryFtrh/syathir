@@ -2,9 +2,13 @@ pub mod config;
 pub mod modules;
 
 use std::sync::Arc;
+
 use syathir::module::AppModules;
 use syathir::prelude::*;
+
 use crate::modules::catalog::CatalogModule;
+
+// ─── Background Jobs ─────────────────────────────────────────────────────────
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct ProcessAuditJob {
@@ -15,7 +19,11 @@ pub struct ProcessAuditJob {
 #[async_trait::async_trait]
 impl Job for ProcessAuditJob {
     async fn handle(&self) -> syathir::core::Result<()> {
-        tracing::info!(action = %self.action, target_id = self.target_id, "Processing audit job in background");
+        tracing::info!(
+            action = %self.action,
+            target_id = self.target_id,
+            "Processing audit job in background"
+        );
         Ok(())
     }
 
@@ -24,6 +32,9 @@ impl Job for ProcessAuditJob {
     }
 }
 
+// ─── App Context ──────────────────────────────────────────────────────────────
+
+/// Shared application state returned from `build_app` for use in tests and workers.
 pub struct AppStateContext {
     pub db: Db,
     pub cache: Cache,
@@ -35,21 +46,30 @@ pub struct AppStateContext {
     pub view_engine: syathir::view::ViewEngine,
 }
 
+// ─── App Builder ──────────────────────────────────────────────────────────────
+
+/// Bootstrap the full application.
+///
+/// Framework services are wired onto `App` via `.with_*()` extension methods.
+/// Modules then resolve their dependencies via `app.require::<T>()` inside
+/// `Module::register()` — no manual field passing needed.
 pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
-    // 1. Initialize SQLite In-Memory Database and run initial DDL migration
-    let db = Db::memory().await.expect("Failed to initialize in-memory database");
+    // 1. SQLite in-memory DB + initial DDL
+    let db = Db::memory()
+        .await
+        .expect("Failed to initialize in-memory database");
     db.conn
         .execute_unprepared(
             r#"
             CREATE TABLE IF NOT EXISTS products (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
+                id    INTEGER PRIMARY KEY AUTOINCREMENT,
+                name  TEXT    NOT NULL,
                 price INTEGER NOT NULL,
                 stock INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS audit_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                action TEXT NOT NULL,
+                id        INTEGER  PRIMARY KEY AUTOINCREMENT,
+                action    TEXT     NOT NULL,
                 timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
             );
             "#,
@@ -57,24 +77,24 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .await
         .expect("Failed to run schema DDL migrations");
 
-    // 2. Initialize in-memory Cache
+    // 2. In-memory Cache
     let cache = Cache::memory();
 
-    // 3. Initialize Domain Event Bus
+    // 3. Domain Event Bus
     let event_bus = EventBus::new();
 
-    // 4. Initialize Job Queue
+    // 4. Job Queue
     let queue = MemoryQueue::new();
 
-    // 5. Initialize Storage Disk (Memory driver)
+    // 5. Storage — memory disk registered as "local"
     let mut storage = Storage::new();
     let mem_disk = syathir::storage::Disk::new(Arc::new(syathir::storage::MemoryDisk::default()));
     storage.register("local", mem_disk);
 
-    // 6. Initialize Rate Limiter (Limit 2 per minute for testing)
+    // 6. Rate Limiter
     let limiter = Limiter::per_minute(2);
 
-    // 7. Initialize Internationalization (i18n)
+    // 7. i18n Translator
     let translator = Translator::new()
         .with_default_locale("en")
         .with_fallback_locale("en");
@@ -93,13 +113,14 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .await
         .expect("Failed to load id translations");
 
-    // 8. Initialize HTML View Engine
+    // 8. HTML View Engine
     let view_engine = syathir::view::ViewEngine::new();
     view_engine.register("welcome", include_str!("views/welcome.html"));
 
-    // 9. Initialize Enterprise Authentication
+    // 9. Auth (in-memory user for demo)
     let auth = Auth::memory_user("admin@syathir.dev", "Administrator", "secret123");
 
+    // ── Return context for tests / workers ────────────────────────────────────
     let context = Arc::new(AppStateContext {
         db: db.clone(),
         cache: cache.clone(),
@@ -111,9 +132,15 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         view_engine: view_engine.clone(),
     });
 
-    // 10. Scaffold App with unified extensions
+    // ── Scaffold App ──────────────────────────────────────────────────────────
+    //
+    // NOTE: `.with_database()` / `.with_cache()` / `.with_event_bus()` each
+    // register the service into the App's ServiceContainer so that
+    // `CatalogModule::register` can call `app.require::<Db>()` without
+    // receiving constructor arguments.
     let app = App::with_app_config(app_config)
         .with_health_checks()
+        // ── Wire framework services (must come BEFORE module mounts) ──────────
         .with_database(db.clone())
         .with_cache(cache.clone())
         .with_event_bus(event_bus.clone())
@@ -123,7 +150,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .with_view_engine(view_engine.clone())
         .with_auth(auth)
         .with_public_dir()
-        // Root view: renders HTML template for browsers, or JSON for API clients
+        // ── Application routes ────────────────────────────────────────────────
         .route(
             "/",
             get({
@@ -163,7 +190,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // Queue dispatch test endpoint
+        // Queue dispatch test
         .route(
             "/queue/dispatch",
             post({
@@ -174,7 +201,10 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                         q.push(Box::new(payload)).await.map_err(|e| {
                             (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
                         })?;
-                        Ok::<_, (StatusCode, String)>((StatusCode::ACCEPTED, Json(serde_json::json!({ "queued": true }))))
+                        Ok::<_, (StatusCode, String)>((
+                            StatusCode::ACCEPTED,
+                            Json(serde_json::json!({ "queued": true })),
+                        ))
                     }
                 }
             }),
@@ -207,7 +237,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // Internationalization endpoint
+        // i18n demo endpoint
         .route(
             "/i18n/greet",
             get({
@@ -217,15 +247,12 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                     async move {
                         let lang = params.get("lang").map(|s| s.as_str()).unwrap_or("en");
                         let greeting = t.trans(lang, "greeting", &[]).await;
-                        Json(serde_json::json!({
-                            "lang": lang,
-                            "greeting": greeting
-                        }))
+                        Json(serde_json::json!({ "lang": lang, "greeting": greeting }))
                     }
                 }
             }),
         )
-        // Rate-limited sensitive route
+        // Rate-limited route
         .nest(
             "/limited",
             Router::new()
@@ -240,7 +267,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                     syathir::limiter::rate_limit_middleware,
                 )),
         )
-        // Idempotent payment charge route
+        // Idempotency demo
         .nest(
             "/payments",
             Router::new()
@@ -253,12 +280,9 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 .layer(axum::middleware::from_fn(syathir::http::idempotency_middleware))
                 .layer(Extension(IdempotencyStore::new())),
         )
-        // Mount Modular Monolith Catalog Bounded Context
-        .module(&CatalogModule {
-            db,
-            cache,
-            event_bus,
-        });
+        // ── Mount Catalog Bounded Context ─────────────────────────────────────
+        // Zero-argument — CatalogModule resolves Db/Cache/EventBus from App
+        .module(&CatalogModule::default());
 
     (app, context)
 }

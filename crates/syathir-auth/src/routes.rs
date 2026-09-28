@@ -8,13 +8,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::session::{
-    build_clear_session_cookie_with_name, build_session_cookie_with_name,
+    build_clear_session_cookie_with_config, build_session_cookie_with_config,
     extract_session_token_with_name,
 };
-use crate::{
-    Auth, AuthUser, Credentials, User, DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS,
-    DEFAULT_REMEMBER_ME_MAX_AGE_SECS, DEFAULT_SESSION_MAX_AGE_SECS,
-};
+use crate::{Auth, AuthUser, Credentials, User};
 
 /// Router to nest at `/auth` →
 /// - `POST /auth/login`
@@ -76,22 +73,39 @@ pub async fn login(
         .or_else(|| headers.get("x-real-ip"))
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.split(',').next())
-        .map(|s| s.trim().to_string());
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
 
-    if let Some(ref ip) = client_ip {
-        if let Err(retry_after) = auth.throttler().check(ip).await {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
-                Json(json!({
-                    "success": false,
-                    "code": ERR_CODE_TOO_MANY_REQUESTS,
-                    "error": "Too many failed login attempts from your IP. Please try again later.",
-                    "retry_after": retry_after
-                })),
-            )
-                .into_response();
-        }
+    let email_key = format!("email:{}", body.email.trim().to_lowercase());
+
+    // 1. Dual-key check: check IP-based lockout
+    if let Err(retry_after) = auth.throttler().check(&client_ip).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+            Json(json!({
+                "success": false,
+                "code": ERR_CODE_TOO_MANY_REQUESTS,
+                "error": "Too many failed login attempts from your IP. Please try again later.",
+                "retry_after": retry_after
+            })),
+        )
+            .into_response();
+    }
+
+    // 2. Dual-key check: check account/email-based lockout (mitigates distributed brute force)
+    if let Err(retry_after) = auth.throttler().check(&email_key).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+            Json(json!({
+                "success": false,
+                "code": ERR_CODE_TOO_MANY_REQUESTS,
+                "error": "Too many failed login attempts for this account. Please try again later.",
+                "retry_after": retry_after
+            })),
+        )
+            .into_response();
     }
 
     let creds = Credentials {
@@ -101,20 +115,19 @@ pub async fn login(
 
     match auth.attempt_with_remember(&creds, body.remember_me).await {
         Ok((token, user)) => {
-            if let Some(ref ip) = client_ip {
-                auth.throttler().clear(ip).await;
-            }
+            auth.throttler().clear(&client_ip).await;
+            auth.throttler().clear(&email_key).await;
 
             let is_prod = syathir_core::is_production();
 
             let max_age = if body.remember_me {
-                Some(DEFAULT_REMEMBER_ME_MAX_AGE_SECS)
+                Some(auth.config().remember_me_max_age_secs)
             } else {
-                Some(DEFAULT_SESSION_MAX_AGE_SECS)
+                Some(auth.config().session_max_age_secs)
             };
 
             let cookie =
-                build_session_cookie_with_name(auth.cookie_name(), &token, max_age, is_prod);
+                build_session_cookie_with_config(auth.config(), &token, max_age, is_prod);
 
             let mut res = (
                 StatusCode::OK,
@@ -140,9 +153,8 @@ pub async fn login(
         )
             .into_response(),
         Err(syathir_core::SyathirError::Forbidden) => {
-            if let Some(ref ip) = client_ip {
-                auth.throttler().record_failure(ip).await;
-            }
+            auth.throttler().record_failure(&client_ip).await;
+            auth.throttler().record_failure(&email_key).await;
             (
                 StatusCode::FORBIDDEN,
                 Json(json!({
@@ -154,9 +166,8 @@ pub async fn login(
                 .into_response()
         }
         Err(_) => {
-            if let Some(ref ip) = client_ip {
-                auth.throttler().record_failure(ip).await;
-            }
+            auth.throttler().record_failure(&client_ip).await;
+            auth.throttler().record_failure(&email_key).await;
             (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({
@@ -194,7 +205,7 @@ pub async fn logout(Extension(auth): Extension<Auth>, req: axum::extract::Reques
 
     let mut res = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     if let Ok(clear_cookie) =
-        HeaderValue::from_str(&build_clear_session_cookie_with_name(auth.cookie_name()))
+        HeaderValue::from_str(&build_clear_session_cookie_with_config(auth.config()))
     {
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }
@@ -226,7 +237,7 @@ pub async fn logout_all(AuthUser(user): AuthUser, Extension(auth): Extension<Aut
         .into_response();
 
     if let Ok(clear_cookie) =
-        HeaderValue::from_str(&build_clear_session_cookie_with_name(auth.cookie_name()))
+        HeaderValue::from_str(&build_clear_session_cookie_with_config(auth.config()))
     {
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }
@@ -264,11 +275,13 @@ pub async fn forgot_password(
         json!("If an account with that email exists, reset instructions have been generated."),
     );
 
-    if user.is_some() {
-        if let Ok(token) = crate::reset::generate_reset_token(
+    if let Some(ref record) = user {
+        let binding = record.password();
+        if let Ok(token) = crate::reset::generate_reset_token_bound(
             &normalized_email,
+            binding,
             auth.secret(),
-            DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS,
+            auth.config().reset_token_ttl_secs,
         ) {
             // In non-production environments, expose token for automated API/CLI testing
             if !is_prod {
@@ -285,7 +298,7 @@ pub async fn reset_password(
     Extension(auth): Extension<Auth>,
     Json(body): Json<ResetPasswordRequest>,
 ) -> Response {
-    let email = match crate::reset::verify_reset_token(&body.token, auth.secret()) {
+    let email = match crate::reset::extract_token_email(&body.token) {
         Ok(email) => email.trim().to_lowercase(),
         Err(_) => {
             return (
@@ -299,6 +312,34 @@ pub async fn reset_password(
                 .into_response();
         }
     };
+
+    let user_record = match auth.users().find_by_email(&email).await {
+        Ok(Some(u)) => u,
+        _ => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "success": false,
+                    "code": ERR_CODE_INVALID_RESET_TOKEN,
+                    "error": "Invalid or expired password reset token"
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    // Verify cryptographic signature bound to current user password state (anti-replay)
+    if crate::reset::verify_reset_token_bound(&body.token, user_record.password(), auth.secret()).is_err() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "success": false,
+                "code": ERR_CODE_INVALID_RESET_TOKEN,
+                "error": "Invalid or expired password reset token"
+            })),
+        )
+            .into_response();
+    }
 
     // Hash new password with Argon2id + salt
     let hashed = match crate::hasher::hash_password(&body.password) {
@@ -335,10 +376,8 @@ pub async fn reset_password(
     }
 
     // Revoke all existing sessions for this user so old sessions cannot be hijacked
-    if let Ok(Some(record)) = auth.users().find_by_email(&email).await {
-        if let Err(e) = auth.logout_all(&record.user).await {
-            tracing::warn!(error = %e, user = %record.user.id, "Failed to revoke sessions after password reset");
-        }
+    if let Err(e) = auth.logout_all(&user_record.user).await {
+        tracing::warn!(error = %e, user = %user_record.user.id, "Failed to revoke sessions after password reset");
     }
 
     let mut res = (
@@ -351,7 +390,7 @@ pub async fn reset_password(
         .into_response();
 
     if let Ok(clear_cookie) =
-        HeaderValue::from_str(&build_clear_session_cookie_with_name(auth.cookie_name()))
+        HeaderValue::from_str(&build_clear_session_cookie_with_config(auth.config()))
     {
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }

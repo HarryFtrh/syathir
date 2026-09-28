@@ -41,6 +41,16 @@ impl Scout {
         Self::new(Arc::new(MeilisearchEngine::new(host, api_key)))
     }
 
+    /// Create a Scout manager automatically configured from [`syathir_core::config::ScoutConfig`].
+    pub fn from_config(config: &syathir_core::config::ScoutConfig) -> Self {
+        #[cfg(feature = "meilisearch")]
+        if config.driver.eq_ignore_ascii_case("meilisearch") {
+            return Self::meilisearch(&config.meilisearch_host, config.meilisearch_api_key.clone());
+        }
+
+        Self::memory()
+    }
+
     /// Return reference to the active search engine.
     pub fn engine(&self) -> &Arc<dyn SearchEngine> {
         &self.engine

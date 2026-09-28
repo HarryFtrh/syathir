@@ -10,9 +10,12 @@ use crate::driver::{LimiterDriver, RateLimitStatus};
 use crate::drivers::MemoryLimiter;
 
 /// Default fallback client identifier if IP extraction cannot determine peer.
-pub const DEFAULT_FALLBACK_CLIENT_KEY: &str = "unknown_client";
+pub const DEFAULT_FALLBACK_CLIENT_KEY: &str =
+    syathir_core::config::DEFAULT_RATE_LIMIT_FALLBACK_KEY;
 /// Alias for `DEFAULT_FALLBACK_CLIENT_KEY`.
 pub const UNKNOWN_CLIENT_ID: &str = DEFAULT_FALLBACK_CLIENT_KEY;
+/// Default fallback header client identifier when header is missing or empty.
+pub const DEFAULT_FALLBACK_HEADER_KEY: &str = "anonymous";
 
 /// Default window intervals.
 pub const WINDOW_PER_SECOND: Duration = Duration::from_secs(1);
@@ -32,17 +35,28 @@ pub struct Limiter {
     pub(crate) limit: u64,
     pub(crate) window: Duration,
     pub(crate) key_extractor: KeyExtractor,
+    pub(crate) trusted_proxies: Vec<String>,
 }
 
 impl Limiter {
     /// Create a new limiter with in-memory storage, limit and duration.
     pub fn new(limit: u64, window: Duration) -> Self {
+        let trusted = syathir_core::default_trusted_proxies();
         Self {
             driver: Arc::new(MemoryLimiter::new()),
             limit,
             window,
-            key_extractor: Arc::new(default_ip_extractor),
+            key_extractor: make_ip_extractor(trusted.clone()),
+            trusted_proxies: trusted,
         }
+    }
+
+    /// Create a limiter from typed [`syathir_core::config::LimiterConfig`].
+    pub fn from_config(config: &syathir_core::config::LimiterConfig) -> Self {
+        Self::new(
+            config.max as u64,
+            Duration::from_secs(config.window_secs),
+        )
     }
 
     /// Rate limit per second.
@@ -66,9 +80,16 @@ impl Limiter {
         self
     }
 
-    /// Key by client IP address (from X-Forwarded-For, X-Real-IP, or local).
+    /// Configure list of trusted proxy CIDRs/IPs for secure client IP extraction.
+    pub fn with_trusted_proxies(mut self, proxies: Vec<String>) -> Self {
+        self.trusted_proxies = proxies.clone();
+        self.key_extractor = make_ip_extractor(proxies);
+        self
+    }
+
+    /// Key by client IP address (verified through trusted proxies).
     pub fn by_ip(mut self) -> Self {
-        self.key_extractor = Arc::new(default_ip_extractor);
+        self.key_extractor = make_ip_extractor(self.trusted_proxies.clone());
         self
     }
 
@@ -78,7 +99,7 @@ impl Limiter {
             req.headers()
                 .get(header_name)
                 .and_then(|val| val.to_str().ok())
-                .unwrap_or("anonymous")
+                .unwrap_or(DEFAULT_FALLBACK_HEADER_KEY)
                 .to_string()
         });
         self
@@ -104,27 +125,30 @@ impl Limiter {
     }
 }
 
-fn default_ip_extractor(req: &Request) -> String {
-    if let Some(forwarded) = req.headers().get("x-forwarded-for") {
-        if let Ok(s) = forwarded.to_str() {
-            if let Some(first_ip) = s.split(',').next() {
-                let trimmed = first_ip.trim();
-                if !trimmed.is_empty() {
-                    return trimmed.to_string();
-                }
-            }
-        }
-    }
-    if let Some(real_ip) = req.headers().get("x-real-ip") {
-        if let Ok(s) = real_ip.to_str() {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-    }
-    req.extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0.ip().to_string())
-        .unwrap_or_else(|| DEFAULT_FALLBACK_CLIENT_KEY.to_string())
+/// Construct an IP extractor closure that validates reverse proxies before trusting forwarding headers.
+pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
+    Arc::new(move |req: &Request| {
+        let peer_ip = req
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|ci| ci.0.ip());
+
+        let x_forwarded_for = req
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|val| val.to_str().ok());
+
+        let x_real_ip = req
+            .headers()
+            .get("x-real-ip")
+            .and_then(|val| val.to_str().ok());
+
+        syathir_core::extract_client_ip(
+            peer_ip,
+            x_forwarded_for,
+            x_real_ip,
+            &trusted_proxies,
+            DEFAULT_FALLBACK_CLIENT_KEY,
+        )
+    })
 }

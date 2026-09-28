@@ -14,7 +14,10 @@ pub mod token;
 pub use extract::{bearer_auth, AuthUser, CurrentUser, MaybeUser};
 pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
 pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
-pub use reset::{generate_reset_token, verify_reset_token};
+pub use reset::{
+    extract_token_email, generate_reset_token, generate_reset_token_bound, verify_reset_token,
+    verify_reset_token_bound,
+};
 pub use routes::{
     router as auth_router, ERR_CODE_ACCOUNT_SUSPENDED, ERR_CODE_HASHING_FAILED,
     ERR_CODE_INTERNAL_ERROR, ERR_CODE_INVALID_CREDENTIALS, ERR_CODE_INVALID_RESET_TOKEN,
@@ -203,6 +206,7 @@ pub struct Auth {
     throttler: Arc<LoginThrottler>,
     secret: String,
     cookie_name: String,
+    config: syathir_core::config::AuthConfig,
 }
 
 impl std::fmt::Debug for Auth {
@@ -256,8 +260,9 @@ pub const DEFAULT_SESSION_TTL: std::time::Duration =
 pub const DEFAULT_REMEMBER_ME_MAX_AGE_SECS: u64 = syathir_core::config::DEFAULT_TOKEN_TTL_SECS;
 /// 24-hour session max-age in seconds for cookie `Max-Age` header.
 pub const DEFAULT_SESSION_MAX_AGE_SECS: u64 = syathir_core::config::DEFAULT_SESSION_TTL_SECS;
-/// 1-hour password reset token TTL in seconds.
-pub const DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS: u64 = 3_600;
+/// 1-hour password reset token TTL in seconds (aligns with `syathir_core::config::DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS`).
+pub const DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS: u64 =
+    syathir_core::config::DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS;
 
 impl Auth {
     /// Users + in-memory token store (single process).
@@ -296,12 +301,15 @@ impl Auth {
                 ));
             }
         };
+        let config = syathir_core::config::AuthConfig::default();
+        let cookie_name = config.cookie_name.clone();
         Ok(Self {
             users,
             tokens,
             throttler: Arc::new(LoginThrottler::default()),
             secret,
-            cookie_name: session::SESSION_COOKIE_NAME.to_string(),
+            cookie_name,
+            config,
         })
     }
 
@@ -312,18 +320,35 @@ impl Auth {
         throttler: Arc<LoginThrottler>,
         secret: impl Into<String>,
     ) -> Self {
+        let config = syathir_core::config::AuthConfig::default();
+        let cookie_name = config.cookie_name.clone();
         Self {
             users,
             tokens,
             throttler,
             secret: secret.into(),
-            cookie_name: session::SESSION_COOKIE_NAME.to_string(),
+            cookie_name,
+            config,
         }
+    }
+
+    /// Access typed authentication configuration.
+    pub fn config(&self) -> &syathir_core::config::AuthConfig {
+        &self.config
+    }
+
+    /// Attach custom typed authentication configuration.
+    pub fn with_config(mut self, config: syathir_core::config::AuthConfig) -> Self {
+        self.cookie_name = config.cookie_name.clone();
+        self.config = config;
+        self
     }
 
     /// Set custom session cookie name (default: `_syathir_session`).
     pub fn with_cookie_name(mut self, name: impl Into<String>) -> Self {
-        self.cookie_name = name.into();
+        let name = name.into();
+        self.config.cookie_name = name.clone();
+        self.cookie_name = name;
         self
     }
 
@@ -422,7 +447,7 @@ impl Auth {
         // 6. Issue token
         let user = record.user;
         let ttl = if remember_me {
-            Some(DEFAULT_REMEMBER_ME_TTL)
+            Some(std::time::Duration::from_secs(self.config.remember_me_max_age_secs))
         } else {
             None
         };

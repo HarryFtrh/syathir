@@ -3,21 +3,25 @@
 use axum::http::HeaderMap;
 
 /// Name of the default session cookie used by Syathir.
-pub const SESSION_COOKIE_NAME: &str = "_syathir_session";
+pub const SESSION_COOKIE_NAME: &str = syathir_core::config::DEFAULT_SESSION_COOKIE_NAME;
 
-/// Build a `Set-Cookie` header value with custom cookie name.
-pub fn build_session_cookie_with_name(
-    cookie_name: &str,
+/// Build a `Set-Cookie` header value using typed [`syathir_core::config::AuthConfig`].
+pub fn build_session_cookie_with_config(
+    config: &syathir_core::config::AuthConfig,
     token: &str,
     max_age_secs: Option<u64>,
     secure: bool,
 ) -> String {
     let mut parts = vec![
-        format!("{cookie_name}={token}"),
-        "Path=/".to_string(),
+        format!("{}={token}", config.cookie_name),
+        format!("Path={}", config.cookie_path),
         "HttpOnly".to_string(),
-        "SameSite=Lax".to_string(),
+        format!("SameSite={}", config.cookie_same_site),
     ];
+
+    if let Some(domain) = &config.cookie_domain {
+        parts.push(format!("Domain={domain}"));
+    }
 
     if let Some(max_age) = max_age_secs {
         parts.push(format!("Max-Age={max_age}"));
@@ -30,6 +34,37 @@ pub fn build_session_cookie_with_name(
     parts.join("; ")
 }
 
+/// Build a `Set-Cookie` header value that expires/clears a session cookie using typed [`syathir_core::config::AuthConfig`].
+pub fn build_clear_session_cookie_with_config(config: &syathir_core::config::AuthConfig) -> String {
+    let mut parts = vec![
+        format!("{}=;", config.cookie_name),
+        format!("Path={}", config.cookie_path),
+        "HttpOnly".to_string(),
+        format!("SameSite={}", config.cookie_same_site),
+        "Max-Age=0".to_string(),
+    ];
+
+    if let Some(domain) = &config.cookie_domain {
+        parts.push(format!("Domain={domain}"));
+    }
+
+    parts.join("; ")
+}
+
+/// Build a `Set-Cookie` header value with custom cookie name.
+pub fn build_session_cookie_with_name(
+    cookie_name: &str,
+    token: &str,
+    max_age_secs: Option<u64>,
+    secure: bool,
+) -> String {
+    let config = syathir_core::config::AuthConfig {
+        cookie_name: cookie_name.to_string(),
+        ..Default::default()
+    };
+    build_session_cookie_with_config(&config, token, max_age_secs, secure)
+}
+
 /// Build a `Set-Cookie` header value for the auth session using default cookie name.
 pub fn build_session_cookie(token: &str, max_age_secs: Option<u64>, secure: bool) -> String {
     build_session_cookie_with_name(SESSION_COOKIE_NAME, token, max_age_secs, secure)
@@ -37,7 +72,11 @@ pub fn build_session_cookie(token: &str, max_age_secs: Option<u64>, secure: bool
 
 /// Build a `Set-Cookie` header value that expires/clears a custom session cookie immediately.
 pub fn build_clear_session_cookie_with_name(cookie_name: &str) -> String {
-    format!("{cookie_name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+    let config = syathir_core::config::AuthConfig {
+        cookie_name: cookie_name.to_string(),
+        ..Default::default()
+    };
+    build_clear_session_cookie_with_config(&config)
 }
 
 /// Build a `Set-Cookie` header value that expires/clears the default session cookie immediately.

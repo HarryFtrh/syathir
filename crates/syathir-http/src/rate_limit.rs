@@ -30,16 +30,31 @@ pub struct RateLimiterConfig {
     pub fallback_key: String,
 }
 
+pub const DEFAULT_RATE_LIMIT_MAX: u32 = syathir_core::config::DEFAULT_RATE_LIMIT_MAX;
+pub const DEFAULT_RATE_LIMIT_WINDOW_SECS: u64 =
+    syathir_core::config::DEFAULT_RATE_LIMIT_WINDOW_SECS;
+pub const DEFAULT_RATE_LIMIT_FALLBACK_KEY: &str =
+    syathir_core::config::DEFAULT_RATE_LIMIT_FALLBACK_KEY;
+
 impl Default for RateLimiterConfig {
     fn default() -> Self {
-        let max_requests = syathir_core::env_parse("RATE_LIMIT_MAX", 60).unwrap_or(60);
-        let window_secs = syathir_core::env_parse("RATE_LIMIT_WINDOW_SECS", 60).unwrap_or(60);
+        let max_requests =
+            syathir_core::env_parse("RATE_LIMIT_MAX", DEFAULT_RATE_LIMIT_MAX)
+                .unwrap_or(DEFAULT_RATE_LIMIT_MAX);
+        let window_secs = syathir_core::env_parse(
+            "RATE_LIMIT_WINDOW_SECS",
+            DEFAULT_RATE_LIMIT_WINDOW_SECS,
+        )
+        .unwrap_or(DEFAULT_RATE_LIMIT_WINDOW_SECS);
         let trust_proxy = syathir_core::env_bool("TRUST_PROXY_HEADERS", false);
         Self {
             max_requests,
             window: Duration::from_secs(window_secs),
             trust_forwarded_headers: trust_proxy,
-            fallback_key: "unknown_client".to_string(),
+            fallback_key: syathir_core::env_or(
+                "RATE_LIMIT_FALLBACK_KEY",
+                DEFAULT_RATE_LIMIT_FALLBACK_KEY,
+            ),
         }
     }
 }
@@ -72,7 +87,7 @@ impl RateLimiter {
                 max_requests,
                 window,
                 trust_forwarded_headers: false,
-                fallback_key: "unknown_client".to_string(),
+                fallback_key: DEFAULT_RATE_LIMIT_FALLBACK_KEY.to_string(),
             },
             buckets: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -133,7 +148,7 @@ impl RateLimiter {
 
     /// Helper to resolve client key from request headers (`X-Forwarded-For`, `X-Real-IP`, or fallback).
     pub fn extract_client_key(req: &Request) -> String {
-        Self::extract_client_key_with_fallback(req, "unknown_client")
+        Self::extract_client_key_with_fallback(req, DEFAULT_RATE_LIMIT_FALLBACK_KEY)
     }
 
     pub fn extract_client_key_with_fallback(req: &Request, fallback: &str) -> String {
@@ -160,15 +175,40 @@ impl RateLimiter {
         fallback.to_string()
     }
 
-    /// Resolve client key for rate-limiting, honoring trust_forwarded_headers configuration.
+    /// Resolve client key for rate-limiting, honoring trust_forwarded_headers and trusted proxies.
     pub fn resolve_key(&self, req: &Request) -> String {
+        let peer_ip = req
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|ci| ci.0.ip());
+
         if self.config.trust_forwarded_headers {
-            Self::extract_client_key_with_fallback(req, &self.config.fallback_key)
+            let trusted_proxies = req
+                .extensions()
+                .get::<std::sync::Arc<syathir_core::AppState>>()
+                .map(|s| s.config.trusted_proxies.as_slice())
+                .unwrap_or(&[]);
+
+            let xff = req
+                .headers()
+                .get("x-forwarded-for")
+                .and_then(|v| v.to_str().ok());
+            let x_real = req
+                .headers()
+                .get("x-real-ip")
+                .and_then(|v| v.to_str().ok());
+
+            syathir_core::extract_client_ip(
+                peer_ip,
+                xff,
+                x_real,
+                trusted_proxies,
+                &self.config.fallback_key,
+            )
         } else {
-            // When proxy headers are untrusted, fall back to peer socket address or configured fallback
-            req.extensions()
-                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-                .map(|ci| ci.0.ip().to_string())
+            // When proxy headers are explicitly untrusted, fall back strictly to peer socket address
+            peer_ip
+                .map(|ip| ip.to_string())
                 .unwrap_or_else(|| self.config.fallback_key.clone())
         }
     }

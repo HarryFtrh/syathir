@@ -25,6 +25,13 @@ pub struct SubdomainTenancyConfig {
 }
 
 impl SubdomainTenancyConfig {
+    /// Load subdomain configuration inspecting `APP_DOMAIN` environment variable.
+    /// Fails fast if `APP_DOMAIN` is not defined.
+    pub fn try_from_env() -> syathir_core::Result<Self> {
+        let domain = syathir_core::env_required("APP_DOMAIN")?;
+        Ok(Self::new(domain))
+    }
+
     /// Create a new subdomain configuration for a base apex domain.
     pub fn new(base_domain: impl Into<String>) -> Self {
         let base = base_domain
@@ -96,11 +103,33 @@ pub async fn subdomain_scope_middleware(
     next: Next,
     config: SubdomainTenancyConfig,
 ) -> Response {
-    let host = req
-        .headers()
-        .get("x-forwarded-host")
-        .or_else(|| req.headers().get(header::HOST))
-        .and_then(|h| h.to_str().ok());
+    let peer_ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip());
+
+    let trusted_proxies = req
+        .extensions()
+        .get::<std::sync::Arc<syathir_core::AppState>>()
+        .map(|s| s.config.trusted_proxies.as_slice())
+        .unwrap_or(&[]);
+
+    // Only inspect X-Forwarded-Host if peer connection originates from a trusted proxy
+    let is_peer_trusted = peer_ip
+        .as_ref()
+        .map(|ip| syathir_core::is_trusted_proxy(ip, trusted_proxies))
+        .unwrap_or(true);
+
+    let host = if is_peer_trusted {
+        req.headers()
+            .get("x-forwarded-host")
+            .or_else(|| req.headers().get(header::HOST))
+            .and_then(|h| h.to_str().ok())
+    } else {
+        req.headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+    };
 
     let tenant = host.and_then(|h| config.extract_subdomain(h));
 

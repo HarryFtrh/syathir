@@ -62,9 +62,89 @@ pub const DEFAULT_QUEUE_MAX_RETRIES: u32 = 3;
 /// Default queue backoff in milliseconds.
 pub const DEFAULT_QUEUE_BACKOFF_MS: u64 = 100;
 /// Default sender email address. MUST be overridden via `MAIL_FROM_ADDRESS` in production.
-/// Using `.local` domain is intentional — it will be rejected by real SMTP servers, forcing
+/// Using `.localhost` domain is intentional — it will be rejected by real SMTP servers, forcing
 /// framework users to configure a valid address before deployment.
 pub const DEFAULT_MAIL_FROM_ADDRESS: &str = "no-reply@example.localhost";
+
+/// Default request body payload limit: 10 megabytes in bytes.
+pub const DEFAULT_BODY_LIMIT_BYTES: usize = 10 * 1024 * 1024;
+/// Default HTTP Strict Transport Security (HSTS) max age: 1 year in seconds.
+pub const DEFAULT_HSTS_MAX_AGE_SECS: u64 = 31_536_000;
+/// Default Permissions-Policy directive.
+pub const DEFAULT_PERMISSIONS_POLICY: &str = "geolocation=(), camera=(), microphone=()";
+/// Default Referrer-Policy directive.
+pub const DEFAULT_REFERRER_POLICY: &str = "strict-origin-when-cross-origin";
+/// Default X-Frame-Options directive.
+pub const DEFAULT_FRAME_OPTIONS: &str = "SAMEORIGIN";
+/// Default 30-day remember-me max age in seconds.
+pub const DEFAULT_REMEMBER_ME_MAX_AGE_SECS: u64 = 30 * 86_400;
+
+/// 1-hour password reset token TTL in seconds.
+pub const DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS: u64 = 3_600;
+/// Default TTL for idempotency records (24 hours in seconds).
+pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 = 86_400;
+/// Default rate limit maximum requests per window.
+pub const DEFAULT_RATE_LIMIT_MAX: u32 = 60;
+/// Default rate limit sliding window in seconds.
+pub const DEFAULT_RATE_LIMIT_WINDOW_SECS: u64 = 60;
+/// Default fallback identifier when client IP or proxy header is unavailable.
+pub const DEFAULT_RATE_LIMIT_FALLBACK_KEY: &str = "unknown_client";
+/// Default cookie name storing CSRF token.
+pub const DEFAULT_CSRF_COOKIE_NAME: &str = "_syathir_csrf";
+/// Default header name where client must pass the CSRF token.
+pub const DEFAULT_CSRF_HEADER_NAME: &str = "x-csrf-token";
+/// Default cookie path for CSRF protection.
+pub const DEFAULT_CSRF_COOKIE_PATH: &str = "/";
+/// Default storage disk name.
+pub const DEFAULT_STORAGE_DISK: &str = "local";
+/// Default storage root path for application assets.
+pub const DEFAULT_STORAGE_ROOT: &str = "storage/app";
+/// Default storage top-level directory.
+pub const DEFAULT_STORAGE_DIR: &str = "storage";
+/// Default session cookie name.
+pub const DEFAULT_SESSION_COOKIE_NAME: &str = "_syathir_session";
+/// Default background queue name.
+pub const DEFAULT_QUEUE_NAME: &str = "default";
+/// Default queue key prefix in Redis/distributed stores.
+pub const DEFAULT_QUEUE_PREFIX: &str = "syathir_queue";
+/// Default database queue table name.
+pub const DEFAULT_QUEUE_TABLE_NAME: &str = "_syathir_jobs";
+/// Default correlation request ID header name.
+pub const DEFAULT_REQUEST_ID_HEADER: &str = "x-request-id";
+/// Default cache storage driver name.
+pub const DEFAULT_CACHE_DRIVER: &str = "memory";
+/// Default cache key prefix.
+pub const DEFAULT_CACHE_PREFIX: &str = "syathir_cache";
+/// Default cache entry TTL in seconds.
+pub const DEFAULT_CACHE_TTL_SECS: u64 = 3_600;
+/// Default query parameter name for signed URL expiration.
+pub const DEFAULT_SIGNED_URL_EXPIRES_PARAM: &str = "expires";
+/// Default query parameter name for signed URL HMAC signature.
+pub const DEFAULT_SIGNED_URL_SIGNATURE_PARAM: &str = "signature";
+/// Default SQLite database filename.
+pub const DEFAULT_SQLITE_FILENAME: &str = "syathir.sqlite";
+/// Default database migrations / SQLite directory.
+pub const DEFAULT_DATABASE_DIR: &str = "database";
+/// Default outgoing mail driver.
+pub const DEFAULT_MAIL_DRIVER: &str = "log";
+/// Default application locale.
+pub const DEFAULT_LOCALE: &str = "en";
+/// Default application fallback locale.
+pub const DEFAULT_FALLBACK_LOCALE: &str = "en";
+/// Default Inertia asset version.
+pub const DEFAULT_INERTIA_VERSION: &str = "1.0.0";
+/// Default auth throttle max failed attempts before lockout.
+pub const DEFAULT_AUTH_THROTTLE_MAX_ATTEMPTS: u32 = 5;
+/// Default auth throttle observation window in seconds.
+pub const DEFAULT_AUTH_THROTTLE_WINDOW_SECS: u64 = 60;
+/// Default auth throttle lockout duration in seconds.
+pub const DEFAULT_AUTH_THROTTLE_LOCKOUT_SECS: u64 = 900;
+/// Default database notification table name.
+pub const DEFAULT_NOTIFICATIONS_TABLE_NAME: &str = "_syathir_notifications";
+/// Default Scout full-text search driver.
+pub const DEFAULT_SCOUT_DRIVER: &str = "memory";
+/// Default Meilisearch HTTP host.
+pub const DEFAULT_MEILISEARCH_HOST: &str = "http://localhost:7700";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -75,6 +155,7 @@ pub struct Config {
     pub port: u16,
     pub log_level: String,
     pub database_url: Option<String>,
+    pub trusted_proxies: Vec<String>,
 }
 
 impl Default for Config {
@@ -89,8 +170,23 @@ impl Default for Config {
             database_url: env::var("DATABASE_URL")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
+            trusted_proxies: parse_trusted_proxies_from_env(),
         }
     }
+}
+
+pub fn parse_trusted_proxies_from_env() -> Vec<String> {
+    if let Ok(raw) = env::var("TRUSTED_PROXIES").or_else(|_| env::var("APP_TRUSTED_PROXIES")) {
+        let list: Vec<String> = raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !list.is_empty() {
+            return list;
+        }
+    }
+    crate::proxy::default_trusted_proxies()
 }
 
 impl Config {
@@ -129,6 +225,7 @@ impl Config {
         let database_url = env::var("DATABASE_URL")
             .ok()
             .filter(|s| !s.trim().is_empty());
+        let trusted_proxies = parse_trusted_proxies_from_env();
 
         Ok(Config {
             app_name,
@@ -138,6 +235,7 @@ impl Config {
             port,
             log_level,
             database_url,
+            trusted_proxies,
         })
     }
 
@@ -213,6 +311,7 @@ pub struct ServerConfig {
     pub host: String,
     pub port: u16,
     pub log_level: String,
+    pub trusted_proxies: Vec<String>,
 }
 
 impl Default for ServerConfig {
@@ -224,6 +323,7 @@ impl Default for ServerConfig {
             host: env_or("APP_HOST", DEFAULT_HOST),
             port: env_parse("APP_PORT", DEFAULT_PORT).unwrap_or(DEFAULT_PORT),
             log_level: env_or("LOG_LEVEL", DEFAULT_LOG_LEVEL),
+            trusted_proxies: parse_trusted_proxies_from_env(),
         }
     }
 }
@@ -259,10 +359,20 @@ impl Default for DatabaseConfig {
     }
 }
 
+pub const DEFAULT_AUTH_COOKIE_PATH: &str = "/";
+pub const DEFAULT_AUTH_COOKIE_SAME_SITE: &str = "Lax";
+
 /// Authentication and token session configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthConfig {
     pub token_ttl_secs: Option<u64>,
+    pub session_max_age_secs: u64,
+    pub remember_me_max_age_secs: u64,
+    pub reset_token_ttl_secs: u64,
+    pub cookie_name: String,
+    pub cookie_path: String,
+    pub cookie_same_site: String,
+    pub cookie_domain: Option<String>,
 }
 
 impl Default for AuthConfig {
@@ -272,6 +382,16 @@ impl Default for AuthConfig {
                 env_parse("AUTH_TOKEN_TTL_SECS", DEFAULT_TOKEN_TTL_SECS)
                     .unwrap_or(DEFAULT_TOKEN_TTL_SECS),
             ),
+            session_max_age_secs: env_parse("AUTH_SESSION_MAX_AGE_SECS", DEFAULT_SESSION_TTL_SECS)
+                .unwrap_or(DEFAULT_SESSION_TTL_SECS),
+            remember_me_max_age_secs: env_parse("AUTH_REMEMBER_ME_MAX_AGE_SECS", DEFAULT_REMEMBER_ME_MAX_AGE_SECS)
+                .unwrap_or(DEFAULT_REMEMBER_ME_MAX_AGE_SECS),
+            reset_token_ttl_secs: env_parse("AUTH_RESET_TOKEN_TTL_SECS", DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS)
+                .unwrap_or(DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS),
+            cookie_name: env_or("AUTH_COOKIE_NAME", DEFAULT_SESSION_COOKIE_NAME),
+            cookie_path: env_or("AUTH_COOKIE_PATH", DEFAULT_AUTH_COOKIE_PATH),
+            cookie_same_site: env_or("AUTH_COOKIE_SAME_SITE", DEFAULT_AUTH_COOKIE_SAME_SITE),
+            cookie_domain: env::var("AUTH_COOKIE_DOMAIN").ok().filter(|d| !d.trim().is_empty()),
         }
     }
 }
@@ -287,7 +407,7 @@ pub struct QueueConfig {
 impl Default for QueueConfig {
     fn default() -> Self {
         Self {
-            default_queue: env_or("QUEUE_NAME", "default"),
+            default_queue: env_or("QUEUE_NAME", DEFAULT_QUEUE_NAME),
             max_retries: env_parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)
                 .unwrap_or(DEFAULT_QUEUE_MAX_RETRIES),
             base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", DEFAULT_QUEUE_BACKOFF_MS)
@@ -306,8 +426,8 @@ pub struct StorageConfig {
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
-            default_disk: env_or("STORAGE_DISK", "local"),
-            local_root: env_or("STORAGE_ROOT", "storage/app"),
+            default_disk: env_or("STORAGE_DISK", DEFAULT_STORAGE_DISK),
+            local_root: env_or("STORAGE_ROOT", DEFAULT_STORAGE_ROOT),
         }
     }
 }
@@ -323,9 +443,188 @@ pub struct MailConfig {
 impl Default for MailConfig {
     fn default() -> Self {
         Self {
-            driver: env_or("MAIL_DRIVER", "log"),
+            driver: env_or("MAIL_DRIVER", DEFAULT_MAIL_DRIVER),
             from_address: env_or("MAIL_FROM_ADDRESS", DEFAULT_MAIL_FROM_ADDRESS),
             from_name: env_or("MAIL_FROM_NAME", DEFAULT_APP_NAME),
+        }
+    }
+}
+
+/// Cache driver and prefix configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheConfig {
+    pub driver: String,
+    pub redis_url: Option<String>,
+    pub prefix: String,
+    pub default_ttl_secs: u64,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            driver: env_or("CACHE_DRIVER", DEFAULT_CACHE_DRIVER),
+            redis_url: env::var("REDIS_URL").ok().filter(|s| !s.trim().is_empty()),
+            prefix: env_or("CACHE_PREFIX", DEFAULT_CACHE_PREFIX),
+            default_ttl_secs: env_parse("CACHE_TTL_SECS", DEFAULT_CACHE_TTL_SECS)
+                .unwrap_or(DEFAULT_CACHE_TTL_SECS),
+        }
+    }
+}
+
+/// Rate limiting policies configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LimiterConfig {
+    pub max: u32,
+    pub window_secs: u64,
+}
+
+impl Default for LimiterConfig {
+    fn default() -> Self {
+        Self {
+            max: env_parse("LIMITER_MAX", DEFAULT_RATE_LIMIT_MAX)
+                .unwrap_or(DEFAULT_RATE_LIMIT_MAX),
+            window_secs: env_parse("LIMITER_WINDOW_SECS", DEFAULT_RATE_LIMIT_WINDOW_SECS)
+                .unwrap_or(DEFAULT_RATE_LIMIT_WINDOW_SECS),
+        }
+    }
+}
+
+/// Internationalization and locale configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct I18nConfig {
+    pub default_locale: String,
+    pub fallback_locale: String,
+}
+
+impl Default for I18nConfig {
+    fn default() -> Self {
+        Self {
+            default_locale: env_or("APP_LOCALE", DEFAULT_LOCALE),
+            fallback_locale: env_or("APP_FALLBACK_LOCALE", DEFAULT_FALLBACK_LOCALE),
+        }
+    }
+}
+
+pub const DEFAULT_CORS_ALLOWED_METHODS: &str = "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS";
+
+/// Cross-Origin Resource Sharing (CORS) configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CorsConfig {
+    pub allowed_origins: Vec<String>,
+    pub allowed_methods: Vec<String>,
+    pub allowed_headers: Vec<String>,
+    pub allow_credentials: bool,
+}
+
+impl Default for CorsConfig {
+    fn default() -> Self {
+        Self {
+            allowed_origins: Vec::new(),
+            allowed_methods: DEFAULT_CORS_ALLOWED_METHODS
+                .split(',')
+                .map(|m| m.trim().to_string())
+                .collect(),
+            allowed_headers: Vec::new(),
+            allow_credentials: true,
+        }
+    }
+}
+
+impl CorsConfig {
+    pub fn from_env() -> Self {
+        let origins = env::var("CORS_ALLOWED_ORIGINS")
+            .ok()
+            .map(|s| {
+                s.split(',')
+                    .map(|o| o.trim().to_string())
+                    .filter(|o| !o.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
+        let methods = env::var("CORS_ALLOWED_METHODS")
+            .ok()
+            .map(|s| {
+                s.split(',')
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|| {
+                DEFAULT_CORS_ALLOWED_METHODS
+                    .split(',')
+                    .map(|m| m.trim().to_string())
+                    .collect()
+            });
+
+        let headers = env::var("CORS_ALLOWED_HEADERS")
+            .ok()
+            .map(|s| {
+                s.split(',')
+                    .map(|h| h.trim().to_string())
+                    .filter(|h| !h.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
+        let allow_credentials = env_bool("CORS_ALLOW_CREDENTIALS", true);
+
+        Self {
+            allowed_origins: origins,
+            allowed_methods: methods,
+            allowed_headers: headers,
+            allow_credentials,
+        }
+    }
+}
+
+/// Full-text search (Scout) configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScoutConfig {
+    pub driver: String,
+    pub meilisearch_host: String,
+    pub meilisearch_api_key: Option<String>,
+}
+
+impl Default for ScoutConfig {
+    fn default() -> Self {
+        let meilisearch_host = env::var("MEILISEARCH_HOST")
+            .or_else(|_| env::var("MEILISEARCH_URL"))
+            .unwrap_or_else(|_| DEFAULT_MEILISEARCH_HOST.to_string());
+        let meilisearch_api_key = env::var("MEILISEARCH_KEY")
+            .or_else(|_| env::var("MEILISEARCH_API_KEY"))
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        Self {
+            driver: env_or("SCOUT_DRIVER", DEFAULT_SCOUT_DRIVER),
+            meilisearch_host,
+            meilisearch_api_key,
+        }
+    }
+}
+
+/// Security and HTTP protection configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityConfig {
+    pub body_limit_bytes: usize,
+    pub hsts_max_age_secs: u64,
+    pub hsts_include_subdomains: bool,
+    pub frame_options: String,
+    pub referrer_policy: String,
+    pub permissions_policy: String,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self {
+            body_limit_bytes: env_parse("APP_BODY_LIMIT_BYTES", DEFAULT_BODY_LIMIT_BYTES)
+                .unwrap_or(DEFAULT_BODY_LIMIT_BYTES),
+            hsts_max_age_secs: env_parse("SECURITY_HSTS_MAX_AGE", DEFAULT_HSTS_MAX_AGE_SECS)
+                .unwrap_or(DEFAULT_HSTS_MAX_AGE_SECS),
+            hsts_include_subdomains: env_bool("SECURITY_HSTS_SUBDOMAINS", true),
+            frame_options: env_or("SECURITY_FRAME_OPTIONS", DEFAULT_FRAME_OPTIONS),
+            referrer_policy: env_or("SECURITY_REFERRER_POLICY", DEFAULT_REFERRER_POLICY),
+            permissions_policy: env_or("SECURITY_PERMISSIONS_POLICY", DEFAULT_PERMISSIONS_POLICY),
         }
     }
 }
@@ -339,6 +638,12 @@ pub struct AppConfig {
     pub queue: QueueConfig,
     pub storage: StorageConfig,
     pub mail: MailConfig,
+    pub cache: CacheConfig,
+    pub limiter: LimiterConfig,
+    pub i18n: I18nConfig,
+    pub cors: CorsConfig,
+    pub scout: ScoutConfig,
+    pub security: SecurityConfig,
 }
 
 impl AppConfig {
@@ -367,6 +672,7 @@ impl AppConfig {
             host: env_or("APP_HOST", DEFAULT_HOST),
             port: env_parse("APP_PORT", DEFAULT_PORT)?,
             log_level: env_or("LOG_LEVEL", DEFAULT_LOG_LEVEL),
+            trusted_proxies: parse_trusted_proxies_from_env(),
         };
 
         let database = DatabaseConfig {
@@ -382,26 +688,31 @@ impl AppConfig {
             sqlx_logging: env_bool("DB_LOGGING", false),
         };
 
-        let auth = AuthConfig {
-            token_ttl_secs: env_parse::<u64>("AUTH_TOKEN_TTL_SECS", DEFAULT_TOKEN_TTL_SECS).ok(),
-        };
+        let auth = AuthConfig::default();
 
         let queue = QueueConfig {
-            default_queue: env_or("QUEUE_NAME", "default"),
+            default_queue: env_or("QUEUE_NAME", DEFAULT_QUEUE_NAME),
             max_retries: env_parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)?,
             base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", DEFAULT_QUEUE_BACKOFF_MS)?,
         };
 
         let storage = StorageConfig {
-            default_disk: env_or("STORAGE_DISK", "local"),
-            local_root: env_or("STORAGE_ROOT", "storage/app"),
+            default_disk: env_or("STORAGE_DISK", DEFAULT_STORAGE_DISK),
+            local_root: env_or("STORAGE_ROOT", DEFAULT_STORAGE_ROOT),
         };
 
         let mail = MailConfig {
-            driver: env_or("MAIL_DRIVER", "log"),
+            driver: env_or("MAIL_DRIVER", DEFAULT_MAIL_DRIVER),
             from_address: env_or("MAIL_FROM_ADDRESS", DEFAULT_MAIL_FROM_ADDRESS),
             from_name: env_or("MAIL_FROM_NAME", &server.name),
         };
+
+        let cache = CacheConfig::default();
+        let limiter = LimiterConfig::default();
+        let i18n = I18nConfig::default();
+        let cors = CorsConfig::from_env();
+        let scout = ScoutConfig::default();
+        let security = SecurityConfig::default();
 
         Ok(Self {
             server,
@@ -410,6 +721,12 @@ impl AppConfig {
             queue,
             storage,
             mail,
+            cache,
+            limiter,
+            i18n,
+            cors,
+            scout,
+            security,
         })
     }
 }
@@ -424,6 +741,7 @@ impl From<AppConfig> for Config {
             port: app.server.port,
             log_level: app.server.log_level,
             database_url: app.database.url,
+            trusted_proxies: app.server.trusted_proxies,
         }
     }
 }
@@ -438,6 +756,7 @@ impl From<Config> for AppConfig {
                 host: cfg.host,
                 port: cfg.port,
                 log_level: cfg.log_level,
+                trusted_proxies: cfg.trusted_proxies,
             },
             database: DatabaseConfig {
                 url: cfg.database_url,
@@ -461,6 +780,7 @@ mod tests {
         assert_eq!(cfg.queue.default_queue, "default");
         assert_eq!(cfg.storage.default_disk, "local");
         assert_eq!(cfg.mail.driver, "log");
+        assert_eq!(cfg.scout.driver, "memory");
     }
 
     #[test]

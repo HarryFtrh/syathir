@@ -78,6 +78,18 @@ impl App {
         Self::with_config(config)
     }
 
+    /// Attempt to build an application from `.env` / environment, failing fast if configuration is invalid.
+    pub fn try_new() -> Result<Self> {
+        let config = Config::from_env()?;
+        Ok(Self::with_config(config))
+    }
+
+    /// Attempt to build an application from unified [`syathir_core::config::AppConfig`], failing fast on validation error.
+    pub fn try_from_env() -> Result<Self> {
+        let app_config = syathir_core::config::AppConfig::from_env()?;
+        Ok(Self::with_app_config(app_config))
+    }
+
     pub fn with_config(config: Config) -> Self {
         let state = Arc::new(AppState::new(config));
         state.boot_logging();
@@ -122,6 +134,67 @@ impl App {
     {
         self.state.services.set(value);
         self
+    }
+
+    /// Resolve a service from the application [`ServiceContainer`], returning `None` if not registered.
+    ///
+    /// Use inside [`syathir_module::Module::register`] to pull dependencies that were
+    /// wired by `.with_database()`, `.with_cache()`, etc., before the module was mounted.
+    ///
+    /// ```rust,ignore
+    /// fn register(&self, app: &mut App) {
+    ///     let db = app.resolve::<Db>(); // Option<Arc<Db>>
+    /// }
+    /// ```
+    pub fn resolve<T>(&self) -> Option<std::sync::Arc<T>>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.state.services.get::<T>()
+    }
+
+    /// Resolve a service from the application [`ServiceContainer`], **panicking** if not found.
+    ///
+    /// Designed for use inside [`syathir_module::Module::register`] where a missing
+    /// dependency is always a programmer error caught at boot time, not request time.
+    ///
+    /// ```rust,ignore
+    /// fn register(&self, app: &mut App) {
+    ///     let db: Arc<Db> = app.require::<Db>(); // panics with helpful msg if not wired
+    /// }
+    /// ```
+    ///
+    /// # Panics
+    /// Panics if the service was not registered before this module was mounted.
+    pub fn require<T>(&self) -> std::sync::Arc<T>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.state.services.get::<T>().unwrap_or_else(|| {
+            panic!(
+                "[Syathir] Module tried to `require::<{}>()` but it was not found \
+                 in the ServiceContainer. Did you call the corresponding `.with_*()` \
+                 boot method before mounting this module?\n\
+                 Example: App::boot().with_database(...).with_cache(...).module(&MyModule)",
+                std::any::type_name::<T>()
+            )
+        })
+    }
+
+    /// Attempt to resolve a required service from the [`ServiceContainer`], returning a [`syathir_core::SyathirError::Config`]
+    /// error if not found instead of panicking.
+    ///
+    /// Ideal for modules and startup phases preferring `?` error propagation over panics.
+    pub fn try_require<T>(&self) -> Result<std::sync::Arc<T>>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.state.services.get::<T>().ok_or_else(|| {
+            syathir_core::SyathirError::Config(format!(
+                "Required service `{}` was not registered in App. Ensure it is registered in Module::register() or during App boot.",
+                std::any::type_name::<T>()
+            ))
+        })
     }
 
     /// Register a route on the application router.
@@ -469,54 +542,84 @@ impl App {
         self
     }
 
-    /// Attach default middleware stack (Security Headers + CORS + HTTP tracing).
+    /// Attach default middleware stack (Security Headers + CORS + HTTP tracing + Body Limit).
     pub fn with_defaults(self) -> Self {
-        let methods = [
-            axum::http::Method::GET,
-            axum::http::Method::POST,
-            axum::http::Method::PUT,
-            axum::http::Method::PATCH,
-            axum::http::Method::DELETE,
-            axum::http::Method::HEAD,
-            axum::http::Method::OPTIONS,
-        ];
+        let methods: Vec<axum::http::Method> = self
+            .state
+            .app_config
+            .cors
+            .allowed_methods
+            .iter()
+            .filter_map(|m| axum::http::Method::from_bytes(m.as_bytes()).ok())
+            .collect();
 
         let is_prod = self.state.config.env.is_production();
-        let cors = if is_prod {
-            let allowed = std::env::var("CORS_ALLOWED_ORIGINS")
-                .ok()
-                .map(|s| {
-                    s.split(',')
-                        .map(|o| o.trim().to_string())
-                        .filter(|o| !o.is_empty())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+        let allow_credentials = self.state.app_config.cors.allow_credentials;
 
+        let cors = if is_prod {
+            let allowed = &self.state.app_config.cors.allowed_origins;
             if allowed.is_empty() {
                 CorsLayer::new()
             } else {
                 let origins: Vec<HeaderValue> = allowed
-                    .into_iter()
-                    .filter_map(|o| HeaderValue::from_str(&o).ok())
+                    .iter()
+                    .filter_map(|o| HeaderValue::from_str(o).ok())
                     .collect();
-                CorsLayer::new()
+                let mut layer = CorsLayer::new()
                     .allow_origin(origins)
-                    .allow_methods(methods)
-                    .allow_headers(tower_http::cors::AllowHeaders::mirror_request())
-                    .allow_credentials(true)
+                    .allow_methods(methods);
+                if self.state.app_config.cors.allowed_headers.is_empty() {
+                    layer = layer.allow_headers(tower_http::cors::AllowHeaders::mirror_request());
+                } else {
+                    let hdrs: Vec<HeaderName> = self
+                        .state
+                        .app_config
+                        .cors
+                        .allowed_headers
+                        .iter()
+                        .filter_map(|h| HeaderName::from_bytes(h.as_bytes()).ok())
+                        .collect();
+                    layer = layer.allow_headers(hdrs);
+                }
+                if allow_credentials {
+                    layer = layer.allow_credentials(true);
+                }
+                layer
             }
         } else {
-            CorsLayer::new()
+            let mut layer = CorsLayer::new()
                 .allow_origin(tower_http::cors::AllowOrigin::mirror_request())
-                .allow_methods(methods)
-                .allow_headers(tower_http::cors::AllowHeaders::mirror_request())
-                .allow_credentials(true)
+                .allow_methods(methods);
+            if self.state.app_config.cors.allowed_headers.is_empty() {
+                layer = layer.allow_headers(tower_http::cors::AllowHeaders::mirror_request());
+            } else {
+                let hdrs: Vec<HeaderName> = self
+                    .state
+                    .app_config
+                    .cors
+                    .allowed_headers
+                    .iter()
+                    .filter_map(|h| HeaderName::from_bytes(h.as_bytes()).ok())
+                    .collect();
+                layer = layer.allow_headers(hdrs);
+            }
+            if allow_credentials {
+                layer = layer.allow_credentials(true);
+            }
+            layer
         };
 
+        let body_limit = self.state.app_config.security.body_limit_bytes;
+
         self.with_security_headers()
+            .layer(axum::extract::DefaultBodyLimit::max(body_limit))
             .layer(TraceLayer::new_for_http())
             .layer(cors)
+    }
+
+    /// Configure maximum allowed request body size in bytes to prevent DoS via unbounded payloads.
+    pub fn with_body_limit(self, max_bytes: usize) -> Self {
+        self.layer(axum::extract::DefaultBodyLimit::max(max_bytes))
     }
 
     /// Finalize router and inject shared `AppState` (extract with `Extension<Arc<AppState>>`).
@@ -525,7 +628,9 @@ impl App {
         for layer_fn in self.middleware_stack {
             router = layer_fn(router);
         }
-        router.layer(Extension(self.state))
+        router
+            .layer(Extension(self.state.app_config.security.clone()))
+            .layer(Extension(self.state))
     }
 
     /// Bind and serve HTTP.

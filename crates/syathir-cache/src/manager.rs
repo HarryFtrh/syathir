@@ -46,6 +46,27 @@ impl Cache {
         Ok(Self::new(Arc::new(driver)))
     }
 
+    /// Set a key prefix for this cache instance.
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
+    /// Build a cache manager instance from a typed [`syathir_core::config::CacheConfig`].
+    pub fn from_config(config: &syathir_core::config::CacheConfig) -> Result<Self> {
+        let cache = match config.driver.to_ascii_lowercase().as_str() {
+            #[cfg(feature = "redis-driver")]
+            "redis" => {
+                let url = config.redis_url.as_deref().ok_or_else(|| {
+                    SyathirError::Config("Cache driver is set to redis but REDIS_URL is not configured".into())
+                })?;
+                Self::redis(url)?
+            }
+            _ => Self::memory(),
+        };
+        Ok(cache.with_prefix(&config.prefix))
+    }
+
     /// Access the underlying storage driver.
     pub fn driver(&self) -> &Arc<dyn CacheDriver> {
         &self.driver

@@ -155,6 +155,8 @@ impl Disk {
     }
 }
 
+pub const DEFAULT_STORAGE_DISK: &str = syathir_core::config::DEFAULT_STORAGE_DISK;
+
 /// Manager of named disks.
 #[derive(Clone, Default)]
 pub struct Storage {
@@ -165,14 +167,17 @@ pub struct Storage {
 impl Storage {
     pub fn new() -> Self {
         Self {
-            default: "local".into(),
+            default: syathir_core::env_or("STORAGE_DISK", DEFAULT_STORAGE_DISK),
             disks: Default::default(),
         }
     }
 
     pub fn with_local(root: impl AsRef<Path>) -> Self {
         let mut s = Self::new();
-        s.register("local", Disk::new(Arc::new(LocalDisk::new(root.as_ref()))));
+        s.register(
+            DEFAULT_STORAGE_DISK,
+            Disk::new(Arc::new(LocalDisk::new(root.as_ref()))),
+        );
         s
     }
 

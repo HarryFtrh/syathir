@@ -11,10 +11,12 @@ pub struct InertiaConfig {
     pub root_template: String,
 }
 
+pub const DEFAULT_INERTIA_VERSION: &str = syathir_core::config::DEFAULT_INERTIA_VERSION;
+
 impl Default for InertiaConfig {
     fn default() -> Self {
         Self {
-            version: "1.0.0".to_string(),
+            version: syathir_core::env_or("INERTIA_VERSION", DEFAULT_INERTIA_VERSION),
             root_template: default_root_template(),
         }
     }
