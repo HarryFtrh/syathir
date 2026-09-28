@@ -442,6 +442,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err2.to_string().contains("fail-closed"));
+
+        let err3 = db
+            .with_scope_transaction(&[("tenant; DROP TABLE users; --", "100")], |_txn| {
+                Box::pin(async { Ok(()) })
+            })
+            .await
+            .unwrap_err();
+        assert!(err3.to_string().contains("only ASCII alphanumeric and underscore"));
     }
 
     #[cfg(feature = "sqlite")]
