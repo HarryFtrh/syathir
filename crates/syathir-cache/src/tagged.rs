@@ -234,6 +234,7 @@ impl TaggedCache {
 
     /// Invalidate ALL items under these tags in O(1) time by bumping the tag versions.
     pub async fn flush(&self) -> Result<()> {
+        static FLUSH_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -241,8 +242,8 @@ impl TaggedCache {
 
         for (i, tag) in self.tags.iter().enumerate() {
             let v_key = self.tag_version_key(tag);
-            // Append loop index to ensure strictly unique monotonic versions even in rapid batch flushes
-            let new_ver = format!("{now_ms}_{i}");
+            let counter = FLUSH_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let new_ver = format!("{now_ms}_{counter}_{i}");
             self.driver.set(&v_key, &new_ver, TAG_VERSION_TTL).await?;
         }
         Ok(())

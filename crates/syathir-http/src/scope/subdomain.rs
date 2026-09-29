@@ -39,20 +39,30 @@ impl SubdomainTenancyConfig {
             .trim()
             .trim_start_matches('.')
             .to_lowercase();
+        let mut reserved = vec![
+            "www".to_string(),
+            "api".to_string(),
+            "admin".to_string(),
+            "app".to_string(),
+            "auth".to_string(),
+            "staging".to_string(),
+            "mail".to_string(),
+            "static".to_string(),
+            "assets".to_string(),
+            "cdn".to_string(),
+        ];
+        if let Ok(env_reserved) = std::env::var("RESERVED_SUBDOMAINS") {
+            for item in env_reserved.split(',') {
+                let trimmed = item.trim().to_lowercase();
+                if !trimmed.is_empty() && !reserved.contains(&trimmed) {
+                    reserved.push(trimmed);
+                }
+            }
+        }
+
         Self {
             base_domain: base,
-            reserved_subdomains: vec![
-                "www".to_string(),
-                "api".to_string(),
-                "admin".to_string(),
-                "app".to_string(),
-                "auth".to_string(),
-                "staging".to_string(),
-                "mail".to_string(),
-                "static".to_string(),
-                "assets".to_string(),
-                "cdn".to_string(),
-            ],
+            reserved_subdomains: reserved,
             require_subdomain: false,
         }
     }

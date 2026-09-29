@@ -119,7 +119,7 @@ pub const DEFAULT_MAX_DLQ_CAPACITY: usize = 2000;
 #[derive(Clone)]
 pub struct MemoryQueue {
     inner: Arc<Mutex<VecDeque<JobEnvelope>>>,
-    dlq: Arc<Mutex<Vec<FailedJob>>>,
+    dlq: Arc<Mutex<VecDeque<FailedJob>>>,
     max_dlq_capacity: usize,
 }
 
@@ -127,7 +127,7 @@ impl Default for MemoryQueue {
     fn default() -> Self {
         Self {
             inner: Arc::new(Mutex::new(VecDeque::new())),
-            dlq: Arc::new(Mutex::new(Vec::new())),
+            dlq: Arc::new(Mutex::new(VecDeque::new())),
             max_dlq_capacity: DEFAULT_MAX_DLQ_CAPACITY,
         }
     }
@@ -213,9 +213,9 @@ impl MemoryQueue {
                         );
                         let mut dlq_guard = self.dlq.lock().await;
                         if dlq_guard.len() >= self.max_dlq_capacity && !dlq_guard.is_empty() {
-                            dlq_guard.remove(0);
+                            dlq_guard.pop_front();
                         }
-                        dlq_guard.push(FailedJob {
+                        dlq_guard.push_back(FailedJob {
                             job_name: name,
                             attempts: envelope.metadata.attempts,
                             error: err_msg,
@@ -235,7 +235,7 @@ impl MemoryQueue {
 
     /// List all failed jobs stored in the DLQ.
     pub async fn dlq_items(&self) -> Vec<FailedJob> {
-        self.dlq.lock().await.clone()
+        self.dlq.lock().await.iter().cloned().collect()
     }
 
     /// Clear all permanently failed jobs from the DLQ.

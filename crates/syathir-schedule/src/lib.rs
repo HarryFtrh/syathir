@@ -228,8 +228,17 @@ impl Schedule {
     }
 }
 
-fn cron_matches_current_minute(expr: &str) -> Result<bool> {
-    use chrono::{Duration as ChronoDuration, Timelike};
+fn get_or_parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
+    use std::sync::RwLock;
+    static CACHE: std::sync::OnceLock<RwLock<std::collections::HashMap<String, CronSchedule>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| RwLock::new(std::collections::HashMap::new()));
+
+    if let Ok(read_guard) = cache.read() {
+        if let Some(sched) = read_guard.get(expr) {
+            return Ok(sched.clone());
+        }
+    }
 
     let with_secs = if expr.split_whitespace().count() == 5 {
         format!("0 {expr}")
@@ -239,6 +248,18 @@ fn cron_matches_current_minute(expr: &str) -> Result<bool> {
     let schedule: CronSchedule = with_secs
         .parse()
         .map_err(|e| SyathirError::Config(format!("invalid cron `{expr}`: {e}")))?;
+
+    if let Ok(mut write_guard) = cache.write() {
+        write_guard.insert(expr.to_string(), schedule.clone());
+    }
+
+    Ok(schedule)
+}
+
+fn cron_matches_current_minute(expr: &str) -> Result<bool> {
+    use chrono::{Duration as ChronoDuration, Timelike};
+
+    let schedule = get_or_parse_cron_schedule(expr)?;
 
     let now = Local::now();
     let start_of_minute = now

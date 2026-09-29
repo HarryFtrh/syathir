@@ -206,10 +206,21 @@ impl UploadedFile {
     }
 
     /// Retrieve full file bytes into memory.
+    ///
+    /// Guarded by a 50MB safety ceiling for spooled files to prevent accidental
+    /// OOM exhaustion. Larger files should be streamed or written using [`write_to`].
     pub async fn bytes(&self) -> Result<Vec<u8>> {
         match &self.storage {
             FileStorage::Memory(b) => Ok(b.clone()),
             FileStorage::Spooled(path) => {
+                let metadata = tokio::fs::metadata(path).await?;
+                const MAX_IN_MEMORY_READ_LIMIT: u64 = 50 * 1024 * 1024; // 50 MB
+                if metadata.len() > MAX_IN_MEMORY_READ_LIMIT {
+                    return Err(SyathirError::Validation(format!(
+                        "File size ({} bytes) exceeds in-memory bytes() safety ceiling of 50MB; stream file or use write_to() instead",
+                        metadata.len()
+                    )));
+                }
                 let data = tokio::fs::read(path).await?;
                 Ok(data)
             }

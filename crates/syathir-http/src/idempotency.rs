@@ -279,6 +279,12 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
             .into_response();
     }
 
+    let mut lock_guard = IdempotencyProcessingGuard {
+        store: store.clone(),
+        key: scoped_key.clone(),
+        completed: false,
+    };
+
     // Execute the request
     let response = next.run(req).await;
     let status_code = response.status().as_u16();
@@ -296,6 +302,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     let body_bytes = match axum::body::to_bytes(body, 10 * 1024 * 1024).await {
         Ok(b) => b,
         Err(_) => {
+            lock_guard.completed = true;
             store.clear(&scoped_key).await;
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -307,6 +314,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
 
     // Do not cache transient server errors (5xx); clear the key so client can retry
     if (500..=599).contains(&status_code) {
+        lock_guard.completed = true;
         store.clear(&scoped_key).await;
         let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
         final_resp
@@ -316,6 +324,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     }
 
     // Store completed result for non-5xx responses (2xx, 3xx, 4xx)
+    lock_guard.completed = true;
     store
         .complete(&scoped_key, status_code, cached_headers, body_bytes.clone())
         .await;
@@ -326,6 +335,24 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         .headers_mut()
         .insert("X-Idempotency-Status", HeaderValue::from_static("saved"));
     final_resp
+}
+
+struct IdempotencyProcessingGuard {
+    store: IdempotencyStore,
+    key: String,
+    completed: bool,
+}
+
+impl Drop for IdempotencyProcessingGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let store = self.store.clone();
+            let key = self.key.clone();
+            tokio::spawn(async move {
+                store.clear(&key).await;
+            });
+        }
+    }
 }
 
 #[cfg(test)]

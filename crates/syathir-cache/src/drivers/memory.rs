@@ -44,6 +44,16 @@ impl CacheDriver for MemoryDriver {
         let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
         if store.len() > 5_000 {
             store.retain(|_, (_, exp)| now < *exp);
+            if store.len() > 10_000 {
+                let mut entries: Vec<(String, Instant)> = store
+                    .iter()
+                    .map(|(k, (_, exp))| (k.clone(), *exp))
+                    .collect();
+                entries.sort_by_key(|(_, exp)| *exp);
+                for (k, _) in entries.into_iter().take(2_000) {
+                    store.remove(&k);
+                }
+            }
         }
         store.insert(key.to_string(), (value.to_string(), expires_at));
         Ok(())
