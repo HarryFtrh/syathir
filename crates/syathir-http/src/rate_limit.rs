@@ -109,6 +109,14 @@ impl RateLimiter {
         if map.len() > 5000 {
             let window = self.config.window;
             map.retain(|_, b| now.duration_since(b.window_start) < window);
+            if map.len() > 10_000 {
+                // Hard ceiling against high-cardinality spoofing storms
+                let max_req = self.config.max_requests;
+                map.retain(|_, b| b.count >= max_req);
+                if map.len() > 10_000 {
+                    map.clear();
+                }
+            }
         }
 
         let bucket = map.entry(key.to_string()).or_insert_with(|| ClientBucket {
@@ -152,27 +160,33 @@ impl RateLimiter {
     }
 
     pub fn extract_client_key_with_fallback(req: &Request, fallback: &str) -> String {
-        if let Some(forwarded) = req.headers().get("x-forwarded-for") {
-            if let Ok(val) = forwarded.to_str() {
-                if let Some(first_ip) = val.split(',').next() {
-                    let trimmed = first_ip.trim();
-                    if !trimmed.is_empty() {
-                        return trimmed.to_string();
-                    }
-                }
-            }
-        }
+        let peer_ip = req
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|ci| ci.0.ip());
 
-        if let Some(real_ip) = req.headers().get("x-real-ip") {
-            if let Ok(val) = real_ip.to_str() {
-                let trimmed = val.trim();
-                if !trimmed.is_empty() {
-                    return trimmed.to_string();
-                }
-            }
-        }
+        let trusted_proxies = req
+            .extensions()
+            .get::<std::sync::Arc<syathir_core::AppState>>()
+            .map(|s| s.config.trusted_proxies.as_slice())
+            .unwrap_or(&[]);
 
-        fallback.to_string()
+        let xff = req
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok());
+        let x_real = req
+            .headers()
+            .get("x-real-ip")
+            .and_then(|v| v.to_str().ok());
+
+        syathir_core::extract_client_ip(
+            peer_ip,
+            xff,
+            x_real,
+            trusted_proxies,
+            fallback,
+        )
     }
 
     /// Resolve client key for rate-limiting, honoring trust_forwarded_headers and trusted proxies.

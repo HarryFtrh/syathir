@@ -54,6 +54,7 @@ struct AttemptRecord {
 pub struct LoginThrottler {
     config: ThrottleConfig,
     records: Arc<RwLock<HashMap<String, AttemptRecord>>>,
+    last_pruned: Arc<RwLock<Instant>>,
 }
 
 impl Default for LoginThrottler {
@@ -67,6 +68,7 @@ impl LoginThrottler {
         Self {
             config,
             records: Arc::new(RwLock::new(HashMap::new())),
+            last_pruned: Arc::new(RwLock::new(Instant::now())),
         }
     }
 
@@ -94,18 +96,31 @@ impl LoginThrottler {
         let now = Instant::now();
         let mut records = self.records.write().await;
 
-        // Bounded memory protection: prune expired entries when map exceeds threshold
+        // Bounded memory protection: prune expired entries periodically when map exceeds threshold
         if records.len() > MAX_THROTTLE_CACHE_SIZE {
-            let window = self.config.window;
-            records.retain(|_, rec| {
-                if let Some(locked) = rec.locked_until {
-                    now < locked
-                } else {
-                    rec.attempts
-                        .iter()
-                        .any(|&t| now.duration_since(t) <= window)
+            let should_prune = {
+                let last = *self.last_pruned.read().await;
+                now.duration_since(last) >= Duration::from_secs(5)
+            };
+            if should_prune {
+                *self.last_pruned.write().await = now;
+                let window = self.config.window;
+                records.retain(|_, rec| {
+                    if let Some(locked) = rec.locked_until {
+                        now < locked
+                    } else {
+                        rec.attempts
+                            .iter()
+                            .any(|&t| now.duration_since(t) <= window)
+                    }
+                });
+                if records.len() > MAX_THROTTLE_CACHE_SIZE {
+                    records.retain(|_, rec| rec.locked_until.map(|l| now < l).unwrap_or(false));
+                    if records.len() > MAX_THROTTLE_CACHE_SIZE {
+                        records.clear();
+                    }
                 }
-            });
+            }
         }
 
         let entry = records

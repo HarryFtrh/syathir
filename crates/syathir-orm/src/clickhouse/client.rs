@@ -14,6 +14,16 @@ pub struct ClickHouseClient {
     buffer: Arc<Mutex<Vec<(String, Value)>>>,
 }
 
+/// Maximum capacity of in-memory ClickHouse batch buffer before evicting oldest.
+pub const MAX_CLICKHOUSE_BUFFER_CAPACITY: usize = 50_000;
+
+/// Validate whether an identifier is safe for SQL interpolation (alphanumeric + underscore).
+pub fn is_valid_sql_ident(ident: &str) -> bool {
+    !ident.is_empty()
+        && ident.len() <= 128
+        && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 impl ClickHouseClient {
     /// Create a new ClickHouse client with the provided configuration.
     pub fn new(config: ClickHouseConfig) -> Self {
@@ -26,8 +36,19 @@ impl ClickHouseClient {
     /// Enqueue an analytical event or model row to the in-memory buffer.
     /// Returns the current pending queue length.
     pub async fn enqueue(&self, table: impl Into<String>, row: Value) -> usize {
+        let table_str = table.into();
+        if !is_valid_sql_ident(&table_str) {
+            tracing::warn!(table = %table_str, "Rejected ClickHouse enqueue: invalid table identifier");
+            return self.pending_count().await;
+        }
+
         let mut buf = self.buffer.lock().await;
-        buf.push((table.into(), row));
+        if buf.len() >= MAX_CLICKHOUSE_BUFFER_CAPACITY {
+            tracing::warn!("ClickHouse batch buffer reached capacity (50000); pruning oldest items to prevent OOM");
+            let drop_count = 1000.min(buf.len());
+            buf.drain(0..drop_count);
+        }
+        buf.push((table_str, row));
         buf.len()
     }
 
@@ -55,11 +76,16 @@ impl ClickHouseClient {
 
     /// Build the raw HTTP POST request string for ClickHouse HTTP interface.
     pub fn build_http_request(&self, table: &str, rows: &[Value]) -> (String, String) {
+        let clean_table = if is_valid_sql_ident(table) {
+            table
+        } else {
+            "unnamed_table"
+        };
         let body = Self::format_json_each_row(rows);
         let path = format!(
             "/?database={}&query={}",
             self.config.database,
-            urlencoding::encode(&format!("INSERT INTO {table} FORMAT JSONEachRow"))
+            urlencoding::encode(&format!("INSERT INTO {clean_table} FORMAT JSONEachRow"))
         );
         (path, body)
     }

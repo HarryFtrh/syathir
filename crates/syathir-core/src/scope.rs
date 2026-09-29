@@ -81,7 +81,10 @@ impl IsolationScopes {
                 }
 
                 if let Some(scope_name) = key.strip_suffix("_id") {
-                    iso.push(scope_name, val_str);
+                    // Exclude standard identity and JWT claims from being misclassified as multi-tenant isolation boundaries
+                    if !matches!(scope_name, "user" | "sub" | "account" | "session" | "jti" | "client" | "aud" | "device") {
+                        iso.push(scope_name, val_str);
+                    }
                 } else if key == "tenant"
                     || key == "location"
                     || key == "organization"

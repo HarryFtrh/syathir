@@ -69,10 +69,24 @@ impl EventBus {
         }
 
         let arc_event: Arc<dyn Any + Send + Sync> = Arc::new(event);
+        let mut first_error = None;
         for listener in listeners {
-            listener.handle_any(arc_event.clone()).await?;
+            if let Err(err) = listener.handle_any(arc_event.clone()).await {
+                tracing::error!(
+                    event = E::event_name(),
+                    error = %err,
+                    "Event listener execution failed"
+                );
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
         }
 
-        Ok(())
+        if let Some(err) = first_error {
+            Err(err)
+        } else {
+            Ok(())
+        }
     }
 }

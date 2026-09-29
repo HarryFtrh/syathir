@@ -68,13 +68,21 @@ pub async fn login(
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
-    let client_ip = headers
+    let xff = headers
         .get("x-forwarded-for")
-        .or_else(|| headers.get("x-real-ip"))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| "127.0.0.1".to_string());
+        .and_then(|v| v.to_str().ok());
+    let x_real = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok());
+
+    let trusted_proxies = syathir_core::default_trusted_proxies();
+    let client_ip = syathir_core::extract_client_ip(
+        None,
+        xff,
+        x_real,
+        &trusted_proxies,
+        "127.0.0.1",
+    );
 
     let email_key = format!("email:{}", body.email.trim().to_lowercase());
 
@@ -288,6 +296,14 @@ pub async fn forgot_password(
                 res_data.insert("reset_token".into(), json!(token));
             }
         }
+    } else {
+        // Mitigation against user enumeration timing attacks: perform dummy HMAC to equalize response times
+        let _ = crate::reset::generate_reset_token_bound(
+            &normalized_email,
+            "dummy_constant_time_binding_hash",
+            auth.secret(),
+            auth.config().reset_token_ttl_secs,
+        );
     }
 
     (StatusCode::OK, Json(Value::Object(res_data))).into_response()

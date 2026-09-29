@@ -75,11 +75,20 @@ impl MetricsRegistry {
         self.requests_in_flight.load(Ordering::Relaxed)
     }
 
+    fn escape_prometheus_label(val: &str) -> String {
+        val.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "")
+    }
+
     /// Increment HTTP request counter.
     pub async fn inc_request(&self, method: &str, path: &str, status: u16) {
+        let clean_method = Self::escape_prometheus_label(method);
+        let clean_path = Self::escape_prometheus_label(path);
         let label = format!(
             "http_requests_total{{method=\"{}\",path=\"{}\",status=\"{}\"}}",
-            method, path, status
+            clean_method, clean_path, status
         );
         let counter = self.request_counters.read().await.get(&label).cloned();
 
@@ -106,7 +115,9 @@ impl MetricsRegistry {
 
     /// Record HTTP request duration in seconds.
     pub async fn observe_request_duration(&self, method: &str, path: &str, duration_secs: f64) {
-        let label = format!("method=\"{}\",path=\"{}\"", method, path);
+        let clean_method = Self::escape_prometheus_label(method);
+        let clean_path = Self::escape_prometheus_label(path);
+        let label = format!("method=\"{}\",path=\"{}\"", clean_method, clean_path);
         let hist = self.histograms.read().await.get(&label).cloned();
 
         if let Some(h) = hist {

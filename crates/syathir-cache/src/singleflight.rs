@@ -58,8 +58,15 @@ impl SingleFlight {
             };
         }
 
-        // 3. We are the leader — execute fetcher without holding any mutex
+        // 3. We are the leader — execute fetcher with RAII drop guard against panic/cancellation
+        let mut guard = FlightGuard {
+            in_flight: &self.in_flight,
+            key,
+            completed: false,
+        };
+
         let res = fetcher().await;
+        guard.completed = true;
         let broadcast_res = res.as_ref().map(|s| s.clone()).map_err(|e| e.to_string());
 
         // Broadcast result to all concurrent waiters and cleanup
@@ -71,5 +78,20 @@ impl SingleFlight {
         }
 
         res
+    }
+}
+
+struct FlightGuard<'a> {
+    in_flight: &'a FlightMap,
+    key: &'a str,
+    completed: bool,
+}
+
+impl<'a> Drop for FlightGuard<'a> {
+    fn drop(&mut self) {
+        if !self.completed {
+            let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(self.key);
+        }
     }
 }

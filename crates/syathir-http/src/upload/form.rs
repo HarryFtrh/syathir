@@ -145,6 +145,9 @@ where
                     total_size += chunk.len();
 
                     if total_size > config.max_file_size {
+                        if let Some((_, ref temp_path)) = spooled_file {
+                            let _ = tokio::fs::remove_file(temp_path).await;
+                        }
                         return Err((
                             StatusCode::PAYLOAD_TOO_LARGE,
                             axum::Json(json!({

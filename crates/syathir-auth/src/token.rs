@@ -55,6 +55,7 @@ struct Entry {
 pub struct MemoryTokenStore {
     inner: Arc<RwLock<HashMap<String, Entry>>>,
     ttl: Option<Duration>,
+    last_pruned: Arc<RwLock<Instant>>,
 }
 
 /// Default token lifetime for memory store (24 hours, aligns with core session TTL).
@@ -69,6 +70,7 @@ impl Default for MemoryTokenStore {
         Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
             ttl: Some(DEFAULT_TOKEN_LIFETIME),
+            last_pruned: Arc::new(RwLock::new(Instant::now())),
         }
     }
 }
@@ -83,6 +85,7 @@ impl MemoryTokenStore {
         Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
             ttl: Some(ttl),
+            last_pruned: Arc::new(RwLock::new(Instant::now())),
         }
     }
 
@@ -101,10 +104,20 @@ impl TokenStore for MemoryTokenStore {
         let expires_at = effective_ttl.map(|d| Instant::now() + d);
 
         let mut map = self.inner.write().await;
-        // Bounded garbage collection: prune expired sessions when map size exceeds threshold
+        // Bounded garbage collection: prune expired sessions periodically when map size exceeds threshold
         if map.len() > MAX_TOKEN_CACHE_SIZE {
             let now = Instant::now();
-            map.retain(|_, entry| entry.expires_at.map(|exp| exp > now).unwrap_or(true));
+            let should_prune = {
+                let last = *self.last_pruned.read().await;
+                now.duration_since(last) >= Duration::from_secs(10)
+            };
+            if should_prune {
+                *self.last_pruned.write().await = now;
+                map.retain(|_, entry| entry.expires_at.map(|exp| exp > now).unwrap_or(true));
+                if map.len() > MAX_TOKEN_CACHE_SIZE {
+                    map.clear();
+                }
+            }
         }
 
         map.insert(

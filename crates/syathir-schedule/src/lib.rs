@@ -88,17 +88,24 @@ impl Task {
 
     pub async fn fire(&self) -> Result<()> {
         let current_minute = Local::now().timestamp() / 60;
+        {
+            let mut last_min = self.last_run_minute.write().await;
+            if let Trigger::Cron(_) = self.trigger {
+                if *last_min == Some(current_minute) {
+                    return Ok(());
+                }
+            }
+            *last_min = Some(current_minute);
+        }
+        *self.last_run_instant.write().await = Some(Instant::now());
+
         if self.without_overlapping {
             let Ok(_guard) = self.running.try_lock() else {
                 tracing::warn!(task = %self.name, "task execution skipped: previous run still active");
                 return Ok(());
             };
-            *self.last_run_instant.write().await = Some(Instant::now());
-            *self.last_run_minute.write().await = Some(current_minute);
             (self.job)().await
         } else {
-            *self.last_run_instant.write().await = Some(Instant::now());
-            *self.last_run_minute.write().await = Some(current_minute);
             (self.job)().await
         }
     }

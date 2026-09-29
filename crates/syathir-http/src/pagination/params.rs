@@ -156,7 +156,10 @@ where
                         .strip_prefix("filter[")
                         .and_then(|k| k.strip_suffix(']'))
                     {
-                        filter.insert(field.to_string(), val);
+                        // Guard against query string cardinality and memory explosion
+                        if filter.len() < 50 && field.len() <= 64 && val.len() <= 256 {
+                            filter.insert(field.to_string(), val);
+                        }
                     }
                 }
             }

@@ -56,13 +56,17 @@ impl SearchEngine for MeilisearchEngine {
 
         let mut filter_parts = Vec::new();
         for (k, v) in &query.scopes {
-            filter_parts.push(format!("_scopes.{} = '{}'", k, v.replace('\'', "\\'")));
+            let clean_k: String = k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            let escaped_v = v.replace('\\', "\\\\").replace('\'', "\\'");
+            filter_parts.push(format!("_scopes.{} = '{}'", clean_k, escaped_v));
         }
         for (k, v) in &query.filters {
+            let clean_k: String = k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.').collect();
             if let Some(s) = v.as_str() {
-                filter_parts.push(format!("{} = '{}'", k, s.replace('\'', "\\'")));
-            } else {
-                filter_parts.push(format!("{} = {}", k, v));
+                let escaped_s = s.replace('\\', "\\\\").replace('\'', "\\'");
+                filter_parts.push(format!("{} = '{}'", clean_k, escaped_s));
+            } else if v.is_number() || v.is_boolean() {
+                filter_parts.push(format!("{} = {}", clean_k, v));
             }
         }
 

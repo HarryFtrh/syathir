@@ -37,12 +37,12 @@ impl DatabaseEngine {
             CREATE TABLE IF NOT EXISTS scout_documents (
                 index_name VARCHAR(128) NOT NULL,
                 document_id VARCHAR(128) NOT NULL,
-                tenant_id VARCHAR(128),
-                location_id VARCHAR(128),
+                tenant_id VARCHAR(128) NOT NULL DEFAULT '',
+                location_id VARCHAR(128) NOT NULL DEFAULT '',
                 scopes_json JSONB NOT NULL DEFAULT '{}'::jsonb,
                 fields_json JSONB NOT NULL DEFAULT '{}'::jsonb,
                 search_text TEXT NOT NULL,
-                PRIMARY KEY (index_name, document_id)
+                PRIMARY KEY (index_name, tenant_id, document_id)
             );
             CREATE INDEX IF NOT EXISTS idx_scout_search_text ON scout_documents USING gin(to_tsvector('simple', search_text));
             CREATE INDEX IF NOT EXISTS idx_scout_scopes ON scout_documents (index_name, tenant_id, location_id);
@@ -52,12 +52,12 @@ impl DatabaseEngine {
             CREATE TABLE IF NOT EXISTS scout_documents (
                 index_name VARCHAR(128) NOT NULL,
                 document_id VARCHAR(128) NOT NULL,
-                tenant_id VARCHAR(128),
-                location_id VARCHAR(128),
+                tenant_id VARCHAR(128) NOT NULL DEFAULT '',
+                location_id VARCHAR(128) NOT NULL DEFAULT '',
                 scopes_json TEXT NOT NULL,
                 fields_json TEXT NOT NULL,
                 search_text TEXT NOT NULL,
-                PRIMARY KEY (index_name, document_id)
+                PRIMARY KEY (index_name, tenant_id, document_id)
             );
             "#
         };
@@ -194,8 +194,8 @@ impl SearchEngine for DatabaseEngine {
         let is_postgres = self.db.get_database_backend() == sea_orm::DatabaseBackend::Postgres;
 
         for doc in docs {
-            let tenant_id = doc.scopes.get("tenant").cloned();
-            let location_id = doc.scopes.get("location").cloned();
+            let tenant_id = doc.scopes.get("tenant").cloned().unwrap_or_default();
+            let location_id = doc.scopes.get("location").cloned().unwrap_or_default();
             let scopes_json =
                 serde_json::to_string(&doc.scopes).unwrap_or_else(|_| "{}".to_string());
             let fields_json =
@@ -215,8 +215,7 @@ impl SearchEngine for DatabaseEngine {
                 r#"
                 INSERT INTO scout_documents (index_name, document_id, tenant_id, location_id, scopes_json, fields_json, search_text)
                 VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7)
-                ON CONFLICT (index_name, document_id) DO UPDATE SET
-                    tenant_id = EXCLUDED.tenant_id,
+                ON CONFLICT (index_name, tenant_id, document_id) DO UPDATE SET
                     location_id = EXCLUDED.location_id,
                     scopes_json = EXCLUDED.scopes_json,
                     fields_json = EXCLUDED.fields_json,

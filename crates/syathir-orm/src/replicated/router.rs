@@ -11,7 +11,24 @@ pub enum QueryIntent {
 
 /// Classify a SQL statement string into [`QueryIntent::Read`] or [`QueryIntent::Write`].
 pub fn classify_statement(sql: &str) -> QueryIntent {
-    let trimmed = sql.trim_start();
+    let mut trimmed = sql.trim_start();
+    // Strip leading comments: /* ... */ or -- ...
+    while trimmed.starts_with("/*") || trimmed.starts_with("--") {
+        if trimmed.starts_with("/*") {
+            if let Some(end) = trimmed.find("*/") {
+                trimmed = trimmed[end + 2..].trim_start();
+            } else {
+                break;
+            }
+        } else if trimmed.starts_with("--") {
+            if let Some(end) = trimmed.find('\n') {
+                trimmed = trimmed[end + 1..].trim_start();
+            } else {
+                break;
+            }
+        }
+    }
+
     let first_word = trimmed
         .split_whitespace()
         .next()
@@ -43,6 +60,14 @@ mod tests {
     #[test]
     fn test_classify_statements() {
         assert_eq!(classify_statement("SELECT * FROM users"), QueryIntent::Read);
+        assert_eq!(
+            classify_statement("/* get user */ SELECT * FROM users"),
+            QueryIntent::Read
+        );
+        assert_eq!(
+            classify_statement("-- app query\nSELECT * FROM users"),
+            QueryIntent::Read
+        );
         assert_eq!(
             classify_statement("  select id, name from orders where status = 'paid'"),
             QueryIntent::Read

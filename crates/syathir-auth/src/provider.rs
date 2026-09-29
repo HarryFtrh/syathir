@@ -54,17 +54,26 @@ pub trait UserProvider: Send + Sync {
 }
 
 /// Constant-time byte slice comparison to mitigate timing side-channel attacks.
+///
+/// Hashes both inputs to fixed 32-byte SHA-256 digests and folds length comparison
+/// to ensure uniform execution time regardless of input length disparities.
 pub fn constant_time_compare(a: &str, b: &str) -> bool {
-    let a_bytes = a.as_bytes();
-    let b_bytes = b.as_bytes();
-    if a_bytes.len() != b_bytes.len() {
-        return false;
-    }
+    use sha2::{Digest, Sha256};
+
+    let mut hasher_a = Sha256::new();
+    hasher_a.update(a.as_bytes());
+    let hash_a = hasher_a.finalize();
+
+    let mut hasher_b = Sha256::new();
+    hasher_b.update(b.as_bytes());
+    let hash_b = hasher_b.finalize();
+
     let mut diff = 0u8;
-    for (x, y) in a_bytes.iter().zip(b_bytes.iter()) {
+    for (x, y) in hash_a.iter().zip(hash_b.iter()) {
         diff |= x ^ y;
     }
-    diff == 0
+    let len_diff = (a.len() ^ b.len()) as u64;
+    diff == 0 && len_diff == 0
 }
 
 /// In-memory users — ideal for tests and early modular monolith demos.

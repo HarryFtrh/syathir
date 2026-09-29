@@ -46,7 +46,12 @@ pub fn parse_accept_language(header: &str) -> Vec<String> {
         }
         // Normalize language code, taking base e.g. "id-ID" -> "id"
         let base_lang = lang.split('-').next().unwrap_or(lang).to_lowercase();
-        entries.push((base_lang, q));
+        if !base_lang.is_empty()
+            && base_lang.len() <= 16
+            && base_lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            entries.push((base_lang, q));
+        }
     }
 
     entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));

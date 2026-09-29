@@ -38,6 +38,12 @@ impl Message {
         }
     }
 
+    /// Add an additional primary recipient to the email.
+    pub fn and_to(mut self, addr: impl Into<String>) -> Self {
+        self.to.push(sanitize_header(&addr.into()));
+        self
+    }
+
     pub fn subject(mut self, s: impl Into<String>) -> Self {
         self.subject = sanitize_header(&s.into());
         self

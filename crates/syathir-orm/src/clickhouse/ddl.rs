@@ -1,5 +1,21 @@
+fn sanitize_identifier(ident: &str) -> String {
+    let clean: String = ident
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if clean.is_empty() {
+        "unnamed".to_string()
+    } else {
+        clean
+    }
+}
+
 fn escape_sql_literal(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\'', "\\'")
+    s.replace('\\', "\\\\")
+        .replace('\'', "\\'")
+        .replace('\0', "")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 /// ClickHouse DDL generator for zero-Kafka PostgreSQL synchronization.
@@ -18,12 +34,14 @@ impl ClickHouseDdl {
         pg_user: &str,
         pg_password: &str,
     ) -> String {
+        let db_name = sanitize_identifier(ch_db_name);
+        let host = escape_sql_literal(pg_host);
         let db = escape_sql_literal(pg_db);
         let user = escape_sql_literal(pg_user);
         let pass = escape_sql_literal(pg_password);
         format!(
-            "CREATE DATABASE IF NOT EXISTS {ch_db_name}\n\
-             ENGINE = MaterializedPostgreSQL('{pg_host}:{pg_port}', '{db}', '{user}', '{pass}')\n\
+            "CREATE DATABASE IF NOT EXISTS {db_name}\n\
+             ENGINE = MaterializedPostgreSQL('{host}:{pg_port}', '{db}', '{user}', '{pass}')\n\
              SETTINGS materialized_postgresql_tables_list = '',\n\
                       materialized_postgresql_max_block_size = 65536;"
         )
@@ -41,13 +59,15 @@ impl ClickHouseDdl {
         pg_user: &str,
         pg_password: &str,
     ) -> String {
+        let table_name = sanitize_identifier(ch_table_name);
+        let host = escape_sql_literal(pg_host);
         let db = escape_sql_literal(pg_db);
         let table = escape_sql_literal(pg_table);
         let user = escape_sql_literal(pg_user);
         let pass = escape_sql_literal(pg_password);
         format!(
-            "CREATE TABLE IF NOT EXISTS {ch_table_name}\n\
-             ENGINE = PostgreSQL('{pg_host}:{pg_port}', '{db}', '{table}', '{user}', '{pass}');"
+            "CREATE TABLE IF NOT EXISTS {table_name}\n\
+             ENGINE = PostgreSQL('{host}:{pg_port}', '{db}', '{table}', '{user}', '{pass}');"
         )
     }
 
@@ -58,7 +78,8 @@ impl ClickHouseDdl {
         order_by: &[&str],
         partition_by: Option<&str>,
     ) -> String {
-        let mut ddl = format!("CREATE TABLE IF NOT EXISTS {table_name} (\n");
+        let safe_table = sanitize_identifier(table_name);
+        let mut ddl = format!("CREATE TABLE IF NOT EXISTS {safe_table} (\n");
         for (col_name, col_type) in columns {
             ddl.push_str(&format!("    {col_name} {col_type},\n"));
         }
