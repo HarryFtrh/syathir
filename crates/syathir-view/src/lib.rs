@@ -152,10 +152,10 @@ pub fn render_template(template: &str, data: &serde_json::Value) -> String {
         let remainder = &template[i..];
 
         // 1. Raw unescaped: {{{ key }}}
-        if remainder.starts_with("{{{") {
-            if let Some(end) = remainder[3..].find("}}}") {
+        if let Some(stripped) = remainder.strip_prefix("{{{") {
+            if let Some(end) = stripped.find("}}}") {
                 let skip_len = 3 + end + 3;
-                let key = remainder[3..3 + end].trim();
+                let key = stripped[..end].trim();
                 if let Some(val) = map.get(key) {
                     let s = match val {
                         serde_json::Value::String(s) => s.clone(),
@@ -178,10 +178,10 @@ pub fn render_template(template: &str, data: &serde_json::Value) -> String {
         }
 
         // 2. Raw unescaped: {!! key !!}
-        if remainder.starts_with("{!!") {
-            if let Some(end) = remainder[3..].find("!!}") {
+        if let Some(stripped) = remainder.strip_prefix("{!!") {
+            if let Some(end) = stripped.find("!!}") {
                 let skip_len = 3 + end + 3;
-                let key = remainder[3..3 + end].trim();
+                let key = stripped[..end].trim();
                 if let Some(val) = map.get(key) {
                     let s = match val {
                         serde_json::Value::String(s) => s.clone(),
@@ -204,10 +204,10 @@ pub fn render_template(template: &str, data: &serde_json::Value) -> String {
         }
 
         // 3. Escaped: {{ key }}
-        if remainder.starts_with("{{") {
-            if let Some(end) = remainder[2..].find("}}") {
+        if let Some(stripped) = remainder.strip_prefix("{{") {
+            if let Some(end) = stripped.find("}}") {
                 let skip_len = 2 + end + 2;
-                let key = remainder[2..2 + end].trim();
+                let key = stripped[..end].trim();
                 if let Some(val) = map.get(key) {
                     let s = match val {
                         serde_json::Value::String(s) => s.clone(),

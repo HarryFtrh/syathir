@@ -447,13 +447,15 @@ async fn test_custom_auth_config_propagation() {
     let user = User::new(1, "alice@example.com", "Alice");
     let provider = MemoryUserProvider::from_users([(user, password_hash)]);
 
-    let mut auth_cfg = syathir_core::AuthConfig::default();
-    auth_cfg.cookie_name = "custom_enterprise_session".to_string();
-    auth_cfg.cookie_path = "/app".to_string();
-    auth_cfg.cookie_same_site = "Strict".to_string();
-    auth_cfg.cookie_domain = Some("velora.co.id".to_string());
-    auth_cfg.session_max_age_secs = 7200; // 2 hours
-    auth_cfg.remember_me_max_age_secs = 864000; // 10 days
+    let auth_cfg = syathir_core::AuthConfig {
+        cookie_name: "custom_enterprise_session".to_string(),
+        cookie_path: "/app".to_string(),
+        cookie_same_site: "Strict".to_string(),
+        cookie_domain: Some("velora.co.id".to_string()),
+        session_max_age_secs: 7200, // 2 hours
+        remember_me_max_age_secs: 864000, // 10 days
+        ..Default::default()
+    };
 
     let auth = Auth::memory(provider).with_config(auth_cfg);
 

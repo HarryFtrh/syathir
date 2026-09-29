@@ -553,14 +553,16 @@ async fn test_http_swr_cache_control_headers() {
 async fn test_security_headers_dynamic_config() {
     use syathir_core::{AppConfig, SecurityConfig};
 
-    let mut app_config = AppConfig::default();
-    app_config.security = SecurityConfig {
-        body_limit_bytes: 1024,
-        hsts_max_age_secs: 63072000,
-        hsts_include_subdomains: false,
-        frame_options: "DENY".to_string(),
-        referrer_policy: "no-referrer".to_string(),
-        permissions_policy: "geolocation=()".to_string(),
+    let app_config = AppConfig {
+        security: SecurityConfig {
+            body_limit_bytes: 1024,
+            hsts_max_age_secs: 63072000,
+            hsts_include_subdomains: false,
+            frame_options: "DENY".to_string(),
+            referrer_policy: "no-referrer".to_string(),
+            permissions_policy: "geolocation=()".to_string(),
+        },
+        ..Default::default()
     };
 
     let app = App::with_app_config(app_config)
