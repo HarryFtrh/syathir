@@ -154,6 +154,13 @@ impl SearchEngine for MemoryEngine {
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
         let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
         let map = indexes.entry(index.to_string()).or_default();
+        const MAX_MEMORY_DOCS_PER_INDEX: usize = 20_000;
+        if map.len() > MAX_MEMORY_DOCS_PER_INDEX {
+            let to_remove: Vec<String> = map.keys().take(2_000).cloned().collect();
+            for k in to_remove {
+                map.remove(&k);
+            }
+        }
         for doc in docs {
             map.insert(doc.id.clone(), doc.clone());
         }

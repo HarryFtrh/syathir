@@ -299,7 +299,11 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
 
     // Buffer response body bytes to cache and return
     let (parts, body) = response.into_parts();
-    let body_bytes = match axum::body::to_bytes(body, 10 * 1024 * 1024).await {
+    let max_body_bytes = std::env::var("IDEMPOTENCY_MAX_BODY_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(10 * 1024 * 1024);
+    let body_bytes = match axum::body::to_bytes(body, max_body_bytes).await {
         Ok(b) => b,
         Err(_) => {
             lock_guard.completed = true;

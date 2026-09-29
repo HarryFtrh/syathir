@@ -520,14 +520,15 @@ async fn default_fallback_handler(
 
 impl App {
 
-    /// Automatically serve static files from the `public/` directory if it exists:
+    /// Automatically serve static files from the `public/` directory (or path from `PUBLIC_DIR` env var) if it exists:
     /// - Mounted under `/public`
     /// - Attached as fallback service for root static assets (e.g. `/favicon.ico`, `/favicon.svg`, `/robots.txt`)
     /// - Unmatched non-static requests invoke a styled 404 page or JSON error envelope.
     pub fn with_public_dir(mut self) -> Self {
         use axum::handler::HandlerWithoutStateExt;
         use tower_http::services::ServeDir;
-        let public_path = std::path::Path::new("public");
+        let env_dir = std::env::var("PUBLIC_DIR").unwrap_or_else(|_| "public".to_string());
+        let public_path = std::path::Path::new(&env_dir);
         if public_path.is_dir() {
             self.router = self
                 .router

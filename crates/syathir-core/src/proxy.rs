@@ -121,9 +121,15 @@ pub fn extract_client_ip(
         let ips: Vec<&str> = forwarded.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
         // Traverse backwards from nearest hop to client
         for raw_ip in ips.iter().rev() {
-            if let Ok(parsed) = raw_ip.parse::<IpAddr>() {
-                if !is_trusted_proxy(&parsed, trusted_proxies) {
-                    return parsed.to_string();
+            match raw_ip.parse::<IpAddr>() {
+                Ok(parsed) => {
+                    if !is_trusted_proxy(&parsed, trusted_proxies) {
+                        return parsed.to_string();
+                    }
+                }
+                Err(_) => {
+                    // Malformed or corrupted IP string in X-Forwarded-For: fail-closed to peer IP
+                    return peer.to_string();
                 }
             }
         }
