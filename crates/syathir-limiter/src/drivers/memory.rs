@@ -38,6 +38,15 @@ impl LimiterDriver for MemoryLimiter {
         let window_start = now.saturating_sub(window_ms);
 
         let mut map = self.storage.write().await;
+
+        // Periodically purge empty keys if map size grows large (prevent unbounded memory leak)
+        if map.len() > 5_000 {
+            map.retain(|_, ts| {
+                ts.retain(|&t| t >= window_start);
+                !ts.is_empty()
+            });
+        }
+
         let timestamps = map.entry(key.to_string()).or_default();
 
         // Evict expired hits outside current sliding window

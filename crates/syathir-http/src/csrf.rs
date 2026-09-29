@@ -25,11 +25,16 @@ pub struct CsrfConfig {
     pub cookie_secure: bool,
     /// Path for the cookie. Default: `/`.
     pub cookie_path: String,
+    /// SameSite attribute: `Lax`, `Strict`, `None`. Default: `Lax`.
+    pub cookie_same_site: String,
+    /// Domain attribute for the CSRF cookie.
+    pub cookie_domain: Option<String>,
 }
 
 pub const DEFAULT_CSRF_COOKIE_NAME: &str = syathir_core::config::DEFAULT_CSRF_COOKIE_NAME;
 pub const DEFAULT_CSRF_HEADER_NAME: &str = syathir_core::config::DEFAULT_CSRF_HEADER_NAME;
 pub const DEFAULT_CSRF_COOKIE_PATH: &str = syathir_core::config::DEFAULT_CSRF_COOKIE_PATH;
+pub const DEFAULT_CSRF_COOKIE_SAME_SITE: &str = "Lax";
 
 impl Default for CsrfConfig {
     fn default() -> Self {
@@ -38,6 +43,8 @@ impl Default for CsrfConfig {
             header_name: DEFAULT_CSRF_HEADER_NAME.to_string(),
             cookie_secure: false,
             cookie_path: DEFAULT_CSRF_COOKIE_PATH.to_string(),
+            cookie_same_site: DEFAULT_CSRF_COOKIE_SAME_SITE.to_string(),
+            cookie_domain: None,
         }
     }
 }
@@ -51,6 +58,8 @@ impl CsrfConfig {
             header_name: syathir_core::env_or("CSRF_HEADER_NAME", DEFAULT_CSRF_HEADER_NAME),
             cookie_secure: is_prod,
             cookie_path: syathir_core::env_or("CSRF_COOKIE_PATH", DEFAULT_CSRF_COOKIE_PATH),
+            cookie_same_site: syathir_core::env_or("CSRF_COOKIE_SAME_SITE", DEFAULT_CSRF_COOKIE_SAME_SITE),
+            cookie_domain: std::env::var("CSRF_COOKIE_DOMAIN").ok().filter(|s| !s.trim().is_empty()),
         }
     }
 
@@ -134,9 +143,19 @@ impl CsrfProtection {
         } else {
             ""
         };
+        let domain_suffix = if let Some(ref d) = self.config.cookie_domain {
+            format!("; Domain={d}")
+        } else {
+            String::new()
+        };
         let cookie_str = format!(
-            "{}={}; Path={}; SameSite=Lax{}",
-            self.config.cookie_name, token, self.config.cookie_path, secure_suffix
+            "{}={}; Path={}; SameSite={}{}{}",
+            self.config.cookie_name,
+            token,
+            self.config.cookie_path,
+            self.config.cookie_same_site,
+            secure_suffix,
+            domain_suffix
         );
         HeaderValue::from_str(&cookie_str).ok()
     }

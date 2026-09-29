@@ -112,8 +112,12 @@ impl SearchEngine for DatabaseEngine {
                 values.push(term_clean.to_string().into());
                 param_idx += 1;
             } else {
-                conditions.push(format!("search_text LIKE ${param_idx}"));
-                values.push(format!("%{term_clean}%").into());
+                conditions.push(format!("search_text LIKE ${param_idx} ESCAPE '\\'"));
+                let escaped_term = term_clean
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                values.push(format!("%{escaped_term}%").into());
                 param_idx += 1;
             }
         }

@@ -20,7 +20,13 @@ impl ConnectionTrait for ReplicatedDb {
         } else if self.is_sticky() {
             self.primary.conn.execute(stmt).await
         } else if let Some(ref replica) = self.replica {
-            replica.conn.execute(stmt).await
+            match replica.conn.execute(stmt.clone()).await {
+                Ok(res) => Ok(res),
+                Err(err) => {
+                    tracing::warn!(error = %err, "Read replica execute failed; falling back to primary");
+                    self.primary.conn.execute(stmt).await
+                }
+            }
         } else {
             self.primary.conn.execute(stmt).await
         }
@@ -34,7 +40,13 @@ impl ConnectionTrait for ReplicatedDb {
         } else if self.is_sticky() {
             self.primary.conn.execute_unprepared(sql).await
         } else if let Some(ref replica) = self.replica {
-            replica.conn.execute_unprepared(sql).await
+            match replica.conn.execute_unprepared(sql).await {
+                Ok(res) => Ok(res),
+                Err(err) => {
+                    tracing::warn!(error = %err, "Read replica execute_unprepared failed; falling back to primary");
+                    self.primary.conn.execute_unprepared(sql).await
+                }
+            }
         } else {
             self.primary.conn.execute_unprepared(sql).await
         }
@@ -48,7 +60,13 @@ impl ConnectionTrait for ReplicatedDb {
             }
             self.primary.conn.query_one(stmt).await
         } else if let Some(ref replica) = self.replica {
-            replica.conn.query_one(stmt).await
+            match replica.conn.query_one(stmt.clone()).await {
+                Ok(res) => Ok(res),
+                Err(err) => {
+                    tracing::warn!(error = %err, "Read replica query_one failed; falling back to primary");
+                    self.primary.conn.query_one(stmt).await
+                }
+            }
         } else {
             self.primary.conn.query_one(stmt).await
         }
@@ -62,7 +80,13 @@ impl ConnectionTrait for ReplicatedDb {
             }
             self.primary.conn.query_all(stmt).await
         } else if let Some(ref replica) = self.replica {
-            replica.conn.query_all(stmt).await
+            match replica.conn.query_all(stmt.clone()).await {
+                Ok(res) => Ok(res),
+                Err(err) => {
+                    tracing::warn!(error = %err, "Read replica query_all failed; falling back to primary");
+                    self.primary.conn.query_all(stmt).await
+                }
+            }
         } else {
             self.primary.conn.query_all(stmt).await
         }

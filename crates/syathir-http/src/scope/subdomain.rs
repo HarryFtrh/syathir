@@ -114,11 +114,12 @@ pub async fn subdomain_scope_middleware(
         .map(|s| s.config.trusted_proxies.as_slice())
         .unwrap_or(&[]);
 
-    // Only inspect X-Forwarded-Host if peer connection originates from a trusted proxy
+    // Only inspect X-Forwarded-Host if peer connection originates from a verified trusted proxy.
+    // In production, missing peer connection info fails closed (false).
     let is_peer_trusted = peer_ip
         .as_ref()
         .map(|ip| syathir_core::is_trusted_proxy(ip, trusted_proxies))
-        .unwrap_or(true);
+        .unwrap_or_else(|| !syathir_core::is_production());
 
     let host = if is_peer_trusted {
         req.headers()

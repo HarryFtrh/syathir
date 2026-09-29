@@ -7,12 +7,18 @@ use axum::response::Response;
 
 /// Inspects request query `?lang=...` or `Accept-Language` header and injects `Locale` into request extensions.
 pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
-    // 1. Check query parameter ?lang=
+    // 1. Check query parameter ?lang= (must be <= 16 chars and valid ASCII alphanumeric/hyphen/underscore)
     let query_lang = req.uri().query().and_then(|q| {
         q.split('&')
             .filter_map(|pair| pair.split_once('='))
             .find(|(k, _)| *k == "lang")
-            .map(|(_, v)| v.to_string())
+            .map(|(_, v)| v.trim())
+            .filter(|v| {
+                !v.is_empty()
+                    && v.len() <= 16
+                    && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
+            .map(|v| v.to_string())
     });
 
     let default_locale = req

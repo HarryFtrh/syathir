@@ -81,9 +81,14 @@ pub struct ContractRejection {
 #[cfg(feature = "http")]
 impl axum::response::IntoResponse for ContractRejection {
     fn into_response(self) -> axum::response::Response {
+        let client_message = if syathir_core::is_production() {
+            "Required service contract is not bound".to_string()
+        } else {
+            self.message
+        };
         let body = serde_json::json!({
             "error": "ContractNotBound",
-            "message": self.message,
+            "message": client_message,
         });
         (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
