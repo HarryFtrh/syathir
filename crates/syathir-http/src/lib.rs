@@ -3,9 +3,11 @@
 #![forbid(unsafe_code)]
 
 pub mod acme;
+pub mod broadcast;
 pub mod csrf;
 pub mod idempotency;
 pub mod middleware;
+pub mod openapi_ui;
 pub mod pagination;
 pub mod rate_limit;
 pub mod response;
@@ -14,6 +16,8 @@ pub mod scope;
 pub mod upload;
 
 pub use acme::AcmeConfig;
+pub use broadcast::{BroadcastHub, BroadcastMessage};
+pub use openapi_ui::{render_scalar_html, render_swagger_html};
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
 
 pub use upload::{MultipartForm, UploadConfig, UploadedFile};
@@ -455,6 +459,49 @@ impl App {
             format!("/{prefix}")
         };
         self.router = self.router.nest_service(&prefix, ServeDir::new(dir));
+        self
+    }
+
+    /// Serve interactive OpenAPI documentation UI powered by Scalar at `route_path` (e.g. `"/docs"`).
+    ///
+    /// Accepts a URL path to the specification (e.g. `"/openapi.json"`) or an inline JSON spec string.
+    pub fn with_openapi_ui(self, route_path: &str, spec_url_or_json: impl Into<String>) -> Self {
+        let spec = spec_url_or_json.into();
+        let title = self.state.config.app_name.clone();
+        let html = openapi_ui::render_scalar_html(&spec, &title);
+        self.route(route_path, crate::routing::get(move || {
+            let h = html.clone();
+            async move { axum::response::Html(h) }
+        }))
+    }
+
+    /// Serve interactive Swagger UI documentation at `route_path` (e.g. `"/swagger"`).
+    pub fn with_swagger_ui(self, route_path: &str, spec_url_or_json: impl Into<String>) -> Self {
+        let spec = spec_url_or_json.into();
+        let title = self.state.config.app_name.clone();
+        let html = openapi_ui::render_swagger_html(&spec, &title);
+        self.route(route_path, crate::routing::get(move || {
+            let h = html.clone();
+            async move { axum::response::Html(h) }
+        }))
+    }
+
+    /// Serve an OpenAPI specification directly as JSON at `route_path` (e.g. `"/openapi.json"`).
+    pub fn with_openapi_spec(self, route_path: &str, spec: serde_json::Value) -> Self {
+        self.route(route_path, crate::routing::get(move || {
+            let s = spec.clone();
+            async move { axum::Json(s) }
+        }))
+    }
+
+    /// Attach a multi-channel real-time broadcast engine (`BroadcastHub`) and mount SSE route.
+    ///
+    /// Exposes a stream endpoint at `route_path` (e.g. `"/events/{channel}"`).
+    pub fn with_broadcast(mut self, hub: std::sync::Arc<broadcast::BroadcastHub>, route_path: &str) -> Self {
+        self.router = self.router.route(
+            route_path,
+            crate::routing::get(broadcast::sse_channel_handler).with_state(hub),
+        );
         self
     }
 }

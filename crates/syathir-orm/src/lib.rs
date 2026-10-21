@@ -6,6 +6,9 @@ pub mod clickhouse;
 mod db;
 mod migrate;
 pub mod replicated;
+pub mod soft_delete;
+
+pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
 
 pub use clickhouse::{ClickHouseClient, ClickHouseConfig, ClickHouseDdl};
 pub use db::{Backend, Db, DbOptions};

@@ -8,6 +8,7 @@ pub mod provider;
 pub mod reset;
 pub mod routes;
 pub mod session;
+pub mod socialite;
 pub mod throttle;
 pub mod token;
 
@@ -27,6 +28,7 @@ pub use routes::{
 pub use session::{
     build_clear_session_cookie, build_session_cookie, extract_session_token, SESSION_COOKIE_NAME,
 };
+pub use socialite::{SocialProvider, SocialUser, Socialite};
 pub use throttle::{LoginThrottler, ThrottleConfig};
 pub use token::{MemoryTokenStore, TokenStore};
 

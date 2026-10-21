@@ -9,9 +9,9 @@ description = "HTTP layer for syathir — routing, middleware, responses (Axum-p
 syathir-core = { workspace = true }
 syathir-storage = { workspace = true }
 
-
 anyhow = { workspace = true }
 axum = { workspace = true }
+futures-util = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

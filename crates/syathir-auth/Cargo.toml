@@ -12,12 +12,14 @@ axum = { workspace = true }
 chrono = { workspace = true }
 hex = "0.4"
 hmac = "0.12"
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
 syathir-core = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+urlencoding = "2"
 uuid = { workspace = true }
 
 [dev-dependencies]

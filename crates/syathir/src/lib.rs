@@ -217,8 +217,9 @@ pub mod prelude {
         auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie,
         extract_session_token, generate_reset_token, hash_password, verify_password,
         verify_reset_token, Argon2Hasher, Auth, AuthUser, Credentials, CurrentUser, Hasher,
-        LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, ThrottleConfig,
-        TokenStore, User, UserProvider, UserRecord, SESSION_COOKIE_NAME,
+        LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, SocialProvider,
+        SocialUser, Socialite, ThrottleConfig, TokenStore, User, UserProvider, UserRecord,
+        SESSION_COOKIE_NAME,
     };
     #[cfg(all(feature = "cache", feature = "http"))]
     pub use syathir_cache::swr_cache_control_middleware;
@@ -263,6 +264,8 @@ pub mod prelude {
         // Axum body & middleware
         Body,
         BranchScope,
+        BroadcastHub,
+        BroadcastMessage,
         Bytes,
         // Axum extractors
         ConnectInfo,
@@ -303,6 +306,8 @@ pub mod prelude {
         RateLimiterConfig,
         RawQuery,
         Redirect,
+        render_scalar_html,
+        render_swagger_html,
         Request,
         Response,
         Route,
@@ -386,6 +391,8 @@ pub mod prelude {
         RelationTrait,
         ReplicatedDb,
         Set,
+        SoftDeletable,
+        SoftDeleteQuery,
         TransactionTrait,
 
     };
@@ -417,7 +424,7 @@ pub mod prelude {
         DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Seeder as DatabaseSeederContract,
     };
     #[cfg(feature = "sign")]
-    pub use syathir_sign::UrlSigner;
+    pub use syathir_sign::{UrlSigner, WebhookVerifier};
     #[cfg(all(feature = "storage", feature = "s3"))]
     pub use syathir_storage::S3Driver;
     #[cfg(feature = "storage")]

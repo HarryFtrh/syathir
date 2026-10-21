@@ -45,6 +45,9 @@ pub struct JobMetadata {
 ///
 /// Formula: `base_ms * 2^(attempt - 1) + jitter_ms`
 pub fn calculate_backoff_ms(attempt: u32, base_ms: u64) -> u64 {
+    if base_ms == 0 {
+        return 0;
+    }
     let factor = 2u64.saturating_pow(attempt.saturating_sub(1));
     let base = base_ms.saturating_mul(factor);
     // Deterministic jitter up to 50ms based on clock nanos

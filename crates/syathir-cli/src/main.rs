@@ -1352,10 +1352,20 @@ fn add(kind: AddKind, name: &str, root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn resolve_target_dir(name: &str, default_subpath: &str, root: &Path) -> (PathBuf, String) {
+    if let Some((module, item_name)) = name.split_once(['/', ':', '\\']) {
+        let mod_slug = to_snake(module.trim());
+        let item_slug = item_name.trim();
+        (root.join("src/modules").join(mod_slug), item_slug.to_string())
+    } else {
+        (root.join(default_subpath), name.to_string())
+    }
+}
+
 fn add_controller(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/http/controllers", root);
+    let type_name = to_pascal(&clean_name);
     let file_stem = to_snake(&type_name);
-    let dir = root.join("src/http/controllers");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
@@ -1379,14 +1389,14 @@ pub async fn index() -> Json<serde_json::Value> {{
 }
 
 fn add_model(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/models", root);
+    let type_name = to_pascal(&clean_name);
     let file_stem = to_snake(&type_name);
     let table_name = if file_stem.ends_with('s') {
         file_stem.clone()
     } else {
         format!("{file_stem}s")
     };
-    let dir = root.join("src/models");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
@@ -1753,9 +1763,9 @@ fn migrate_diff_cmd(
 }
 
 fn add_job(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/jobs", root);
+    let type_name = to_pascal(&clean_name);
     let file_stem = to_snake(&type_name);
-    let dir = root.join("src/jobs");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
@@ -1926,14 +1936,14 @@ pub async fn {file_stem}(req: Request, next: Next) -> Response {{
 }
 
 fn add_request(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/http/requests", root);
+    let type_name = to_pascal(&clean_name);
     let type_name = if type_name.ends_with("Request") {
         type_name
     } else {
         format!("{type_name}Request")
     };
     let file_stem = to_snake(&type_name);
-    let dir = root.join("src/http/requests");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {

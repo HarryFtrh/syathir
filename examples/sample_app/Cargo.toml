@@ -7,7 +7,7 @@ default-run = "sample_app"
 [workspace]
 
 [dependencies]
-syathir = { path = "C:/Rust/syathir/crates/syathir", features = ["full"] }
+syathir = { path = "../../crates/syathir", features = ["full"] }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

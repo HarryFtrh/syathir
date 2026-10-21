@@ -30,22 +30,23 @@ Our architectural default is the **Modular Monolith**: a single deployment artif
 
 ```text
 src/
-  main.rs             # Application composition root
-  modules/            # Bounded contexts (users, orders, payments, catalog)
-    <name>/
-      mod.rs          # Module lifecycle implementation
-      api.rs          # ONLY permitted cross-module public contract
-      domain.rs       # Internal business logic and database persistence (pub(crate))
-      routes.rs       # Axum route handlers
-  http/
-    controllers/      # HTTP controllers
-    requests/         # FormRequest DTOs
-    middleware/       # Custom application middleware
-  models/             # SeaORM entities
-  policies/           # Authorization policies
-  jobs/               # Asynchronous queue jobs
+  main.rs             # Application composition root (boot, register modules, serve)
+  lib.rs              # Application shared state context & service wiring
+  config.rs           # Strongly typed configuration loaded from .env
+  shared/             # Shared Kernel / cross-cutting logic used across all modules
+    middleware.rs     # Global middleware (Auth guards, Rate limiter, CSRF)
+    errors.rs         # Unified application error types
+  modules/            # Bounded Contexts (Pure Modular Monolith slices)
+    <module_name>/
+      mod.rs          # Module lifecycle implementation (implements Module)
+      api.rs          # ONLY permitted cross-module public contract & events
+      domain.rs       # Internal business logic and database models (pub(crate))
+      routes.rs       # Axum route handlers and FormRequest validation DTOs
 services/             # Extracted microservices via `syathir split module`
 migrations/           # SQL migration files (-- migrate:up and -- migrate:down)
+storage/              # Local disk storage, spooling, and cache files
+views/                # HTML templates and layouts (View Engine)
+public/               # Static public assets (CSS, JS, images, favicon)
 .env                  # Environment configuration
 ```
 
@@ -131,22 +132,23 @@ Arsitektur default Syathir adalah **Modular Monolith**: satu unit deployment man
 
 ```text
 src/
-  main.rs             # Titik masuk komposisi aplikasi
-  modules/            # Bounded contexts (users, orders, payments, catalog)
-    <name>/
-      mod.rs          # Implementasi siklus hidup modul
+  main.rs             # Titik masuk komposisi aplikasi (boot, register modul, serve)
+  lib.rs              # Konteks state aplikasi & wiring dependensi bersama
+  config.rs           # Konfigurasi strongly-typed dari berkas .env
+  shared/             # Shared Kernel / logika lintas domain untuk semua modul
+    middleware.rs     # Middleware global (Auth guard, Rate limiter, CSRF)
+    errors.rs         # Tipe error terpadu aplikasi
+  modules/            # Bounded Contexts (Vertical Slice Modular Monolith)
+    <nama_modul>/
+      mod.rs          # Implementasi siklus hidup modul (implements Module)
       api.rs          # SATU-SATUNYA kontrak publik yang boleh diakses modul lain
-      domain.rs       # Logika bisnis internal dan akses database (pub(crate))
-      routes.rs       # Handler endpoint rute Axum
-  http/
-    controllers/      # HTTP controller
-    requests/         # DTO FormRequest
-    middleware/       # Middleware aplikasi kustom
-  models/             # Entitas model SeaORM
-  policies/           # Kebijakan otorisasi (authorization policies)
-  jobs/               # Pekerjaan antrean asynchronous (queue jobs)
+      domain.rs       # Logika bisnis internal dan entitas database (pub(crate))
+      routes.rs       # Handler endpoint Axum dan DTO validasi FormRequest
 services/             # Microservice hasil ekstraksi `syathir split module`
 migrations/           # File migrasi SQL (-- migrate:up dan -- migrate:down)
+storage/              # Penyimpanan disk lokal, spool berkas, dan cache
+views/                # Template HTML dan layout (View Engine)
+public/               # Aset publik statis (CSS, JS, gambar, favicon)
 .env                  # Konfigurasi environment
 ```
 
