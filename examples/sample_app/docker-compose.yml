@@ -2,8 +2,8 @@
 services:
   app:
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: examples/sample_app/Dockerfile
     restart: unless-stopped
     environment:
       - APP_ENV=production

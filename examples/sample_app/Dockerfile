@@ -1,8 +1,11 @@
 # Multi-stage minimal Dockerfile for Syathir (~30MB runtime)
 # Stage 1: Build binary
 FROM rust:1.85-bookworm AS builder
-WORKDIR /app
-COPY . .
+WORKDIR /workspace
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY examples/sample_app ./examples/sample_app
+WORKDIR /workspace/examples/sample_app
 RUN cargo build --release
 
 # Stage 2: Minimal runtime image
@@ -11,9 +14,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 RUN useradd -m -u 1001 -s /bin/sh syathir
 WORKDIR /app
 
-COPY --from=builder --chown=syathir:syathir /app/target/release/sample_app /app/server
-COPY --chown=syathir:syathir .env /app/.env
-COPY --chown=syathir:syathir migrations /app/migrations
+COPY --from=builder --chown=syathir:syathir /workspace/examples/sample_app/target/release/sample_app /app/server
+COPY --from=builder --chown=syathir:syathir /workspace/examples/sample_app/migrations /app/migrations
+COPY --from=builder --chown=syathir:syathir /workspace/examples/sample_app/src/views /app/views
 
 USER syathir
 # APP_PORT defaults to 8000 — override in docker-compose.yml or .env
