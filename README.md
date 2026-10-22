@@ -28,8 +28,8 @@
 With Syathir, you get a unified developer experience:
 - **Rust Web Framework on Axum**: Native asynchronous performance with zero-cost abstractions.
 - **Modular Monolith by Default**: Single binary deployment, strict in-memory domain boundaries, and painless extraction to microservices (`syathir split`).
-- **Enterprise Security**: PostgreSQL Fail-Closed Row Level Security (RLS), multi-tenant isolation, sliding-window rate limiting, and tamper-resistant signed URLs.
-- **Integrated Tooling**: Declarative Schema DSL compiler (`.syathir`), reversible SQL migrations, split FormRequest DTOs, and full-stack Vue 3 Inertia.js protocol adapter.
+- **Enterprise Security & Compliance**: PostgreSQL Fail-Closed Row Level Security (RLS), multi-tenant isolation, RFC 6238 TOTP 2FA, immutable `AuditLogger` compliance trails, sliding-window rate limiting, and tamper-resistant signed URLs.
+- **Integrated Tooling & Runtime REPL**: Declarative Schema DSL compiler (`.syathir`), interactive console (`syathir tinker`), reversible SQL migrations, Transactional Outbox queues, split FormRequest DTOs, and full-stack Vue 3 Inertia.js protocol adapter.
 - **Modern Web APIs**: Built-in interactive **Scalar** & **Swagger UI** (`/docs`), multi-channel Real-time Broadcast (SSE), Socialite OAuth2 (Google & GitHub), and anti-replay Webhook Verifier (Stripe, GitHub, Midtrans).
 
 ### Documentation Map
@@ -104,8 +104,8 @@ async fn main() -> Result<()> {
 Keunggulan utama Syathir:
 - **Rust Web Framework di atas Axum**: Kecepatan asynchronous native dengan *zero-cost abstractions*.
 - **Monolit Modular Default**: Satu file binary deployment, batasan domain in-process yang terisolasi ketat, serta kemudahan ekstraksi microservice saat dibutuhkan (`syathir split`).
-- **Keamanan Skala Enterprise**: PostgreSQL Fail-Closed Row Level Security (RLS), isolasi multi-tenant/multi-branch, rate limiting anti-IP spoofing, dan URL bertanda tangan (signed URLs).
-- **Tooling Terpadu**: Kompilator deklaratif Schema DSL (`.syathir`), migrasi SQL yang dapat di-rollback, DTO FormRequest terpisah (Create & Update), dan adapter protokol full-stack Vue 3 Inertia.js.
+- **Keamanan & Kepatuhan Enterprise**: PostgreSQL Fail-Closed Row Level Security (RLS), isolasi multi-tenant/multi-branch, TOTP 2FA (RFC 6238), jejak audit kepatuhan `AuditLogger`, rate limiting anti-IP spoofing, dan URL bertanda tangan (signed URLs).
+- **Tooling Terpadu & Runtime REPL**: Kompilator deklaratif Schema DSL (`.syathir`), konsol interaktif (`syathir tinker`), migrasi SQL yang dapat di-rollback, antrean Transactional Outbox, DTO FormRequest terpisah (Create & Update), dan adapter protokol full-stack Vue 3 Inertia.js.
 - **Ekosistem API Modern**: Dokumentasi interaktif bawaan **Scalar** & **Swagger UI** (`/docs`), Real-Time Multi-Channel Broadcast (SSE), Socialite OAuth2 (Google & GitHub), serta verifikasi Webhook anti-replay (Stripe, GitHub, Midtrans).
 
 ### Peta Dokumentasi

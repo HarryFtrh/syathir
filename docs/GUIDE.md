@@ -253,7 +253,88 @@ async fn handler(Contract(orders): Contract<dyn OrdersContract>) -> impl IntoRes
 }
 ```
 
-### 11. Golden Rules
+### 11. Enterprise Capabilities
+
+#### A. Interactive Runtime Console (`syathir tinker`)
+Introspect schemas, check routes, inspect database tables, and run live SQL queries:
+```bash
+# Interactive REPL mode
+cargo syathir tinker
+
+# One-shot command execution (ideal for scripts & CI)
+cargo syathir tinker -e "schema"
+cargo syathir tinker -e "routes"
+cargo syathir tinker -e "tables"
+cargo syathir tinker -e "SELECT id, name FROM users LIMIT 5"
+cargo syathir tinker -e "audit 10"
+```
+
+#### B. RFC 6238 TOTP Two-Factor Authentication
+Zero-dependency, constant-time validation compatible with Google Authenticator and Authy:
+```rust
+use syathir_auth::totp::TotpService;
+
+let totp = TotpService::default();
+let secret = totp.generate_secret();
+let qr_uri = totp.generate_qr_code_uri(&secret, "Syathir Enterprise", "user@company.com");
+
+// Verify 6-digit code with +/- 1 drift window
+let is_valid = totp.verify_code(&secret, "123456");
+```
+
+#### C. Compliance & Entity Audit Logging
+Trace changes across critical records with `AuditLogger` and `Auditable`:
+```rust
+use syathir_orm::{AuditLogger, Auditable, AuditAction};
+
+let logger = AuditLogger::new(db.clone());
+logger.ensure_table().await?;
+
+// Record change in audit trail
+logger.log_change(
+    Some("admin-42"),
+    Some("192.168.1.50"),
+    AuditAction::Update,
+    &product_entity,
+    Some(&old_product_state),
+).await?;
+```
+
+#### D. Transactional Outbox Pattern
+Stage asynchronous jobs in the exact same database transaction to guarantee zero message loss:
+```rust
+use syathir_queue::push_in_tx;
+
+let mut tx = db.conn.begin().await?;
+
+// 1. Perform database operations
+user::Entity::insert(user_active_model).exec(&mut tx).await?;
+
+// 2. Stage background job in same SQL transaction
+push_in_tx(&mut tx, "default", &SendWelcomeEmailJob { user_id }).await?;
+
+// 3. Atomically commit both
+tx.commit().await?;
+```
+
+#### E. Modular Health Check Subsystem
+Register independent subsystem checks with structured statuses:
+```rust
+use syathir_http::health::{HealthCheckRegistry, HealthStatus};
+
+let mut registry = HealthCheckRegistry::new();
+registry.register("database", || Box::pin(async {
+    HealthStatus::Healthy
+}));
+registry.register("redis_cache", || Box::pin(async {
+    HealthStatus::Degraded("High latency (45ms)".into())
+}));
+
+let report = registry.check().await;
+assert_eq!(report.status, HealthStatus::Degraded("High latency (45ms)".into()));
+```
+
+### 12. Golden Rules
 
 1. **Module Boundary**: Cross-module communication must only go through `contract.rs` traits — never import internal structs across modules.
 2. **Zero-Field Modules**: Never store `db`/`cache`/`event_bus` in Module struct fields — use `app.require::<T>()` in `register()`.
@@ -399,7 +480,74 @@ bus.listen(|e: Arc<OrderPaid>| async move {
 bus.dispatch(OrderPaid { id: 101 }).await?;
 ```
 
-### 7. Aturan Emas Arsitektur
+### 7. Fitur Enterprise Lanjutan
+
+#### A. Interactive Runtime Console (`syathir tinker`)
+Inspeksi skema, rute, tabel basis data, dan eksekusi SQL secara interaktif:
+```bash
+# Mode interaktif REPL
+cargo syathir tinker
+
+# Eksekusi langsung tanpa REPL (cocok untuk skrip CI/CD)
+cargo syathir tinker -e "schema"
+cargo syathir tinker -e "routes"
+cargo syathir tinker -e "tables"
+cargo syathir tinker -e "SELECT id, name FROM users LIMIT 5"
+cargo syathir tinker -e "audit 10"
+```
+
+#### B. Autentikasi Dua Faktor (2FA) TOTP RFC 6238
+Validasi konstan waktu tanpa dependensi berat, kompatibel penuh dengan Google Authenticator dan Authy:
+```rust
+use syathir_auth::totp::TotpService;
+
+let totp = TotpService::default();
+let secret = totp.generate_secret();
+let qr_uri = totp.generate_qr_code_uri(&secret, "Syathir Enterprise", "user@company.com");
+
+// Verifikasi kode 6-digit dengan toleransi drift waktu
+let is_valid = totp.verify_code(&secret, "123456");
+```
+
+#### C. Audit Logging & Kepatuhan Regulasi
+Mencatat riwayat modifikasi entitas dengan `AuditLogger` dan trait `Auditable`:
+```rust
+use syathir_orm::{AuditLogger, Auditable, AuditAction};
+
+let logger = AuditLogger::new(db.clone());
+logger.ensure_table().await?;
+
+logger.log_change(
+    Some("admin-42"),
+    Some("192.168.1.50"),
+    AuditAction::Update,
+    &product_entity,
+    Some(&old_product_state),
+).await?;
+```
+
+#### D. Pola Transactional Outbox
+Memastikan nol kehilangan pesan background queue dengan mencatat job ke dalam transaksi SQL yang sama:
+```rust
+use syathir_queue::push_in_tx;
+
+let mut tx = db.conn.begin().await?;
+user::Entity::insert(user_active_model).exec(&mut tx).await?;
+push_in_tx(&mut tx, "default", &SendWelcomeEmailJob { user_id }).await?;
+tx.commit().await?;
+```
+
+#### E. Subkomponen Health Check
+Mendaftarkan health check terpisah untuk basis data, redis, atau custom probe:
+```rust
+use syathir_http::health::{HealthCheckRegistry, HealthStatus};
+
+let mut registry = HealthCheckRegistry::new();
+registry.register("database", || Box::pin(async { HealthStatus::Healthy }));
+let report = registry.check().await;
+```
+
+### 8. Aturan Emas Arsitektur
 1. **Batasan Modul**: Komunikasi antar modul hanya boleh melalui `crate::modules::<name>::api`. Jangan pernah mengimpor `domain` atau `routes` privat lintas modul.
 2. **Arsitektur Ramping**: Bangun fitur di dalam modul aplikasi Anda sebelum terburu-buru memecahnya menjadi crate framework baru.
 3. **Aplikasi Referensi**: Pelajari `examples/shop` untuk contoh implementasi produksi berskala penuh.

@@ -16,6 +16,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 mod check;
 mod routes;
 mod schema;
+mod tinker;
 
 #[derive(Parser)]
 #[command(name = "syathir")]
@@ -328,6 +329,17 @@ enum Commands {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
+
+    /// Interactive CLI REPL / inspection console (database, routes, schema, health)
+    #[command(name = "tinker")]
+    Tinker {
+        /// Project app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Optional command to execute non-interactively and exit
+        #[arg(short, long)]
+        execute: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -562,6 +574,7 @@ pub fn main() -> Result<()> {
             println!("syathir scout:index — dispatching re-indexing batch for '{index}'");
             println!("✓ Dispatched re-indexing jobs for '{index}'.");
         }
+        Commands::Tinker { path, execute } => pollster_run(tinker::run_tinker(&path, execute))?,
     }
     Ok(())
 }
