@@ -11,6 +11,7 @@
 
 pub mod contract;
 pub mod entity;
+pub mod seeder;
 
 use std::sync::Arc;
 

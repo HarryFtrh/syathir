@@ -7,9 +7,8 @@ async fn main() -> Result<()> {
     let config = AppConfig::from_env()?;
     if let Some(ref url) = config.database.url {
         let db = Db::connect(url).await?;
-        let seeder = DatabaseSeeder::new();
-        // Register application seeders:
-        // seeder.call::<UsersTableSeeder>();
+        let mut seeder = DatabaseSeeder::new();
+        seeder.call::<sample_app::modules::catalog::seeder::ProductSeeder>();
         seeder.run(&db.conn).await?;
         println!("Database seeding completed successfully.");
     } else {

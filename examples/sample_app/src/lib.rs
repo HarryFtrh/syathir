@@ -44,6 +44,7 @@ pub struct AppStateContext {
     pub limiter: Limiter,
     pub translator: Translator,
     pub view_engine: syathir::view::ViewEngine,
+    pub broadcast_hub: Arc<BroadcastHub>,
 }
 
 // ─── App Builder ──────────────────────────────────────────────────────────────
@@ -120,6 +121,9 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
     // 9. Auth (in-memory user for demo)
     let auth = Auth::memory_user("admin@syathir.dev", "Administrator", "secret123");
 
+    // 10. Real-time Multi-Channel Broadcast Engine
+    let broadcast_hub = Arc::new(BroadcastHub::new());
+
     // ── Return context for tests / workers ────────────────────────────────────
     let context = Arc::new(AppStateContext {
         db: db.clone(),
@@ -130,6 +134,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         limiter: limiter.clone(),
         translator: translator.clone(),
         view_engine: view_engine.clone(),
+        broadcast_hub: broadcast_hub.clone(),
     });
 
     // ── Scaffold App ──────────────────────────────────────────────────────────
@@ -279,6 +284,132 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 )
                 .layer(axum::middleware::from_fn(syathir::http::idempotency_middleware))
                 .layer(Extension(IdempotencyStore::new())),
+        )
+        // ── Interactive OpenAPI Documentation (Scalar & Swagger UI) ───────────
+        .route(
+            "/docs",
+            get(|| async {
+                Html(render_scalar_html("Syathir API Reference", "/docs/openapi.json"))
+            }),
+        )
+        .route(
+            "/docs/swagger",
+            get(|| async {
+                Html(render_swagger_html("Syathir Swagger UI", "/docs/openapi.json"))
+            }),
+        )
+        .route(
+            "/docs/openapi.json",
+            get(|| async {
+                Json(serde_json::json!({
+                    "openapi": "3.1.0",
+                    "info": {
+                        "title": "Syathir Enterprise Sample API",
+                        "version": "1.0.0",
+                        "description": "Production modular monolith API built with the Syathir Rust framework."
+                    },
+                    "paths": {
+                        "/readyz": {
+                            "get": {
+                                "summary": "Readiness Health Check",
+                                "responses": { "200": { "description": "Operational" } }
+                            }
+                        },
+                        "/catalog/products": {
+                            "get": {
+                                "summary": "List all products in catalog",
+                                "responses": { "200": { "description": "List of products" } }
+                            },
+                            "post": {
+                                "summary": "Create a new product",
+                                "responses": {
+                                    "201": { "description": "Product created" },
+                                    "422": { "description": "Validation failed" }
+                                }
+                            }
+                        },
+                        "/webhooks/payment": {
+                            "post": {
+                                "summary": "Payment Gateway Webhook Callback",
+                                "responses": {
+                                    "200": { "description": "Webhook verified and processed" },
+                                    "401": { "description": "Invalid signature or expired timestamp" }
+                                }
+                            }
+                        }
+                    }
+                }))
+            }),
+        )
+        // ── Real-Time SSE Multi-Channel Broadcast ─────────────────────────────
+        .nest(
+            "/events",
+            Router::new()
+                .route(
+                    "/{channel}",
+                    get({
+                        let hub = broadcast_hub.clone();
+                        move |Path(channel): Path<String>| {
+                            let hub = hub.clone();
+                            async move {
+                                syathir::http::broadcast::sse_channel_handler(State(hub), Path(channel)).await
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/{channel}/publish",
+                    post({
+                        let hub = broadcast_hub.clone();
+                        move |Path(channel): Path<String>, Json(payload): Json<serde_json::Value>| {
+                            let hub = hub.clone();
+                            async move {
+                                let event_name = payload["event"].as_str().unwrap_or("message");
+                                let data = payload["data"].clone();
+                                let receivers = hub.publish(&channel, event_name, data).await;
+                                Json(serde_json::json!({ "published": true, "subscribers": receivers }))
+                            }
+                        }
+                    }),
+                ),
+        )
+        // ── Webhook Signature Verifier Demo ───────────────────────────────────
+        .route(
+            "/webhooks/payment",
+            post(|headers: HeaderMap, body: Bytes| async move {
+                const WEBHOOK_SECRET: &[u8] = b"secret_webhook_key_2026";
+                let signature = headers
+                    .get("x-signature")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default();
+
+                let timestamp = headers
+                    .get("x-timestamp")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or_default();
+
+                let verified = WebhookVerifier::verify_timestamped_hmac(
+                    WEBHOOK_SECRET,
+                    &body,
+                    timestamp,
+                    signature,
+                    300,
+                )
+                .unwrap_or(false);
+
+                if !verified {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({ "error": "Invalid webhook signature or expired timestamp" })),
+                    );
+                }
+
+                (
+                    StatusCode::OK,
+                    Json(serde_json::json!({ "status": "processed", "verified": true })),
+                )
+            }),
         )
         // ── Mount Catalog Bounded Context ─────────────────────────────────────
         // Zero-argument — CatalogModule resolves Db/Cache/EventBus from App

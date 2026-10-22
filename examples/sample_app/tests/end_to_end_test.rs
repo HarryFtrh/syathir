@@ -375,4 +375,99 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     let id_json: serde_json::Value = serde_json::from_slice(&id_bytes).unwrap();
     assert_eq!(id_json["greeting"], "Selamat datang di Syathir!");
+
+    // -------------------------------------------------------------
+    // 10. INTERACTIVE OPENAPI DOCUMENTATION (SCALAR & SWAGGER UI)
+    // -------------------------------------------------------------
+    let docs_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/docs").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(docs_res.status(), StatusCode::OK);
+    let docs_bytes = axum::body::to_bytes(docs_res.into_body(), 1024 * 64).await.unwrap();
+    let docs_html = String::from_utf8_lossy(&docs_bytes);
+    assert!(docs_html.contains("@scalar/api-reference"));
+
+    let swagger_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/docs/swagger").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(swagger_res.status(), StatusCode::OK);
+    let swagger_bytes = axum::body::to_bytes(swagger_res.into_body(), 1024 * 64).await.unwrap();
+    let swagger_html = String::from_utf8_lossy(&swagger_bytes);
+    assert!(swagger_html.contains("swagger-ui-dist"));
+
+    // -------------------------------------------------------------
+    // 11. REAL-TIME MULTI-CHANNEL SSE BROADCAST ENGINE
+    // -------------------------------------------------------------
+    let publish_payload = json!({
+        "event": "order.created",
+        "data": { "order_id": 8801, "total": 1499000 }
+    });
+    let publish_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/events/orders/publish")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(publish_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(publish_res.status(), StatusCode::OK);
+
+    // -------------------------------------------------------------
+    // 12. WEBHOOK SIGNATURE VERIFICATION WITH REPLAY PROTECTION
+    // -------------------------------------------------------------
+    let webhook_body = b"{\"event\":\"payment.success\",\"order_id\":8801}";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    // Invalid signature -> 401 Unauthorized
+    let unauth_webhook = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/webhooks/payment")
+                .header("x-signature", "invalid_hmac_hex")
+                .header("x-timestamp", now.to_string())
+                .body(Body::from(webhook_body.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_webhook.status(), StatusCode::UNAUTHORIZED);
+
+    // Valid HMAC calculation -> 200 OK
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let mut mac = Hmac::<Sha256>::new_from_slice(b"secret_webhook_key_2026").unwrap();
+    let mut signed_data = Vec::new();
+    signed_data.extend_from_slice(now.to_string().as_bytes());
+    signed_data.push(b'.');
+    signed_data.extend_from_slice(webhook_body);
+    mac.update(&signed_data);
+    let valid_signature = hex::encode(mac.finalize().into_bytes());
+
+    let auth_webhook = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/webhooks/payment")
+                .header("x-signature", valid_signature)
+                .header("x-timestamp", now.to_string())
+                .body(Body::from(webhook_body.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth_webhook.status(), StatusCode::OK);
 }

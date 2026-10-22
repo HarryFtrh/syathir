@@ -19,3 +19,6 @@ sea-orm = { version = "1.1", default-features = false, features = ["macros", "sq
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+hex = "0.4"
+hmac = "0.12"
+sha2 = "0.10"
