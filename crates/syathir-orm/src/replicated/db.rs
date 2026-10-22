@@ -52,6 +52,18 @@ impl ReplicatedDb {
         Ok(Self::new(primary, replica))
     }
 
+    /// Create a request-scoped handle with an independent sticky read-after-write flag.
+    ///
+    /// Prevents writes in one concurrent HTTP request from inadvertently sticking reads
+    /// to the primary database in unrelated parallel requests.
+    pub fn scoped(&self) -> Self {
+        Self {
+            primary: self.primary.clone(),
+            replica: self.replica.clone(),
+            sticky_primary: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     /// Explicit handle to primary database connection (escape hatch for manual writes).
     pub fn write(&self) -> &Db {
         &self.primary

@@ -64,5 +64,15 @@ mod tests {
         // 3. Reset sticky flag
         replicated.reset_sticky();
         assert!(!replicated.is_sticky());
+
+        // 4. Request-scoped instance maintains independent sticky isolation
+        let req_a = replicated.scoped();
+        let req_b = replicated.scoped();
+        assert!(!req_a.is_sticky());
+        assert!(!req_b.is_sticky());
+
+        req_a.mark_written();
+        assert!(req_a.is_sticky());
+        assert!(!req_b.is_sticky()); // req_b remains untouched!
     }
 }

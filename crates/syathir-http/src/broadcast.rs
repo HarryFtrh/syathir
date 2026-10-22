@@ -76,6 +76,14 @@ impl BroadcastHub {
     pub async fn channel_count(&self) -> usize {
         self.channels.read().await.len()
     }
+
+    /// Prune channels that have zero active subscribers, reclaiming memory.
+    pub async fn prune_empty(&self) -> usize {
+        let mut guard = self.channels.write().await;
+        let initial_len = guard.len();
+        guard.retain(|_, tx| tx.receiver_count() > 0);
+        initial_len.saturating_sub(guard.len())
+    }
 }
 
 /// Handler serving SSE stream for a specific channel.
@@ -125,5 +133,21 @@ mod tests {
         let hub = BroadcastHub::new();
         let sent = hub.publish("empty_channel", "ping", json!({})).await;
         assert_eq!(sent, 0);
+    }
+
+    #[tokio::test]
+    async fn test_broadcast_prune_empty() {
+        let hub = BroadcastHub::new();
+        let rx = hub.subscribe("temp_channel").await;
+        assert_eq!(hub.channel_count().await, 1);
+
+        // Pruning while receiver exists should not prune
+        assert_eq!(hub.prune_empty().await, 0);
+        assert_eq!(hub.channel_count().await, 1);
+
+        // Drop receiver and prune
+        drop(rx);
+        assert_eq!(hub.prune_empty().await, 1);
+        assert_eq!(hub.channel_count().await, 0);
     }
 }

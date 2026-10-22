@@ -53,6 +53,17 @@ impl Default for UploadConfig {
     }
 }
 
+/// RAII guard ensuring incomplete or aborted spool files are deleted on drop/error.
+struct SpoolCleanupGuard(Option<PathBuf>);
+
+impl Drop for SpoolCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Extractor for multipart form requests containing fields and files.
 #[derive(Debug, Clone, Default)]
 pub struct MultipartForm {
@@ -130,6 +141,7 @@ where
             if file_name.is_some() {
                 let mut buffer = Vec::new();
                 let mut spooled_file: Option<(tokio::fs::File, PathBuf)> = None;
+                let mut spool_guard = SpoolCleanupGuard(None);
                 let mut total_size = 0usize;
 
                 while let Some(chunk) = field.chunk().await.map_err(|e| {
@@ -218,6 +230,7 @@ where
 
                         buffer.clear();
                         buffer.shrink_to_fit();
+                        spool_guard.0 = Some(temp_path.clone());
                         spooled_file = Some((file, temp_path));
                     } else {
                         buffer.extend_from_slice(&chunk);
@@ -235,6 +248,8 @@ where
                         )
                             .into_response()
                     })?;
+                    // Disarm guard since file was successfully finalized
+                    spool_guard.0 = None;
                     UploadedFile::spooled(
                         field_name.clone(),
                         file_name,

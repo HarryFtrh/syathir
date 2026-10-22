@@ -52,9 +52,10 @@ impl SingleFlight {
                     // Receiver lagged behind buffer; fallback to executing directly
                     fetcher().await
                 }
-                Err(broadcast::error::RecvError::Closed) => Err(SyathirError::Internal(
-                    "SingleFlight leader dropped without returning result".to_string(),
-                )),
+                Err(broadcast::error::RecvError::Closed) => {
+                    // Leader task was cancelled or dropped; safely fallback to executing directly
+                    fetcher().await
+                }
             };
         }
 
@@ -93,5 +94,72 @@ impl<'a> Drop for FlightGuard<'a> {
             let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
             map.remove(self.key);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn test_singleflight_deduplication() {
+        let sf = Arc::new(SingleFlight::new());
+        let counter = Arc::new(AtomicU32::new(0));
+
+        let mut handles = Vec::new();
+        for _ in 0..10 {
+            let sf_clone = sf.clone();
+            let c_clone = counter.clone();
+            handles.push(tokio::spawn(async move {
+                sf_clone
+                    .execute("heavy_key", move || async move {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        c_clone.fetch_add(1, Ordering::SeqCst);
+                        Ok("result_data".to_string())
+                    })
+                    .await
+            }));
+        }
+
+        for h in handles {
+            let res = h.await.unwrap().unwrap();
+            assert_eq!(res, "result_data");
+        }
+
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_singleflight_leader_cancelled_fallback() {
+        let sf = Arc::new(SingleFlight::new());
+
+        // Spawn leader that is aborted prematurely
+        let sf_clone = sf.clone();
+        let leader_handle = tokio::spawn(async move {
+            sf_clone
+                .execute("cancel_key", || async {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    Ok("leader_result".to_string())
+                })
+                .await
+        });
+
+        // Ensure leader has started and registered the flight
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Abort the leader task
+        leader_handle.abort();
+
+        // Follower should smoothly fall back to executing fetcher directly
+        let res = sf
+            .execute("cancel_key", || async {
+                Ok("fallback_result".to_string())
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(res, "fallback_result");
     }
 }

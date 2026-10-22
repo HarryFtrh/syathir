@@ -197,7 +197,13 @@ impl Socialite {
             .await
             .map_err(|e| SyathirError::Internal(format!("Failed to parse GitHub profile JSON: {e}")))?;
 
-        let id = profile["id"].to_string();
+        let id = if let Some(n) = profile["id"].as_i64() {
+            n.to_string()
+        } else if let Some(s) = profile["id"].as_str() {
+            s.to_string()
+        } else {
+            profile["id"].to_string()
+        };
         let name = profile["name"].as_str().map(|s| s.to_string());
         let email = profile["email"].as_str().map(|s| s.to_string());
         let avatar_url = profile["avatar_url"].as_str().map(|s| s.to_string());
