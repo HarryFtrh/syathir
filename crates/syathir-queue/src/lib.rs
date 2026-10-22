@@ -599,6 +599,9 @@ impl Queue for RedisQueue {
 }
 
 #[cfg(feature = "database-driver")]
+use sea_orm::ConnectionTrait;
+
+#[cfg(feature = "database-driver")]
 #[derive(Clone, Debug)]
 pub struct DatabaseQueue {
     db: sea_orm::DatabaseConnection,
@@ -654,7 +657,7 @@ impl DatabaseQueue {
 
     /// Automatically ensure the job queue table and indexes exist.
     pub async fn ensure_table(&self) -> Result<()> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use sea_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
 
@@ -701,10 +704,24 @@ impl DatabaseQueue {
     }
 
     pub async fn push_payload(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
-        use sea_orm::{ConnectionTrait, Statement};
+        self.push_payload_conn(&self.db, name, payload, max_retries).await
+    }
+
+    /// Push a job payload within an active database connection or transaction.
+    ///
+    /// Essential for the **Transactional Outbox Pattern**, ensuring business mutations
+    /// and background job dispatches succeed or roll back atomically together.
+    pub async fn push_payload_conn<C: sea_orm::ConnectionTrait>(
+        &self,
+        conn: &C,
+        name: &str,
+        payload: &str,
+        max_retries: u32,
+    ) -> Result<String> {
+        use sea_orm::Statement;
         let id = format!("job-{}", Uuid::new_v4());
         let now = current_timestamp_ms() as i64;
-        let backend = self.db.get_database_backend();
+        let backend = conn.get_database_backend();
         let table = &self.table_name;
 
         let sql = match backend {
@@ -730,16 +747,27 @@ impl DatabaseQueue {
             ],
         );
 
-        self.db
-            .execute(stmt)
+        conn.execute(stmt)
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to insert queued job: {e}")))?;
 
         Ok(id)
     }
 
+    /// Transactional Outbox: atomically push a Job within an active database transaction.
+    pub async fn push_in_tx(
+        &self,
+        tx: &sea_orm::DatabaseTransaction,
+        job: Box<dyn Job>,
+    ) -> Result<String> {
+        let name = job.job_name();
+        let payload = job.serialize_payload()?;
+        let retries = job.max_retries();
+        self.push_payload_conn(tx, name, &payload, retries).await
+    }
+
     pub async fn pop_payload(&self) -> Result<Option<JobPayload>> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use sea_orm::Statement;
         let now = current_timestamp_ms() as i64;
         let table = &self.table_name;
 
@@ -817,7 +845,7 @@ impl DatabaseQueue {
     }
 
     pub async fn count(&self) -> Result<usize> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use sea_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
         let sql = match backend {

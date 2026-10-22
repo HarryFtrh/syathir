@@ -1,0 +1,232 @@
+//! Enterprise Audit Trail & Activity Logging.
+//!
+//! Provides compliance-ready change tracking (who changed what, old vs new values,
+//! actor IP, action, timestamp) satisfying ISO 27001, GDPR, and financial regulations.
+
+use chrono::Utc;
+use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use syathir_core::{Result, SyathirError};
+
+/// Standard enterprise audit log record.
+#[derive(Clone, Debug, Serialize, Deserialize, FromQueryResult)]
+pub struct AuditLog {
+    pub id: i64,
+    pub actor_id: Option<String>,
+    pub actor_ip: Option<String>,
+    pub action: String,
+    pub auditable_type: String,
+    pub auditable_id: String,
+    pub old_values: Option<String>,
+    pub new_values: Option<String>,
+    pub created_at: String,
+}
+
+/// Trait implemented by models or entities that participate in automated audit logging.
+pub trait Auditable {
+    /// Type identifier for the model (e.g. "Product", "Order", "User").
+    fn auditable_type() -> &'static str;
+
+    /// Primary key or unique identifier string for the record.
+    fn auditable_id(&self) -> String;
+}
+
+/// Central audit logging service.
+#[derive(Clone, Default)]
+pub struct AuditLogger;
+
+impl AuditLogger {
+    /// Create a new AuditLogger service.
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Ensure the `syathir_audit_logs` table exists across Postgres, MySQL, or SQLite.
+    pub async fn ensure_table<C: ConnectionTrait>(&self, conn: &C) -> Result<()> {
+        let backend = conn.get_database_backend();
+        let ddl = match backend {
+            DatabaseBackend::Postgres => {
+                r#"CREATE TABLE IF NOT EXISTS syathir_audit_logs (
+                    id BIGSERIAL PRIMARY KEY,
+                    actor_id VARCHAR(128),
+                    actor_ip VARCHAR(64),
+                    action VARCHAR(64) NOT NULL,
+                    auditable_type VARCHAR(128) NOT NULL,
+                    auditable_id VARCHAR(128) NOT NULL,
+                    old_values JSONB,
+                    new_values JSONB,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_audit_auditable ON syathir_audit_logs(auditable_type, auditable_id);
+                CREATE INDEX IF NOT EXISTS idx_audit_actor ON syathir_audit_logs(actor_id);"#
+            }
+            DatabaseBackend::MySql => {
+                r#"CREATE TABLE IF NOT EXISTS syathir_audit_logs (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    actor_id VARCHAR(128),
+                    actor_ip VARCHAR(64),
+                    action VARCHAR(64) NOT NULL,
+                    auditable_type VARCHAR(128) NOT NULL,
+                    auditable_id VARCHAR(128) NOT NULL,
+                    old_values JSON,
+                    new_values JSON,
+                    created_at DATETIME NOT NULL
+                );
+                CREATE INDEX idx_audit_auditable ON syathir_audit_logs(auditable_type, auditable_id);"#
+            }
+            DatabaseBackend::Sqlite => {
+                r#"CREATE TABLE IF NOT EXISTS syathir_audit_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    actor_id TEXT,
+                    actor_ip TEXT,
+                    action TEXT NOT NULL,
+                    auditable_type TEXT NOT NULL,
+                    auditable_id TEXT NOT NULL,
+                    old_values TEXT,
+                    new_values TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_audit_auditable ON syathir_audit_logs(auditable_type, auditable_id);"#
+            }
+        };
+
+        for stmt_str in ddl.split(';') {
+            let trimmed = stmt_str.trim();
+            if !trimmed.is_empty() {
+                let stmt = Statement::from_string(backend, trimmed.to_string());
+                conn.execute(stmt)
+                    .await
+                    .map_err(|e| SyathirError::Database(e.to_string()))?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Record an audit event into the database within an active connection or transaction.
+    pub async fn record<C: ConnectionTrait>(
+        &self,
+        conn: &C,
+        actor_id: Option<&str>,
+        actor_ip: Option<&str>,
+        action: &str,
+        auditable_type: &str,
+        auditable_id: &str,
+        old_values: Option<&Value>,
+        new_values: Option<&Value>,
+    ) -> Result<()> {
+        let backend = conn.get_database_backend();
+        let now_str = Utc::now().to_rfc3339();
+        let old_str = old_values.map(|v| v.to_string());
+        let new_str = new_values.map(|v| v.to_string());
+
+        let sql = match backend {
+            DatabaseBackend::Postgres => {
+                "INSERT INTO syathir_audit_logs (actor_id, actor_ip, action, auditable_type, auditable_id, old_values, new_values, created_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8)"
+            }
+            DatabaseBackend::MySql | DatabaseBackend::Sqlite => {
+                "INSERT INTO syathir_audit_logs (actor_id, actor_ip, action, auditable_type, auditable_id, old_values, new_values, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            }
+        };
+
+        let values = vec![
+            actor_id.map(|s| s.to_string()).into(),
+            actor_ip.map(|s| s.to_string()).into(),
+            action.to_string().into(),
+            auditable_type.to_string().into(),
+            auditable_id.to_string().into(),
+            old_str.into(),
+            new_str.into(),
+            now_str.into(),
+        ];
+
+        let stmt = Statement::from_sql_and_values(backend, sql, values);
+        conn.execute(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
+    /// Fetch audit history for a specific entity.
+    pub async fn for_entity<C: ConnectionTrait>(
+        &self,
+        conn: &C,
+        auditable_type: &str,
+        auditable_id: &str,
+    ) -> Result<Vec<AuditLog>> {
+        let backend = conn.get_database_backend();
+        let sql = match backend {
+            DatabaseBackend::Postgres => {
+                "SELECT id, actor_id, actor_ip, action, auditable_type, auditable_id, old_values::text, new_values::text, created_at::text FROM syathir_audit_logs WHERE auditable_type = $1 AND auditable_id = $2 ORDER BY id DESC"
+            }
+            DatabaseBackend::MySql | DatabaseBackend::Sqlite => {
+                "SELECT id, actor_id, actor_ip, action, auditable_type, auditable_id, old_values, new_values, created_at FROM syathir_audit_logs WHERE auditable_type = ? AND auditable_id = ? ORDER BY id DESC"
+            }
+        };
+
+        let values = vec![auditable_type.to_string().into(), auditable_id.to_string().into()];
+        let stmt = Statement::from_sql_and_values(backend, sql, values);
+
+        let logs = AuditLog::find_by_statement(stmt)
+            .all(conn)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+
+        Ok(logs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use serde_json::json;
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn test_audit_logger_lifecycle() {
+        let db = Db::memory().await.unwrap();
+        let logger = AuditLogger::new();
+
+        logger.ensure_table(&db.conn).await.unwrap();
+
+        // 1. Log create
+        logger
+            .record(
+                &db.conn,
+                Some("user_101"),
+                Some("192.168.1.10"),
+                "create",
+                "Product",
+                "prod_42",
+                None,
+                Some(&json!({ "name": "Mechanical Keyboard", "price": 1200000 })),
+            )
+            .await
+            .unwrap();
+
+        // 2. Log update
+        logger
+            .record(
+                &db.conn,
+                Some("user_101"),
+                Some("192.168.1.10"),
+                "update",
+                "Product",
+                "prod_42",
+                Some(&json!({ "price": 1200000 })),
+                Some(&json!({ "price": 990000 })),
+            )
+            .await
+            .unwrap();
+
+        // 3. Query history
+        let history = logger.for_entity(&db.conn, "Product", "prod_42").await.unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].action, "update");
+        assert_eq!(history[1].action, "create");
+        assert_eq!(history[0].actor_id.as_deref(), Some("user_101"));
+    }
+}

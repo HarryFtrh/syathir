@@ -2,12 +2,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod audit;
 pub mod clickhouse;
 mod db;
 mod migrate;
 pub mod replicated;
 pub mod soft_delete;
 
+pub use audit::{AuditLog, AuditLogger, Auditable};
 pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
 
 pub use clickhouse::{ClickHouseClient, ClickHouseConfig, ClickHouseDdl};
