@@ -5,6 +5,7 @@
 pub mod acme;
 pub mod broadcast;
 pub mod csrf;
+pub mod health;
 pub mod idempotency;
 pub mod middleware;
 pub mod openapi_ui;
@@ -17,6 +18,9 @@ pub mod upload;
 
 pub use acme::AcmeConfig;
 pub use broadcast::{BroadcastHub, BroadcastMessage};
+pub use health::{
+    comprehensive_health_handler, ComponentHealth, HealthCheckRegistry, HealthReport, HealthStatus,
+};
 pub use openapi_ui::{render_scalar_html, render_swagger_html};
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
 
@@ -421,6 +425,26 @@ impl App {
                     "status": "ok",
                     "live": true
                 }))
+            }),
+        )
+        .route("/readyz", crate::routing::get(readyz_handler))
+    }
+
+    /// Register a comprehensive multi-component health registry at `/healthz`.
+    ///
+    /// Evaluates all registered dependency checks and returns a detailed JSON diagnostic
+    /// report with HTTP 200 OK or HTTP 503 Service Unavailable.
+    pub fn with_health_registry(self, registry: Arc<HealthCheckRegistry>) -> Self {
+        self.route(
+            "/healthz",
+            crate::routing::get({
+                let reg = registry.clone();
+                move || {
+                    let reg = reg.clone();
+                    async move {
+                        reg.evaluate().await
+                    }
+                }
             }),
         )
         .route("/readyz", crate::routing::get(readyz_handler))

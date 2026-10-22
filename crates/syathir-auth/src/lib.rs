@@ -11,6 +11,7 @@ pub mod session;
 pub mod socialite;
 pub mod throttle;
 pub mod token;
+pub mod totp;
 
 pub use extract::{bearer_auth, AuthUser, CurrentUser, MaybeUser};
 pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
@@ -31,6 +32,7 @@ pub use session::{
 pub use socialite::{SocialProvider, SocialUser, Socialite};
 pub use throttle::{LoginThrottler, ThrottleConfig};
 pub use token::{MemoryTokenStore, TokenStore};
+pub use totp::{Totp, DEFAULT_TOTP_DIGITS, DEFAULT_TOTP_STEP_SECS, DEFAULT_TOTP_TOLERANCE_STEPS};
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};

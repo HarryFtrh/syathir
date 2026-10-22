@@ -218,7 +218,7 @@ pub mod prelude {
         extract_session_token, generate_reset_token, hash_password, verify_password,
         verify_reset_token, Argon2Hasher, Auth, AuthUser, Credentials, CurrentUser, Hasher,
         LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, SocialProvider,
-        SocialUser, Socialite, ThrottleConfig, TokenStore, User, UserProvider, UserRecord,
+        SocialUser, Socialite, ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord,
         SESSION_COOKIE_NAME,
     };
     #[cfg(all(feature = "cache", feature = "http"))]
@@ -268,6 +268,7 @@ pub mod prelude {
         BroadcastMessage,
         Bytes,
         // Axum extractors
+        ComponentHealth,
         ConnectInfo,
         CsrfConfig,
         CsrfProtection,
@@ -279,6 +280,9 @@ pub mod prelude {
         HeaderMap,
         HeaderName,
         HeaderValue,
+        HealthCheckRegistry,
+        HealthReport,
+        HealthStatus,
         Html,
         HttpResult,
         IdempotencyStore,

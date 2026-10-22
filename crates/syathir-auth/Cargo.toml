@@ -15,6 +15,7 @@ hmac = "0.12"
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha1 = "0.10"
 sha2 = "0.10"
 syathir-core = { workspace = true }
 tokio = { workspace = true }
