@@ -2067,8 +2067,38 @@ services:
     restart: unless-stopped
     ports:
       - "80:80"
+      - "443:443"
+    environment:
+      - PINGORA_UPSTREAM=app:8000
+      - PINGORA_LISTEN=0.0.0.0:80
+      - PINGORA_HEALTH_PATH=/readyz
+    volumes:
+      - certs_data:/etc/pingora/certs:ro
     depends_on:
       - app
+
+  # ACME Zero-Touch Companion: Otomatis meminta & memperbarui sertifikat Let's Encrypt
+  acme:
+    image: go-acme/lego:v4.19
+    restart: unless-stopped
+    entrypoint: /bin/sh
+    command: >
+      -c 'if [ -z "$$APP_DOMAIN" ] || [ "$$APP_DOMAIN" = "localhost" ]; then
+            echo "[ACME] Mode lokal/HTTP aktif. Let'\''s Encrypt tidak dijalankan.";
+            sleep infinity;
+          else
+            echo "[ACME] Mengambil sertifikat SSL otomatis untuk $$APP_DOMAIN...";
+            lego --email="$$ACME_EMAIL" --domains="$$APP_DOMAIN" --http --accept-tos run;
+            while true; do
+              sleep 86400;
+              lego --email="$$ACME_EMAIL" --domains="$$APP_DOMAIN" --http --accept-tos renew;
+            done
+          fi'
+    environment:
+      - APP_DOMAIN=${{APP_DOMAIN:-localhost}}
+      - ACME_EMAIL=${{ACME_EMAIL:-admin@localhost}}
+    volumes:
+      - certs_data:/.lego/certificates
 
   db:
     image: postgres:17-alpine
@@ -2087,6 +2117,7 @@ services:
 
 volumes:
   pgdata:
+  certs_data:
 "#
     );
 
