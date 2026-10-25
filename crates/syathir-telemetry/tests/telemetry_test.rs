@@ -92,8 +92,7 @@ async fn test_telescope_dashboard_and_middleware() {
     let app = Router::new()
         .route("/api/users", get(|| async { "user-list" }))
         .merge(telescope_routes(telescope.clone()))
-        .layer(from_fn_with_state(telescope.clone(), telescope_middleware))
-        .with_state(telescope.clone());
+        .layer(from_fn_with_state(telescope.clone(), telescope_middleware));
 
     // Hit the user endpoint
     let req = Request::builder()

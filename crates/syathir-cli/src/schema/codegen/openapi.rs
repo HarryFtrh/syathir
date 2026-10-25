@@ -287,10 +287,10 @@ fn field_to_json_schema(field: &Field) -> Value {
     let mut obj = Map::new();
 
     match &field.field_type {
-        ResolvedType::Id | ResolvedType::Int => {
+        ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt => {
             obj.insert("type".to_string(), json!("integer"));
         }
-        ResolvedType::Decimal(_) => {
+        ResolvedType::Decimal(_) | ResolvedType::Double => {
             obj.insert("type".to_string(), json!("number"));
             obj.insert("format".to_string(), json!("double"));
         }
@@ -309,6 +309,17 @@ fn field_to_json_schema(field: &Field) -> Value {
         ResolvedType::DateTime => {
             obj.insert("type".to_string(), json!("string"));
             obj.insert("format".to_string(), json!("date-time"));
+        }
+        ResolvedType::Uuid => {
+            obj.insert("type".to_string(), json!("string"));
+            obj.insert("format".to_string(), json!("uuid"));
+        }
+        ResolvedType::Json => {
+            obj.insert("type".to_string(), json!("object"));
+        }
+        ResolvedType::Bytes => {
+            obj.insert("type".to_string(), json!("string"));
+            obj.insert("format".to_string(), json!("binary"));
         }
         ResolvedType::Enum { name, .. } => {
             obj.insert(

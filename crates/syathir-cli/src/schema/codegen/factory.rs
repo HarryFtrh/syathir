@@ -115,12 +115,15 @@ fn generate_field_default(field: &Field, enums: &[Enum], model: &Model) -> Strin
     }
 
     match &field.field_type {
-        ResolvedType::Id | ResolvedType::Int => "json!(1)".to_string(),
-        ResolvedType::Decimal(_) => "json!(10.0)".to_string(),
+        ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt => "json!(1)".to_string(),
+        ResolvedType::Decimal(_) | ResolvedType::Double => "json!(10.0)".to_string(),
         ResolvedType::String(_) => "json!(\"Sample text\")".to_string(),
         ResolvedType::Text => "json!(\"Sample text content for factory.\")".to_string(),
         ResolvedType::Boolean => "json!(true)".to_string(),
         ResolvedType::DateTime => "json!(\"2026-01-01T00:00:00Z\")".to_string(),
+        ResolvedType::Uuid => "json!(\"00000000-0000-0000-0000-000000000000\")".to_string(),
+        ResolvedType::Json => "json!({})".to_string(),
+        ResolvedType::Bytes => "json!([])".to_string(),
         ResolvedType::Enum {
             name: enum_name, ..
         } => {

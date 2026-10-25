@@ -101,9 +101,13 @@ impl Parser {
         self.expect_token(TokenKind::LBrace)?;
 
         let mut fields = Vec::new();
+        let mut primary_keys = Vec::new();
         let mut composite_uniques = Vec::new();
         let mut composite_indexes = Vec::new();
+        let mut many_to_many = Vec::new();
         let mut is_tenant_scoped = false;
+        let mut is_soft_deletes = false;
+        let mut has_timestamps = false;
 
         while !self.check(&TokenKind::RBrace) && !self.is_eof() {
             if self.check(&TokenKind::At) {
@@ -134,6 +138,7 @@ impl Parser {
                         span: dir_span,
                     });
                 } else if dir_name.eq_ignore_ascii_case("timestamps") {
+                    has_timestamps = true;
                     fields.push(FieldDef {
                         name: "created_at".to_string(),
                         field_type: FieldType::DateTime,
@@ -157,12 +162,33 @@ impl Parser {
                 } else if dir_name.eq_ignore_ascii_case("soft_deletes")
                     || dir_name.eq_ignore_ascii_case("softdeletes")
                 {
+                    is_soft_deletes = true;
                     fields.push(FieldDef {
                         name: "deleted_at".to_string(),
                         field_type: FieldType::DateTime,
                         optional: true,
                         attributes: Vec::new(),
                         span: dir_span,
+                    });
+                } else if dir_name.eq_ignore_ascii_case("manytomany")
+                    || dir_name.eq_ignore_ascii_case("many_to_many")
+                {
+                    self.expect_token(TokenKind::LParen)?;
+                    let target_model = self.expect_ident()?;
+                    let mut pivot_table = None;
+                    if self.match_token(&TokenKind::Comma) {
+                        let key = self.expect_ident()?;
+                        if key.eq_ignore_ascii_case("pivot") || key.eq_ignore_ascii_case("through")
+                        {
+                            let _ = self.match_token(&TokenKind::Colon);
+                            let _ = self.match_token(&TokenKind::Eq);
+                            pivot_table = Some(self.expect_ident()?);
+                        }
+                    }
+                    self.expect_token(TokenKind::RParen)?;
+                    many_to_many.push(super::ast::ManyToManyDef {
+                        target_model,
+                        pivot_table,
                     });
                 } else {
                     self.expect_token(TokenKind::LParen)?;
@@ -178,18 +204,30 @@ impl Parser {
                         composite_uniques.push(cols);
                     } else if dir_name.eq_ignore_ascii_case("index") {
                         composite_indexes.push(cols);
+                    } else if dir_name.eq_ignore_ascii_case("primary")
+                        || dir_name.eq_ignore_ascii_case("id")
+                    {
+                        primary_keys = cols;
                     } else {
                         return Err(Diagnostic::error(
                             "E0001",
                             format!("Unknown model-level directive `@{dir_name}`"),
                             dir_span,
                         )
-                        .with_help("supported model-level directives: @tenant, @timestamps, @soft_deletes, @unique(col1, col2), @index(col1, col2)")
+                        .with_help("supported model-level directives: @tenant, @timestamps, @soft_deletes, @primary(col1, col2), @unique(col1, col2), @index(col1, col2), @manyToMany(Model, pivot: Table)")
                         .boxed());
                     }
                 }
             } else {
                 fields.push(self.parse_field()?);
+            }
+        }
+
+        if primary_keys.is_empty() {
+            for f in &fields {
+                if f.is_primary() {
+                    primary_keys.push(f.name.clone());
+                }
             }
         }
 
@@ -199,9 +237,13 @@ impl Parser {
         Ok(ModelDef {
             name: name_tok,
             fields,
+            primary_keys,
             composite_uniques,
             composite_indexes,
+            many_to_many,
             is_tenant_scoped,
+            is_soft_deletes,
+            has_timestamps,
             span,
         })
     }
@@ -283,6 +325,7 @@ impl Parser {
             }
             "text" => Ok(FieldType::Text),
             "int" | "integer" => Ok(FieldType::Int),
+            "bigint" | "biginteger" => Ok(FieldType::BigInt),
             "decimal" | "float" => {
                 let mut precision = None;
                 if self.match_token(&TokenKind::LParen) {
@@ -294,8 +337,12 @@ impl Parser {
                 }
                 Ok(FieldType::Decimal(precision))
             }
+            "double" => Ok(FieldType::Double),
             "bool" | "boolean" => Ok(FieldType::Boolean),
             "datetime" | "timestamp" => Ok(FieldType::DateTime),
+            "uuid" => Ok(FieldType::Uuid),
+            "json" | "jsonb" => Ok(FieldType::Json),
+            "bytes" | "blob" | "binary" => Ok(FieldType::Bytes),
             _ => Ok(FieldType::Custom(type_name)),
         }
     }
@@ -338,11 +385,27 @@ impl Parser {
                 let rparen = self.expect_token(TokenKind::RParen)?;
                 (Attribute::Default(val), rparen.span.end)
             }
-            "references" => {
+            "check" => {
+                self.expect_token(TokenKind::LParen)?;
+                let expr = match self.peek().map(|t| &t.kind) {
+                    Some(TokenKind::StringLit(s)) => {
+                        let s = s.clone();
+                        self.advance();
+                        s
+                    }
+                    _ => self.expect_ident()?,
+                };
+                let rparen = self.expect_token(TokenKind::RParen)?;
+                (Attribute::Check(expr), rparen.span.end)
+            }
+            "references" | "relation" => {
                 self.expect_token(TokenKind::LParen)?;
                 let target_model = self.expect_ident()?;
-                self.expect_token(TokenKind::Dot)?;
-                let target_field = self.expect_ident()?;
+                let target_field = if self.match_token(&TokenKind::Dot) {
+                    self.expect_ident()?
+                } else {
+                    "id".to_string()
+                };
 
                 let mut on_delete = None;
                 if self.match_token(&TokenKind::Comma) {
@@ -418,6 +481,7 @@ impl Parser {
                     "false" => Ok(DefaultValue::Boolean(false)),
                     "null" => Ok(DefaultValue::Null),
                     "now" => Ok(DefaultValue::Now),
+                    "uuid" => Ok(DefaultValue::Uuid),
                     other => Ok(DefaultValue::String(other.to_string())),
                 }
             }
@@ -481,7 +545,13 @@ impl Parser {
                     {
                         return true;
                     }
-                    if name.eq_ignore_ascii_case("unique") || name.eq_ignore_ascii_case("index") {
+                    if name.eq_ignore_ascii_case("unique")
+                        || name.eq_ignore_ascii_case("index")
+                        || name.eq_ignore_ascii_case("primary")
+                        || name.eq_ignore_ascii_case("id")
+                        || name.eq_ignore_ascii_case("manytomany")
+                        || name.eq_ignore_ascii_case("many_to_many")
+                    {
                         if let Some(tok2) = self.tokens.get(self.cursor + 2) {
                             return tok2.kind == TokenKind::LParen;
                         }

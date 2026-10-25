@@ -36,11 +36,19 @@ pub struct Model {
     pub fields: Vec<Field>,
     pub primary_key: Option<FieldId>,
     #[serde(default)]
+    pub primary_keys: Vec<String>,
+    #[serde(default)]
     pub composite_uniques: Vec<Vec<String>>,
     #[serde(default)]
     pub composite_indexes: Vec<Vec<String>>,
     #[serde(default)]
+    pub many_to_many: Vec<super::ast::ManyToManyDef>,
+    #[serde(default)]
     pub is_tenant_scoped: bool,
+    #[serde(default)]
+    pub is_soft_deletes: bool,
+    #[serde(default)]
+    pub has_timestamps: bool,
     pub span: Span,
 }
 
@@ -75,6 +83,8 @@ pub struct Field {
     pub is_email: bool,
     pub default_value: Option<ResolvedDefault>,
     pub foreign_key: Option<ResolvedForeignKey>,
+    #[serde(default)]
+    pub check_expr: Option<String>,
     pub span: Span,
 }
 
@@ -84,9 +94,14 @@ pub enum ResolvedType {
     String(Option<usize>),
     Text,
     Int,
+    BigInt,
     Decimal(Option<(u8, u8)>),
+    Double,
     Boolean,
     DateTime,
+    Uuid,
+    Json,
+    Bytes,
     Enum { name: String, variants: Vec<String> },
 }
 
@@ -98,6 +113,7 @@ pub enum ResolvedDefault {
     Boolean(bool),
     Null,
     Now,
+    Uuid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

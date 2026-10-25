@@ -10,9 +10,14 @@ pub trait SqlDialect {
     fn string_type(&self, len: Option<usize>) -> String;
     fn text_type(&self) -> &str;
     fn int_type(&self) -> &str;
+    fn bigint_type(&self) -> &str;
     fn decimal_type(&self, precision: Option<(u8, u8)>) -> String;
+    fn double_type(&self) -> &str;
     fn boolean_type(&self) -> &str;
     fn datetime_type(&self) -> &str;
+    fn uuid_type(&self) -> &str;
+    fn json_type(&self) -> &str;
+    fn bytes_type(&self) -> &str;
     fn default_now_clause(&self) -> &str;
 
     fn sql_type(&self, ty: &ResolvedType) -> String {
@@ -21,9 +26,14 @@ pub trait SqlDialect {
             ResolvedType::String(len) => self.string_type(*len),
             ResolvedType::Text => self.text_type().to_string(),
             ResolvedType::Int => self.int_type().to_string(),
+            ResolvedType::BigInt => self.bigint_type().to_string(),
             ResolvedType::Decimal(precision) => self.decimal_type(*precision),
+            ResolvedType::Double => self.double_type().to_string(),
             ResolvedType::Boolean => self.boolean_type().to_string(),
             ResolvedType::DateTime => self.datetime_type().to_string(),
+            ResolvedType::Uuid => self.uuid_type().to_string(),
+            ResolvedType::Json => self.json_type().to_string(),
+            ResolvedType::Bytes => self.bytes_type().to_string(),
             ResolvedType::Enum { .. } => "VARCHAR(50)".to_string(),
         }
     }
@@ -62,9 +72,17 @@ impl SqlDialect for SqliteDialect {
         "INTEGER"
     }
 
+    fn bigint_type(&self) -> &str {
+        "INTEGER"
+    }
+
     fn decimal_type(&self, precision: Option<(u8, u8)>) -> String {
         let (p, s) = precision.unwrap_or((12, 2));
         format!("DECIMAL({p}, {s})")
+    }
+
+    fn double_type(&self) -> &str {
+        "REAL"
     }
 
     fn boolean_type(&self) -> &str {
@@ -73,6 +91,18 @@ impl SqlDialect for SqliteDialect {
 
     fn datetime_type(&self) -> &str {
         "TEXT"
+    }
+
+    fn uuid_type(&self) -> &str {
+        "TEXT"
+    }
+
+    fn json_type(&self) -> &str {
+        "TEXT"
+    }
+
+    fn bytes_type(&self) -> &str {
+        "BLOB"
     }
 
     fn default_now_clause(&self) -> &str {
@@ -113,9 +143,17 @@ impl SqlDialect for PostgresDialect {
         "BIGINT"
     }
 
+    fn bigint_type(&self) -> &str {
+        "BIGINT"
+    }
+
     fn decimal_type(&self, precision: Option<(u8, u8)>) -> String {
         let (p, s) = precision.unwrap_or((12, 2));
         format!("NUMERIC({p}, {s})")
+    }
+
+    fn double_type(&self) -> &str {
+        "DOUBLE PRECISION"
     }
 
     fn boolean_type(&self) -> &str {
@@ -124,6 +162,18 @@ impl SqlDialect for PostgresDialect {
 
     fn datetime_type(&self) -> &str {
         "TIMESTAMPTZ"
+    }
+
+    fn uuid_type(&self) -> &str {
+        "UUID"
+    }
+
+    fn json_type(&self) -> &str {
+        "JSONB"
+    }
+
+    fn bytes_type(&self) -> &str {
+        "BYTEA"
     }
 
     fn default_now_clause(&self) -> &str {
@@ -137,8 +187,11 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
     let mut fks = Vec::new();
     let mut indexes = Vec::new();
 
+    let is_composite = model.primary_keys.len() > 1;
+
     for field in &model.fields {
-        let col_def = generate_column_def(field, dialect);
+        let is_pk_field = model.primary_keys.contains(&field.name) || field.is_primary;
+        let col_def = generate_column_def_with_composite(field, dialect, is_composite && is_pk_field);
         columns.push(format!("    {col_def}"));
 
         if let Some(fk) = &field.foreign_key {
@@ -165,6 +218,10 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
     let mut body_elements = columns;
     body_elements.extend(fks);
 
+    if is_composite {
+        body_elements.push(format!("    PRIMARY KEY ({})", model.primary_keys.join(", ")));
+    }
+
     for u_cols in &model.composite_uniques {
         body_elements.push(format!("    UNIQUE ({})", u_cols.join(", ")));
     }
@@ -183,6 +240,29 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
     if !indexes.is_empty() {
         up_sql.push_str("\n\n");
         up_sql.push_str(&indexes.join("\n"));
+    }
+
+    for m2m in &model.many_to_many {
+        let pivot_name = m2m.pivot_table.clone().unwrap_or_else(|| {
+            let mut parts = vec![to_snake_plural(&model.name), to_snake_plural(&m2m.target_model)];
+            parts.sort();
+            parts.join("_")
+        });
+        let source_col = format!("{}_id", to_snake_plural(&model.name).trim_end_matches('s'));
+        let target_col = format!("{}_id", to_snake_plural(&m2m.target_model).trim_end_matches('s'));
+        let target_table = to_snake_plural(&m2m.target_model);
+        let id_type = if dialect.name() == "postgres" { "BIGINT" } else { "INTEGER" };
+        let pivot_ddl = format!(
+            "\n\n-- Many-to-many pivot table for {table_name} <-> {target_table}\n\
+            CREATE TABLE IF NOT EXISTS {pivot_name} (\n\
+                {source_col} {id_type} NOT NULL,\n\
+                {target_col} {id_type} NOT NULL,\n\
+                PRIMARY KEY ({source_col}, {target_col}),\n\
+                FOREIGN KEY ({source_col}) REFERENCES {table_name}(id) ON DELETE CASCADE,\n\
+                FOREIGN KEY ({target_col}) REFERENCES {target_table}(id) ON DELETE CASCADE\n\
+            );"
+        );
+        up_sql.push_str(&pivot_ddl);
     }
 
     if model.is_scoped() && dialect.name() == "postgres" {
@@ -224,9 +304,17 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
 }
 
 pub fn generate_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {
+    generate_column_def_with_composite(field, dialect, false)
+}
+
+pub fn generate_column_def_with_composite(
+    field: &Field,
+    dialect: &dyn SqlDialect,
+    is_composite_pk: bool,
+) -> String {
     let name = &field.name;
 
-    if matches!(field.field_type, ResolvedType::Id) && field.is_primary {
+    if matches!(field.field_type, ResolvedType::Id) && field.is_primary && !is_composite_pk {
         return dialect.id_column(name, true, field.is_autoincrement);
     }
 
@@ -242,9 +330,14 @@ pub fn generate_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {
         ResolvedType::String(len) => def.push_str(&dialect.string_type(*len)),
         ResolvedType::Text => def.push_str(dialect.text_type()),
         ResolvedType::Int => def.push_str(dialect.int_type()),
+        ResolvedType::BigInt => def.push_str(dialect.bigint_type()),
         ResolvedType::Decimal(precision) => def.push_str(&dialect.decimal_type(*precision)),
+        ResolvedType::Double => def.push_str(dialect.double_type()),
         ResolvedType::Boolean => def.push_str(dialect.boolean_type()),
         ResolvedType::DateTime => def.push_str(dialect.datetime_type()),
+        ResolvedType::Uuid => def.push_str(dialect.uuid_type()),
+        ResolvedType::Json => def.push_str(dialect.json_type()),
+        ResolvedType::Bytes => def.push_str(dialect.bytes_type()),
         ResolvedType::Enum { variants, .. } => {
             let quoted: Vec<String> = variants.iter().map(|v| format!("'{v}'")).collect();
             let check = format!("CHECK ({name} IN ({}))", quoted.join(", "));
@@ -252,12 +345,16 @@ pub fn generate_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {
         }
     }
 
-    if !field.optional && !field.is_primary {
+    if (!field.optional && !field.is_primary) || is_composite_pk {
         def.push_str(" NOT NULL");
     }
 
-    if field.is_unique && !field.is_primary {
+    if field.is_unique && !field.is_primary && !is_composite_pk {
         def.push_str(" UNIQUE");
+    }
+
+    if let Some(check_expr) = &field.check_expr {
+        def.push_str(&format!(" CHECK ({check_expr})"));
     }
 
     if let Some(def_val) = &field.default_value {
@@ -291,6 +388,13 @@ pub fn format_default_clause(def_val: &ResolvedDefault, dialect: &dyn SqlDialect
             }
         }
         ResolvedDefault::String(s) => format!("'{s}'"),
+        ResolvedDefault::Uuid => {
+            if dialect.name() == "postgres" {
+                "gen_random_uuid()".to_string()
+            } else {
+                "''".to_string()
+            }
+        }
         ResolvedDefault::Null => "NULL".to_string(),
     }
 }

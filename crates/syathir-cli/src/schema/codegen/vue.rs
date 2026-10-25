@@ -31,11 +31,18 @@ fn to_title(s: &str) -> String {
 /// Convert a Syathir field type to a TypeScript type string.
 fn field_to_ts_type(field: &Field) -> String {
     let base = match &field.field_type {
-        ResolvedType::Id | ResolvedType::Int | ResolvedType::Decimal(_) => "number".to_string(),
-        ResolvedType::String(_) | ResolvedType::Text | ResolvedType::DateTime => {
-            "string".to_string()
-        }
+        ResolvedType::Id
+        | ResolvedType::Int
+        | ResolvedType::BigInt
+        | ResolvedType::Decimal(_)
+        | ResolvedType::Double => "number".to_string(),
+        ResolvedType::String(_)
+        | ResolvedType::Text
+        | ResolvedType::DateTime
+        | ResolvedType::Uuid => "string".to_string(),
         ResolvedType::Boolean => "boolean".to_string(),
+        ResolvedType::Json => "Record<string, unknown>".to_string(),
+        ResolvedType::Bytes => "number[]".to_string(),
         ResolvedType::Enum { name, .. } => name.clone(),
     };
     if field.optional {
@@ -247,7 +254,13 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
     for f in &form_fields {
         let default_val = match &f.field_type {
             ResolvedType::Boolean => "false".to_string(),
-            ResolvedType::Int | ResolvedType::Decimal(_) | ResolvedType::Id => "0".to_string(),
+            ResolvedType::Int
+            | ResolvedType::BigInt
+            | ResolvedType::Decimal(_)
+            | ResolvedType::Double
+            | ResolvedType::Id => "0".to_string(),
+            ResolvedType::Json => "{}".to_string(),
+            ResolvedType::Bytes => "[]".to_string(),
             ResolvedType::Enum {
                 name: enum_name, ..
             } => {
@@ -328,8 +341,12 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
                     f_name = f.name
                 )
             }
-            ResolvedType::Int | ResolvedType::Decimal(_) | ResolvedType::Id => {
-                let step = if matches!(f.field_type, ResolvedType::Decimal(_)) {
+            ResolvedType::Int
+            | ResolvedType::BigInt
+            | ResolvedType::Decimal(_)
+            | ResolvedType::Double
+            | ResolvedType::Id => {
+                let step = if matches!(f.field_type, ResolvedType::Decimal(_) | ResolvedType::Double) {
                     "step=\"0.01\""
                 } else {
                     ""

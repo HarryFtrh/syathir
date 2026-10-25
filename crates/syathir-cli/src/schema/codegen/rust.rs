@@ -330,10 +330,13 @@ fn field_base_rust_type(f: &Field) -> String {
     match &f.field_type {
         ResolvedType::Id => "i64".to_string(),
         ResolvedType::String(_) | ResolvedType::Text => "String".to_string(),
-        ResolvedType::Int => "i64".to_string(),
-        ResolvedType::Decimal(_) => "f64".to_string(),
+        ResolvedType::Int | ResolvedType::BigInt => "i64".to_string(),
+        ResolvedType::Decimal(_) | ResolvedType::Double => "f64".to_string(),
         ResolvedType::Boolean => "bool".to_string(),
         ResolvedType::DateTime => "chrono::DateTime<chrono::Utc>".to_string(),
+        ResolvedType::Uuid => "uuid::Uuid".to_string(),
+        ResolvedType::Json => "serde_json::Value".to_string(),
+        ResolvedType::Bytes => "Vec<u8>".to_string(),
         ResolvedType::Enum { name, .. } => format!("crate::models::enums::{name}"),
     }
 }

@@ -294,26 +294,42 @@ impl<'a> SemanticResolver<'a> {
                 self.verify_field_attributes(model, field);
             }
 
+            for pk_col in &model.primary_keys {
+                if !model.fields.iter().any(|f| &f.name == pk_col) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0306",
+                            format!(
+                                "field `{pk_col}` referenced in primary key does not exist on model `{}`",
+                                model.name
+                            ),
+                            model.span,
+                        )
+                        .with_help("ensure all primary key columns are declared as fields"),
+                    );
+                }
+            }
+
             if primary_count > 1 {
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0303",
                         format!(
-                            "model `{}` has {} primary keys (composite keys not supported)",
+                            "model `{}` has {} primary keys (use model-level `@primary(col1, col2)` for composite keys)",
                             model.name, primary_count
                         ),
                         model.span,
                     )
-                    .with_help("ensure each model has at most one `@primary` key"),
+                    .with_help("ensure each model has at most one inline `@primary` field, or declare composite primary keys using `@primary(...)`"),
                 );
-            } else if primary_count == 0 {
+            } else if model.primary_keys.is_empty() && primary_count == 0 {
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0305",
                         format!("model `{}` has no `@primary` key defined", model.name),
                         model.span,
                     )
-                    .with_help("every model must define exactly one `@primary` field, e.g. `id id @primary`"),
+                    .with_help("every model must define at least one `@primary` field or `@primary(col1, col2)`"),
                 );
             }
         }
@@ -353,7 +369,7 @@ impl<'a> SemanticResolver<'a> {
                     DefaultValue::Integer(_) => {
                         if !matches!(
                             field.field_type,
-                            FieldType::Int | FieldType::Id | FieldType::Decimal(_)
+                            FieldType::Int | FieldType::Id | FieldType::BigInt | FieldType::Decimal(_)
                         ) {
                             self.diagnostics.push(Diagnostic::error(
                                 "E0301",
@@ -366,11 +382,23 @@ impl<'a> SemanticResolver<'a> {
                         }
                     }
                     DefaultValue::Float(_) => {
-                        if !matches!(field.field_type, FieldType::Decimal(_)) {
+                        if !matches!(field.field_type, FieldType::Decimal(_) | FieldType::Double) {
                             self.diagnostics.push(Diagnostic::error(
                                 "E0301",
                                 format!(
-                                    "field `{}.{}` has float default but its type is not `decimal`",
+                                    "field `{}.{}` has float default but its type is not `decimal` or `double`",
+                                    model.name, field.name
+                                ),
+                                attr.span,
+                            ));
+                        }
+                    }
+                    DefaultValue::Uuid => {
+                        if !matches!(field.field_type, FieldType::Uuid | FieldType::String(_)) {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0301",
+                                format!(
+                                    "field `{}.{}` has uuid default but its type is not `uuid` or `string`",
                                     model.name, field.name
                                 ),
                                 attr.span,
@@ -393,7 +421,7 @@ impl<'a> SemanticResolver<'a> {
                             }
                         } else if !matches!(
                             field.field_type,
-                            FieldType::String(_) | FieldType::Text
+                            FieldType::String(_) | FieldType::Text | FieldType::Uuid | FieldType::Json
                         ) {
                             self.diagnostics.push(Diagnostic::error(
                                 "E0301",
@@ -624,6 +652,7 @@ impl<'a> SemanticResolver<'a> {
                                 DefaultValue::Boolean(b) => ResolvedDefault::Boolean(*b),
                                 DefaultValue::Null => ResolvedDefault::Null,
                                 DefaultValue::Now => ResolvedDefault::Now,
+                                DefaultValue::Uuid => ResolvedDefault::Uuid,
                             });
                         }
                         Attribute::References(fk) => {
@@ -668,6 +697,7 @@ impl<'a> SemanticResolver<'a> {
                         .any(|a| matches!(a.node, Attribute::Email)),
                     default_value: resolved_default,
                     foreign_key: resolved_fk,
+                    check_expr: ast_field.check_expression().map(|s| s.to_string()),
                     span: ast_field.span,
                 };
 
@@ -679,9 +709,13 @@ impl<'a> SemanticResolver<'a> {
                 name: ast_model.name.clone(),
                 fields: ir_fields,
                 primary_key,
+                primary_keys: ast_model.primary_keys.clone(),
                 composite_uniques: ast_model.composite_uniques.clone(),
                 composite_indexes: ast_model.composite_indexes.clone(),
+                many_to_many: ast_model.many_to_many.clone(),
                 is_tenant_scoped: ast_model.is_tenant_scoped,
+                is_soft_deletes: ast_model.is_soft_deletes,
+                has_timestamps: ast_model.has_timestamps,
                 span: ast_model.span,
             });
         }
@@ -700,9 +734,14 @@ fn resolve_type(ast_type: &FieldType, symbols: &SymbolTable) -> ResolvedType {
         FieldType::String(len) => ResolvedType::String(*len),
         FieldType::Text => ResolvedType::Text,
         FieldType::Int => ResolvedType::Int,
+        FieldType::BigInt => ResolvedType::BigInt,
         FieldType::Decimal(prec) => ResolvedType::Decimal(*prec),
+        FieldType::Double => ResolvedType::Double,
         FieldType::Boolean => ResolvedType::Boolean,
         FieldType::DateTime => ResolvedType::DateTime,
+        FieldType::Uuid => ResolvedType::Uuid,
+        FieldType::Json => ResolvedType::Json,
+        FieldType::Bytes => ResolvedType::Bytes,
         FieldType::Custom(name) => {
             let variants = symbols
                 .resolve_enum(name)
@@ -722,11 +761,20 @@ fn are_types_compatible(a: &FieldType, b: &FieldType) -> bool {
         | (FieldType::Id, FieldType::Int)
         | (FieldType::Int, FieldType::Id)
         | (FieldType::Int, FieldType::Int)
+        | (FieldType::BigInt, FieldType::BigInt)
+        | (FieldType::BigInt, FieldType::Int)
+        | (FieldType::Int, FieldType::BigInt)
         | (FieldType::String(_), FieldType::String(_))
         | (FieldType::Text, FieldType::Text)
+        | (FieldType::Text, FieldType::String(_))
+        | (FieldType::String(_), FieldType::Text)
         | (FieldType::Decimal(_), FieldType::Decimal(_))
+        | (FieldType::Double, FieldType::Double)
         | (FieldType::Boolean, FieldType::Boolean)
-        | (FieldType::DateTime, FieldType::DateTime) => true,
+        | (FieldType::DateTime, FieldType::DateTime)
+        | (FieldType::Uuid, FieldType::Uuid)
+        | (FieldType::Json, FieldType::Json)
+        | (FieldType::Bytes, FieldType::Bytes) => true,
         (FieldType::Custom(a_name), FieldType::Custom(b_name)) => a_name == b_name,
         _ => false,
     }

@@ -127,3 +127,49 @@ fn test_sql_postgres_custom_scope_rls_generation() {
     assert!(sql.contains("current_setting('app.current_organization_id', true)"));
     assert!(sql.contains("current_setting('app.current_branch_id', true)"));
 }
+
+#[test]
+fn test_sql_composite_primary_and_m2m_generation() {
+    let source = r#"
+        model Role {
+            id id @primary
+            name string @unique
+            @manyToMany(Permission, pivot: role_permissions)
+        }
+
+        model Permission {
+            id id @primary
+            slug string @unique
+        }
+
+        model RolePermission {
+            role_id id @references(Role)
+            permission_id id @references(Permission)
+            extra_payload json?
+            signature bytes?
+            price double @check("price >= 0")
+            uuid uuid @default(uuid)
+            counter bigint @default(0)
+            @primary(role_id, permission_id)
+        }
+    "#;
+
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+
+    let role_model = &ir.models[0];
+    let sql_role = generate_migration_sql(role_model, &PostgresDialect);
+    assert!(sql_role.contains("CREATE TABLE IF NOT EXISTS role_permissions ("));
+    assert!(sql_role.contains("role_id BIGINT NOT NULL"));
+    assert!(sql_role.contains("permission_id BIGINT NOT NULL"));
+    assert!(sql_role.contains("PRIMARY KEY (role_id, permission_id)"));
+
+    let rp_model = &ir.models[2];
+    let sql_rp = generate_migration_sql(rp_model, &PostgresDialect);
+    assert!(sql_rp.contains("PRIMARY KEY (role_id, permission_id)"));
+    assert!(sql_rp.contains("extra_payload JSONB"));
+    assert!(sql_rp.contains("signature BYTEA"));
+    assert!(sql_rp.contains("price DOUBLE PRECISION NOT NULL CHECK (price >= 0)"));
+    assert!(sql_rp.contains("uuid UUID NOT NULL DEFAULT gen_random_uuid()"));
+    assert!(sql_rp.contains("counter BIGINT NOT NULL DEFAULT 0"));
+}

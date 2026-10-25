@@ -69,13 +69,23 @@ pub struct Schema {
     pub models: Vec<ModelDef>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ManyToManyDef {
+    pub target_model: String,
+    pub pivot_table: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelDef {
     pub name: String,
     pub fields: Vec<FieldDef>,
+    pub primary_keys: Vec<String>,
     pub composite_uniques: Vec<Vec<String>>,
     pub composite_indexes: Vec<Vec<String>>,
+    pub many_to_many: Vec<ManyToManyDef>,
     pub is_tenant_scoped: bool,
+    pub is_soft_deletes: bool,
+    pub has_timestamps: bool,
     pub span: Span,
 }
 
@@ -94,9 +104,14 @@ pub enum FieldType {
     String(Option<usize>),
     Text,
     Int,
+    BigInt,
     Decimal(Option<(u8, u8)>),
+    Double,
     Boolean,
     DateTime,
+    Uuid,
+    Json,
+    Bytes,
     Custom(String),
 }
 
@@ -108,6 +123,7 @@ pub enum DefaultValue {
     Boolean(bool),
     Null,
     Now,
+    Uuid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +141,7 @@ pub enum Attribute {
     Unique,
     Index,
     References(ForeignKeyRef),
+    Check(String),
     // Scope Constraints
     Scope(String),
     // Validation Constraints
@@ -188,6 +205,13 @@ impl FieldDef {
     pub fn min_val(&self) -> Option<i64> {
         self.attributes.iter().find_map(|a| match a.node {
             Attribute::Min(val) => Some(val),
+            _ => None,
+        })
+    }
+
+    pub fn check_expression(&self) -> Option<&str> {
+        self.attributes.iter().find_map(|a| match &a.node {
+            Attribute::Check(expr) => Some(expr.as_str()),
             _ => None,
         })
     }

@@ -125,3 +125,49 @@ fn test_parser_scope_hierarchy_and_attributes() {
     assert_eq!(emp.fields[2].name, "branch_id");
     assert_eq!(emp.fields[2].scope(), Some("branch"));
 }
+
+#[test]
+fn test_parser_composite_keys_m2m_and_rich_types() {
+    let source = r#"
+        model Role {
+            id id @primary
+            name string @unique
+            @manyToMany(Permission, pivot: role_permissions)
+        }
+
+        model Permission {
+            id id @primary
+            slug string @unique
+        }
+
+        model RolePermission {
+            role_id id @references(Role)
+            permission_id id @references(Permission)
+            metadata json?
+            raw_payload bytes?
+            price double @check("price >= 0")
+            uuid uuid @default(uuid)
+            counter bigint @default(0)
+            @primary(role_id, permission_id)
+        }
+    "#;
+
+    let schema = parse_str(source).expect("parsing rich schema should succeed");
+    assert_eq!(schema.models.len(), 3);
+
+    let role = &schema.models[0];
+    assert_eq!(role.many_to_many.len(), 1);
+    assert_eq!(role.many_to_many[0].target_model, "Permission");
+    assert_eq!(role.many_to_many[0].pivot_table.as_deref(), Some("role_permissions"));
+
+    let rp = &schema.models[2];
+    assert_eq!(rp.primary_keys, vec!["role_id", "permission_id"]);
+    assert_eq!(rp.fields.len(), 7);
+    assert_eq!(rp.fields[0].references().unwrap().target_field, "id"); // shorthand reference
+    assert_eq!(rp.fields[2].field_type, FieldType::Json);
+    assert_eq!(rp.fields[3].field_type, FieldType::Bytes);
+    assert_eq!(rp.fields[4].field_type, FieldType::Double);
+    assert_eq!(rp.fields[4].check_expression(), Some("price >= 0"));
+    assert_eq!(rp.fields[5].field_type, FieldType::Uuid);
+    assert_eq!(rp.fields[6].field_type, FieldType::BigInt);
+}
