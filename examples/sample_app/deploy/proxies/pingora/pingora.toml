@@ -1,0 +1,19 @@
+# Syathir Pingora Declarative Edge Gateway Configuration
+# Semudah Caddyfile, Secepat Rust Pingora!
+
+[gateway]
+name = "syathir-gateway"
+listen = "0.0.0.0:80"
+
+[upstream]
+# Upstream target container & port
+target = "app:8000"
+# Active health probe to Syathir readiness endpoint
+health_check_path = "/readyz"
+health_check_interval_secs = 3
+
+[tls]
+# Set true if mounting SSL certificates
+enabled = false
+cert_path = "/etc/pingora/certs/fullchain.pem"
+key_path = "/etc/pingora/certs/privkey.pem"

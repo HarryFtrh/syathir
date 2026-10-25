@@ -1595,6 +1595,27 @@ env_logger = "0.11"
     )?;
 
     fs::write(
+        proxy_dir.join("pingora/pingora.toml"),
+        r#"# Syathir Pingora Declarative Edge Gateway Configuration
+# Semudah Caddyfile, Secepat Rust Pingora!
+
+[gateway]
+name = "syathir-gateway"
+listen = "0.0.0.0:80"
+
+[upstream]
+target = "app:8000"
+health_check_path = "/readyz"
+health_check_interval_secs = 3
+
+[tls]
+enabled = false
+cert_path = "/etc/pingora/certs/fullchain.pem"
+key_path = "/etc/pingora/certs/privkey.pem"
+"#,
+    )?;
+
+    fs::write(
         proxy_dir.join("pingora/src/main.rs"),
         r#"use async_trait::async_trait;
 use pingora_core::server::Server;
@@ -1602,10 +1623,12 @@ use pingora_core::upstreams::peer::HttpPeer;
 use pingora_core::Result;
 use pingora_load_balancing::{health_check, selection::RoundRobin, LoadBalancer};
 use pingora_proxy::{ProxyHttp, Session};
+use std::env;
 use std::sync::Arc;
 
 pub struct SyathirLoadBalancer {
     pub lb: Arc<LoadBalancer<RoundRobin>>,
+    pub upstream_addr: String,
 }
 
 #[async_trait]
@@ -1638,24 +1661,37 @@ impl ProxyHttp for SyathirLoadBalancer {
 
 fn main() {
     env_logger::init();
+    let upstream_addr = env::var("PINGORA_UPSTREAM").unwrap_or_else(|_| "app:8000".to_string());
+    let listen_addr = env::var("PINGORA_LISTEN").unwrap_or_else(|_| "0.0.0.0:80".to_string());
+    let health_path = env::var("PINGORA_HEALTH_PATH").unwrap_or_else(|_| "/readyz".to_string());
+    let health_interval_secs: u64 = env::var("PINGORA_HEALTH_INTERVAL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
+
     let mut server = Server::new(None).expect("Failed to initialize Pingora server");
     server.bootstrap();
 
-    let mut upstreams = LoadBalancer::try_from_iter(["app:8000"])
+    let mut upstreams = LoadBalancer::try_from_iter([upstream_addr.as_str()])
         .expect("Failed to initialize upstream cluster");
     let mut hc = health_check::HttpHealthCheck::new("app", false);
-    hc.req.set_uri(http::Uri::from_static("/readyz"));
+    if let Ok(uri) = health_path.parse::<http::Uri>() {
+        hc.req.set_uri(uri);
+    }
     upstreams.set_health_check(hc);
-    upstreams.health_check_frequency = Some(std::time::Duration::from_secs(3));
+    upstreams.health_check_frequency = Some(std::time::Duration::from_secs(health_interval_secs));
 
     let background = health_check::health_check_service(upstreams);
     let lb = background.task();
 
     let mut proxy_service = pingora_proxy::http_proxy_service(
         &server.configuration,
-        SyathirLoadBalancer { lb },
+        SyathirLoadBalancer {
+            lb,
+            upstream_addr,
+        },
     );
-    proxy_service.add_tcp("0.0.0.0:80");
+    proxy_service.add_tcp(&listen_addr);
 
     server.add_service(proxy_service);
     server.add_service(background);
@@ -3552,6 +3588,7 @@ mod tests {
         assert!(app_dir.join("deploy/proxies/haproxy/docker-compose.haproxy.yml").exists());
         assert!(app_dir.join("deploy/proxies/nginx/docker-compose.nginx.yml").exists());
         assert!(app_dir.join("deploy/proxies/pingora/docker-compose.pingora.yml").exists());
+        assert!(app_dir.join("deploy/proxies/pingora/pingora.toml").exists());
         assert!(app_dir.join("deploy/proxies/pingora/src/main.rs").exists());
 
         // Also test Vue scaffolding

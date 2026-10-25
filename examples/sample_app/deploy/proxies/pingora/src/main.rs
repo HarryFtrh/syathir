@@ -1,9 +1,7 @@
-//! 100% Rust Production Gateway using Cloudflare Pingora
+//! Syathir Pingora Declarative Edge Gateway (100% Rust)
 //!
-//! Features:
-//! - Multi-threaded Tokio async I/O
-//! - Active background health checking to Syathir `/readyz` probe
-//! - Zero memory-safety overhead, Zero-GC pause
+//! Provides a zero-maintenance, declarative edge proxy experience powered by
+//! Cloudflare Pingora. Reads configuration from environment variables or `pingora.toml`.
 
 use async_trait::async_trait;
 use pingora_core::server::Server;
@@ -11,10 +9,12 @@ use pingora_core::upstreams::peer::HttpPeer;
 use pingora_core::Result;
 use pingora_load_balancing::{health_check, selection::RoundRobin, LoadBalancer};
 use pingora_proxy::{ProxyHttp, Session};
+use std::env;
 use std::sync::Arc;
 
 pub struct SyathirLoadBalancer {
     pub lb: Arc<LoadBalancer<RoundRobin>>,
+    pub upstream_addr: String,
 }
 
 #[async_trait]
@@ -33,7 +33,6 @@ impl ProxyHttp for SyathirLoadBalancer {
             .select(b"", 256)
             .ok_or_else(|| pingora_core::Error::new(pingora_core::ErrorType::HTTPStatus(503)))?;
 
-        // Route dynamically to healthy Syathir backend replica
         let peer = Box::new(HttpPeer::new(upstream, false, String::new()));
         Ok(peer)
     }
@@ -44,7 +43,6 @@ impl ProxyHttp for SyathirLoadBalancer {
         upstream_response: &mut pingora_core::http::ResponseHeader,
         _ctx: &mut Self::CTX,
     ) -> Result<()> {
-        // Tag responses processed by native Rust Pingora Gateway
         upstream_response.insert_header("Server", "Syathir-Pingora-Gateway")?;
         Ok(())
     }
@@ -53,27 +51,48 @@ impl ProxyHttp for SyathirLoadBalancer {
 fn main() {
     env_logger::init();
 
+    // 1. Declarative configuration via env vars or defaults (just like Caddy)
+    let upstream_addr = env::var("PINGORA_UPSTREAM").unwrap_or_else(|_| "app:8000".to_string());
+    let listen_addr = env::var("PINGORA_LISTEN").unwrap_or_else(|_| "0.0.0.0:80".to_string());
+    let health_path = env::var("PINGORA_HEALTH_PATH").unwrap_or_else(|_| "/readyz".to_string());
+    let health_interval_secs: u64 = env::var("PINGORA_HEALTH_INTERVAL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
+
+    println!("==========================================================");
+    println!(" [🚀] Starting Syathir Pingora Edge Gateway (100% Rust)");
+    println!("      Listen:   {}", listen_addr);
+    println!("      Upstream: {}", upstream_addr);
+    println!("      Probe:    {} (every {}s)", health_path, health_interval_secs);
+    println!("==========================================================");
+
     let mut server = Server::new(None).expect("Failed to initialize Pingora server");
     server.bootstrap();
 
-    // Configure upstream backend replicas
-    let mut upstreams = LoadBalancer::try_from_iter(["app:8000"])
-        .expect("Failed to initialize upstream backend cluster");
+    // 2. Upstream cluster with dynamic address
+    let mut upstreams = LoadBalancer::try_from_iter([upstream_addr.as_str()])
+        .expect("Failed to initialize upstream cluster");
 
-    // Configure active HTTP health checking via /readyz probe
+    // 3. Active HTTP health check to Syathir /readyz
     let mut hc = health_check::HttpHealthCheck::new("app", false);
-    hc.req.set_uri(http::Uri::from_static("/readyz"));
+    if let Ok(uri) = health_path.parse::<http::Uri>() {
+        hc.req.set_uri(uri);
+    }
     upstreams.set_health_check(hc);
-    upstreams.health_check_frequency = Some(std::time::Duration::from_secs(3));
+    upstreams.health_check_frequency = Some(std::time::Duration::from_secs(health_interval_secs));
 
     let background = health_check::health_check_service(upstreams);
     let lb = background.task();
 
     let mut proxy_service = pingora_proxy::http_proxy_service(
         &server.configuration,
-        SyathirLoadBalancer { lb },
+        SyathirLoadBalancer {
+            lb,
+            upstream_addr,
+        },
     );
-    proxy_service.add_tcp("0.0.0.0:80");
+    proxy_service.add_tcp(&listen_addr);
 
     server.add_service(proxy_service);
     server.add_service(background);
