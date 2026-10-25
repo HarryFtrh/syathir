@@ -56,6 +56,12 @@ enum Commands {
         /// Parent directory (default: current dir)
         #[arg(long, default_value = ".")]
         path: PathBuf,
+        /// Frontend framework: vue (default) or svelte
+        #[arg(long, default_value = "vue")]
+        frontend: String,
+        /// Reverse proxy profile: caddy (default), traefik, haproxy, or nginx
+        #[arg(long, default_value = "caddy")]
+        proxy: String,
     },
 
     /// Scaffold a project piece (Syathir verb — not `make:`)
@@ -482,7 +488,12 @@ pub fn main() -> Result<()> {
             let routes = routes::scan_routes(&path)?;
             routes::print_route_table(&routes);
         }
-        Commands::New { name, path } => new_app(&name, &path)?,
+        Commands::New {
+            name,
+            path,
+            frontend,
+            proxy,
+        } => new_app(&name, &path, &frontend, &proxy)?,
         Commands::Add { kind, name, path } => add(kind, &name, &path)?,
         Commands::Make { kind, name, path } => add(kind, &name, &path)?,
         Commands::MakeController { name, path } => add(AddKind::Controller, &name, &path)?,
@@ -798,7 +809,7 @@ fn about() {
 "#
     );
 }
-fn new_app(name: &str, parent: &Path) -> Result<()> {
+fn new_app(name: &str, parent: &Path, frontend: &str, proxy: &str) -> Result<()> {
     let slug = to_snake(name);
     let root = parent.join(&slug);
     if root.exists() {
@@ -1062,10 +1073,77 @@ body {
         "// Syathir Framework Frontend Runtime Helper\nconsole.log(\"[Syathir] Assets loaded.\");\n",
     )?;
 
-    fs::write(
-        root.join("package.json"),
-        format!(
-            r#"{{
+    let is_svelte = frontend.eq_ignore_ascii_case("svelte");
+
+    if is_svelte {
+        fs::write(
+            root.join("package.json"),
+            format!(
+                r#"{{
+  "name": "{name}",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "vite build"
+  }},
+  "devDependencies": {{
+    "@inertiajs/svelte": "^2.0.0",
+    "@sveltejs/vite-plugin-svelte": "^4.0.0",
+    "autoprefixer": "^10.4.19",
+    "svelte": "^5.0.0",
+    "tailwindcss": "^3.4.4",
+    "vite": "^5.3.0"
+  }}
+}}
+"#
+            ),
+        )?;
+
+        fs::write(
+            root.join("vite.config.js"),
+            r#"import { defineConfig } from 'vite';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [svelte()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './resources/js'),
+    },
+  },
+  build: {
+    outDir: 'public/build',
+    manifest: true,
+    rollupOptions: {
+      input: 'resources/js/app.js',
+    },
+  },
+});
+"#,
+        )?;
+
+        fs::write(
+            root.join("tailwind.config.js"),
+            r#"/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    './views/**/*.html',
+    './resources/**/*.{svelte,js,ts}',
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"#,
+        )?;
+    } else {
+        fs::write(
+            root.join("package.json"),
+            format!(
+                r#"{{
   "name": "{name}",
   "private": true,
   "type": "module",
@@ -1083,12 +1161,12 @@ body {
   }}
 }}
 "#
-        ),
-    )?;
+            ),
+        )?;
 
-    fs::write(
-        root.join("vite.config.js"),
-        r#"import { defineConfig } from 'vite';
+        fs::write(
+            root.join("vite.config.js"),
+            r#"import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import path from 'path';
 
@@ -1108,11 +1186,11 @@ export default defineConfig({
   },
 });
 "#,
-    )?;
+        )?;
 
-    fs::write(
-        root.join("tailwind.config.js"),
-        r#"/** @type {import('tailwindcss').Config} */
+        fs::write(
+            root.join("tailwind.config.js"),
+            r#"/** @type {import('tailwindcss').Config} */
 export default {
   content: [
     './views/**/*.html',
@@ -1124,7 +1202,8 @@ export default {
   plugins: [],
 };
 "#,
-    )?;
+        )?;
+    }
 
     fs::write(
         root.join("postcss.config.js"),
@@ -1138,8 +1217,10 @@ export default {
     )?;
 
     let res_js = root.join("resources/js");
+    let res_pages = res_js.join("Pages");
     let res_css = root.join("resources/css");
     fs::create_dir_all(&res_js)?;
+    fs::create_dir_all(&res_pages)?;
     fs::create_dir_all(&res_css)?;
 
     fs::write(
@@ -1147,9 +1228,72 @@ export default {
         "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n",
     )?;
 
-    fs::write(
-        res_js.join("app.js"),
-        r#"import { createApp, h } from 'vue';
+    if is_svelte {
+        fs::write(
+            res_js.join("app.js"),
+            r#"import { createInertiaApp } from '@inertiajs/svelte';
+import { mount } from 'svelte';
+import '../css/app.css';
+
+createInertiaApp({
+  resolve: name => {
+    const pages = import.meta.glob('./Pages/**/*.svelte', { eager: true });
+    return pages[`./Pages/${name}.svelte`];
+  },
+  setup({ el, App, props }) {
+    mount(App, { target: el, props });
+  },
+});
+"#,
+        )?;
+
+        fs::write(
+            res_pages.join("Welcome.svelte"),
+            r#"<script>
+  let { title = "Syathir Enterprise Monolith", message = "Precision in Motion" } = $props();
+  let count = $state(0);
+</script>
+
+<svelte:head>
+  <title>{title}</title>
+</svelte:head>
+
+<div class="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6 selection:bg-rose-500 selection:text-white">
+  <div class="max-w-2xl w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl space-y-6">
+    <div class="flex items-center space-x-3">
+      <div class="h-10 w-10 rounded-xl bg-gradient-to-tr from-rose-500 to-orange-400 flex items-center justify-center font-black text-xl text-white shadow-lg shadow-rose-500/20">
+        S
+      </div>
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight text-white">{title}</h1>
+        <p class="text-xs uppercase tracking-widest text-slate-400 font-semibold">Svelte 5 Runes + Inertia 2.0</p>
+      </div>
+    </div>
+
+    <p class="text-slate-300 leading-relaxed">
+      {message}. High-performance compiled Rust core with zero-cost Svelte client-side reactivity.
+    </p>
+
+    <div class="pt-4 border-t border-slate-800 flex items-center justify-between">
+      <button
+        onclick={() => count++}
+        class="px-5 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white font-medium text-sm transition-all duration-150 shadow-lg shadow-rose-600/30"
+      >
+        Reactive State: Count is {count}
+      </button>
+
+      <span class="text-xs text-slate-500 font-mono">
+        Zero Virtual DOM Overhead
+      </span>
+    </div>
+  </div>
+</div>
+"#,
+        )?;
+    } else {
+        fs::write(
+            res_js.join("app.js"),
+            r#"import { createApp, h } from 'vue';
 import { createInertiaApp } from '@inertiajs/vue3';
 import '../css/app.css';
 
@@ -1165,7 +1309,65 @@ createInertiaApp({
   },
 });
 "#,
-    )?;
+        )?;
+
+        fs::write(
+            res_pages.join("Welcome.vue"),
+            r#"<script setup>
+import { ref } from 'vue';
+import { Head } from '@inertiajs/vue3';
+
+defineProps({
+  title: {
+    type: String,
+    default: 'Syathir Enterprise Monolith',
+  },
+  message: {
+    type: String,
+    default: 'Precision in Motion',
+  },
+});
+
+const count = ref(0);
+</script>
+
+<template>
+  <Head :title="title" />
+
+  <div class="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6 selection:bg-rose-500 selection:text-white">
+    <div class="max-w-2xl w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl space-y-6">
+      <div class="flex items-center space-x-3">
+        <div class="h-10 w-10 rounded-xl bg-gradient-to-tr from-rose-500 to-orange-400 flex items-center justify-center font-black text-xl text-white shadow-lg shadow-rose-500/20">
+          S
+        </div>
+        <div>
+          <h1 class="text-2xl font-bold tracking-tight text-white">{{ title }}</h1>
+          <p class="text-xs uppercase tracking-widest text-slate-400 font-semibold">Vue 3 SFC + Inertia 2.0</p>
+        </div>
+      </div>
+
+      <p class="text-slate-300 leading-relaxed">
+        {{ message }}. Running on high-performance Tokio + Axum + SeaORM with Inertia 2.0 protocol.
+      </p>
+
+      <div class="pt-4 border-t border-slate-800 flex items-center justify-between">
+        <button
+          @click="count++"
+          class="px-5 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white font-medium text-sm transition-all duration-150 shadow-lg shadow-rose-600/30"
+        >
+          Reactive State: Count is {{ count }}
+        </button>
+
+        <span class="text-xs text-slate-500 font-mono">
+          Single-File Component
+        </span>
+      </div>
+    </div>
+  </div>
+</template>
+"#,
+        )?;
+    }
 
     let bin = src.join("bin");
     fs::create_dir_all(&bin)?;
@@ -1365,9 +1567,14 @@ CMD ["/app/server"]
         ),
     )?;
 
-    fs::write(
-        root.join("Caddyfile"),
-        r#":80, :443 {
+    // Scaffold all proxy configurations under deploy/proxies/
+    let proxy_dir = root.join("deploy/proxies");
+    fs::create_dir_all(proxy_dir.join("caddy"))?;
+    fs::create_dir_all(proxy_dir.join("traefik"))?;
+    fs::create_dir_all(proxy_dir.join("haproxy"))?;
+    fs::create_dir_all(proxy_dir.join("nginx"))?;
+
+    let caddyfile_content = r#":80, :443 {
     # Modern Zstandard & Gzip compression
     encode zstd gzip
 
@@ -1388,13 +1595,251 @@ CMD ["/app/server"]
         }
     }
 }
+"#;
+    fs::write(root.join("Caddyfile"), caddyfile_content)?;
+    fs::write(proxy_dir.join("caddy/Caddyfile"), caddyfile_content)?;
+
+    // Traefik configs
+    fs::write(
+        proxy_dir.join("traefik/traefik.yml"),
+        r#"entryPoints:
+  web:
+    address: ":80"
+  websecure:
+    address: ":443"
+
+providers:
+  docker:
+    exposedByDefault: false
+    endpoint: "unix:///var/run/docker.sock"
 "#,
     )?;
 
+    // HAProxy configs
     fs::write(
-        root.join("docker-compose.yml"),
-        format!(
-            r#"# Production Stack — Anti-Downtime Deployment
+        proxy_dir.join("haproxy/haproxy.cfg"),
+        r#"global
+    log stdout format raw local0
+    maxconn 50000
+
+defaults
+    log     global
+    mode    http
+    timeout connect 5s
+    timeout client  50s
+    timeout server  50s
+
+frontend http_front
+    bind *:80
+    default_backend syathir_backend
+
+backend syathir_backend
+    balance roundrobin
+    option httpchk GET /readyz
+    http-check expect status 200
+    default-server check inter 3s fall 2 rise 2
+    server app1 app:8000 check
+"#,
+    )?;
+
+    // Nginx configs
+    fs::write(
+        proxy_dir.join("nginx/nginx.conf"),
+        r#"events {
+    worker_connections 10240;
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+    sendfile        on;
+    gzip            on;
+
+    upstream backend_app {
+        server app:8000 max_fails=2 fail_timeout=3s;
+    }
+
+    server {
+        listen 80;
+        server_name localhost;
+
+        location / {
+            proxy_pass http://backend_app;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location /public/ {
+            alias /var/www/public/;
+            expires 30d;
+        }
+    }
+}
+"#,
+    )?;
+
+    let compose_traefik = format!(
+        r#"# Production Stack — Traefik Zero-Downtime Deployment
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - APP_ENV=production
+      - DATABASE_URL=postgres://syathir:secret@db:5432/{crate_name}
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+      update_config:
+        order: start-first
+        failure_action: rollback
+        delay: 5s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.app.rule=PathPrefix(`/`)"
+      - "traefik.http.routers.app.entrypoints=web"
+      - "traefik.http.services.app.loadbalancer.server.port=8000"
+      - "traefik.http.services.app.loadbalancer.healthcheck.path=/readyz"
+      - "traefik.http.services.app.loadbalancer.healthcheck.interval=3s"
+
+  traefik:
+    image: traefik:v3.1
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./deploy/proxies/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+    depends_on:
+      - app
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: {crate_name}
+      POSTGRES_USER: syathir
+      POSTGRES_PASSWORD: secret
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U syathir -d {crate_name}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  pgdata:
+"#
+    );
+
+    let compose_haproxy = format!(
+        r#"# Production Stack — HAProxy High-Performance Deployment
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - APP_ENV=production
+      - DATABASE_URL=postgres://syathir:secret@db:5432/{crate_name}
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+
+  haproxy:
+    image: haproxy:2.9-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./deploy/proxies/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on:
+      - app
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: {crate_name}
+      POSTGRES_USER: syathir
+      POSTGRES_PASSWORD: secret
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U syathir -d {crate_name}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  pgdata:
+"#
+    );
+
+    let compose_nginx = format!(
+        r#"# Production Stack — Nginx Battle-Tested Deployment
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - APP_ENV=production
+      - DATABASE_URL=postgres://syathir:secret@db:5432/{crate_name}
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+
+  nginx:
+    image: nginx:alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./deploy/proxies/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./public:/var/www/public:ro
+    depends_on:
+      - app
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: {crate_name}
+      POSTGRES_USER: syathir
+      POSTGRES_PASSWORD: secret
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U syathir -d {crate_name}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  pgdata:
+"#
+    );
+
+    let compose_caddy = format!(
+        r#"# Production Stack — Caddy Zero-Downtime Deployment
 services:
   app:
     build:
@@ -1448,8 +1893,25 @@ volumes:
   caddy_data:
   caddy_config:
 "#
-        ),
-    )?;
+    );
+
+    // Save standalone compose profiles in deploy/proxies/
+    fs::write(proxy_dir.join("traefik/docker-compose.traefik.yml"), &compose_traefik)?;
+    fs::write(proxy_dir.join("haproxy/docker-compose.haproxy.yml"), &compose_haproxy)?;
+    fs::write(proxy_dir.join("nginx/docker-compose.nginx.yml"), &compose_nginx)?;
+    fs::write(proxy_dir.join("caddy/docker-compose.caddy.yml"), &compose_caddy)?;
+
+    let docker_compose_content = if proxy.eq_ignore_ascii_case("traefik") {
+        compose_traefik
+    } else if proxy.eq_ignore_ascii_case("haproxy") {
+        compose_haproxy
+    } else if proxy.eq_ignore_ascii_case("nginx") {
+        compose_nginx
+    } else {
+        compose_caddy
+    };
+
+    fs::write(root.join("docker-compose.yml"), docker_compose_content)?;
 
     fs::write(
         root.join("deploy/k8s/app.yaml"),
@@ -2906,7 +3368,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let temp_dir = std::env::temp_dir().join(format!("syathir_test_{nanos}"));
-        let res = new_app("sample-app", &temp_dir);
+        let res = new_app("sample-app", &temp_dir, "vue", "caddy");
 
         assert!(res.is_ok(), "new_app failed: {:?}", res.err());
 
@@ -2922,7 +3384,17 @@ mod tests {
         assert!(app_dir.join("tailwind.config.js").exists());
         assert!(app_dir.join("postcss.config.js").exists());
         assert!(app_dir.join("resources/js/app.js").exists());
+        assert!(app_dir.join("resources/js/Pages/Welcome.vue").exists());
         assert!(app_dir.join("resources/css/app.css").exists());
+        assert!(app_dir.join("deploy/proxies/traefik/docker-compose.traefik.yml").exists());
+        assert!(app_dir.join("deploy/proxies/haproxy/docker-compose.haproxy.yml").exists());
+        assert!(app_dir.join("deploy/proxies/nginx/docker-compose.nginx.yml").exists());
+
+        // Also test Svelte scaffolding
+        let svelte_res = new_app("svelte-app", &temp_dir, "svelte", "traefik");
+        assert!(svelte_res.is_ok(), "new_app svelte failed: {:?}", svelte_res.err());
+        let svelte_dir = temp_dir.join("svelte_app");
+        assert!(svelte_dir.join("resources/js/Pages/Welcome.svelte").exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

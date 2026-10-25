@@ -1,0 +1,16 @@
+:80, :443 {
+    encode zstd gzip
+    root * /var/www/public
+    file_server
+
+    try_files {path} @backend
+    @backend {
+        reverse_proxy app:8000 {
+            health_uri /readyz
+            health_interval 3s
+            health_timeout 2s
+            health_status 200
+            fail_duration 5s
+        }
+    }
+}

@@ -46,14 +46,36 @@ To execute rolling updates without dropping a single in-flight client connection
 3. **Start-Before-Stop Rolling Strategy**:
    New container instances must boot and pass readiness probes **before** old instances are terminated (`maxSurge: 1, maxUnavailable: 0`).
 
-### 2. Zero-Downtime on Docker Compose (Single Host / VM)
+### 2. Zero-Downtime on Docker Compose (Multi-Proxy Support)
 
-Every newly scaffolded Syathir application provides production-grade `docker-compose.yml` and `Caddyfile` templates:
+Every newly scaffolded Syathir application provides production-grade `docker-compose.yml` templates and ready-to-run configurations under `deploy/proxies/` for all major reverse proxies:
 
-#### Strategy:
+| Proxy | Profile Directory | Health Check Mechanism | Best Use Case |
+| :--- | :--- | :--- | :--- |
+| **Caddy** *(Default)* | `deploy/proxies/caddy/` | `health_uri /readyz` (Active 3s) | Automatic HTTPS, modern Zstd compression, cleanest DX |
+| **Traefik** | `deploy/proxies/traefik/` | `loadbalancer.healthcheck.path=/readyz` | Dynamic Docker label auto-discovery |
+| **HAProxy** | `deploy/proxies/haproxy/` | `option httpchk GET /readyz` | Millions of concurrent connections, maximum raw L7 throughput |
+| **Nginx** | `deploy/proxies/nginx/` | `proxy_next_upstream error timeout http_502` | Battle-tested enterprise legacy infrastructure |
+
+#### Running with Your Preferred Proxy:
+```bash
+# Option A: Default Caddy
+docker compose up -d
+
+# Option B: Traefik
+docker compose -f deploy/proxies/traefik/docker-compose.traefik.yml up -d
+
+# Option C: HAProxy
+docker compose -f deploy/proxies/haproxy/docker-compose.haproxy.yml up -d
+
+# Option D: Nginx
+docker compose -f deploy/proxies/nginx/docker-compose.nginx.yml up -d
+```
+
+#### Rolling Update Strategy:
 - Runs **2 replicas** of the application container (`app`).
 - `update_config.order: start-first`: Docker starts the new container first before stopping the old one.
-- Caddy monitors `/readyz` every 3 seconds. When a container is restarting or draining, Caddy automatically routes 100% of user traffic to the healthy replica.
+- Reverse proxy probes `/readyz` every 3 seconds. When a container is restarting or draining, the proxy routes 100% of user traffic to the healthy replica.
 
 #### Deployment Commands:
 ```bash
@@ -63,8 +85,10 @@ docker compose build app
 # 2. Perform rolling update without dropping traffic:
 docker compose up -d --no-deps app
 
-# 3. Reload Caddy configuration if routing or SSL changed:
+# 3. Reload proxy configuration if routing or SSL changed:
 docker compose exec caddy caddy reload
+# or for HAProxy: docker compose exec haproxy haproxy -sf $(pidof haproxy)
+# or for Nginx: docker compose exec nginx nginx -s reload
 ```
 
 ### 3. Zero-Downtime on Kubernetes (Multi-Node Clusters)
@@ -136,14 +160,36 @@ Untuk melakukan pembaruan versi aplikasi (*rolling update*) tanpa memutus satu p
 3. **Strategi Rolling Update Start-Before-Stop**:
    Container versi baru wajib aktif dan lolos uji kesiapan **sebelum** container versi lama dimatikan (`maxSurge: 1, maxUnavailable: 0`).
 
-### 2. Zero-Downtime pada Docker Compose (Single Host / VM)
+### 2. Zero-Downtime pada Docker Compose (Dukungan Multi-Proxy)
 
-Setiap proyek Syathir baru telah menyertakan konfigurasi produksi `docker-compose.yml` dan `Caddyfile`:
+Setiap proyek Syathir baru menyertakan konfigurasi `docker-compose.yml` kelas produksi serta template siap pakai di bawah direktori `deploy/proxies/` untuk semua reverse proxy modern:
+
+| Reverse Proxy | Direktori Profil | Mekanisme Health Check | Skenario Terbaik |
+| :--- | :--- | :--- | :--- |
+| **Caddy** *(Default)* | `deploy/proxies/caddy/` | `health_uri /readyz` (Aktif 3s) | Auto-HTTPS, kompresi Zstandard, DX paling bersih |
+| **Traefik** | `deploy/proxies/traefik/` | `loadbalancer.healthcheck.path=/readyz` | Auto-discovery otomatis via label container Docker |
+| **HAProxy** | `deploy/proxies/haproxy/` | `option httpchk GET /readyz` | Jutaan koneksi bersamaan, throughput raw L7 tertinggi |
+| **Nginx** | `deploy/proxies/nginx/` | `proxy_next_upstream error timeout http_502` | Infrastruktur enterprise klasik yang sudah ada |
+
+#### Menjalankan Stack Sesuai Pilihan Proxy Anda:
+```bash
+# Opsi A: Caddy (Default)
+docker compose up -d
+
+# Opsi B: Traefik
+docker compose -f deploy/proxies/traefik/docker-compose.traefik.yml up -d
+
+# Opsi C: HAProxy
+docker compose -f deploy/proxies/haproxy/docker-compose.haproxy.yml up -d
+
+# Opsi D: Nginx
+docker compose -f deploy/proxies/nginx/docker-compose.nginx.yml up -d
+```
 
 #### Strategi:
 - Menjalankan **2 replika** container aplikasi (`app`).
 - `update_config.order: start-first`: Docker Compose menjalankan container baru terlebih dahulu sebelum mematikan container lama.
-- Caddy memantau `/readyz` setiap 3 detik secara berkala. Jika salah satu container sedang restart, Caddy secara otomatis mengalihkan 100% trafik ke replika yang sehat.
+- Reverse proxy memantau `/readyz` setiap 3 detik secara berkala. Jika salah satu container sedang restart, proxy secara otomatis mengalihkan 100% trafik ke replika yang sehat.
 
 #### Perintah Deployment:
 ```bash
@@ -153,8 +199,10 @@ docker compose build app
 # 2. Eksekusi rolling update tanpa memutus trafik:
 docker compose up -d --no-deps app
 
-# 3. Muat ulang konfigurasi Caddy (bila ada perubahan domain/SSL):
+# 3. Muat ulang konfigurasi proxy (bila ada perubahan domain/SSL):
 docker compose exec caddy caddy reload
+# atau untuk HAProxy: docker compose exec haproxy haproxy -sf $(pidof haproxy)
+# atau untuk Nginx: docker compose exec nginx nginx -s reload
 ```
 
 ### 3. Zero-Downtime pada Kubernetes (Cluster Multi-Node)
