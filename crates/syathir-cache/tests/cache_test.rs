@@ -245,3 +245,66 @@ async fn test_tagged_cache_lifecycle_and_invalidation() {
     assert_eq!(name_after_flush, None);
 }
 
+#[tokio::test]
+async fn test_cache_atomic_add_setnx() {
+    let cache = Cache::memory();
+
+    // First add succeeds
+    let added = cache.add("unique_token", &"token_123", Duration::from_secs(60)).await.unwrap();
+    assert!(added);
+
+    // Second add fails because key already exists
+    let second_add = cache.add("unique_token", &"token_456", Duration::from_secs(60)).await.unwrap();
+    assert!(!second_add);
+
+    // Value remains first token
+    let val: Option<String> = cache.get("unique_token").await.unwrap();
+    assert_eq!(val, Some("token_123".to_string()));
+}
+
+#[tokio::test]
+async fn test_cache_distributed_lock_lifecycle() {
+    let cache = Cache::memory();
+
+    let lock1 = cache.lock("order:123", Duration::from_secs(10));
+    let lock2 = cache.lock("order:123", Duration::from_secs(10));
+
+    // lock1 acquires successfully
+    assert!(lock1.acquire().await.unwrap());
+
+    // lock2 fails to acquire while lock1 holds it
+    assert!(!lock2.acquire().await.unwrap());
+
+    // lock2 cannot release lock1's lock (different owner)
+    assert!(!lock2.release().await.unwrap());
+
+    // lock1 releases successfully
+    assert!(lock1.release().await.unwrap());
+
+    // Now lock2 can acquire
+    assert!(lock2.acquire().await.unwrap());
+    assert!(lock2.release().await.unwrap());
+}
+
+#[tokio::test]
+async fn test_cache_lock_get_and_block_helpers() {
+    let cache = Cache::memory();
+    let lock = cache.lock("invoice:999", Duration::from_secs(5));
+
+    // get() runs closure and releases
+    let res = lock.get(|| async { Ok::<_, syathir_core::SyathirError>("processed".to_string()) }).await.unwrap();
+    assert_eq!(res, Some("processed".to_string()));
+
+    // Verify lock was released automatically
+    let lock2 = cache.lock("invoice:999", Duration::from_secs(5));
+    assert!(lock2.acquire().await.unwrap());
+    lock2.release().await.unwrap();
+
+    // block() helper executes when lock becomes available
+    let res2 = lock.block(Duration::from_millis(500), || async {
+        Ok::<_, syathir_core::SyathirError>(42)
+    }).await.unwrap();
+    assert_eq!(res2, 42);
+}
+
+

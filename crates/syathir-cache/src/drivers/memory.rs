@@ -59,6 +59,22 @@ impl CacheDriver for MemoryDriver {
         Ok(())
     }
 
+    async fn add(&self, key: &str, value: &str, ttl: Duration) -> Result<bool> {
+        let now = Instant::now();
+        let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, expires_at)) = store.get(key) {
+            if now < *expires_at {
+                return Ok(false);
+            }
+        }
+        if store.len() > 5_000 {
+            store.retain(|_, (_, exp)| now < *exp);
+        }
+        let expires_at = now + ttl;
+        store.insert(key.to_string(), (value.to_string(), expires_at));
+        Ok(true)
+    }
+
     async fn delete(&self, key: &str) -> Result<bool> {
         let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
         Ok(store.remove(key).is_some())

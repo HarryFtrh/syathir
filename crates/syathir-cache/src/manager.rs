@@ -14,6 +14,7 @@ use crate::drivers::MemoryDriver;
 #[cfg(feature = "redis-driver")]
 use crate::drivers::RedisDriver;
 use crate::entry::CacheEntry;
+use crate::lock::Lock;
 use crate::singleflight::SingleFlight;
 
 /// The central Cache manager in Syathir.
@@ -122,6 +123,31 @@ impl Cache {
         let json = serde_json::to_string(&entry)
             .map_err(|e| SyathirError::Internal(format!("Cache serialize failed: {e}")))?;
         self.driver.set(&full_key, &json, ttl).await
+    }
+
+    /// Store an item in the cache only if the key does not already exist (SETNX).
+    /// Returns `true` if item was successfully stored, `false` otherwise.
+    pub async fn add<T>(&self, key: &str, value: &T, ttl: Duration) -> Result<bool>
+    where
+        T: Serialize,
+    {
+        let full_key = self.prefixed_key(key);
+        let entry = CacheEntry::new(value, ttl, Duration::from_secs(0));
+        let json = serde_json::to_string(&entry)
+            .map_err(|e| SyathirError::Internal(format!("Cache serialize failed: {e}")))?;
+        self.driver.add(&full_key, &json, ttl).await
+    }
+
+    /// Obtain an atomic distributed lock instance.
+    pub fn lock(&self, name: &str, ttl: Duration) -> Lock {
+        let full_key = self.prefixed_key(&format!("lock:{name}"));
+        Lock::new(self.driver.clone(), full_key, ttl, None)
+    }
+
+    /// Restore a distributed lock instance from an existing owner token.
+    pub fn restore_lock(&self, name: &str, owner: &str, ttl: Duration) -> Lock {
+        let full_key = self.prefixed_key(&format!("lock:{name}"));
+        Lock::new(self.driver.clone(), full_key, ttl, Some(owner.to_string()))
     }
 
     /// Standard Cache-Aside: retrieve if present, otherwise execute `fetcher` and store.

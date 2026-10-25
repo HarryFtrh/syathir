@@ -16,6 +16,10 @@ pub trait CacheDriver: Send + Sync {
     /// Store a raw serialized string with an explicit TTL duration.
     async fn set(&self, key: &str, value: &str, ttl: Duration) -> Result<()>;
 
+    /// Store a raw serialized string only if the key does not already exist (or has expired).
+    /// Returns `true` if the key was set, `false` if it was already held (atomic SETNX).
+    async fn add(&self, key: &str, value: &str, ttl: Duration) -> Result<bool>;
+
     /// Delete a key from the cache. Returns `true` if key existed.
     async fn delete(&self, key: &str) -> Result<bool>;
 

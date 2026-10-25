@@ -29,6 +29,7 @@ pub mod drivers;
 pub mod entry;
 #[cfg(feature = "http")]
 pub mod http;
+pub mod lock;
 pub mod manager;
 pub mod singleflight;
 pub mod tagged;
@@ -40,6 +41,7 @@ pub use drivers::RedisDriver;
 pub use entry::CacheEntry;
 #[cfg(feature = "http")]
 pub use http::swr_cache_control_middleware;
+pub use lock::Lock;
 pub use manager::Cache;
 pub use singleflight::SingleFlight;
 pub use tagged::TaggedCache;

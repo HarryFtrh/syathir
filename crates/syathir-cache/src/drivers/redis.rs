@@ -66,6 +66,21 @@ impl CacheDriver for RedisDriver {
         Ok(())
     }
 
+    async fn add(&self, key: &str, value: &str, ttl: Duration) -> Result<bool> {
+        let mut conn = self.get_conn().await?;
+        let seconds = ttl.as_secs().max(1);
+        let res: Option<String> = redis::cmd("SET")
+            .arg(key)
+            .arg(value)
+            .arg("NX")
+            .arg("EX")
+            .arg(seconds)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis SET NX '{key}' failed: {e}")))?;
+        Ok(res.is_some())
+    }
+
     async fn delete(&self, key: &str) -> Result<bool> {
         let mut conn = self.get_conn().await?;
         let deleted: i64 = conn
