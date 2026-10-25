@@ -10,7 +10,10 @@ pub mod notifier;
 
 #[cfg(feature = "database-channel")]
 pub use channels::SqlDatabaseChannel;
-pub use channels::{DatabaseChannel, LogDatabase, MemoryDatabase};
+pub use channels::{
+    CustomChannel, DatabaseChannel, LogDatabase, LogWebhookChannel, MemoryDatabase,
+    MemoryWebhookChannel, WebhookChannel,
+};
 pub use notification::{Channel, DatabaseNotification, Notifiable, Notification, RawMail};
 pub use notifier::Notifier;
 
@@ -130,5 +133,98 @@ mod tests {
 
         channel.mark_all_as_read("user-42").await.unwrap();
         assert_eq!(channel.unread_count("user-42").await.unwrap(), 0);
+    }
+
+    struct WebhookNotification {
+        event: String,
+    }
+
+    #[async_trait]
+    impl Notification for WebhookNotification {
+        fn via(&self) -> Vec<Channel> {
+            vec![Channel::Webhook, Channel::Custom("slack".into())]
+        }
+
+        async fn to_webhook(&self, notifiable: &dyn Notifiable) -> Result<Option<Value>> {
+            Ok(Some(json!({
+                "user": notifiable.key(),
+                "event": self.event,
+            })))
+        }
+
+        async fn to_database(&self, notifiable: &dyn Notifiable) -> Result<Option<Value>> {
+            Ok(Some(json!({
+                "slack_msg": format!("User {} triggered {}", notifiable.key(), self.event)
+            })))
+        }
+    }
+
+    struct MockSlackChannel {
+        messages: tokio::sync::RwLock<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl CustomChannel for MockSlackChannel {
+        async fn send(&self, _notifiable: &dyn Notifiable, payload: Value) -> Result<()> {
+            let msg = payload["slack_msg"].as_str().unwrap().to_string();
+            self.messages.write().await.push(msg);
+            Ok(())
+        }
+    }
+
+    struct WebhookUser {
+        id: String,
+        webhook_endpoint: String,
+    }
+
+    impl Notifiable for WebhookUser {
+        fn route_notification_for_mail(&self) -> Option<String> {
+            None
+        }
+        fn route_notification_for_webhook(&self) -> Option<String> {
+            Some(self.webhook_endpoint.clone())
+        }
+        fn key(&self) -> String {
+            self.id.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_webhook_and_custom_channel_dispatch() {
+        let webhook_store = MemoryWebhookChannel::new();
+        let slack_channel = std::sync::Arc::new(MockSlackChannel {
+            messages: tokio::sync::RwLock::new(Vec::new()),
+        });
+
+        let notifier = Notifier::new()
+            .with_webhook(webhook_store.clone())
+            .with_custom_channel("slack", slack_channel.clone());
+
+        let user = WebhookUser {
+            id: "user-999".into(),
+            webhook_endpoint: "https://api.acme.corp/webhooks".into(),
+        };
+
+        notifier
+            .send(
+                &user,
+                WebhookNotification {
+                    event: "order.completed".into(),
+                },
+            )
+            .await
+            .unwrap();
+
+        // 1. Verify webhook channel received payload
+        let webhooks = webhook_store.all().await;
+        assert_eq!(webhooks.len(), 1);
+        assert_eq!(webhooks[0].0, "https://api.acme.corp/webhooks");
+        assert_eq!(webhooks[0].1["event"], "order.completed");
+        assert_eq!(webhooks[0].1["user"], "user-999");
+
+        // 2. Verify custom slack channel received message
+        let slack_msgs = slack_channel.messages.read().await;
+        assert_eq!(slack_msgs.len(), 1);
+        assert_eq!(slack_msgs[0], "User user-999 triggered order.completed");
     }
 }

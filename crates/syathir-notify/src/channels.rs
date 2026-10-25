@@ -5,7 +5,7 @@ use serde_json::Value;
 use syathir_core::{Result, SyathirError};
 use tokio::sync::RwLock;
 
-use crate::notification::DatabaseNotification;
+use crate::notification::{DatabaseNotification, Notifiable};
 
 /// Pluggable database channel store.
 #[async_trait]
@@ -358,4 +358,55 @@ fn parse_notification_rows(rows: Vec<sea_orm::QueryResult>) -> Result<Vec<Databa
         });
     }
     Ok(results)
+}
+
+/// Pluggable webhook channel dispatcher.
+#[async_trait]
+pub trait WebhookChannel: Send + Sync {
+    async fn send(&self, webhook_url: &str, payload: Value) -> Result<()>;
+}
+
+/// Pluggable custom notification channel.
+#[async_trait]
+pub trait CustomChannel: Send + Sync {
+    async fn send(&self, notifiable: &dyn Notifiable, payload: Value) -> Result<()>;
+}
+
+/// In-memory webhook recorder (useful for tests and offline development).
+#[derive(Default)]
+pub struct MemoryWebhookChannel {
+    pub sent: RwLock<Vec<(String, Value)>>,
+}
+
+impl MemoryWebhookChannel {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub async fn all(&self) -> Vec<(String, Value)> {
+        self.sent.read().await.clone()
+    }
+}
+
+#[async_trait]
+impl WebhookChannel for MemoryWebhookChannel {
+    async fn send(&self, webhook_url: &str, payload: Value) -> Result<()> {
+        self.sent.write().await.push((webhook_url.to_string(), payload));
+        Ok(())
+    }
+}
+
+/// Log-based webhook channel.
+pub struct LogWebhookChannel;
+
+#[async_trait]
+impl WebhookChannel for LogWebhookChannel {
+    async fn send(&self, webhook_url: &str, payload: Value) -> Result<()> {
+        tracing::info!(
+            url = %webhook_url,
+            payload = %payload,
+            "webhook notification dispatched (log channel)"
+        );
+        Ok(())
+    }
 }

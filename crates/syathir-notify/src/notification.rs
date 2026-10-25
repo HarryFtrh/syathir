@@ -7,6 +7,9 @@ use syathir_mail::{Mailable, Message};
 /// Who can receive notifications.
 pub trait Notifiable: Send + Sync {
     fn route_notification_for_mail(&self) -> Option<String>;
+    fn route_notification_for_webhook(&self) -> Option<String> {
+        None
+    }
     fn key(&self) -> String;
 }
 
@@ -24,13 +27,20 @@ pub trait Notification: Send + Sync {
         let _ = notifiable;
         Ok(None)
     }
+
+    async fn to_webhook(&self, notifiable: &dyn Notifiable) -> Result<Option<Value>> {
+        let _ = notifiable;
+        Ok(None)
+    }
 }
 
 /// Delivery channels for notifications.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Channel {
     Mail,
     Database,
+    Webhook,
+    Custom(String),
 }
 
 /// Stored database notification row.
