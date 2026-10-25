@@ -451,7 +451,7 @@ async fn test_custom_auth_config_propagation() {
         cookie_name: "custom_enterprise_session".to_string(),
         cookie_path: "/app".to_string(),
         cookie_same_site: "Strict".to_string(),
-        cookie_domain: Some("velora.co.id".to_string()),
+        cookie_domain: Some("example.com".to_string()),
         session_max_age_secs: 7200, // 2 hours
         remember_me_max_age_secs: 864000, // 10 days
         ..Default::default()
@@ -491,7 +491,7 @@ async fn test_custom_auth_config_propagation() {
     assert!(set_cookie.starts_with("custom_enterprise_session="));
     assert!(set_cookie.contains("Path=/app"));
     assert!(set_cookie.contains("SameSite=Strict"));
-    assert!(set_cookie.contains("Domain=velora.co.id"));
+    assert!(set_cookie.contains("Domain=example.com"));
     assert!(set_cookie.contains("Max-Age=7200"));
 
     // Test remember login: should use 864000 Max-Age
@@ -522,6 +522,6 @@ async fn test_custom_auth_config_propagation() {
     assert!(set_cookie_rem.starts_with("custom_enterprise_session="));
     assert!(set_cookie_rem.contains("Path=/app"));
     assert!(set_cookie_rem.contains("SameSite=Strict"));
-    assert!(set_cookie_rem.contains("Domain=velora.co.id"));
+    assert!(set_cookie_rem.contains("Domain=example.com"));
     assert!(set_cookie_rem.contains("Max-Age=864000"));
 }

@@ -41,24 +41,24 @@ async fn test_scout_memory_engine_crud_and_search() {
 
     let p1 = Product {
         id: 1,
-        name: "Paracetamol 500mg".into(),
-        sku: "MED-001".into(),
+        name: "Mechanical Keyboard Pro".into(),
+        sku: "HW-001".into(),
         price: 15000.0,
         category_id: 10,
         tenant_id: "tenant-alpha".into(),
     };
     let p2 = Product {
         id: 2,
-        name: "Amoxicillin 500mg".into(),
-        sku: "MED-002".into(),
+        name: "Wireless Mouse Ultra".into(),
+        sku: "HW-002".into(),
         price: 25000.0,
         category_id: 10,
         tenant_id: "tenant-alpha".into(),
     };
     let p3 = Product {
         id: 3,
-        name: "Paracetamol Sirup Anak".into(),
-        sku: "MED-003".into(),
+        name: "Mechanical Keyboard Compact".into(),
+        sku: "HW-003".into(),
         price: 20000.0,
         category_id: 12,
         tenant_id: "tenant-beta".into(),
@@ -73,15 +73,15 @@ async fn test_scout_memory_engine_crud_and_search() {
 
     scout.index_documents("products", &docs).await.unwrap();
 
-    // 1. Search without tenant scope: finds both Paracetamols (id 1 and 3)
-    let q_all = SearchQuery::for_entity::<Product>("Paracetamol");
+    // 1. Search without tenant scope: finds both Mechanical Keyboards (id 1 and 3)
+    let q_all = SearchQuery::for_entity::<Product>("Mechanical Keyboard");
     let res_all = scout.search(&q_all).await.unwrap();
     assert_eq!(res_all.total, 2);
     assert_eq!(res_all.ids, vec!["1", "3"]);
 
     // 2. Strict multi-tenant scoped search: only tenant-alpha
     let q_tenant_a =
-        SearchQuery::for_entity::<Product>("Paracetamol").with_scope("tenant", "tenant-alpha");
+        SearchQuery::for_entity::<Product>("Mechanical Keyboard").with_scope("tenant", "tenant-alpha");
     let res_tenant_a = scout.search(&q_tenant_a).await.unwrap();
     assert_eq!(res_tenant_a.total, 1);
     assert_eq!(res_tenant_a.ids, vec!["1"]);
@@ -102,7 +102,7 @@ async fn test_scout_memory_engine_crud_and_search() {
         })
     });
     assert_eq!(typed_res.hits.len(), 1);
-    assert_eq!(typed_res.hits[0].document.name, "Paracetamol 500mg");
+    assert_eq!(typed_res.hits[0].document.name, "Mechanical Keyboard Pro");
 
     // 3. Filter check (category_id = 12)
     let q_filter = SearchQuery::for_entity::<Product>("").filter("category_id", 12);

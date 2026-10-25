@@ -725,6 +725,20 @@ impl DatabaseQueue {
                 )"
             ),
             format!("CREATE INDEX IF NOT EXISTS idx_{table}_queue_avail ON {table} (queue, available_at, reserved_at)"),
+            // Dead-letter table: jobs that exhausted `max_attempts` are moved here (with the
+            // last error) instead of being silently deleted, so they can be audited or retried.
+            format!(
+                "CREATE TABLE IF NOT EXISTS {table}_failed (
+                    id VARCHAR(64) PRIMARY KEY,
+                    queue VARCHAR(64) NOT NULL,
+                    name VARCHAR(128) NOT NULL,
+                    payload TEXT NOT NULL,
+                    attempts {int_type} NOT NULL,
+                    max_attempts {int_type} NOT NULL,
+                    error TEXT,
+                    failed_at BIGINT NOT NULL
+                )"
+            ),
         ];
 
         for ddl in statements {
@@ -919,7 +933,7 @@ impl DatabaseQueue {
     }
 
     /// Mark a job as failed, releasing the reservation with exponential backoff or evicting if attempts are exhausted.
-    pub async fn fail(&self, id: &str, _error: &str, delay_ms: Option<u64>) -> Result<()> {
+    pub async fn fail(&self, id: &str, error: &str, delay_ms: Option<u64>) -> Result<()> {
         use sea_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
@@ -936,8 +950,21 @@ impl DatabaseQueue {
             let attempts: i64 = row.try_get("", "attempts").unwrap_or(0);
             let max_attempts: i64 = row.try_get("", "max_attempts").unwrap_or(1);
             if attempts >= max_attempts {
-                // Permanently exhausted — delete from active queue
-                return self.ack(id).await;
+                // Permanently exhausted — move to the dead-letter table.
+                return match self.move_to_failed(id, error).await {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        // Dead-letter table missing (e.g. `ensure_table` not re-run after upgrade):
+                        // keep the previous behavior instead of re-delivering forever.
+                        tracing::error!(
+                            job_id = %id,
+                            error = %error,
+                            dlq_error = %e,
+                            "failed to move exhausted job to dead-letter table; dropping job"
+                        );
+                        self.ack(id).await
+                    }
+                };
             }
         }
 
@@ -955,6 +982,154 @@ impl DatabaseQueue {
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to release database job '{id}': {e}")))?;
         Ok(())
+    }
+
+    /// Atomically move a job from the active table into `{table}_failed`, recording `error`.
+    async fn move_to_failed(&self, id: &str, error: &str) -> Result<()> {
+        use sea_orm::{Statement, TransactionTrait};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let insert_sql = if pg {
+            format!(
+                "INSERT INTO {table}_failed (id, queue, name, payload, attempts, max_attempts, error, failed_at)
+                 SELECT id, queue, name, payload, attempts, max_attempts, $1, $2 FROM {table} WHERE id = $3"
+            )
+        } else {
+            format!(
+                "INSERT INTO {table}_failed (id, queue, name, payload, attempts, max_attempts, error, failed_at)
+                 SELECT id, queue, name, payload, attempts, max_attempts, ?, ? FROM {table} WHERE id = ?"
+            )
+        };
+        let delete_sql = if pg {
+            format!("DELETE FROM {table} WHERE id = $1")
+        } else {
+            format!("DELETE FROM {table} WHERE id = ?")
+        };
+
+        let map_err = |e: sea_orm::DbErr| {
+            SyathirError::Database(format!("Failed to dead-letter job '{id}': {e}"))
+        };
+        let txn = self.db.begin().await.map_err(map_err)?;
+        txn.execute(Statement::from_sql_and_values(
+            backend,
+            &insert_sql,
+            [error.into(), (current_timestamp_ms() as i64).into(), id.into()],
+        ))
+        .await
+        .map_err(map_err)?;
+        txn.execute(Statement::from_sql_and_values(backend, &delete_sql, [id.into()]))
+            .await
+            .map_err(map_err)?;
+        txn.commit().await.map_err(map_err)?;
+        tracing::warn!(job_id = %id, error = %error, "job exhausted retries; moved to dead-letter table");
+        Ok(())
+    }
+
+    /// List dead-lettered jobs for this queue (most recent first).
+    pub async fn failed_jobs(&self, limit: u64) -> Result<Vec<FailedJob>> {
+        use sea_orm::Statement;
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let sql = if backend == sea_orm::DatabaseBackend::Postgres {
+            format!(
+                "SELECT id, queue, name, payload, attempts, max_attempts, error, failed_at FROM {table}_failed
+                 WHERE queue = $1 ORDER BY failed_at DESC, id DESC LIMIT $2"
+            )
+        } else {
+            format!(
+                "SELECT id, queue, name, payload, attempts, max_attempts, error, failed_at FROM {table}_failed
+                 WHERE queue = ? ORDER BY failed_at DESC, id DESC LIMIT ?"
+            )
+        };
+        let rows = self
+            .db
+            .query_all(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [self.queue_name.clone().into(), (limit as i64).into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to list failed jobs: {e}")))?;
+
+        let get_err = |e: sea_orm::DbErr| SyathirError::Database(e.to_string());
+        rows.into_iter()
+            .map(|row| {
+                let id: String = row.try_get("", "id").map_err(get_err)?;
+                let queue: String = row.try_get("", "queue").map_err(get_err)?;
+                let name: String = row.try_get("", "name").map_err(get_err)?;
+                let _payload: String = row.try_get("", "payload").map_err(get_err)?;
+                let attempts = row.try_get::<i64>("", "attempts").map_err(get_err)? as u32;
+                let max_attempts = row.try_get::<i64>("", "max_attempts").map_err(get_err)? as u32;
+                let error: String = row.try_get("", "error").map_err(get_err)?;
+                let failed_at_ms = row.try_get::<i64>("", "failed_at").map_err(get_err)? as u64;
+                Ok(FailedJob {
+                    job_name: name.clone(),
+                    attempts,
+                    error: error.clone(),
+                    metadata: JobMetadata {
+                        job_id: id,
+                        queue,
+                        job_name: name,
+                        attempts,
+                        max_attempts,
+                        available_at_ms: 0,
+                        failed_at_ms: Some(failed_at_ms),
+                        last_error: Some(error),
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// Re-enqueue a dead-lettered job with its attempt counter reset.
+    /// Returns `false` if no failed job with this id exists.
+    pub async fn retry_failed(&self, id: &str) -> Result<bool> {
+        use sea_orm::{Statement, TransactionTrait};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let insert_sql = if pg {
+            format!(
+                "INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at)
+                 SELECT id, queue, name, payload, 0, max_attempts, $1 FROM {table}_failed WHERE id = $2"
+            )
+        } else {
+            format!(
+                "INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at)
+                 SELECT id, queue, name, payload, 0, max_attempts, ? FROM {table}_failed WHERE id = ?"
+            )
+        };
+        let delete_sql = if pg {
+            format!("DELETE FROM {table}_failed WHERE id = $1")
+        } else {
+            format!("DELETE FROM {table}_failed WHERE id = ?")
+        };
+
+        let map_err = |e: sea_orm::DbErr| {
+            SyathirError::Database(format!("Failed to retry failed job '{id}': {e}"))
+        };
+        let txn = self.db.begin().await.map_err(map_err)?;
+        let inserted = txn
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &insert_sql,
+                [(current_timestamp_ms() as i64).into(), id.into()],
+            ))
+            .await
+            .map_err(map_err)?
+            .rows_affected();
+        if inserted == 0 {
+            txn.rollback().await.map_err(map_err)?;
+            return Ok(false);
+        }
+        txn.execute(Statement::from_sql_and_values(backend, &delete_sql, [id.into()]))
+            .await
+            .map_err(map_err)?;
+        txn.commit().await.map_err(map_err)?;
+        Ok(true)
     }
 
     pub async fn count(&self) -> Result<usize> {

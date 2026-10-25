@@ -5,4 +5,5 @@ pub mod migration;
 pub mod openapi;
 pub mod rust;
 pub mod sql;
+pub mod svelte;
 pub mod vue;

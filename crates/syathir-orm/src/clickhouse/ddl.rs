@@ -106,15 +106,15 @@ mod tests {
     #[test]
     fn test_materialized_postgres_db_ddl() {
         let ddl = ClickHouseDdl::create_materialized_postgres_db(
-            "velora_analytics",
+            "app_analytics",
             "192.168.10.138",
             6532,
-            "velora_db",
+            "app_db",
             "postgres",
             "secret",
         );
-        assert!(ddl.contains("CREATE DATABASE IF NOT EXISTS velora_analytics"));
-        assert!(ddl.contains("ENGINE = MaterializedPostgreSQL('192.168.10.138:6532', 'velora_db', 'postgres', 'secret')"));
+        assert!(ddl.contains("CREATE DATABASE IF NOT EXISTS app_analytics"));
+        assert!(ddl.contains("ENGINE = MaterializedPostgreSQL('192.168.10.138:6532', 'app_db', 'postgres', 'secret')"));
     }
 
     #[test]
@@ -123,13 +123,13 @@ mod tests {
             "pg_orders",
             "192.168.10.138",
             6532,
-            "velora_db",
+            "app_db",
             "orders",
             "postgres",
             "secret",
         );
         assert!(ddl.contains("CREATE TABLE IF NOT EXISTS pg_orders"));
-        assert!(ddl.contains("ENGINE = PostgreSQL('192.168.10.138:6532', 'velora_db', 'orders', 'postgres', 'secret')"));
+        assert!(ddl.contains("ENGINE = PostgreSQL('192.168.10.138:6532', 'app_db', 'orders', 'postgres', 'secret')"));
     }
 
     #[test]

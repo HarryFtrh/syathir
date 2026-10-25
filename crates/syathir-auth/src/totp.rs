@@ -42,6 +42,7 @@ pub struct Totp {
     secret_bytes: Vec<u8>,
     step_secs: u64,
     digits: u32,
+    last_verified_step: std::sync::Arc<std::sync::Mutex<Option<u64>>>,
 }
 
 impl Totp {
@@ -64,6 +65,7 @@ impl Totp {
             secret_bytes,
             step_secs: DEFAULT_TOTP_STEP_SECS,
             digits: DEFAULT_TOTP_DIGITS,
+            last_verified_step: std::sync::Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -75,12 +77,9 @@ impl Totp {
     /// Generate a cryptographically secure random Base32 secret with explicit byte size.
     pub fn generate_secret_with_bytes(num_bytes: usize) -> String {
         let target_len = num_bytes.max(20);
-        let mut bytes = Vec::with_capacity(target_len + 16);
-        while bytes.len() < target_len {
-            let u = uuid::Uuid::new_v4();
-            bytes.extend_from_slice(u.as_bytes());
-        }
-        bytes.truncate(target_len);
+        let mut bytes = vec![0u8; target_len];
+        getrandom::getrandom(&mut bytes)
+            .expect("Failed to sample OS CSPRNG entropy for TOTP secret");
         base32_encode(&bytes)
     }
 
@@ -143,8 +142,25 @@ impl Totp {
     }
 
     /// Verify a user-submitted code with explicit timestamp and step tolerance.
-    /// Uses constant-time comparison to prevent timing side-channel attacks.
+    /// Uses constant-time comparison to prevent timing side-channel attacks and
+    /// tracks `last_verified_step` to prevent TOTP replay attacks (RFC 6238 §5.2).
     pub fn verify_at(&self, code: &str, timestamp: u64, tolerance_steps: u64) -> bool {
+        let mut guard = self
+            .last_verified_step
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.verify_with_step_tracker(code, timestamp, tolerance_steps, &mut guard)
+    }
+
+    /// Verify a user-submitted code against an external/database-persisted `last_used_step`.
+    /// Rejects any code whose time-step `step <= last_used_step` per RFC 6238 §5.2.
+    pub fn verify_with_step_tracker(
+        &self,
+        code: &str,
+        timestamp: u64,
+        tolerance_steps: u64,
+        last_used_step: &mut Option<u64>,
+    ) -> bool {
         let clean_code = code.trim();
         if clean_code.len() != self.digits as usize {
             return false;
@@ -154,16 +170,26 @@ impl Totp {
         let min_step = current_step.saturating_sub(tolerance_steps);
         let max_step = current_step.saturating_add(tolerance_steps);
 
-        let mut matched = false;
+        let mut matched_step = None;
         for step in min_step..=max_step {
             if let Ok(expected) = self.generate_code_at_step(step) {
                 if constant_time_compare(clean_code, &expected) {
-                    matched = true;
+                    matched_step = Some(step);
                 }
             }
         }
 
-        matched
+        if let Some(step) = matched_step {
+            if let Some(prev_step) = *last_used_step {
+                if step <= prev_step {
+                    return false;
+                }
+            }
+            *last_used_step = Some(step);
+            true
+        } else {
+            false
+        }
     }
 
     /// Generate standard `otpauth://` URI for rendering into QR codes.
@@ -287,5 +313,23 @@ mod tests {
         assert!(uri.contains("algorithm=SHA1"));
         assert!(uri.contains("digits=6"));
         assert!(uri.contains("period=30"));
+    }
+
+    #[test]
+    fn test_totp_replay_protection_rfc6238() {
+        let totp = Totp::new("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
+        let code_step1 = totp.generate_code_at_step(1).unwrap();
+        let code_step2 = totp.generate_code_at_step(2).unwrap();
+
+        // First verification at step 1 (T = 45s) succeeds
+        assert!(totp.verify_at(&code_step1, 45, 1));
+
+        // Replaying the exact same OTP within the tolerance window (e.g. T = 50s or T = 70s) MUST fail
+        assert!(!totp.verify_at(&code_step1, 50, 1));
+        assert!(!totp.verify_at(&code_step1, 70, 1));
+
+        // Next time-step OTP (step 2 at T = 70s) succeeds once, then rejects replay
+        assert!(totp.verify_at(&code_step2, 70, 1));
+        assert!(!totp.verify_at(&code_step2, 75, 1));
     }
 }

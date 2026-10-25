@@ -94,6 +94,94 @@ impl ClickHouseClient {
     pub async fn pending_count(&self) -> usize {
         self.buffer.lock().await.len()
     }
+
+    /// Flush all buffered batches to the ClickHouse HTTP server.
+    /// Returns the total number of rows successfully ingested.
+    pub async fn flush(&self) -> syathir_core::Result<usize> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let batches = self.drain_batches().await;
+        if batches.is_empty() {
+            return Ok(0);
+        }
+
+        let host_port = self
+            .config
+            .url
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .split('/')
+            .next()
+            .unwrap_or("localhost:8123");
+
+        let mut total_rows = 0;
+        for (table, rows) in batches {
+            if rows.is_empty() {
+                continue;
+            }
+            let (path, body) = self.build_http_request(&table, &rows);
+            let mut headers = format!(
+                "POST {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n",
+                body.len()
+            );
+            if let Some(ref user) = self.config.user {
+                headers.push_str(&format!("X-ClickHouse-User: {user}\r\n"));
+            }
+            if let Some(ref pass) = self.config.password {
+                headers.push_str(&format!("X-ClickHouse-Key: {pass}\r\n"));
+            }
+            headers.push_str("\r\n");
+
+            let mut stream = tokio::net::TcpStream::connect(host_port).await.map_err(|e| {
+                syathir_core::SyathirError::Database(format!(
+                    "ClickHouse connection failed ({host_port}): {e}"
+                ))
+            })?;
+
+            stream.write_all(headers.as_bytes()).await.map_err(|e| {
+                syathir_core::SyathirError::Database(format!("ClickHouse write header error: {e}"))
+            })?;
+            stream.write_all(body.as_bytes()).await.map_err(|e| {
+                syathir_core::SyathirError::Database(format!("ClickHouse write body error: {e}"))
+            })?;
+
+            let mut resp_buf = Vec::with_capacity(512);
+            stream.read_to_end(&mut resp_buf).await.map_err(|e| {
+                syathir_core::SyathirError::Database(format!("ClickHouse read response error: {e}"))
+            })?;
+
+            let resp_str = String::from_utf8_lossy(&resp_buf);
+            if !resp_str.starts_with("HTTP/1.1 200") && !resp_str.starts_with("HTTP/1.0 200") {
+                return Err(syathir_core::SyathirError::Database(format!(
+                    "ClickHouse ingestion rejected for table '{table}': {}",
+                    resp_str.lines().next().unwrap_or("unknown status")
+                )));
+            }
+            total_rows += rows.len();
+        }
+
+        Ok(total_rows)
+    }
+
+    /// Spawn a background Tokio worker that periodically flushes buffered ClickHouse batches.
+    pub fn spawn_worker(&self) -> tokio::task::JoinHandle<()> {
+        let client = self.clone();
+        let interval = client
+            .config
+            .flush_interval
+            .max(std::time::Duration::from_millis(100));
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            loop {
+                ticker.tick().await;
+                if client.pending_count().await > 0 {
+                    if let Err(err) = client.flush().await {
+                        tracing::error!(error = %err, "ClickHouse background batch flush failed");
+                    }
+                }
+            }
+        })
+    }
 }
 
 mod urlencoding {
@@ -155,5 +243,42 @@ mod tests {
 
         let (path, _) = client.build_http_request("orders_log", batches.get("orders_log").unwrap());
         assert!(path.contains("INSERT%20INTO%20orders_log%20FORMAT%20JSONEachRow"));
+    }
+
+    #[tokio::test]
+    async fn test_clickhouse_http_flush_e2e() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            req_text
+        });
+
+        let mut cfg = ClickHouseConfig::default();
+        cfg.url = format!("http://{addr}");
+        cfg.database = "analytics".into();
+
+        let client = ClickHouseClient::new(cfg);
+        client
+            .enqueue("events", json!({ "event": "checkout", "total": 99000 }))
+            .await;
+
+        let flushed = client.flush().await.unwrap();
+        assert_eq!(flushed, 1);
+        assert_eq!(client.pending_count().await, 0);
+
+        let received_http = server_task.await.unwrap();
+        assert!(received_http.contains("POST /?database=analytics&query=INSERT%20INTO%20events%20FORMAT%20JSONEachRow"));
+        assert!(received_http.contains("\"event\":\"checkout\""));
     }
 }

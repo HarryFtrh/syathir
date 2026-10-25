@@ -8,7 +8,7 @@ use std::path::PathBuf;
 /// Automated ACME SSL certificate configuration.
 #[derive(Debug, Clone)]
 pub struct AcmeConfig {
-    /// Domain names to request certificates for (e.g. `["velora.co.id", "www.velora.co.id"]`).
+    /// Domain names to request certificates for (e.g. `["example.com", "www.example.com"]`).
     pub domains: Vec<String>,
     /// Contact email address sent to Let's Encrypt for certificate expiry warnings.
     pub contact_email: String,
@@ -133,14 +133,14 @@ mod tests {
 
     #[test]
     fn test_acme_config_builder() {
-        let config = AcmeConfig::new("velora.co.id", "dev@velora.co.id")
-            .with_alt_domain("api.velora.co.id")
+        let config = AcmeConfig::new("example.com", "dev@example.com")
+            .with_alt_domain("api.example.com")
             .staging();
 
         assert_eq!(config.domains.len(), 2);
-        assert_eq!(config.domains[0], "velora.co.id");
-        assert_eq!(config.domains[1], "api.velora.co.id");
-        assert_eq!(config.contact_email, "dev@velora.co.id");
+        assert_eq!(config.domains[0], "example.com");
+        assert_eq!(config.domains[1], "api.example.com");
+        assert_eq!(config.contact_email, "dev@example.com");
         assert!(!config.production);
     }
 }

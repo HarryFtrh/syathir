@@ -114,12 +114,28 @@ impl BroadcastHub {
     }
 
     /// Subscribe to a named channel, returning a broadcast receiver.
+    /// Automatically sweeps disconnected dynamic channels when channel map grows above threshold.
     pub async fn subscribe(&self, channel: &str) -> broadcast::Receiver<BroadcastMessage> {
         let mut guard = self.channels.write().await;
+        if guard.len() >= 128 && !guard.contains_key(channel) {
+            guard.retain(|_, tx| tx.receiver_count() > 0);
+        }
         let tx = guard
             .entry(channel.to_string())
             .or_insert_with(|| broadcast::channel(self.buffer_capacity).0);
         tx.subscribe()
+    }
+
+    /// Spawn a background Tokio task that periodically prunes empty broadcast channels.
+    pub fn spawn_auto_pruner(&self, interval: Duration) -> tokio::task::JoinHandle<()> {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval.max(Duration::from_secs(1)));
+            loop {
+                ticker.tick().await;
+                let _ = hub.prune_empty().await;
+            }
+        })
     }
 
     /// Number of active subscriber channels.

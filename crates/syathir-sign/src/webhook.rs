@@ -5,7 +5,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::{Digest, Sha256, Sha512};
 use syathir_core::{Result, SyathirError};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -115,6 +115,35 @@ impl WebhookVerifier {
 
         Self::verify_hmac_sha256(secret.as_bytes(), payload, sig_hex)
     }
+
+    /// Verify a Midtrans payment notification `signature_key` (`SHA512(order_id + status_code + gross_amount + server_key)`).
+    /// Uses constant-time byte comparison.
+    pub fn verify_midtrans(
+        server_key: &str,
+        order_id: &str,
+        status_code: &str,
+        gross_amount: &str,
+        signature_key_hex: &str,
+    ) -> bool {
+        let Ok(sig_bytes) = hex::decode(signature_key_hex.trim()) else {
+            return false;
+        };
+        let mut hasher = Sha512::new();
+        hasher.update(order_id.as_bytes());
+        hasher.update(status_code.as_bytes());
+        hasher.update(gross_amount.as_bytes());
+        hasher.update(server_key.as_bytes());
+        let expected = hasher.finalize();
+
+        if sig_bytes.len() != expected.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (a, b) in sig_bytes.iter().zip(expected.iter()) {
+            diff |= a ^ b;
+        }
+        diff == 0
+    }
 }
 
 fn now_secs() -> u64 {
@@ -178,5 +207,32 @@ mod tests {
         let old_ts = now - 500;
         let old_header = format!("t={old_ts},v1={sig_hex}");
         assert!(WebhookVerifier::verify_stripe(secret, payload, &old_header, 300).is_err());
+    }
+
+    #[test]
+    fn test_midtrans_webhook_verification() {
+        let server_key = "SB-Mid-server-xyz123";
+        let order_id = "ORD-2026-0001";
+        let status_code = "200";
+        let gross_amount = "150000.00";
+
+        let mut hasher = Sha512::new();
+        hasher.update(format!("{order_id}{status_code}{gross_amount}{server_key}").as_bytes());
+        let valid_sig = hex::encode(hasher.finalize());
+
+        assert!(WebhookVerifier::verify_midtrans(
+            server_key,
+            order_id,
+            status_code,
+            gross_amount,
+            &valid_sig
+        ));
+        assert!(!WebhookVerifier::verify_midtrans(
+            server_key,
+            order_id,
+            status_code,
+            "999999.00",
+            &valid_sig
+        ));
     }
 }

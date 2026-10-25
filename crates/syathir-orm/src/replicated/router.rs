@@ -9,6 +9,34 @@ pub enum QueryIntent {
     Write,
 }
 
+/// Strip single-quoted string literals (`'...'`) from SQL before keyword inspection
+/// so that user search strings (e.g. `WHERE bio ILIKE '% into %'`) do not trigger
+/// false-positive write routing.
+fn strip_sql_string_literals(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    let mut in_single_quote = false;
+
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            if in_single_quote {
+                if chars.peek() == Some(&'\'') {
+                    let _ = chars.next(); // escaped '' inside string literal
+                } else {
+                    in_single_quote = false;
+                    out.push('\'');
+                }
+            } else {
+                in_single_quote = true;
+                out.push('\'');
+            }
+        } else if !in_single_quote {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Classify a SQL statement string into [`QueryIntent::Read`] or [`QueryIntent::Write`].
 pub fn classify_statement(sql: &str) -> QueryIntent {
     let mut trimmed = sql.trim_start();
@@ -37,8 +65,8 @@ pub fn classify_statement(sql: &str) -> QueryIntent {
 
     match first_word.as_str() {
         "SELECT" => {
-            // Check for locking clauses or state-mutating functions
-            let upper = trimmed.to_ascii_uppercase();
+            // Strip string literals first so e.g. WHERE bio ILIKE '% into %' stays Read
+            let upper = strip_sql_string_literals(trimmed).to_ascii_uppercase();
             if upper.contains("FOR UPDATE")
                 || upper.contains("FOR SHARE")
                 || upper.contains("FOR NO KEY UPDATE")
@@ -53,7 +81,7 @@ pub fn classify_statement(sql: &str) -> QueryIntent {
             }
         }
         "EXPLAIN" => {
-            let upper = trimmed.to_ascii_uppercase();
+            let upper = strip_sql_string_literals(trimmed).to_ascii_uppercase();
             if upper.contains("INSERT ")
                 || upper.contains("UPDATE ")
                 || upper.contains("DELETE ")
@@ -117,6 +145,18 @@ mod tests {
         );
         assert_eq!(
             classify_statement("SELECT set_config('app.current_tenant_id', 'acme', true)"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("SELECT * FROM users WHERE bio ILIKE '% into %'"),
+            QueryIntent::Read
+        );
+        assert_eq!(
+            classify_statement("SELECT * FROM articles WHERE title = 'Waiting FOR UPDATE now'"),
+            QueryIntent::Read
+        );
+        assert_eq!(
+            classify_statement("SELECT * INTO temp_users FROM users"),
             QueryIntent::Write
         );
         assert_eq!(classify_statement("BEGIN"), QueryIntent::Write);

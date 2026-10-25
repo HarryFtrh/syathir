@@ -16,7 +16,7 @@ use syathir_core::scope::IsolationScopes;
 /// Configuration for subdomain-based multi-tenancy.
 #[derive(Clone, Debug)]
 pub struct SubdomainTenancyConfig {
-    /// Base apex domain, e.g. `"velora.co.id"` or `"localhost"`.
+    /// Base apex domain, e.g. `"example.com"` or `"localhost"`.
     pub base_domain: String,
     /// Subdomains that should never be interpreted as tenant identifiers.
     pub reserved_subdomains: Vec<String>,
@@ -79,7 +79,7 @@ impl SubdomainTenancyConfig {
         self
     }
 
-    /// Extract the tenant slug from an HTTP host string (e.g. `"acme.velora.co.id:443"` -> `Some("acme")`).
+    /// Extract the tenant slug from an HTTP host string (e.g. `"acme.example.com:443"` -> `Some("acme")`).
     pub fn extract_subdomain(&self, host: &str) -> Option<String> {
         let host_clean = host.split(':').next()?.trim().to_lowercase();
 

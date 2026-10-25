@@ -437,14 +437,14 @@ async fn test_subdomain_tenancy_without_jwt() {
     }
 
     let app = App::with_config(Config::default())
-        .with_subdomain_tenancy("velora.co.id")
+        .with_subdomain_tenancy("example.com")
         .route("/tenant-info", get(tenant_handler));
     let router = app.into_router();
 
     // 1. Valid subdomain in Host header -> resolves ScopeContext<TenantScope> = "acme" without JWT
     let req1 = Request::builder()
         .uri("/tenant-info")
-        .header("Host", "acme.velora.co.id")
+        .header("Host", "acme.example.com")
         .body(Body::empty())
         .unwrap();
     let resp1 = router.clone().oneshot(req1).await.unwrap();
@@ -453,7 +453,7 @@ async fn test_subdomain_tenancy_without_jwt() {
     // 2. Subdomain via X-Forwarded-Host (reverse proxy / ingress)
     let req2 = Request::builder()
         .uri("/tenant-info")
-        .header("X-Forwarded-Host", "pharmacy-jaya.velora.co.id:443")
+        .header("X-Forwarded-Host", "acme-branch.example.com:443")
         .body(Body::empty())
         .unwrap();
     let resp2 = router.clone().oneshot(req2).await.unwrap();
@@ -462,7 +462,7 @@ async fn test_subdomain_tenancy_without_jwt() {
     // 3. Reserved subdomain (e.g. www, api) -> does not inject tenant, fails closed (401)
     let req3 = Request::builder()
         .uri("/tenant-info")
-        .header("Host", "www.velora.co.id")
+        .header("Host", "www.example.com")
         .body(Body::empty())
         .unwrap();
     let resp3 = router.oneshot(req3).await.unwrap();

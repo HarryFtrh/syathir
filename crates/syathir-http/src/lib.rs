@@ -315,7 +315,7 @@ impl App {
         self.layer(axum::Extension(config))
     }
 
-    /// Enable subdomain-based multi-tenancy isolation (e.g. `acme.velora.co.id` -> tenant "acme").
+    /// Enable subdomain-based multi-tenancy isolation (e.g. `acme.example.com` -> tenant "acme").
     ///
     /// Resolves tenant context without JWT from `Host` or `X-Forwarded-Host`.
     pub fn with_subdomain_tenancy(self, base_domain: impl Into<String>) -> Self {

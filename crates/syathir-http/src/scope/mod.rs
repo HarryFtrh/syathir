@@ -11,7 +11,7 @@
 //!    [`IsolationScopes`], allowing [`ScopeContext<M>`] to resolve seamlessly.
 //!
 //! 2. **Subdomain-based Tenancy (SaaS / Custom Domains, No JWT)**:
-//!    Public-facing SaaS portals (e.g. `acme.velora.co.id`) identify the tenant from
+//!    Public-facing SaaS portals (e.g. `acme.example.com`) identify the tenant from
 //!    the HTTP `Host` or `X-Forwarded-Host` header via [`SubdomainScope`] or
 //!    [`App::with_subdomain_tenancy`]. Handlers and database transactions receive
 //!    [`ScopeContext<TenantScope>`] before the user is even authenticated.

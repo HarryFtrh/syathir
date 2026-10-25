@@ -69,16 +69,38 @@ impl EventBus {
         }
 
         let arc_event: Arc<dyn Any + Send + Sync> = Arc::new(event);
-        let mut first_error = None;
+        let mut join_set = tokio::task::JoinSet::new();
         for listener in listeners {
-            if let Err(err) = listener.handle_any(arc_event.clone()).await {
-                tracing::error!(
-                    event = E::event_name(),
-                    error = %err,
-                    "Event listener execution failed"
-                );
-                if first_error.is_none() {
-                    first_error = Some(err);
+            let ev = arc_event.clone();
+            join_set.spawn(async move { listener.handle_any(ev).await });
+        }
+
+        let mut first_error = None;
+        while let Some(res) = join_set.join_next().await {
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::error!(
+                        event = E::event_name(),
+                        error = %err,
+                        "Event listener execution failed"
+                    );
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+                Err(join_err) => {
+                    let err = syathir_core::SyathirError::Internal(format!(
+                        "Event listener task panicked or cancelled: {join_err}"
+                    ));
+                    tracing::error!(
+                        event = E::event_name(),
+                        error = %err,
+                        "Event listener task failed"
+                    );
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
                 }
             }
         }
