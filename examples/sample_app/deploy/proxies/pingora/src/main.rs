@@ -1,7 +1,7 @@
 //! Syathir Pingora Declarative Edge Gateway (100% Rust)
 //!
 //! Provides a zero-maintenance, declarative edge proxy experience powered by
-//! Cloudflare Pingora. Reads configuration from environment variables or `pingora.toml`.
+//! Cloudflare Pingora with zero-touch ACME webroot challenge support.
 
 use async_trait::async_trait;
 use pingora_core::server::Server;
@@ -22,6 +22,25 @@ impl ProxyHttp for SyathirLoadBalancer {
     type CTX = ();
 
     fn new_ctx(&self) -> Self::CTX {}
+
+    async fn request_filter(&self, session: &mut Session, _ctx: &mut Self::CTX) -> Result<bool> {
+        let path = session.req_header().uri.path();
+        // Zero-Touch ACME Webroot Challenge Resolver:
+        // Serves Let's Encrypt validation files from shared volume directly without port 80 collisions!
+        if path.starts_with("/.well-known/acme-challenge/") {
+            let token = path.trim_start_matches("/.well-known/acme-challenge/");
+            let challenge_file = format!("/var/www/acme-challenges/.well-known/acme-challenge/{token}");
+            if let Ok(content) = std::fs::read(&challenge_file) {
+                let mut header = pingora_core::http::ResponseHeader::build(200, None).unwrap();
+                header.insert_header("Content-Type", "text/plain").unwrap();
+                header.insert_header("Content-Length", content.len().to_string()).unwrap();
+                session.write_response_header(Box::new(header)).await?;
+                session.write_response_body(Some(content.into()), true).await?;
+                return Ok(true); // Challenge answered, do not forward to upstream
+            }
+        }
+        Ok(false)
+    }
 
     async fn upstream_peer(
         &self,
@@ -51,7 +70,6 @@ impl ProxyHttp for SyathirLoadBalancer {
 fn main() {
     env_logger::init();
 
-    // 1. Declarative configuration via env vars or defaults (just like Caddy)
     let upstream_addr = env::var("PINGORA_UPSTREAM").unwrap_or_else(|_| "app:8000".to_string());
     let listen_addr = env::var("PINGORA_LISTEN").unwrap_or_else(|_| "0.0.0.0:80".to_string());
     let health_path = env::var("PINGORA_HEALTH_PATH").unwrap_or_else(|_| "/readyz".to_string());
@@ -65,16 +83,15 @@ fn main() {
     println!("      Listen:   {}", listen_addr);
     println!("      Upstream: {}", upstream_addr);
     println!("      Probe:    {} (every {}s)", health_path, health_interval_secs);
+    println!("      ACME:     Webroot challenge auto-resolver enabled");
     println!("==========================================================");
 
     let mut server = Server::new(None).expect("Failed to initialize Pingora server");
     server.bootstrap();
 
-    // 2. Upstream cluster with dynamic address
     let mut upstreams = LoadBalancer::try_from_iter([upstream_addr.as_str()])
         .expect("Failed to initialize upstream cluster");
 
-    // 3. Active HTTP health check to Syathir /readyz
     let mut hc = health_check::HttpHealthCheck::new("app", false);
     if let Ok(uri) = health_path.parse::<http::Uri>() {
         hc.req.set_uri(uri);

@@ -1636,6 +1636,23 @@ impl ProxyHttp for SyathirLoadBalancer {
     type CTX = ();
     fn new_ctx(&self) -> Self::CTX {}
 
+    async fn request_filter(&self, session: &mut Session, _ctx: &mut Self::CTX) -> Result<bool> {
+        let path = session.req_header().uri.path();
+        if path.starts_with("/.well-known/acme-challenge/") {
+            let token = path.trim_start_matches("/.well-known/acme-challenge/");
+            let challenge_file = format!("/var/www/acme-challenges/.well-known/acme-challenge/{token}");
+            if let Ok(content) = std::fs::read(&challenge_file) {
+                let mut header = pingora_core::http::ResponseHeader::build(200, None).unwrap();
+                header.insert_header("Content-Type", "text/plain").unwrap();
+                header.insert_header("Content-Length", content.len().to_string()).unwrap();
+                session.write_response_header(Box::new(header)).await?;
+                session.write_response_body(Some(content.into()), true).await?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     async fn upstream_peer(
         &self,
         _session: &mut Session,
@@ -2070,14 +2087,15 @@ services:
       - "443:443"
     environment:
       - PINGORA_UPSTREAM=app:8000
-      - PINGORA_LISTEN=0.0.0.0:80
+      - APP_DOMAIN=${{APP_DOMAIN:-localhost}}
       - PINGORA_HEALTH_PATH=/readyz
     volumes:
       - certs_data:/etc/pingora/certs:ro
+      - acme_challenges:/var/www/acme-challenges:ro
     depends_on:
       - app
 
-  # ACME Zero-Touch Companion: Otomatis meminta & memperbarui sertifikat Let's Encrypt
+  # ACME Zero-Touch Webroot Companion: Otomatis meminta & memperbarui sertifikat Let's Encrypt
   acme:
     image: go-acme/lego:v4.19
     restart: unless-stopped
@@ -2087,11 +2105,11 @@ services:
             echo "[ACME] Mode lokal/HTTP aktif. Let'\''s Encrypt tidak dijalankan.";
             sleep infinity;
           else
-            echo "[ACME] Mengambil sertifikat SSL otomatis untuk $$APP_DOMAIN...";
-            lego --email="$$ACME_EMAIL" --domains="$$APP_DOMAIN" --http --accept-tos run;
+            echo "[ACME] Mengambil sertifikat SSL via webroot untuk $$APP_DOMAIN...";
+            lego --email="$$ACME_EMAIL" --domains="$$APP_DOMAIN" --http.webroot="/var/www/acme-challenges" --accept-tos run;
             while true; do
               sleep 86400;
-              lego --email="$$ACME_EMAIL" --domains="$$APP_DOMAIN" --http --accept-tos renew;
+              lego --email="$$ACME_EMAIL" --domains="$$APP_DOMAIN" --http.webroot="/var/www/acme-challenges" --accept-tos renew;
             done
           fi'
     environment:
@@ -2099,6 +2117,7 @@ services:
       - ACME_EMAIL=${{ACME_EMAIL:-admin@localhost}}
     volumes:
       - certs_data:/.lego/certificates
+      - acme_challenges:/var/www/acme-challenges
 
   db:
     image: postgres:17-alpine
@@ -2118,6 +2137,7 @@ services:
 volumes:
   pgdata:
   certs_data:
+  acme_challenges:
 "#
     );
 
