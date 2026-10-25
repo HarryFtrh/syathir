@@ -1573,6 +1573,114 @@ CMD ["/app/server"]
     fs::create_dir_all(proxy_dir.join("traefik"))?;
     fs::create_dir_all(proxy_dir.join("haproxy"))?;
     fs::create_dir_all(proxy_dir.join("nginx"))?;
+    fs::create_dir_all(proxy_dir.join("pingora/src"))?;
+
+    // Pingora (Cloudflare 100% Rust Proxy Gateway)
+    fs::write(
+        proxy_dir.join("pingora/Cargo.toml"),
+        r#"[package]
+name = "syathir-pingora-gateway"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+async-trait = "0.1"
+pingora-core = "0.4"
+pingora-proxy = "0.4"
+pingora-load-balancing = "0.4"
+http = "1.0"
+log = "0.4"
+env_logger = "0.11"
+"#,
+    )?;
+
+    fs::write(
+        proxy_dir.join("pingora/src/main.rs"),
+        r#"use async_trait::async_trait;
+use pingora_core::server::Server;
+use pingora_core::upstreams::peer::HttpPeer;
+use pingora_core::Result;
+use pingora_load_balancing::{health_check, selection::RoundRobin, LoadBalancer};
+use pingora_proxy::{ProxyHttp, Session};
+use std::sync::Arc;
+
+pub struct SyathirLoadBalancer {
+    pub lb: Arc<LoadBalancer<RoundRobin>>,
+}
+
+#[async_trait]
+impl ProxyHttp for SyathirLoadBalancer {
+    type CTX = ();
+    fn new_ctx(&self) -> Self::CTX {}
+
+    async fn upstream_peer(
+        &self,
+        _session: &mut Session,
+        _ctx: &mut Self::CTX,
+    ) -> Result<Box<HttpPeer>> {
+        let upstream = self
+            .lb
+            .select(b"", 256)
+            .ok_or_else(|| pingora_core::Error::new(pingora_core::ErrorType::HTTPStatus(503)))?;
+        Ok(Box::new(HttpPeer::new(upstream, false, String::new())))
+    }
+
+    async fn response_filter(
+        &self,
+        _session: &mut Session,
+        upstream_response: &mut pingora_core::http::ResponseHeader,
+        _ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        upstream_response.insert_header("Server", "Syathir-Pingora-Gateway")?;
+        Ok(())
+    }
+}
+
+fn main() {
+    env_logger::init();
+    let mut server = Server::new(None).expect("Failed to initialize Pingora server");
+    server.bootstrap();
+
+    let mut upstreams = LoadBalancer::try_from_iter(["app:8000"])
+        .expect("Failed to initialize upstream cluster");
+    let mut hc = health_check::HttpHealthCheck::new("app", false);
+    hc.req.set_uri(http::Uri::from_static("/readyz"));
+    upstreams.set_health_check(hc);
+    upstreams.health_check_frequency = Some(std::time::Duration::from_secs(3));
+
+    let background = health_check::health_check_service(upstreams);
+    let lb = background.task();
+
+    let mut proxy_service = pingora_proxy::http_proxy_service(
+        &server.configuration,
+        SyathirLoadBalancer { lb },
+    );
+    proxy_service.add_tcp("0.0.0.0:80");
+
+    server.add_service(proxy_service);
+    server.add_service(background);
+    server.run_forever();
+}
+"#,
+    )?;
+
+    fs::write(
+        proxy_dir.join("pingora/Dockerfile"),
+        r#"FROM rust:1.85-alpine AS builder
+RUN apk add --no-cache musl-dev perl make cmake clang llvm-dev gcc g++
+WORKDIR /build
+COPY Cargo.toml ./
+COPY src/ ./src/
+RUN cargo build --release
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates libgcc
+WORKDIR /app
+COPY --from=builder /build/target/release/syathir-pingora-gateway /app/gateway
+EXPOSE 80 443
+CMD ["/app/gateway"]
+"#,
+    )?;
 
     let caddyfile_content = r#":80, :443 {
     # Modern Zstandard & Gzip compression
@@ -1895,11 +2003,63 @@ volumes:
 "#
     );
 
+    let compose_pingora = format!(
+        r#"# Production Stack — Cloudflare Pingora (100% Rust) Deployment
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - APP_ENV=production
+      - DATABASE_URL=postgres://syathir:secret@db:5432/{crate_name}
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+      update_config:
+        order: start-first
+        failure_action: rollback
+        delay: 5s
+
+  pingora:
+    build:
+      context: ./deploy/proxies/pingora
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      - app
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: {crate_name}
+      POSTGRES_USER: syathir
+      POSTGRES_PASSWORD: secret
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U syathir -d {crate_name}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  pgdata:
+"#
+    );
+
     // Save standalone compose profiles in deploy/proxies/
     fs::write(proxy_dir.join("traefik/docker-compose.traefik.yml"), &compose_traefik)?;
     fs::write(proxy_dir.join("haproxy/docker-compose.haproxy.yml"), &compose_haproxy)?;
     fs::write(proxy_dir.join("nginx/docker-compose.nginx.yml"), &compose_nginx)?;
     fs::write(proxy_dir.join("caddy/docker-compose.caddy.yml"), &compose_caddy)?;
+    fs::write(proxy_dir.join("pingora/docker-compose.pingora.yml"), &compose_pingora)?;
 
     let docker_compose_content = if proxy.eq_ignore_ascii_case("traefik") {
         compose_traefik
@@ -1907,6 +2067,8 @@ volumes:
         compose_haproxy
     } else if proxy.eq_ignore_ascii_case("nginx") {
         compose_nginx
+    } else if proxy.eq_ignore_ascii_case("pingora") {
+        compose_pingora
     } else {
         compose_caddy
     };
@@ -3389,6 +3551,8 @@ mod tests {
         assert!(app_dir.join("deploy/proxies/traefik/docker-compose.traefik.yml").exists());
         assert!(app_dir.join("deploy/proxies/haproxy/docker-compose.haproxy.yml").exists());
         assert!(app_dir.join("deploy/proxies/nginx/docker-compose.nginx.yml").exists());
+        assert!(app_dir.join("deploy/proxies/pingora/docker-compose.pingora.yml").exists());
+        assert!(app_dir.join("deploy/proxies/pingora/src/main.rs").exists());
 
         // Also test Svelte scaffolding
         let svelte_res = new_app("svelte-app", &temp_dir, "svelte", "traefik");

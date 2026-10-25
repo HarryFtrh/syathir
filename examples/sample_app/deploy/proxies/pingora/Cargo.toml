@@ -1,0 +1,13 @@
+[package]
+name = "syathir-pingora-gateway"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+async-trait = "0.1"
+pingora-core = "0.4"
+pingora-proxy = "0.4"
+pingora-load-balancing = "0.4"
+http = "1.0"
+log = "0.4"
+env_logger = "0.11"

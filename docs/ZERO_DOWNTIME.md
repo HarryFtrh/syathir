@@ -53,6 +53,7 @@ Every newly scaffolded Syathir application provides production-grade `docker-com
 | Proxy | Profile Directory | Health Check Mechanism | Best Use Case |
 | :--- | :--- | :--- | :--- |
 | **Caddy** *(Default)* | `deploy/proxies/caddy/` | `health_uri /readyz` (Active 3s) | Automatic HTTPS, modern Zstd compression, cleanest DX |
+| **Pingora** *(Cloudflare)* | `deploy/proxies/pingora/` | `HttpHealthCheck(/readyz)` | **100% Rust**, zero GC pauses, hyper-scale Cloudflare edge engine |
 | **Traefik** | `deploy/proxies/traefik/` | `loadbalancer.healthcheck.path=/readyz` | Dynamic Docker label auto-discovery |
 | **HAProxy** | `deploy/proxies/haproxy/` | `option httpchk GET /readyz` | Millions of concurrent connections, maximum raw L7 throughput |
 | **Nginx** | `deploy/proxies/nginx/` | `proxy_next_upstream error timeout http_502` | Battle-tested enterprise legacy infrastructure |
@@ -62,13 +63,16 @@ Every newly scaffolded Syathir application provides production-grade `docker-com
 # Option A: Default Caddy
 docker compose up -d
 
-# Option B: Traefik
+# Option B: Cloudflare Pingora (100% Rust Gateway)
+docker compose -f deploy/proxies/pingora/docker-compose.pingora.yml up -d
+
+# Option C: Traefik
 docker compose -f deploy/proxies/traefik/docker-compose.traefik.yml up -d
 
-# Option C: HAProxy
+# Option D: HAProxy
 docker compose -f deploy/proxies/haproxy/docker-compose.haproxy.yml up -d
 
-# Option D: Nginx
+# Option E: Nginx
 docker compose -f deploy/proxies/nginx/docker-compose.nginx.yml up -d
 ```
 
@@ -167,6 +171,7 @@ Setiap proyek Syathir baru menyertakan konfigurasi `docker-compose.yml` kelas pr
 | Reverse Proxy | Direktori Profil | Mekanisme Health Check | Skenario Terbaik |
 | :--- | :--- | :--- | :--- |
 | **Caddy** *(Default)* | `deploy/proxies/caddy/` | `health_uri /readyz` (Aktif 3s) | Auto-HTTPS, kompresi Zstandard, DX paling bersih |
+| **Pingora** *(Cloudflare)* | `deploy/proxies/pingora/` | `HttpHealthCheck(/readyz)` | **100% Rust murni**, zero-GC pause, engine edge Cloudflare skala global |
 | **Traefik** | `deploy/proxies/traefik/` | `loadbalancer.healthcheck.path=/readyz` | Auto-discovery otomatis via label container Docker |
 | **HAProxy** | `deploy/proxies/haproxy/` | `option httpchk GET /readyz` | Jutaan koneksi bersamaan, throughput raw L7 tertinggi |
 | **Nginx** | `deploy/proxies/nginx/` | `proxy_next_upstream error timeout http_502` | Infrastruktur enterprise klasik yang sudah ada |
@@ -176,13 +181,16 @@ Setiap proyek Syathir baru menyertakan konfigurasi `docker-compose.yml` kelas pr
 # Opsi A: Caddy (Default)
 docker compose up -d
 
-# Opsi B: Traefik
+# Opsi B: Cloudflare Pingora (Gateway 100% Rust)
+docker compose -f deploy/proxies/pingora/docker-compose.pingora.yml up -d
+
+# Opsi C: Traefik
 docker compose -f deploy/proxies/traefik/docker-compose.traefik.yml up -d
 
-# Opsi C: HAProxy
+# Opsi D: HAProxy
 docker compose -f deploy/proxies/haproxy/docker-compose.haproxy.yml up -d
 
-# Opsi D: Nginx
+# Opsi E: Nginx
 docker compose -f deploy/proxies/nginx/docker-compose.nginx.yml up -d
 ```
 
