@@ -88,6 +88,16 @@ pub trait Job: Send + Sync {
     fn serialize_payload(&self) -> Result<String> {
         Ok(String::new())
     }
+
+    /// Optional unique identifier for leased / distributed jobs requiring explicit acknowledgment.
+    fn job_id(&self) -> Option<&str> {
+        None
+    }
+
+    /// Current attempt execution count (1-based).
+    fn attempts(&self) -> u32 {
+        1
+    }
 }
 
 /// Where jobs wait to be processed.
@@ -98,6 +108,16 @@ pub trait Queue: Send + Sync {
     async fn len(&self) -> usize;
     async fn is_empty(&self) -> bool {
         self.len().await == 0
+    }
+
+    /// Acknowledge that a job was processed successfully and remove it from underlying storage.
+    async fn ack(&self, _job_id: &str) -> Result<()> {
+        Ok(())
+    }
+
+    /// Handle job execution failure (schedule retry with backoff, or evict to Dead-Letter Queue).
+    async fn fail(&self, _job_id: &str, _error: &str, _retry_delay_ms: Option<u64>) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -406,6 +426,14 @@ impl Job for DistributedJob {
     fn serialize_payload(&self) -> Result<String> {
         Ok(self.payload.clone())
     }
+
+    fn job_id(&self) -> Option<&str> {
+        Some(&self.metadata.job_id)
+    }
+
+    fn attempts(&self) -> u32 {
+        self.metadata.attempts
+    }
 }
 
 #[cfg(feature = "redis-driver")]
@@ -611,6 +639,7 @@ pub struct DatabaseQueue {
     queue_name: String,
     table_name: String,
     registry: Arc<JobRegistry>,
+    visibility_timeout: std::time::Duration,
 }
 
 #[cfg(feature = "database-driver")]
@@ -621,6 +650,7 @@ impl DatabaseQueue {
             queue_name: syathir_core::config::DEFAULT_QUEUE_NAME.into(),
             table_name: syathir_core::config::DEFAULT_QUEUE_TABLE_NAME.into(),
             registry: Arc::new(JobRegistry::new()),
+            visibility_timeout: std::time::Duration::from_secs(60),
         }
     }
 
@@ -643,6 +673,11 @@ impl DatabaseQueue {
 
     pub fn with_registry(mut self, registry: Arc<JobRegistry>) -> Self {
         self.registry = registry;
+        self
+    }
+
+    pub fn with_visibility_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.visibility_timeout = timeout;
         self
     }
 
@@ -685,10 +720,11 @@ impl DatabaseQueue {
                     payload TEXT NOT NULL,
                     attempts {int_type} NOT NULL DEFAULT 0,
                     max_attempts {int_type} NOT NULL DEFAULT 3,
-                    available_at BIGINT NOT NULL
+                    available_at BIGINT NOT NULL,
+                    reserved_at BIGINT
                 )"
             ),
-            format!("CREATE INDEX IF NOT EXISTS idx_{table}_queue_avail ON {table} (queue, available_at)"),
+            format!("CREATE INDEX IF NOT EXISTS idx_{table}_queue_avail ON {table} (queue, available_at, reserved_at)"),
         ];
 
         for ddl in statements {
@@ -787,28 +823,31 @@ impl DatabaseQueue {
     pub async fn pop_payload(&self) -> Result<Option<JobPayload>> {
         use sea_orm::Statement;
         let now = current_timestamp_ms() as i64;
+        let cutoff = now.saturating_sub(self.visibility_timeout.as_millis() as i64);
         let table = &self.table_name;
 
         let select_sql = match self.db.get_database_backend() {
             sea_orm::DatabaseBackend::Postgres => {
                 format!(
-                    "DELETE FROM {table} WHERE id = (
-                    SELECT id FROM {table}
-                    WHERE queue = $1 AND available_at <= $2
-                    ORDER BY available_at ASC, id ASC
-                    FOR UPDATE SKIP LOCKED
-                    LIMIT 1
-                ) RETURNING id, queue, name, payload, attempts, max_attempts, available_at"
+                    "UPDATE {table} SET reserved_at = $1, attempts = attempts + 1
+                    WHERE id = (
+                        SELECT id FROM {table}
+                        WHERE queue = $2 AND available_at <= $1 AND (reserved_at IS NULL OR reserved_at <= $3)
+                        ORDER BY available_at ASC, id ASC
+                        FOR UPDATE SKIP LOCKED
+                        LIMIT 1
+                    ) RETURNING id, queue, name, payload, attempts, max_attempts, available_at"
                 )
             }
             _ => {
                 format!(
-                    "DELETE FROM {table} WHERE id = (
-                    SELECT id FROM {table}
-                    WHERE queue = ? AND available_at <= ?
-                    ORDER BY available_at ASC, id ASC
-                    LIMIT 1
-                ) RETURNING id, queue, name, payload, attempts, max_attempts, available_at"
+                    "UPDATE {table} SET reserved_at = ?1, attempts = attempts + 1
+                    WHERE id = (
+                        SELECT id FROM {table}
+                        WHERE queue = ?2 AND available_at <= ?1 AND (reserved_at IS NULL OR reserved_at <= ?3)
+                        ORDER BY available_at ASC, id ASC
+                        LIMIT 1
+                    ) RETURNING id, queue, name, payload, attempts, max_attempts, available_at"
                 )
             }
         };
@@ -816,7 +855,7 @@ impl DatabaseQueue {
         let stmt = Statement::from_sql_and_values(
             self.db.get_database_backend(),
             &select_sql,
-            [self.queue_name.clone().into(), now.into()],
+            [now.into(), self.queue_name.clone().into(), cutoff.into()],
         );
 
         let query_res = self
@@ -860,6 +899,62 @@ impl DatabaseQueue {
         } else {
             Ok(None)
         }
+    }
+
+    /// Acknowledge that a job was processed successfully by removing it from the queue table.
+    pub async fn ack(&self, id: &str) -> Result<()> {
+        use sea_orm::Statement;
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => format!("DELETE FROM {table} WHERE id = $1"),
+            _ => format!("DELETE FROM {table} WHERE id = ?"),
+        };
+        let stmt = Statement::from_sql_and_values(backend, &sql, [id.into()]);
+        self.db
+            .execute(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to ack database job '{id}': {e}")))?;
+        Ok(())
+    }
+
+    /// Mark a job as failed, releasing the reservation with exponential backoff or evicting if attempts are exhausted.
+    pub async fn fail(&self, id: &str, _error: &str, delay_ms: Option<u64>) -> Result<()> {
+        use sea_orm::Statement;
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+
+        // Check if max_attempts is exceeded
+        let query_sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => {
+                format!("SELECT attempts, max_attempts FROM {table} WHERE id = $1")
+            }
+            _ => format!("SELECT attempts, max_attempts FROM {table} WHERE id = ?"),
+        };
+        let query_stmt = Statement::from_sql_and_values(backend, &query_sql, [id.into()]);
+        if let Ok(Some(row)) = self.db.query_one(query_stmt).await {
+            let attempts: i64 = row.try_get("", "attempts").unwrap_or(0);
+            let max_attempts: i64 = row.try_get("", "max_attempts").unwrap_or(1);
+            if attempts >= max_attempts {
+                // Permanently exhausted — delete from active queue
+                return self.ack(id).await;
+            }
+        }
+
+        let delay = delay_ms.unwrap_or(1000) as i64;
+        let next_available = (current_timestamp_ms() as i64) + delay;
+        let release_sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => {
+                format!("UPDATE {table} SET reserved_at = NULL, available_at = $1 WHERE id = $2")
+            }
+            _ => format!("UPDATE {table} SET reserved_at = NULL, available_at = ? WHERE id = ?"),
+        };
+        let stmt = Statement::from_sql_and_values(backend, &release_sql, [next_available.into(), id.into()]);
+        self.db
+            .execute(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to release database job '{id}': {e}")))?;
+        Ok(())
     }
 
     pub async fn count(&self) -> Result<usize> {
@@ -930,6 +1025,14 @@ impl Queue for DatabaseQueue {
     async fn len(&self) -> usize {
         self.count().await.unwrap_or(0)
     }
+
+    async fn ack(&self, job_id: &str) -> Result<()> {
+        DatabaseQueue::ack(self, job_id).await
+    }
+
+    async fn fail(&self, job_id: &str, error: &str, retry_delay_ms: Option<u64>) -> Result<()> {
+        DatabaseQueue::fail(self, job_id, error, retry_delay_ms).await
+    }
 }
 
 /// Default sleep interval when worker is waiting for jobs (250ms).
@@ -963,14 +1066,25 @@ impl Worker {
         match maybe_job {
             Some(job) => {
                 let name = job.job_name().to_string();
-                tracing::info!(job = %name, "queue worker processing job");
+                let job_id = job.job_id().map(|s| s.to_string());
+                let attempts = job.attempts();
+                let backoff_ms = job.base_backoff_ms();
+
+                tracing::info!(job = %name, attempt = attempts, "queue worker processing job");
                 match job.handle().await {
                     Ok(()) => {
                         tracing::info!(job = %name, "queue worker job completed successfully");
+                        if let Some(ref id) = job_id {
+                            let _ = self.queue.ack(id).await;
+                        }
                         Ok(true)
                     }
                     Err(err) => {
-                        tracing::error!(job = %name, error = %err, "queue worker job failed");
+                        tracing::error!(job = %name, attempt = attempts, error = %err, "queue worker job failed");
+                        if let Some(ref id) = job_id {
+                            let delay = calculate_backoff_ms(attempts, backoff_ms);
+                            let _ = self.queue.fail(id, &err.to_string(), Some(delay)).await;
+                        }
                         Err(err)
                     }
                 }

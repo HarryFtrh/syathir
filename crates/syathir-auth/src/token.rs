@@ -8,7 +8,13 @@ use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 use syathir_core::Result;
 use tokio::sync::RwLock;
-use uuid::Uuid;
+
+/// Generate a 256-bit cryptographically secure random bearer token (64 hex characters).
+pub fn generate_secure_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("Failed to sample OS CSPRNG entropy for bearer token");
+    hex::encode(bytes)
+}
 
 /// Hash a raw token with SHA-256 for secure storage at rest.
 pub fn hash_token(raw: &str) -> String {
@@ -98,7 +104,7 @@ impl MemoryTokenStore {
 #[async_trait]
 impl TokenStore for MemoryTokenStore {
     async fn issue_with_ttl(&self, subject: &str, ttl: Option<Duration>) -> Result<String> {
-        let token = Uuid::new_v4().to_string();
+        let token = generate_secure_token();
         let hashed = hash_token(&token);
         let effective_ttl = ttl.or(self.ttl);
         let expires_at = effective_ttl.map(|d| Instant::now() + d);

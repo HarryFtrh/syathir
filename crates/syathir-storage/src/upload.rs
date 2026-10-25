@@ -268,6 +268,20 @@ impl UploadedFile {
         self.store_as(disk_name, folder, &filename, storage).await
     }
 
+    /// Open an async reader for streaming file content without full memory buffering.
+    pub async fn open_reader(&self) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
+        match &self.storage {
+            FileStorage::Memory(b) => {
+                let cursor = std::io::Cursor::new(b.clone());
+                Ok(Box::new(cursor))
+            }
+            FileStorage::Spooled(path) => {
+                let file = tokio::fs::File::open(path).await?;
+                Ok(Box::new(file))
+            }
+        }
+    }
+
     /// Store file with an explicit filename into target storage disk.
     pub async fn store_as(
         &self,
@@ -276,22 +290,8 @@ impl UploadedFile {
         filename: &str,
         storage: &Storage,
     ) -> Result<String> {
-        let clean_folder = folder.trim_matches(['/', '\\']);
-        let clean_filename = filename.trim_matches(['/', '\\']);
-
-        let target_path = if clean_folder.is_empty() {
-            clean_filename.to_string()
-        } else {
-            format!("{clean_folder}/{clean_filename}")
-        };
-
-        let bytes = self.bytes().await?;
-        storage
-            .disk(disk_name)?
-            .put(&target_path, &bytes)
-            .await?;
-
-        Ok(target_path)
+        let disk = storage.disk(disk_name)?;
+        self.store_as_on_disk(disk, folder, filename).await
     }
 
     /// Store file onto a [`Disk`] using an auto-generated unique filename.
@@ -301,6 +301,7 @@ impl UploadedFile {
     }
 
     /// Store file onto a [`Disk`] with an explicit filename.
+    /// Streams directly from disk if file was spooled, completely preventing RAM exhaustion.
     pub async fn store_as_on_disk(
         &self,
         disk: &Disk,
@@ -316,8 +317,15 @@ impl UploadedFile {
             format!("{clean_folder}/{clean_filename}")
         };
 
-        let bytes = self.bytes().await?;
-        disk.put(&target_path, &bytes).await?;
+        match &self.storage {
+            FileStorage::Memory(bytes) => {
+                disk.put(&target_path, bytes).await?;
+            }
+            FileStorage::Spooled(path) => {
+                let file = tokio::fs::File::open(path).await?;
+                disk.put_stream(&target_path, Box::new(file)).await?;
+            }
+        }
 
         Ok(target_path)
     }

@@ -190,6 +190,33 @@ impl TestResponse {
     }
 }
 
+/// Helper providing automatic transaction isolation and rollback per test case.
+/// Equivalent to Laravel's `DatabaseTransactions` trait.
+#[cfg(feature = "database")]
+pub struct DatabaseTransactions;
+
+#[cfg(feature = "database")]
+impl DatabaseTransactions {
+    /// Execute a test closure inside an isolated database transaction that is automatically rolled back.
+    ///
+    /// Any inserts, updates, or deletes executed within `test_fn` will be completely discarded upon
+    /// closure return, ensuring tests never pollute the database.
+    pub async fn run<F, Fut, T>(db: &sea_orm::DatabaseConnection, test_fn: F) -> T
+    where
+        F: FnOnce(sea_orm::DatabaseTransaction) -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        use sea_orm::TransactionTrait;
+        let tx = db
+            .begin()
+            .await
+            .expect("Failed to begin isolated test database transaction");
+        let result = test_fn(tx).await;
+        // Dropping tx rolls back the transaction automatically without committing
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

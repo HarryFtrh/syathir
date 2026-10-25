@@ -185,8 +185,8 @@ async fn test_singleflight_stampede_prevention() {
 async fn test_scoped_multi_tenant_cache() {
     let cache = Cache::memory();
 
-    let tenant_a = cache.with_scope("tenant", "apotek-a");
-    let tenant_b = cache.with_scope("tenant", "apotek-b");
+    let tenant_a = cache.with_scope("tenant", "tenant-alpha");
+    let tenant_b = cache.with_scope("tenant", "tenant-beta");
 
     tenant_a
         .set("config", &"Config-A", Duration::from_secs(60))

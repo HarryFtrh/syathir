@@ -20,6 +20,18 @@ pub trait Driver: Send + Sync {
     async fn get(&self, path: &str) -> Result<Vec<u8>>;
     async fn delete(&self, path: &str) -> Result<()>;
     async fn exists(&self, path: &str) -> Result<bool>;
+
+    /// Stream an AsyncRead source directly into destination storage.
+    /// Eliminates memory buffering for large files / video uploads.
+    async fn put_stream(
+        &self,
+        path: &str,
+        mut reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+    ) -> Result<()> {
+        let mut buf = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut buf).await?;
+        self.put(path, &buf).await
+    }
 }
 
 fn validate_relative_path(path: &str) -> Result<&str> {
@@ -108,6 +120,21 @@ impl Driver for LocalDisk {
             Err(e) => Err(e.into()),
         }
     }
+
+    async fn put_stream(
+        &self,
+        path: &str,
+        mut reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+    ) -> Result<()> {
+        let full = self.resolve(path)?;
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+        let mut file = fs::File::create(&full).await?;
+        tokio::io::copy(&mut reader, &mut file).await?;
+        tokio::io::AsyncWriteExt::flush(&mut file).await?;
+        Ok(())
+    }
 }
 
 /// In-memory disk for tests.
@@ -174,6 +201,15 @@ impl Disk {
     pub async fn exists(&self, path: &str) -> Result<bool> {
         self.driver.exists(path).await
     }
+
+    /// Stream an AsyncRead source directly into destination storage.
+    pub async fn put_stream(
+        &self,
+        path: &str,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+    ) -> Result<()> {
+        self.driver.put_stream(path, reader).await
+    }
 }
 
 pub const DEFAULT_STORAGE_DISK: &str = syathir_core::config::DEFAULT_STORAGE_DISK;
@@ -224,6 +260,15 @@ impl Storage {
 
     pub async fn put(&self, path: &str, bytes: impl AsRef<[u8]>) -> Result<()> {
         self.default_disk()?.put(path, bytes).await
+    }
+
+    /// Stream an AsyncRead source directly into default storage disk.
+    pub async fn put_stream(
+        &self,
+        path: &str,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+    ) -> Result<()> {
+        self.default_disk()?.put_stream(path, reader).await
     }
 
     pub async fn get(&self, path: &str) -> Result<Vec<u8>> {

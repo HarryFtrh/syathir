@@ -45,7 +45,7 @@ async fn test_scout_memory_engine_crud_and_search() {
         sku: "MED-001".into(),
         price: 15000.0,
         category_id: 10,
-        tenant_id: "tenant-apotek-a".into(),
+        tenant_id: "tenant-alpha".into(),
     };
     let p2 = Product {
         id: 2,
@@ -53,7 +53,7 @@ async fn test_scout_memory_engine_crud_and_search() {
         sku: "MED-002".into(),
         price: 25000.0,
         category_id: 10,
-        tenant_id: "tenant-apotek-a".into(),
+        tenant_id: "tenant-alpha".into(),
     };
     let p3 = Product {
         id: 3,
@@ -61,14 +61,14 @@ async fn test_scout_memory_engine_crud_and_search() {
         sku: "MED-003".into(),
         price: 20000.0,
         category_id: 12,
-        tenant_id: "tenant-apotek-b".into(),
+        tenant_id: "tenant-beta".into(),
     };
 
     // Index documents with explicit tenant scopes attached
     let docs = vec![
-        syathir_scout::SearchDocument::from_searchable(&p1).with_scope("tenant", "tenant-apotek-a"),
-        syathir_scout::SearchDocument::from_searchable(&p2).with_scope("tenant", "tenant-apotek-a"),
-        syathir_scout::SearchDocument::from_searchable(&p3).with_scope("tenant", "tenant-apotek-b"),
+        syathir_scout::SearchDocument::from_searchable(&p1).with_scope("tenant", "tenant-alpha"),
+        syathir_scout::SearchDocument::from_searchable(&p2).with_scope("tenant", "tenant-alpha"),
+        syathir_scout::SearchDocument::from_searchable(&p3).with_scope("tenant", "tenant-beta"),
     ];
 
     scout.index_documents("products", &docs).await.unwrap();
@@ -79,9 +79,9 @@ async fn test_scout_memory_engine_crud_and_search() {
     assert_eq!(res_all.total, 2);
     assert_eq!(res_all.ids, vec!["1", "3"]);
 
-    // 2. Strict multi-tenant scoped search: only tenant-apotek-a
+    // 2. Strict multi-tenant scoped search: only tenant-alpha
     let q_tenant_a =
-        SearchQuery::for_entity::<Product>("Paracetamol").with_scope("tenant", "tenant-apotek-a");
+        SearchQuery::for_entity::<Product>("Paracetamol").with_scope("tenant", "tenant-alpha");
     let res_tenant_a = scout.search(&q_tenant_a).await.unwrap();
     assert_eq!(res_tenant_a.total, 1);
     assert_eq!(res_tenant_a.ids, vec!["1"]);
@@ -98,7 +98,7 @@ async fn test_scout_memory_engine_crud_and_search() {
             sku,
             price,
             category_id: cat,
-            tenant_id: "tenant-apotek-a".into(),
+            tenant_id: "tenant-alpha".into(),
         })
     });
     assert_eq!(typed_res.hits.len(), 1);
@@ -112,7 +112,7 @@ async fn test_scout_memory_engine_crud_and_search() {
 
     // 4. Sorting and pagination
     let q_sort = SearchQuery::for_entity::<Product>("")
-        .with_scope("tenant", "tenant-apotek-a")
+        .with_scope("tenant", "tenant-alpha")
         .sort_asc("price")
         .paginate(1, 1);
     let res_sort = scout.search(&q_sort).await.unwrap();
@@ -122,7 +122,7 @@ async fn test_scout_memory_engine_crud_and_search() {
 
     // Page 2
     let q_sort_p2 = SearchQuery::for_entity::<Product>("")
-        .with_scope("tenant", "tenant-apotek-a")
+        .with_scope("tenant", "tenant-alpha")
         .sort_asc("price")
         .paginate(2, 1);
     let res_sort_p2 = scout.search(&q_sort_p2).await.unwrap();
@@ -148,10 +148,10 @@ async fn test_scout_background_jobs_serialization() {
         sku: "MED-101".into(),
         price: 18000.0,
         category_id: 10,
-        tenant_id: "tenant-apotek-a".into(),
+        tenant_id: "tenant-alpha".into(),
     };
     let doc =
-        syathir_scout::SearchDocument::from_searchable(&p).with_scope("tenant", "tenant-apotek-a");
+        syathir_scout::SearchDocument::from_searchable(&p).with_scope("tenant", "tenant-alpha");
 
     let job = IndexDocumentsJob::new("products", vec![doc]);
     let json_bytes = serde_json::to_string(&job).unwrap();

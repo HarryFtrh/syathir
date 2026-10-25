@@ -367,7 +367,7 @@ impl Auth {
             Arc::new(users),
             Arc::new(MemoryTokenStore::new()),
             Arc::new(LoginThrottler::default()),
-            format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()),
+            crate::token::generate_secure_token(),
         )
     }
 

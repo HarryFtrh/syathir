@@ -338,6 +338,10 @@ pub mod prelude {
         WebSocketHub,
         WorkspaceScope,
         WsMessage,
+        api_version_middleware,
+        ApiVersion,
+        ApiVersionConfig,
+        ApiVersionStrategy,
     };
     #[cfg(feature = "i18n")]
     pub use syathir_i18n::{locale_middleware, parse_accept_language, Locale, Translator};

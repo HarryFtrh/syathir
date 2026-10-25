@@ -16,10 +16,14 @@ pub mod response;
 pub mod routing;
 pub mod scope;
 pub mod upload;
+pub mod versioning;
 pub mod ws;
 
 pub use acme::AcmeConfig;
 pub use broadcast::{BroadcastHub, BroadcastMessage};
+pub use versioning::{
+    api_version_middleware, ApiVersion, ApiVersionConfig, ApiVersionStrategy,
+};
 pub use ws::{
     compute_accept_key, decode_frame, encode_frame, read_frame, validate_handshake, write_frame,
     Message as WsMessage, WebSocketHub, WsError,
