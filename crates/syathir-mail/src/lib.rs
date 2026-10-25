@@ -10,6 +10,43 @@ use async_trait::async_trait;
 use syathir_core::Result;
 use tokio::sync::RwLock;
 
+/// File attachment attached to an outgoing email message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    pub filename: String,
+    pub content_type: String,
+    pub data: Vec<u8>,
+}
+
+impl Attachment {
+    pub fn new(filename: impl Into<String>, content_type: impl Into<String>, data: Vec<u8>) -> Self {
+        Self {
+            filename: filename.into(),
+            content_type: content_type.into(),
+            data,
+        }
+    }
+}
+
+pub fn guess_mime_type(filename: &str) -> String {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".pdf") {
+        "application/pdf".into()
+    } else if lower.ends_with(".png") {
+        "image/png".into()
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg".into()
+    } else if lower.ends_with(".csv") {
+        "text/csv".into()
+    } else if lower.ends_with(".json") {
+        "application/json".into()
+    } else if lower.ends_with(".txt") {
+        "text/plain".into()
+    } else {
+        "application/octet-stream".into()
+    }
+}
+
 /// Outgoing email message.
 #[derive(Clone, Debug, Default)]
 pub struct Message {
@@ -20,6 +57,7 @@ pub struct Message {
     pub subject: String,
     pub body: String,
     pub html: bool,
+    pub attachments: Vec<Attachment>,
 }
 
 fn sanitize_header(s: &str) -> String {
@@ -78,6 +116,31 @@ impl Message {
     pub fn bcc(mut self, addr: impl Into<String>) -> Self {
         self.bcc.push(sanitize_header(&addr.into()));
         self
+    }
+
+    /// Attach in-memory raw binary data to the email message.
+    pub fn attach(
+        mut self,
+        filename: impl Into<String>,
+        content_type: impl Into<String>,
+        data: Vec<u8>,
+    ) -> Self {
+        self.attachments.push(Attachment::new(filename, content_type, data));
+        self
+    }
+
+    /// Read a file from the local filesystem and attach it to the email message.
+    pub fn attach_file(mut self, path: impl AsRef<std::path::Path>) -> std::io::Result<Self> {
+        let p = path.as_ref();
+        let filename = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment")
+            .to_string();
+        let data = std::fs::read(p)?;
+        let content_type = guess_mime_type(&filename);
+        self.attachments.push(Attachment::new(filename, content_type, data));
+        Ok(self)
     }
 }
 
@@ -354,10 +417,30 @@ impl Mailer for SmtpMailer {
             builder = builder.bcc(mailbox);
         }
 
-        let email = if message.html {
-            builder.header(ContentType::TEXT_HTML).body(message.body)
+        let email = if message.attachments.is_empty() {
+            if message.html {
+                builder.header(ContentType::TEXT_HTML).body(message.body)
+            } else {
+                builder.header(ContentType::TEXT_PLAIN).body(message.body)
+            }
         } else {
-            builder.header(ContentType::TEXT_PLAIN).body(message.body)
+            use lettre::message::{MultiPart, SinglePart, Attachment as LettreAttachment};
+            let text_part = if message.html {
+                SinglePart::html(message.body)
+            } else {
+                SinglePart::plain(message.body)
+            };
+            let mut multipart = MultiPart::mixed().singlepart(text_part);
+            for att in &message.attachments {
+                let ct = att
+                    .content_type
+                    .parse()
+                    .unwrap_or(ContentType::parse("application/octet-stream").unwrap());
+                let lettre_att =
+                    LettreAttachment::new(att.filename.clone()).body(att.data.clone(), ct);
+                multipart = multipart.singlepart(lettre_att);
+            }
+            builder.multipart(multipart)
         }
         .map_err(|e| SyathirError::Validation(format!("Failed to build email message: {e}")))?;
 
@@ -435,5 +518,27 @@ mod tests {
             Some("notifications@syathir.co.id")
         );
         assert!(config.starttls);
+    }
+
+    #[tokio::test]
+    async fn test_message_attachments_in_memory_and_file() {
+        let msg = Message::to("client@example.com")
+            .subject("Monthly Invoice")
+            .body("Please find your invoice attached.")
+            .attach("invoice.pdf", "application/pdf", b"%PDF-1.4...".to_vec())
+            .attach("notes.txt", "text/plain", b"Thank you for your business!".to_vec());
+
+        assert_eq!(msg.attachments.len(), 2);
+        assert_eq!(msg.attachments[0].filename, "invoice.pdf");
+        assert_eq!(msg.attachments[0].content_type, "application/pdf");
+        assert_eq!(msg.attachments[0].data, b"%PDF-1.4...".to_vec());
+
+        let store = MemoryMailer::new();
+        let mail = Mail::memory(store.clone());
+        mail.raw(msg).await.unwrap();
+
+        let sent = store.all().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].attachments.len(), 2);
     }
 }
