@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Production-grade Inertia.js protocol adapter for Syathir on Axum"
 
+[features]
+default = ["ssr"]
+ssr = ["dep:reqwest"]
+
 [dependencies]
 syathir-core = { workspace = true }
 axum = { workspace = true }
@@ -12,6 +16,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+reqwest = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

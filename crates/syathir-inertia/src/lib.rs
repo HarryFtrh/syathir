@@ -321,4 +321,32 @@ mod tests {
         assert!(resp.page.props.get("orders").is_none());
         assert!(resp.page.deferred_props.is_none());
     }
+
+    #[tokio::test]
+    async fn test_inertia_ssr_template_builder_and_fallback() {
+        let config = InertiaConfig::new("v1.0")
+            .with_ssr(true)
+            .with_root_template("<!DOCTYPE html><html><head>@inertiaHead</head><body>@inertia</body></html>");
+
+        let inertia = Inertia {
+            is_inertia: false,
+            url: "/dashboard".into(),
+            config: Arc::new(config),
+            ..Default::default()
+        };
+
+        // 1. Test build_ssr_html interpolation
+        let resp = inertia.render("Dashboard", json!({ "user": "Alice" })).unwrap();
+        let head = vec!["<title>Dashboard</title>".to_string(), "<meta name=\"description\">".to_string()];
+        let body = "<div id=\"app\" data-page=\"...\"><h1>Hello SSR</h1></div>";
+        let ssr_html = resp.build_ssr_html(&head, body);
+        assert!(ssr_html.contains("<title>Dashboard</title>"));
+        assert!(ssr_html.contains("<meta name=\"description\">"));
+        assert!(ssr_html.contains("<h1>Hello SSR</h1>"));
+
+        // 2. Test render_ssr graceful fallback when SSR server is unreachable
+        let ssr_resp = inertia.render_ssr("Dashboard", json!({ "user": "Alice" })).await.unwrap();
+        let http_res = ssr_resp.into_response();
+        assert_eq!(http_res.status(), StatusCode::OK);
+    }
 }

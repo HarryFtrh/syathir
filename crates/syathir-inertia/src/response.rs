@@ -9,6 +9,14 @@ use super::extractor::Inertia;
 use super::headers::{X_INERTIA, X_INERTIA_LOCATION, X_INERTIA_VERSION};
 use super::page::InertiaPage;
 
+/// Response payload from an Inertia SSR render server.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct SsrResponse {
+    #[serde(default)]
+    pub head: Vec<String>,
+    pub body: String,
+}
+
 /// Inertia response representation satisfying the full protocol specification.
 #[derive(Debug, Clone)]
 pub struct InertiaResponse {
@@ -17,6 +25,7 @@ pub struct InertiaResponse {
     pub is_partial: bool,
     pub is_version_mismatch: bool,
     pub root_template: String,
+    pub ssr_rendered: Option<String>,
 }
 
 impl InertiaResponse {
@@ -28,6 +37,7 @@ impl InertiaResponse {
             is_partial: false,
             is_version_mismatch: true,
             root_template: String::new(),
+            ssr_rendered: None,
         }
     }
 
@@ -35,6 +45,30 @@ impl InertiaResponse {
     pub fn with_template(mut self, template: impl Into<String>) -> Self {
         self.root_template = template.into();
         self
+    }
+
+    /// Inject pre-rendered SSR HTML into this response.
+    pub fn with_ssr_rendered(mut self, rendered_html: impl Into<String>) -> Self {
+        self.ssr_rendered = Some(rendered_html.into());
+        self
+    }
+
+    /// Format full HTML document with SSR head elements and rendered DOM body.
+    pub fn build_ssr_html(&self, head: &[String], body: &str) -> String {
+        let head_content = head.join("\n    ");
+        let mut html = self.root_template.clone();
+
+        if html.contains("@inertiaHead") {
+            html = html.replace("@inertiaHead", &head_content);
+        } else if let Some(pos) = html.find("</head>") {
+            html.insert_str(pos, &format!("    {}\n", head_content));
+        }
+
+        if html.contains("@inertia") {
+            html.replace("@inertia", body)
+        } else {
+            format!("{}\n{}", html, body)
+        }
     }
 
     /// Instruct the client to clear navigation history (Inertia v2).
@@ -121,7 +155,41 @@ impl Inertia {
             is_partial,
             is_version_mismatch: false,
             root_template: self.config.root_template.clone(),
+            ssr_rendered: None,
         })
+    }
+
+    /// Render Inertia component with SSR gateway integration.
+    ///
+    /// If `ssr_enabled` is true and this is an initial cold visit (`!is_inertia`),
+    /// it dispatches an HTTP POST request to the SSR server (`ssr_url`).
+    /// If SSR fails (server unreachable or error), it gracefully falls back
+    /// to standard client-side hydration without failing the request.
+    pub async fn render_ssr<T: Serialize>(
+        &self,
+        component: &str,
+        props: T,
+    ) -> Result<InertiaResponse, InertiaError> {
+        let mut res = self.render(component, props)?;
+        if !res.is_inertia && self.config.ssr_enabled {
+            #[cfg(feature = "ssr")]
+            {
+                if let Ok(client) = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_millis(2000))
+                    .build()
+                {
+                    if let Ok(resp) = client.post(&self.config.ssr_url).json(&res.page).send().await {
+                        if resp.status().is_success() {
+                            if let Ok(ssr_data) = resp.json::<SsrResponse>().await {
+                                let html = res.build_ssr_html(&ssr_data.head, &ssr_data.body);
+                                res = res.with_ssr_rendered(html);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(res)
     }
 }
 
@@ -164,7 +232,11 @@ impl IntoResponse for InertiaResponse {
             }
             res
         } else {
-            // 3. Initial browser cold request: return HTML page containing app container
+            // 3. Initial browser cold request: return HTML page containing app container (or SSR)
+            if let Some(rendered) = self.ssr_rendered {
+                return Html(rendered).into_response();
+            }
+
             let app_element = format!(
                 r#"<div id="app" data-page='{}'></div>"#,
                 escape_html_attribute(&json_str)

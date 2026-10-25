@@ -9,15 +9,22 @@ pub struct InertiaConfig {
     pub version: String,
     /// Root HTML template used for initial cold browser visits.
     pub root_template: String,
+    /// Whether SSR (Server-Side Rendering) is enabled.
+    pub ssr_enabled: bool,
+    /// URL of the Node/Inertia SSR server (default: `http://127.0.0.1:13714/render`).
+    pub ssr_url: String,
 }
 
 pub const DEFAULT_INERTIA_VERSION: &str = syathir_core::config::DEFAULT_INERTIA_VERSION;
+pub const DEFAULT_SSR_URL: &str = "http://127.0.0.1:13714/render";
 
 impl Default for InertiaConfig {
     fn default() -> Self {
         Self {
             version: syathir_core::env_or("INERTIA_VERSION", DEFAULT_INERTIA_VERSION),
             root_template: default_root_template(),
+            ssr_enabled: syathir_core::env_bool("INERTIA_SSR_ENABLED", false),
+            ssr_url: syathir_core::env_or("INERTIA_SSR_URL", DEFAULT_SSR_URL),
         }
     }
 }
@@ -28,12 +35,26 @@ impl InertiaConfig {
         Self {
             version: version.into(),
             root_template: default_root_template(),
+            ssr_enabled: syathir_core::env_bool("INERTIA_SSR_ENABLED", false),
+            ssr_url: syathir_core::env_or("INERTIA_SSR_URL", DEFAULT_SSR_URL),
         }
     }
 
     /// Set a custom root HTML template containing `@inertia` placeholder.
     pub fn with_root_template(mut self, template: impl Into<String>) -> Self {
         self.root_template = template.into();
+        self
+    }
+
+    /// Enable or disable SSR rendering gateway.
+    pub fn with_ssr(mut self, enabled: bool) -> Self {
+        self.ssr_enabled = enabled;
+        self
+    }
+
+    /// Set custom SSR server endpoint URL.
+    pub fn with_ssr_url(mut self, url: impl Into<String>) -> Self {
+        self.ssr_url = url.into();
         self
     }
 
