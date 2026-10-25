@@ -134,6 +134,7 @@ pub fn generate_from_schema(
 
     let stub_manager = StubManager::new(project_root, options.stubs_dir.clone());
     let should_generate_frontend = options.inertia && !options.api_only;
+    let use_svelte = is_svelte_project(project_root);
 
     if options.modular {
         let modules_dir = project_root.join("src/modules");
@@ -192,32 +193,50 @@ pub fn generate_from_schema(
                 model.name
             ));
 
-            // 7. Frontend Vue
+            // 7. Frontend (Vue 3 or Svelte 5)
             if should_generate_frontend {
-                let vue_pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
-                let vue_types_dir = project_root.join("resources/js/types");
-                fs::create_dir_all(&vue_pages_dir)?;
-                fs::create_dir_all(&vue_types_dir)?;
+                let pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
+                let types_dir = project_root.join("resources/js/types");
+                fs::create_dir_all(&pages_dir)?;
+                fs::create_dir_all(&types_dir)?;
 
                 let ts_types = codegen::vue::generate_ts_types(model, &schema.enums, &stub_manager);
-                let ts_path = vue_types_dir.join(format!("{snake}.ts"));
+                let ts_path = types_dir.join(format!("{snake}.ts"));
                 fs::write(&ts_path, ts_types)?;
                 generated.push(ts_path);
 
-                let index_vue = codegen::vue::generate_vue_index(model, &stub_manager);
-                let index_path = vue_pages_dir.join("Index.vue");
-                fs::write(&index_path, index_vue)?;
-                generated.push(index_path);
+                if use_svelte {
+                    let index_svelte = codegen::svelte::generate_svelte_index(model);
+                    let index_path = pages_dir.join("Index.svelte");
+                    fs::write(&index_path, index_svelte)?;
+                    generated.push(index_path);
 
-                let show_vue = codegen::vue::generate_vue_show(model, &stub_manager);
-                let show_path = vue_pages_dir.join("Show.vue");
-                fs::write(&show_path, show_vue)?;
-                generated.push(show_path);
+                    let show_svelte = codegen::svelte::generate_svelte_show(model);
+                    let show_path = pages_dir.join("Show.svelte");
+                    fs::write(&show_path, show_svelte)?;
+                    generated.push(show_path);
 
-                let form_vue = codegen::vue::generate_vue_form(model, &schema.enums, &stub_manager);
-                let form_path = vue_pages_dir.join("Form.vue");
-                fs::write(&form_path, form_vue)?;
-                generated.push(form_path);
+                    let form_svelte = codegen::svelte::generate_svelte_form(model);
+                    let form_path = pages_dir.join("Form.svelte");
+                    fs::write(&form_path, form_svelte)?;
+                    generated.push(form_path);
+                } else {
+                    let index_vue = codegen::vue::generate_vue_index(model, &stub_manager);
+                    let index_path = pages_dir.join("Index.vue");
+                    fs::write(&index_path, index_vue)?;
+                    generated.push(index_path);
+
+                    let show_vue = codegen::vue::generate_vue_show(model, &stub_manager);
+                    let show_path = pages_dir.join("Show.vue");
+                    fs::write(&show_path, show_vue)?;
+                    generated.push(show_path);
+
+                    let form_vue =
+                        codegen::vue::generate_vue_form(model, &schema.enums, &stub_manager);
+                    let form_path = pages_dir.join("Form.vue");
+                    fs::write(&form_path, form_vue)?;
+                    generated.push(form_path);
+                }
             }
         }
 
@@ -298,36 +317,54 @@ pub fn generate_from_schema(
             ));
         }
 
-        // 8. Generate Inertia.js Vue 3 components (if enabled and not api-only)
+        // 8. Generate Inertia.js Vue 3 or Svelte 5 components (if enabled and not api-only)
         if should_generate_frontend {
-            let vue_pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
-            let vue_types_dir = project_root.join("resources/js/types");
-            fs::create_dir_all(&vue_pages_dir)?;
-            fs::create_dir_all(&vue_types_dir)?;
+            let pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
+            let types_dir = project_root.join("resources/js/types");
+            fs::create_dir_all(&pages_dir)?;
+            fs::create_dir_all(&types_dir)?;
 
             // Types
             let ts_types = codegen::vue::generate_ts_types(model, &schema.enums, &stub_manager);
-            let ts_path = vue_types_dir.join(format!("{snake}.ts"));
+            let ts_path = types_dir.join(format!("{snake}.ts"));
             fs::write(&ts_path, ts_types)?;
             generated.push(ts_path);
 
-            // Index.vue
-            let index_vue = codegen::vue::generate_vue_index(model, &stub_manager);
-            let index_path = vue_pages_dir.join("Index.vue");
-            fs::write(&index_path, index_vue)?;
-            generated.push(index_path);
+            if use_svelte {
+                let index_svelte = codegen::svelte::generate_svelte_index(model);
+                let index_path = pages_dir.join("Index.svelte");
+                fs::write(&index_path, index_svelte)?;
+                generated.push(index_path);
 
-            // Show.vue
-            let show_vue = codegen::vue::generate_vue_show(model, &stub_manager);
-            let show_path = vue_pages_dir.join("Show.vue");
-            fs::write(&show_path, show_vue)?;
-            generated.push(show_path);
+                let show_svelte = codegen::svelte::generate_svelte_show(model);
+                let show_path = pages_dir.join("Show.svelte");
+                fs::write(&show_path, show_svelte)?;
+                generated.push(show_path);
 
-            // Form.vue
-            let form_vue = codegen::vue::generate_vue_form(model, &schema.enums, &stub_manager);
-            let form_path = vue_pages_dir.join("Form.vue");
-            fs::write(&form_path, form_vue)?;
-            generated.push(form_path);
+                let form_svelte = codegen::svelte::generate_svelte_form(model);
+                let form_path = pages_dir.join("Form.svelte");
+                fs::write(&form_path, form_svelte)?;
+                generated.push(form_path);
+            } else {
+                // Index.vue
+                let index_vue = codegen::vue::generate_vue_index(model, &stub_manager);
+                let index_path = pages_dir.join("Index.vue");
+                fs::write(&index_path, index_vue)?;
+                generated.push(index_path);
+
+                // Show.vue
+                let show_vue = codegen::vue::generate_vue_show(model, &stub_manager);
+                let show_path = pages_dir.join("Show.vue");
+                fs::write(&show_path, show_vue)?;
+                generated.push(show_path);
+
+                // Form.vue
+                let form_vue =
+                    codegen::vue::generate_vue_form(model, &schema.enums, &stub_manager);
+                let form_path = pages_dir.join("Form.vue");
+                fs::write(&form_path, form_vue)?;
+                generated.push(form_path);
+            }
         }
     }
 
@@ -385,6 +422,17 @@ pub fn generate_from_schema(
     }
 
     Ok(generated)
+}
+
+/// Detect whether the target project uses Svelte (via `package.json` inspecting `"svelte"`).
+pub fn is_svelte_project(project_root: &Path) -> bool {
+    let pkg_path = project_root.join("package.json");
+    if let Ok(content) = fs::read_to_string(pkg_path) {
+        let lower = content.to_ascii_lowercase();
+        lower.contains("\"svelte\"") || lower.contains("@inertiajs/svelte")
+    } else {
+        false
+    }
 }
 
 /// Export OpenAPI 3.1 JSON specification from `schema.syathir`.

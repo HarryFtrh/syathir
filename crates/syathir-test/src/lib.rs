@@ -190,8 +190,17 @@ impl TestResponse {
     }
 }
 
-/// Helper providing automatic transaction isolation and rollback per test case.
-/// Equivalent to Laravel's `DatabaseTransactions` trait.
+/// Helper providing automatic transaction isolation and rollback per test case,
+/// plus single-connection in-memory SQLite sandboxing for HTTP `TestClient` integration tests.
+///
+/// # Usage Patterns
+/// - **Repository / Service unit tests (`DatabaseTransactions::run`)**: Wraps the closure in a
+///   `sea_orm::DatabaseTransaction` that is automatically rolled back on drop (never committed).
+///   Pass `&tx` to any SeaORM query or repository accepting `impl ConnectionTrait`.
+/// - **Full HTTP `TestClient` integration tests (`DatabaseTransactions::in_memory_db`)**: Because
+///   HTTP handlers extract `State<Db>` (`DatabaseConnection`) from the Axum router rather than a
+///   borrowed transaction, use `DatabaseTransactions::in_memory_db().await` to create an isolated,
+///   single-connection (`max_connections = 1`) in-memory SQLite pool dedicated to that test case.
 #[cfg(feature = "database")]
 pub struct DatabaseTransactions;
 
@@ -199,8 +208,8 @@ pub struct DatabaseTransactions;
 impl DatabaseTransactions {
     /// Execute a test closure inside an isolated database transaction that is automatically rolled back.
     ///
-    /// Any inserts, updates, or deletes executed within `test_fn` will be completely discarded upon
-    /// closure return, ensuring tests never pollute the database.
+    /// Any inserts, updates, or deletes executed on `tx` within `test_fn` will be completely
+    /// discarded upon closure return, ensuring tests never pollute the shared database.
     pub async fn run<F, Fut, T>(db: &sea_orm::DatabaseConnection, test_fn: F) -> T
     where
         F: FnOnce(sea_orm::DatabaseTransaction) -> Fut,
@@ -214,6 +223,18 @@ impl DatabaseTransactions {
         let result = test_fn(tx).await;
         // Dropping tx rolls back the transaction automatically without committing
         result
+    }
+
+    /// Create a completely isolated, single-connection (`max_connections = 1`) in-memory SQLite
+    /// `DatabaseConnection` suitable for passing into `AppState` / `TestClient` HTTP router tests.
+    pub async fn in_memory_db() -> sea_orm::DatabaseConnection {
+        let mut opts = sea_orm::ConnectOptions::new("sqlite::memory:");
+        opts.max_connections(1)
+            .min_connections(1)
+            .sqlx_logging(false);
+        sea_orm::Database::connect(opts)
+            .await
+            .expect("Failed to connect isolated in-memory SQLite test database")
     }
 }
 

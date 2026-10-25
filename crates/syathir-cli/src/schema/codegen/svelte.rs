@@ -272,19 +272,20 @@ pub fn generate_svelte_form(model: &Model) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::compile_schema;
+    use super::super::super::{generate_from_schema, parser, validate, GeneratorOptions};
 
     #[test]
     fn test_svelte5_codegen_outputs_runes_and_crud() {
         let src = r#"
             model Product {
-                id: Id @primary
-                name: String(120)
-                price: Decimal(12, 2)
-                is_active: Boolean @default(true)
+                id Id @primary
+                name String(120)
+                price Decimal(12, 2)
+                is_active Boolean @default(true)
             }
         "#;
-        let ir = compile_schema(src).unwrap();
+        let ast = parser::parse_str(src).unwrap();
+        let ir = validate::validate_schema(&ast).unwrap();
         let model = &ir.models[0];
 
         let index = generate_svelte_index(model);
@@ -298,5 +299,51 @@ mod tests {
         let form = generate_svelte_form(model);
         assert!(form.contains("bind:value={form.name}"));
         assert!(form.contains("bind:checked={form.is_active}"));
+    }
+
+    #[test]
+    fn test_generate_from_schema_writes_svelte_files_when_package_json_has_svelte() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "syathir_svelte_codegen_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        std::fs::write(
+            tmp_dir.join("package.json"),
+            r#"{"dependencies": {"@inertiajs/svelte": "^2.0.0", "svelte": "^5.0.0"}}"#,
+        )
+        .unwrap();
+
+        let schema_path = tmp_dir.join("schema.syathir");
+        std::fs::write(
+            &schema_path,
+            r#"
+            model Invoice {
+                id Id @primary
+                number String(64)
+                paid Boolean @default(false)
+            }
+            "#,
+        )
+        .unwrap();
+
+        let opts = GeneratorOptions {
+            dialect: "postgres".to_string(),
+            inertia: true,
+            factories: false,
+            api_only: false,
+            modular: false,
+            stubs_dir: None,
+        };
+
+        let files = generate_from_schema(&schema_path, &tmp_dir, &opts).unwrap();
+        assert!(files.iter().any(|p| p.ends_with("Index.svelte")));
+        assert!(files.iter().any(|p| p.ends_with("Show.svelte")));
+        assert!(files.iter().any(|p| p.ends_with("Form.svelte")));
+        assert!(tmp_dir.join("resources/js/Pages/Invoice/Index.svelte").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -132,6 +132,7 @@ pub struct FailedJob {
     pub job_name: String,
     pub attempts: u32,
     pub error: String,
+    pub payload: Option<String>,
     pub metadata: JobMetadata,
 }
 
@@ -238,10 +239,16 @@ impl MemoryQueue {
                         if dlq_guard.len() >= self.max_dlq_capacity && !dlq_guard.is_empty() {
                             dlq_guard.pop_front();
                         }
+                        let payload = envelope
+                            .job
+                            .serialize_payload()
+                            .ok()
+                            .filter(|s| !s.is_empty());
                         dlq_guard.push_back(FailedJob {
                             job_name: name,
                             attempts: envelope.metadata.attempts,
                             error: err_msg,
+                            payload,
                             metadata: envelope.metadata,
                         });
                     }
@@ -1059,7 +1066,7 @@ impl DatabaseQueue {
                 let id: String = row.try_get("", "id").map_err(get_err)?;
                 let queue: String = row.try_get("", "queue").map_err(get_err)?;
                 let name: String = row.try_get("", "name").map_err(get_err)?;
-                let _payload: String = row.try_get("", "payload").map_err(get_err)?;
+                let payload: String = row.try_get("", "payload").map_err(get_err)?;
                 let attempts = row.try_get::<i64>("", "attempts").map_err(get_err)? as u32;
                 let max_attempts = row.try_get::<i64>("", "max_attempts").map_err(get_err)? as u32;
                 let error: String = row.try_get("", "error").map_err(get_err)?;
@@ -1068,6 +1075,7 @@ impl DatabaseQueue {
                     job_name: name.clone(),
                     attempts,
                     error: error.clone(),
+                    payload: Some(payload),
                     metadata: JobMetadata {
                         job_id: id,
                         queue,
@@ -1672,6 +1680,56 @@ mod database_queue_tests {
             assert_eq!(job.payload, i.to_string(), "dequeue order must match enqueue order");
         }
         assert!(queue.pop_payload().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_job_moves_to_dlq_and_can_be_retried() {
+        let queue = sqlite_queue().await;
+        queue
+            .push_payload("invoice_sync", r#"{"invoice_id":42}"#, 2)
+            .await
+            .unwrap();
+
+        // First attempt fails -> released back to main queue
+        let job1 = queue.pop_payload().await.unwrap().unwrap();
+        assert_eq!(job1.attempts, 1);
+        queue
+            .fail(&job1.id, "gateway timeout", Some(0))
+            .await
+            .unwrap();
+        assert_eq!(queue.failed_jobs(10).await.unwrap().len(), 0);
+
+        // Second attempt reaches max_attempts (2) -> moved to {table}_failed DLQ!
+        let job2 = queue.pop_payload().await.unwrap().unwrap();
+        assert_eq!(job2.attempts, 2);
+        queue
+            .fail(&job2.id, "permanent upstream 500", Some(0))
+            .await
+            .unwrap();
+
+        // Main queue is now empty, and DLQ has the failed job with full payload & error
+        assert_eq!(queue.count().await.unwrap(), 0);
+        let failed = queue.failed_jobs(10).await.unwrap();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].job_name, "invoice_sync");
+        assert_eq!(failed[0].attempts, 2);
+        assert_eq!(failed[0].error, "permanent upstream 500");
+        assert_eq!(
+            failed[0].payload.as_deref(),
+            Some(r#"{"invoice_id":42}"#)
+        );
+
+        // Re-enqueue from DLQ via retry_failed()
+        assert!(queue.retry_failed(&job2.id).await.unwrap());
+        assert_eq!(queue.failed_jobs(10).await.unwrap().len(), 0);
+        assert_eq!(queue.count().await.unwrap(), 1);
+
+        let retried = queue.pop_payload().await.unwrap().unwrap();
+        assert_eq!(retried.id, job2.id);
+        assert_eq!(retried.attempts, 1);
+        assert_eq!(retried.payload, r#"{"invoice_id":42}"#);
+        queue.ack(&retried.id).await.unwrap();
+        assert_eq!(queue.count().await.unwrap(), 0);
     }
 }
 

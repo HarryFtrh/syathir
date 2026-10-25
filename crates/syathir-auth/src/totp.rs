@@ -23,6 +23,20 @@ pub const DEFAULT_TOTP_DIGITS: u32 = 6;
 /// Default step tolerance (+/- 1 step for clock drift mitigation).
 pub const DEFAULT_TOTP_TOLERANCE_STEPS: u64 = 1;
 
+/// Process-wide replay tracker keyed by Base32 secret so that even when an application
+/// instantiates `Totp::new(secret)` per HTTP request, replayed time-steps within the same
+/// process are automatically rejected (RFC 6238 §5.2).
+///
+/// For multi-node horizontal deployments, use [`Totp::verify_with_step_tracker`] backed by
+/// your database or Redis cache.
+static GLOBAL_TOTP_STEPS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, u64>>,
+> = std::sync::OnceLock::new();
+
+fn global_totp_steps() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> {
+    GLOBAL_TOTP_STEPS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 /// RFC 6238 Time-based One-Time Password (TOTP) authenticator.
 ///
 /// ```
@@ -143,13 +157,36 @@ impl Totp {
 
     /// Verify a user-submitted code with explicit timestamp and step tolerance.
     /// Uses constant-time comparison to prevent timing side-channel attacks and
-    /// tracks `last_verified_step` to prevent TOTP replay attacks (RFC 6238 §5.2).
+    /// tracks `last_verified_step` both per-instance and in a process-wide tracker keyed by
+    /// secret to prevent TOTP replay attacks even across fresh `Totp::new` calls (RFC 6238 §5.2).
+    ///
+    /// For multi-node cluster deployments, use [`Totp::verify_with_step_tracker`] to persist
+    /// the last verified step in PostgreSQL or Redis.
     pub fn verify_at(&self, code: &str, timestamp: u64, tolerance_steps: u64) -> bool {
-        let mut guard = self
+        let mut instance_guard = self
             .last_verified_step
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.verify_with_step_tracker(code, timestamp, tolerance_steps, &mut guard)
+        let mut global_guard = global_totp_steps()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let combined_prev = match (*instance_guard, global_guard.get(&self.secret_base32).copied())
+        {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let mut tracker = combined_prev;
+        let ok = self.verify_with_step_tracker(code, timestamp, tolerance_steps, &mut tracker);
+        if ok {
+            if let Some(step) = tracker {
+                *instance_guard = Some(step);
+                global_guard.insert(self.secret_base32.clone(), step);
+            }
+        }
+        ok
     }
 
     /// Verify a user-submitted code against an external/database-persisted `last_used_step`.
@@ -331,5 +368,22 @@ mod tests {
         // Next time-step OTP (step 2 at T = 70s) succeeds once, then rejects replay
         assert!(totp.verify_at(&code_step2, 70, 1));
         assert!(!totp.verify_at(&code_step2, 75, 1));
+    }
+
+    #[test]
+    fn test_totp_replay_rejected_across_separate_instances() {
+        let secret = Totp::generate_secret();
+        let totp_req_1 = Totp::new(&secret).unwrap();
+        let code = totp_req_1.generate_code_at_step(100).unwrap();
+
+        // Request 1 verifies the code at step 100 (T = 3000s)
+        assert!(totp_req_1.verify_at(&code, 3000, 1));
+
+        // Request 2 instantiates a brand-new `Totp::new(&secret)` and replays the same code
+        let totp_req_2 = Totp::new(&secret).unwrap();
+        assert!(
+            !totp_req_2.verify_at(&code, 3005, 1),
+            "Replayed OTP must be rejected even when a new Totp struct is instantiated per request"
+        );
     }
 }
