@@ -2,11 +2,13 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use chrono::Local;
 use cron::Schedule as CronSchedule;
 use syathir_core::{Result, SyathirError};
@@ -16,6 +18,48 @@ use tokio::time::sleep;
 pub type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
 pub type JobFn = Arc<dyn Fn() -> BoxFuture + Send + Sync>;
+
+/// Pluggable driver for distributed scheduler mutual exclusion (e.g. multi-server / multi-container).
+#[async_trait]
+pub trait ScheduleLockDriver: Send + Sync {
+    /// Try acquiring the lock for key with a TTL. Returns `true` if acquired, `false` otherwise.
+    async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool>;
+    /// Release the lock for key.
+    async fn release(&self, key: &str) -> Result<()>;
+}
+
+/// In-memory schedule lock driver suitable for single instances, testing, and fallback.
+#[derive(Default, Clone)]
+pub struct InMemoryScheduleLockDriver {
+    locks: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
+impl InMemoryScheduleLockDriver {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl ScheduleLockDriver for InMemoryScheduleLockDriver {
+    async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool> {
+        let mut map = self.locks.lock().await;
+        let now = Instant::now();
+        if let Some(exp) = map.get(key) {
+            if now < *exp {
+                return Ok(false);
+            }
+        }
+        map.insert(key.to_string(), now + ttl);
+        Ok(true)
+    }
+
+    async fn release(&self, key: &str) -> Result<()> {
+        let mut map = self.locks.lock().await;
+        map.remove(key);
+        Ok(())
+    }
+}
 
 #[derive(Clone)]
 pub enum Trigger {
@@ -30,6 +74,9 @@ pub struct Task {
     pub trigger: Trigger,
     job: JobFn,
     pub without_overlapping: bool,
+    pub on_one_server: bool,
+    pub lock_ttl: Duration,
+    lock_driver: Option<Arc<dyn ScheduleLockDriver>>,
     running: Arc<Mutex<()>>,
     last_run_instant: Arc<RwLock<Option<Instant>>>,
     last_run_minute: Arc<RwLock<Option<i64>>>,
@@ -42,6 +89,9 @@ impl Task {
             trigger: Trigger::Cron(expr.into()),
             job,
             without_overlapping: false,
+            on_one_server: false,
+            lock_ttl: Duration::from_secs(300),
+            lock_driver: None,
             running: Arc::new(Mutex::new(())),
             last_run_instant: Arc::new(RwLock::new(None)),
             last_run_minute: Arc::new(RwLock::new(None)),
@@ -54,6 +104,9 @@ impl Task {
             trigger: Trigger::Every(every),
             job,
             without_overlapping: false,
+            on_one_server: false,
+            lock_ttl: Duration::from_secs(300),
+            lock_driver: None,
             running: Arc::new(Mutex::new(())),
             last_run_instant: Arc::new(RwLock::new(None)),
             last_run_minute: Arc::new(RwLock::new(None)),
@@ -62,6 +115,24 @@ impl Task {
 
     pub fn without_overlapping(mut self) -> Self {
         self.without_overlapping = true;
+        self
+    }
+
+    /// Guarantee that this task only executes on a single cluster node at any scheduled run time.
+    pub fn on_one_server(mut self) -> Self {
+        self.on_one_server = true;
+        self
+    }
+
+    /// Set a custom distributed lock driver for this specific task.
+    pub fn with_lock_driver(mut self, driver: Arc<dyn ScheduleLockDriver>) -> Self {
+        self.lock_driver = Some(driver);
+        self
+    }
+
+    /// Set the lease/lock expiration TTL when running `on_one_server` (default: 300s).
+    pub fn with_lock_ttl(mut self, ttl: Duration) -> Self {
+        self.lock_ttl = ttl;
         self
     }
 
@@ -86,27 +157,50 @@ impl Task {
         }
     }
 
-    pub async fn fire(&self) -> Result<()> {
+    pub async fn fire(&self) -> Result<bool> {
         let current_minute = Local::now().timestamp() / 60;
         {
             let mut last_min = self.last_run_minute.write().await;
             if let Trigger::Cron(_) = self.trigger {
                 if *last_min == Some(current_minute) {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
             *last_min = Some(current_minute);
         }
         *self.last_run_instant.write().await = Some(Instant::now());
 
+        if self.on_one_server {
+            if let Some(driver) = &self.lock_driver {
+                let lock_key = format!("schedule:task:{}", self.name);
+                let acquired = driver.acquire(&lock_key, self.lock_ttl).await?;
+                if !acquired {
+                    tracing::info!(
+                        task = %self.name,
+                        "task execution skipped: already acquired by another cluster node"
+                    );
+                    return Ok(false);
+                }
+                let res = self.execute_job().await;
+                let _ = driver.release(&lock_key).await;
+                return res;
+            }
+        }
+
+        self.execute_job().await
+    }
+
+    async fn execute_job(&self) -> Result<bool> {
         if self.without_overlapping {
             let Ok(_guard) = self.running.try_lock() else {
                 tracing::warn!(task = %self.name, "task execution skipped: previous run still active");
-                return Ok(());
+                return Ok(false);
             };
-            (self.job)().await
+            (self.job)().await?;
+            Ok(true)
         } else {
-            (self.job)().await
+            (self.job)().await?;
+            Ok(true)
         }
     }
 }
@@ -127,6 +221,7 @@ pub const DEFAULT_MAX_SCHEDULE_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Default, Clone)]
 pub struct Schedule {
     tasks: Vec<Task>,
+    lock_driver: Option<Arc<dyn ScheduleLockDriver>>,
 }
 
 impl Schedule {
@@ -134,7 +229,21 @@ impl Schedule {
         Self::default()
     }
 
-    pub fn task(mut self, task: Task) -> Self {
+    /// Set a distributed lock driver for the entire scheduler (auto-inherited by on_one_server tasks).
+    pub fn with_lock_driver(mut self, driver: Arc<dyn ScheduleLockDriver>) -> Self {
+        self.lock_driver = Some(driver.clone());
+        for task in &mut self.tasks {
+            if task.lock_driver.is_none() {
+                task.lock_driver = Some(driver.clone());
+            }
+        }
+        self
+    }
+
+    pub fn task(mut self, mut task: Task) -> Self {
+        if task.lock_driver.is_none() && self.lock_driver.is_some() {
+            task.lock_driver = self.lock_driver.clone();
+        }
         self.tasks.push(task);
         self
     }
@@ -162,7 +271,8 @@ impl Schedule {
         for task in &self.tasks {
             match task.is_due().await {
                 Ok(true) => match task.fire().await {
-                    Ok(()) => ran.push(task.name.clone()),
+                    Ok(true) => ran.push(task.name.clone()),
+                    Ok(false) => {}
                     Err(err) => {
                         tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed during run_due");
                     }
@@ -180,7 +290,8 @@ impl Schedule {
         let mut ran = Vec::new();
         for task in &self.tasks {
             match task.fire().await {
-                Ok(()) => ran.push(task.name.clone()),
+                Ok(true) => ran.push(task.name.clone()),
+                Ok(false) => {}
                 Err(err) => {
                     tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed during run_all");
                 }
@@ -359,14 +470,16 @@ mod tests {
         // Spawn first task which sleeps 100ms
         let task_clone = task.clone();
         let handle = tokio::spawn(async move {
-            task_clone.fire().await.unwrap();
+            let res = task_clone.fire().await.unwrap();
+            assert!(res);
         });
 
         // Wait a tiny bit to ensure the first task has acquired the lock
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         // Try to fire while first run is still in progress
-        task.fire().await.unwrap();
+        let res2 = task.fire().await.unwrap();
+        assert!(!res2);
 
         handle.await.unwrap();
 
@@ -412,6 +525,65 @@ mod tests {
 
         // task2 still ran even though task1 failed
         assert_eq!(ran, vec!["succeeding_task".to_string()]);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_on_one_server_cluster_coordination() {
+        let lock_driver = Arc::new(InMemoryScheduleLockDriver::new());
+        let hits = Arc::new(AtomicUsize::new(0));
+
+        let h1 = hits.clone();
+        let node1_task = Task::every(
+            "nightly_reports",
+            Duration::from_millis(10),
+            job(move || {
+                let h = h1.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Ok(())
+                }
+            }),
+        )
+        .on_one_server();
+
+        let h2 = hits.clone();
+        let node2_task = Task::every(
+            "nightly_reports",
+            Duration::from_millis(10),
+            job(move || {
+                let h = h2.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Ok(())
+                }
+            }),
+        )
+        .on_one_server();
+
+        let schedule_node1 = Schedule::new()
+            .with_lock_driver(lock_driver.clone())
+            .task(node1_task);
+        let schedule_node2 = Schedule::new()
+            .with_lock_driver(lock_driver.clone())
+            .task(node2_task);
+
+        // Run both node schedules concurrently simulating 2 servers triggering cron at same minute
+        let handle1 = tokio::spawn(async move {
+            schedule_node1.run_due().await.unwrap()
+        });
+        let handle2 = tokio::spawn(async move {
+            schedule_node2.run_due().await.unwrap()
+        });
+
+        let (res1, res2) = tokio::join!(handle1, handle2);
+        let ran1 = res1.unwrap();
+        let ran2 = res2.unwrap();
+
+        // Exactly one node should have executed the task!
+        assert_eq!(ran1.len() + ran2.len(), 1);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }
