@@ -151,12 +151,12 @@ impl Faker {
 
     /// Generate a realistic first name.
     pub fn first_name(&self) -> &'static str {
-        *self.random_element(FIRST_NAMES)
+        self.random_element::<&str>(FIRST_NAMES)
     }
 
     /// Generate a realistic last name.
     pub fn last_name(&self) -> &'static str {
-        *self.random_element(LAST_NAMES)
+        self.random_element::<&str>(LAST_NAMES)
     }
 
     /// Generate a full name ("First Last").
@@ -193,17 +193,17 @@ impl Faker {
 
     /// Generate a job title.
     pub fn job_title(&self) -> &'static str {
-        *self.random_element(JOB_TITLES)
+        self.random_element::<&str>(JOB_TITLES)
     }
 
     /// Generate a city name.
     pub fn city(&self) -> &'static str {
-        *self.random_element(CITIES)
+        self.random_element::<&str>(CITIES)
     }
 
     /// Generate a country name.
     pub fn country(&self) -> &'static str {
-        *self.random_element(COUNTRIES)
+        self.random_element::<&str>(COUNTRIES)
     }
 
     /// Generate a street address.
@@ -216,7 +216,7 @@ impl Faker {
 
     /// Generate a single lorem word.
     pub fn word(&self) -> &'static str {
-        *self.random_element(LOREM_WORDS)
+        self.random_element::<&str>(LOREM_WORDS)
     }
 
     /// Generate a vector of lorem words.

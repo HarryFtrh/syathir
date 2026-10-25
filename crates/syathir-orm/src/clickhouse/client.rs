@@ -264,9 +264,11 @@ mod tests {
             req_text
         });
 
-        let mut cfg = ClickHouseConfig::default();
-        cfg.url = format!("http://{addr}");
-        cfg.database = "analytics".into();
+        let cfg = ClickHouseConfig {
+            url: format!("http://{addr}"),
+            database: "analytics".into(),
+            ..Default::default()
+        };
 
         let client = ClickHouseClient::new(cfg);
         client

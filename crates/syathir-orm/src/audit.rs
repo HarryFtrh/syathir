@@ -126,6 +126,7 @@ impl AuditLogger {
     }
 
     /// Record an audit event into the database within an active connection or transaction.
+    #[allow(clippy::too_many_arguments)]
     pub async fn record<C: ConnectionTrait>(
         &self,
         conn: &C,

@@ -33,10 +33,10 @@ fn test_faker_random_generation() {
     assert!(phone.starts_with("08") || phone.starts_with("+62"));
 
     let num = faker.number_between(50, 60);
-    assert!(num >= 50 && num <= 60);
+    assert!((50..=60).contains(&num));
 
     let float = faker.float_between(1.5, 2.5);
-    assert!(float >= 1.5 && float <= 2.5);
+    assert!((1.5..=2.5).contains(&float));
 
     let sentence = faker.sentence();
     assert!(sentence.ends_with('.'));
@@ -62,7 +62,7 @@ fn test_global_faker_helpers() {
     assert!(!comp.is_empty());
 
     let num = faker::number_between(1, 10);
-    assert!(num >= 1 && num <= 10);
+    assert!((1..=10).contains(&num));
 
     let addr = faker::address();
     assert!(!addr.is_empty());
