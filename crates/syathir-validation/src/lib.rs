@@ -8,7 +8,8 @@ pub use form_request::{FormReq, FormRequest, FormRequestRejection};
 pub use validator;
 pub use validator::{Validate, ValidationError, ValidationErrors};
 
-use axum::extract::{FromRequest, Request};
+use axum::extract::{Form, FromRequest, FromRequestParts, Query, Request};
+use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -28,6 +29,72 @@ impl<T> std::ops::Deref for Validated<T> {
 impl<T> std::ops::DerefMut for Validated<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
+    }
+}
+
+/// Extractor that deserializes URL query parameters and runs `Validate`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ValidatedQuery<T>(pub T);
+
+impl<T> std::ops::Deref for ValidatedQuery<T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for ValidatedQuery<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<S, T> FromRequestParts<S> for ValidatedQuery<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Validate,
+{
+    type Rejection = ValidationRejection;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Query(value) = Query::<T>::from_request_parts(parts, state)
+            .await
+            .map_err(|e| ValidationRejection::message_only(e.to_string()))?;
+        value.validate().map_err(ValidationRejection::from_errors)?;
+        Ok(ValidatedQuery(value))
+    }
+}
+
+/// Extractor that deserializes URL-encoded form submissions (`application/x-www-form-urlencoded`) and runs `Validate`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ValidatedForm<T>(pub T);
+
+impl<T> std::ops::Deref for ValidatedForm<T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for ValidatedForm<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<S, T> FromRequest<S> for ValidatedForm<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Validate,
+{
+    type Rejection = ValidationRejection;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let Form(value) = Form::<T>::from_request(req, state)
+            .await
+            .map_err(|e| ValidationRejection::message_only(e.to_string()))?;
+        value.validate().map_err(ValidationRejection::from_errors)?;
+        Ok(ValidatedForm(value))
     }
 }
 
@@ -101,4 +168,82 @@ pub fn field_errors(errs: ValidationErrors) -> Map<String, Value> {
         out.insert(field.to_string(), Value::Array(messages));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::http::Request;
+    use serde::Deserialize;
+
+    #[derive(Deserialize, Validate, Debug)]
+    struct SearchQuery {
+        #[validate(length(min = 3))]
+        q: String,
+        page: Option<u32>,
+    }
+
+    #[derive(Deserialize, Validate, Debug)]
+    struct LoginForm {
+        #[validate(email)]
+        email: String,
+        #[validate(length(min = 6))]
+        password: String,
+    }
+
+    #[tokio::test]
+    async fn test_validated_query_success_and_failure() {
+        // 1. Success query
+        let req = Request::builder()
+            .uri("/search?q=laptop&page=2")
+            .body(Body::empty())
+            .unwrap();
+        let (mut parts, _) = req.into_parts();
+        let res = ValidatedQuery::<SearchQuery>::from_request_parts(&mut parts, &()).await;
+        assert!(res.is_ok());
+        let validated = res.unwrap();
+        assert_eq!(validated.q, "laptop");
+        assert_eq!(validated.page, Some(2));
+
+        // 2. Query fails validation (q length < 3)
+        let req = Request::builder()
+            .uri("/search?q=ab")
+            .body(Body::empty())
+            .unwrap();
+        let (mut parts, _) = req.into_parts();
+        let res = ValidatedQuery::<SearchQuery>::from_request_parts(&mut parts, &()).await;
+        assert!(res.is_err());
+        let rejection = res.err().unwrap();
+        assert!(rejection.errors.contains_key("q"));
+    }
+
+    #[tokio::test]
+    async fn test_validated_form_success_and_failure() {
+        // 1. Success form
+        let body = "email=admin%40example.com&password=secret123";
+        let req = Request::builder()
+            .method("POST")
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap();
+        let res = ValidatedForm::<LoginForm>::from_request(req, &()).await;
+        assert!(res.is_ok());
+        let form = res.unwrap();
+        assert_eq!(form.email, "admin@example.com");
+        assert_eq!(form.password, "secret123");
+
+        // 2. Invalid email format
+        let body_err = "email=not-an-email&password=secret123";
+        let req_err = Request::builder()
+            .method("POST")
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body_err))
+            .unwrap();
+        let res_err = ValidatedForm::<LoginForm>::from_request(req_err, &()).await;
+        assert!(res_err.is_err());
+        let rej = res_err.err().unwrap();
+        assert!(rej.errors.contains_key("email"));
+    }
 }
