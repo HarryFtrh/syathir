@@ -8,8 +8,11 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,11 +29,34 @@ pub struct BroadcastMessage {
     pub data: Value,
 }
 
+/// Pluggable channel authorization strategy (for private-* and presence-* channels).
+#[async_trait]
+pub trait ChannelAuthorizer: Send + Sync {
+    /// Verify whether `auth_token` has access to `channel`.
+    async fn authorize(&self, channel: &str, token: Option<&str>) -> bool;
+}
+
+/// Simple closure-based channel authorizer.
+pub struct CallbackChannelAuthorizer<F>(pub F)
+where
+    F: Fn(&str, Option<&str>) -> bool + Send + Sync + 'static;
+
+#[async_trait]
+impl<F> ChannelAuthorizer for CallbackChannelAuthorizer<F>
+where
+    F: Fn(&str, Option<&str>) -> bool + Send + Sync + 'static,
+{
+    async fn authorize(&self, channel: &str, token: Option<&str>) -> bool {
+        (self.0)(channel, token)
+    }
+}
+
 /// Central multi-channel pub/sub broker.
 #[derive(Clone, Default)]
 pub struct BroadcastHub {
     channels: Arc<RwLock<HashMap<String, broadcast::Sender<BroadcastMessage>>>>,
     buffer_capacity: usize,
+    authorizer: Option<Arc<dyn ChannelAuthorizer>>,
 }
 
 impl BroadcastHub {
@@ -39,6 +65,7 @@ impl BroadcastHub {
         Self {
             channels: Arc::new(RwLock::new(HashMap::new())),
             buffer_capacity: DEFAULT_CHANNEL_BUFFER_CAPACITY,
+            authorizer: None,
         }
     }
 
@@ -46,6 +73,29 @@ impl BroadcastHub {
     pub fn with_capacity(mut self, capacity: usize) -> Self {
         self.buffer_capacity = capacity.max(16);
         self
+    }
+
+    /// Register a channel authorizer for private and presence channels.
+    pub fn with_authorizer<A: ChannelAuthorizer + 'static>(mut self, authorizer: A) -> Self {
+        self.authorizer = Some(Arc::new(authorizer));
+        self
+    }
+
+    /// Check if channel requires authorization (prefixes `private-` or `presence-`).
+    pub fn is_protected_channel(channel: &str) -> bool {
+        channel.starts_with("private-") || channel.starts_with("presence-")
+    }
+
+    /// Check authorization for a subscription request.
+    pub async fn can_access(&self, channel: &str, token: Option<&str>) -> bool {
+        if !Self::is_protected_channel(channel) {
+            return true;
+        }
+        if let Some(authorizer) = &self.authorizer {
+            authorizer.authorize(channel, token).await
+        } else {
+            false
+        }
     }
 
     /// Publish an event and JSON payload to a named channel.
@@ -109,6 +159,24 @@ pub async fn sse_channel_handler(
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
+/// Handler serving SSE stream with real-time channel authorization checks.
+pub async fn authorized_sse_channel_handler(
+    State(hub): State<Arc<BroadcastHub>>,
+    Path(channel): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let auth_token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .map(|s| s.strip_prefix("Bearer ").unwrap_or(s));
+
+    if !hub.can_access(&channel, auth_token).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    sse_channel_handler(State(hub), Path(channel)).await.into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +217,34 @@ mod tests {
         drop(rx);
         assert_eq!(hub.prune_empty().await, 1);
         assert_eq!(hub.channel_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn test_broadcast_channel_authorization() {
+        let authorizer = CallbackChannelAuthorizer(|channel, token| {
+            if channel == "private-user.100" {
+                token == Some("valid-secret-token")
+            } else {
+                false
+            }
+        });
+
+        let hub = BroadcastHub::new().with_authorizer(authorizer);
+
+        // 1. Public channels are allowed without token
+        assert!(hub.can_access("public-news", None).await);
+        assert!(hub.can_access("chat-room", None).await);
+
+        // 2. Private channel without token is denied
+        assert!(!hub.can_access("private-user.100", None).await);
+
+        // 3. Private channel with wrong token is denied
+        assert!(!hub.can_access("private-user.100", Some("wrong-token")).await);
+
+        // 4. Private channel with valid token is granted
+        assert!(hub.can_access("private-user.100", Some("valid-secret-token")).await);
+
+        // 5. Unknown private channel is denied
+        assert!(!hub.can_access("private-admin", Some("valid-secret-token")).await);
     }
 }
