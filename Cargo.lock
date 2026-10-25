@@ -3054,6 +3054,7 @@ dependencies = [
  "syathir-core",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3119,6 +3120,7 @@ name = "syathir-http"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "futures-util",
@@ -3154,6 +3156,7 @@ name = "syathir-inertia"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "reqwest",
  "serde",
  "serde_json",
  "syathir-core",
@@ -3377,6 +3380,7 @@ dependencies = [
  "axum",
  "serde",
  "serde_json",
+ "tokio",
  "validator",
 ]
 
