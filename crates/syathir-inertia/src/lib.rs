@@ -291,4 +291,34 @@ mod tests {
         assert!(json_str.contains(r#""deferredProps":{"default":["analytics"]}"#));
         assert!(json_str.contains(r#""mergeProps":["orders"]"#));
     }
+
+    #[tokio::test]
+    async fn test_inertia_v2_deferred_prop_returned_on_partial_reload() {
+        let inertia = Inertia {
+            is_inertia: true,
+            url: "/orders".into(),
+            request_version: Some("v2.0".into()),
+            method: Method::GET,
+            partial_component: Some("Order/Index".into()),
+            partial_data: vec!["analytics".into()],
+            config: Arc::new(InertiaConfig::new("v2.0")),
+            ..Default::default()
+        };
+
+        let resp = inertia
+            .render(
+                "Order/Index",
+                json!({
+                    "orders": [1, 2],
+                    "analytics": { "revenue": 1000 }
+                }),
+            )
+            .unwrap()
+            .with_defer("analytics");
+
+        // When client performs partial reload for "analytics", it must NOT be stripped by with_defer!
+        assert_eq!(resp.page.props.get("analytics"), Some(&json!({ "revenue": 1000 })));
+        assert!(resp.page.props.get("orders").is_none());
+        assert!(resp.page.deferred_props.is_none());
+    }
 }

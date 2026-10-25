@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2021"
 default-run = "sample_app"
 
-[workspace]
+[lints]
+workspace = true
 
 [dependencies]
 syathir = { path = "../../crates/syathir", features = ["full"] }

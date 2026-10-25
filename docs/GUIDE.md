@@ -272,67 +272,116 @@ cargo syathir tinker -e "audit 10"
 #### B. RFC 6238 TOTP Two-Factor Authentication
 Zero-dependency, constant-time validation compatible with Google Authenticator and Authy:
 ```rust
-use syathir_auth::totp::TotpService;
+use syathir_auth::totp::Totp;
 
-let totp = TotpService::default();
-let secret = totp.generate_secret();
-let qr_uri = totp.generate_qr_code_uri(&secret, "Syathir Enterprise", "user@company.com");
+let secret = Totp::generate_secret();
+let totp = Totp::new(secret)?;
+let qr_uri = totp.provisioning_uri("Syathir Enterprise", "user@company.com");
 
-// Verify 6-digit code with +/- 1 drift window
-let is_valid = totp.verify_code(&secret, "123456");
+// Verify 6-digit code with +/- 1 step drift tolerance
+let is_valid = totp.verify("123456");
 ```
 
 #### C. Compliance & Entity Audit Logging
 Trace changes across critical records with `AuditLogger` and `Auditable`:
 ```rust
-use syathir_orm::{AuditLogger, Auditable, AuditAction};
+use syathir_orm::AuditLogger;
 
-let logger = AuditLogger::new(db.clone());
-logger.ensure_table().await?;
+let logger = AuditLogger::new();
+logger.ensure_table(&db.conn).await?;
 
-// Record change in audit trail
-logger.log_change(
+// Record change in audit trail (pass `&tx` to make it atomic with a transaction)
+logger.record(
+    &db.conn,
     Some("admin-42"),
     Some("192.168.1.50"),
-    AuditAction::Update,
-    &product_entity,
-    Some(&old_product_state),
+    "update",
+    "Product",
+    "prod_42",
+    Some(&serde_json::json!({ "price": 1200000 })),
+    Some(&serde_json::json!({ "price": 990000 })),
 ).await?;
 ```
 
 #### D. Transactional Outbox Pattern
 Stage asynchronous jobs in the exact same database transaction to guarantee zero message loss:
 ```rust
-use syathir_queue::push_in_tx;
+use sea_orm::TransactionTrait;
+use syathir_queue::DatabaseQueue;
 
-let mut tx = db.conn.begin().await?;
+let queue = DatabaseQueue::new(db.conn.clone());
+let tx = db.conn.begin().await?;
 
 // 1. Perform database operations
-user::Entity::insert(user_active_model).exec(&mut tx).await?;
+user::Entity::insert(user_active_model).exec(&tx).await?;
 
 // 2. Stage background job in same SQL transaction
-push_in_tx(&mut tx, "default", &SendWelcomeEmailJob { user_id }).await?;
+queue.push_in_tx(&tx, Box::new(SendWelcomeEmailJob { user_id })).await?;
 
 // 3. Atomically commit both
 tx.commit().await?;
 ```
 
 #### E. Modular Health Check Subsystem
-Register independent subsystem checks with structured statuses:
+Register independent subsystem checks with concurrent evaluation and 3s timeouts:
 ```rust
-use syathir_http::health::{HealthCheckRegistry, HealthStatus};
+use syathir_http::{HealthCheckRegistry, HealthStatus};
 
-let mut registry = HealthCheckRegistry::new();
-registry.register("database", || Box::pin(async {
-    HealthStatus::Healthy
-}));
-registry.register("redis_cache", || Box::pin(async {
-    HealthStatus::Degraded("High latency (45ms)".into())
-}));
+let registry = HealthCheckRegistry::new();
+registry.register("database", || async { Ok(None) }).await;
+registry.register("redis_cache", || async {
+    Err("Connection refused to redis:6379".to_string())
+}).await;
 
-let report = registry.check().await;
-assert_eq!(report.status, HealthStatus::Degraded("High latency (45ms)".into()));
+let report = registry.evaluate().await;
+assert_eq!(report.status, HealthStatus::Down);
+assert_eq!(report.checks["database"].status, HealthStatus::Up);
 ```
+
+#### F. Real-time WebSocket Multi-Room Hub
+Bidirectional RFC 6455 framing and channel subscriptions:
+```rust
+use syathir::http::ws::{WebSocketHub, WsMessage};
+use syathir::prelude::*;
+
+let hub = WebSocketHub::new();
+
+// Join client to room
+hub.join("orders_room", "client_42").await;
+
+// Broadcast to room members
+hub.broadcast("orders_room", WsMessage::Text(r#"{"event":"order_paid"}"#.into())).await;
+```
+
+#### G. Database Seeders & Deterministic Faker
+Lock-free, zero-dependency mock data generator for tests and seeders:
+```rust
+use syathir::seeder::faker::{self, Faker};
+
+// Global helper:
+let fake_email = faker::email();
+let fake_name = faker::name();
+let fake_phone = faker::phone();
+
+// Seeded deterministic instance for reproducible testing:
+let faker = Faker::with_seed(42);
+assert_eq!(faker.name(), Faker::with_seed(42).name());
+```
+
+#### H. Queue Worker Concurrency Pool
+Run parallel Tokio worker pools consuming from Redis or in-memory queues:
+```bash
+# Run 16 concurrent workers with graceful SIGINT/SIGTERM shutdown
+syathir work -c 16
+```
+
+#### I. Prometheus Metrics Exporter
+Scrape application throughput and latency histograms via OpenMetrics:
+```bash
+curl http://localhost:8080/metrics
+```
+Outputs `http_requests_total`, `http_request_duration_seconds_bucket`, `http_requests_in_flight`, and `process_uptime_seconds`.
+
 
 ### 12. Golden Rules
 
@@ -499,55 +548,116 @@ cargo syathir tinker -e "audit 10"
 #### B. Autentikasi Dua Faktor (2FA) TOTP RFC 6238
 Validasi konstan waktu tanpa dependensi berat, kompatibel penuh dengan Google Authenticator dan Authy:
 ```rust
-use syathir_auth::totp::TotpService;
+use syathir_auth::totp::Totp;
 
-let totp = TotpService::default();
-let secret = totp.generate_secret();
-let qr_uri = totp.generate_qr_code_uri(&secret, "Syathir Enterprise", "user@company.com");
+let secret = Totp::generate_secret();
+let totp = Totp::new(secret)?;
+let qr_uri = totp.provisioning_uri("Syathir Enterprise", "user@company.com");
 
-// Verifikasi kode 6-digit dengan toleransi drift waktu
-let is_valid = totp.verify_code(&secret, "123456");
+// Verifikasi kode 6-digit dengan toleransi drift +/- 1 step
+let is_valid = totp.verify("123456");
 ```
 
 #### C. Audit Logging & Kepatuhan Regulasi
 Mencatat riwayat modifikasi entitas dengan `AuditLogger` dan trait `Auditable`:
 ```rust
-use syathir_orm::{AuditLogger, Auditable, AuditAction};
+use syathir_orm::AuditLogger;
 
-let logger = AuditLogger::new(db.clone());
-logger.ensure_table().await?;
+let logger = AuditLogger::new();
+logger.ensure_table(&db.conn).await?;
 
-logger.log_change(
+logger.record(
+    &db.conn,
     Some("admin-42"),
     Some("192.168.1.50"),
-    AuditAction::Update,
-    &product_entity,
-    Some(&old_product_state),
+    "update",
+    "Product",
+    "prod_42",
+    Some(&serde_json::json!({ "price": 1200000 })),
+    Some(&serde_json::json!({ "price": 990000 })),
 ).await?;
 ```
 
 #### D. Pola Transactional Outbox
 Memastikan nol kehilangan pesan background queue dengan mencatat job ke dalam transaksi SQL yang sama:
 ```rust
-use syathir_queue::push_in_tx;
+use sea_orm::TransactionTrait;
+use syathir_queue::DatabaseQueue;
 
-let mut tx = db.conn.begin().await?;
-user::Entity::insert(user_active_model).exec(&mut tx).await?;
-push_in_tx(&mut tx, "default", &SendWelcomeEmailJob { user_id }).await?;
+let queue = DatabaseQueue::new(db.conn.clone());
+let tx = db.conn.begin().await?;
+user::Entity::insert(user_active_model).exec(&tx).await?;
+queue.push_in_tx(&tx, Box::new(SendWelcomeEmailJob { user_id })).await?;
 tx.commit().await?;
 ```
 
 #### E. Subkomponen Health Check
-Mendaftarkan health check terpisah untuk basis data, redis, atau custom probe:
+Mendaftarkan health check terpisah dengan evaluasi paralel dan batas waktu 3 detik:
 ```rust
-use syathir_http::health::{HealthCheckRegistry, HealthStatus};
+use syathir_http::{HealthCheckRegistry, HealthStatus};
 
-let mut registry = HealthCheckRegistry::new();
-registry.register("database", || Box::pin(async { HealthStatus::Healthy }));
-let report = registry.check().await;
+let registry = HealthCheckRegistry::new();
+registry.register("database", || async { Ok(None) }).await;
+let report = registry.evaluate().await;
+assert_eq!(report.status, HealthStatus::Up);
 ```
 
+#### F. Real-time WebSocket Hub Multi-Room
+Komunikasi dua arah berbasis RFC 6455 dengan manajemen channel/room:
+```rust
+use syathir::http::ws::{WebSocketHub, WsMessage};
+use syathir::prelude::*;
+
+let hub = WebSocketHub::new();
+
+// Client bergabung ke room
+hub.join("chat_room", "client_1").await;
+
+// Broadcast pesan ke seluruh anggota room
+hub.broadcast("chat_room", WsMessage::Text(r#"{"msg":"Halo semua!"}"#.into())).await;
+```
+
+#### G. Database Seeder & Generator Data Mock (Faker)
+Generator dummy data lock-free tanpa dependensi eksternal untuk seeder dan testing:
+```rust
+use syathir::seeder::faker::{self, Faker};
+
+// Helper global instan:
+let nama = faker::name();
+let email = faker::email();
+let no_hp = faker::phone();
+
+// Instance ber-seed untuk hasil deterministik dan reprodusibel:
+let faker = Faker::with_seed(12345);
+let user_email = faker.email();
+```
+
+#### H. Concurrency Pool Worker Antrean
+Menjalankan pool worker Tokio paralel untuk antrean background:
+```bash
+# Menjalankan 16 worker bersamaan dengan graceful shutdown
+syathir work -c 16
+```
+
+#### I. Eksportir Metrik Prometheus
+Scraping metrik throughput, gauge in-flight, dan histogram latensi via endpoint OpenMetrics:
+```bash
+curl http://localhost:8080/metrics
+```
+Menghasilkan metrik `http_requests_total`, `http_request_duration_seconds_bucket`, `http_requests_in_flight`, dan `process_uptime_seconds`.
+
+
 ### 8. Aturan Emas Arsitektur
-1. **Batasan Modul**: Komunikasi antar modul hanya boleh melalui `crate::modules::<name>::api`. Jangan pernah mengimpor `domain` atau `routes` privat lintas modul.
-2. **Arsitektur Ramping**: Bangun fitur di dalam modul aplikasi Anda sebelum terburu-buru memecahnya menjadi crate framework baru.
-3. **Aplikasi Referensi**: Pelajari `examples/shop` untuk contoh implementasi produksi berskala penuh.
+1. **Batasan Modul**: Komunikasi antar modul hanya boleh melalui trait `contract.rs` — jangan pernah mengimpor struct internal lintas modul.
+2. **Modul Tanpa Field State**: Jangan menyimpan `db`/`cache`/`event_bus` di dalam struct Module — gunakan `app.require::<T>()` di dalam `register()`.
+3. **Aplikasi Referensi**: Pelajari `examples/sample_app` untuk contoh implementasi produksi berskala penuh.
+
+### 9. Tiering Cargo Features (`default` vs `full`)
+Secara default (`syathir = "0.1"`), seluruh fitur inti framework sudah aktif dengan driver lokal/in-memory dan SQLite/PostgreSQL tanpa menarik SDK cloud pihak ketiga yang berat (`rust-s3`, `lettre`, `redis`, `reqwest`). Anda dapat mengaktifkan driver eksternal sesuai kebutuhan:
+- `features = ["s3"]` — Driver Amazon S3 / MinIO / R2 (`syathir-storage`)
+- `features = ["smtp"]` — Transport email SMTP (`syathir-mail`)
+- `features = ["redis"]` — Driver Redis untuk Queue, Cache, dan Rate Limiter
+- `features = ["meilisearch"]` — Engine pencarian Meilisearch (`syathir-scout`)
+- `features = ["socialite"]` — Klien OAuth2 Google & GitHub (`syathir-auth`)
+- `features = ["mysql"]` — Driver database MySQL (`syathir-orm`)
+- `features = ["full"]` — Mengaktifkan seluruh fitur dan semua driver eksternal produksi di atas sekaligus.

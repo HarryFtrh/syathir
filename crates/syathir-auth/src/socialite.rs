@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(feature = "socialite")]
 use syathir_core::{Result, SyathirError};
 
 /// Standardized social user profile returned after OAuth2 token exchange.
@@ -75,6 +76,21 @@ impl Socialite {
         self
     }
 
+    /// Return the configured OAuth2 client ID.
+    pub fn client_id(&self) -> &str {
+        &self.client_id
+    }
+
+    /// Return the configured OAuth2 client secret.
+    pub fn client_secret(&self) -> &str {
+        &self.client_secret
+    }
+
+    /// Return the configured OAuth2 redirect URI.
+    pub fn redirect_uri(&self) -> &str {
+        &self.redirect_uri
+    }
+
     /// Generate authorization redirect URL for client browser.
     pub fn redirect_url(&self, state: &str) -> String {
         let scope_str = self.scopes.join(" ");
@@ -101,6 +117,7 @@ impl Socialite {
     }
 
     /// Exchange authorization `code` for an access token and fetch user profile.
+    #[cfg(feature = "socialite")]
     pub async fn user_from_code(&self, code: &str) -> Result<SocialUser> {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
@@ -113,6 +130,7 @@ impl Socialite {
         }
     }
 
+    #[cfg(feature = "socialite")]
     async fn fetch_google_user(&self, http: &reqwest::Client, code: &str) -> Result<SocialUser> {
         let params = [
             ("code", code),
@@ -162,6 +180,7 @@ impl Socialite {
         })
     }
 
+    #[cfg(feature = "socialite")]
     async fn fetch_github_user(&self, http: &reqwest::Client, code: &str) -> Result<SocialUser> {
         let params = [
             ("code", code),

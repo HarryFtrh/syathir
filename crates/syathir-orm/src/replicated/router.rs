@@ -37,18 +37,37 @@ pub fn classify_statement(sql: &str) -> QueryIntent {
 
     match first_word.as_str() {
         "SELECT" => {
-            // Check for locking clauses: FOR UPDATE, FOR SHARE, FOR NO KEY UPDATE
+            // Check for locking clauses or state-mutating functions
             let upper = trimmed.to_ascii_uppercase();
             if upper.contains("FOR UPDATE")
                 || upper.contains("FOR SHARE")
                 || upper.contains("FOR NO KEY UPDATE")
+                || upper.contains(" INTO ")
+                || upper.contains("SET_CONFIG(")
+                || upper.contains("NEXTVAL(")
+                || upper.contains("SETVAL(")
             {
                 QueryIntent::Write
             } else {
                 QueryIntent::Read
             }
         }
-        "SHOW" | "DESCRIBE" | "EXPLAIN" => QueryIntent::Read,
+        "EXPLAIN" => {
+            let upper = trimmed.to_ascii_uppercase();
+            if upper.contains("INSERT ")
+                || upper.contains("UPDATE ")
+                || upper.contains("DELETE ")
+                || upper.contains("CREATE ")
+                || upper.contains("DROP ")
+                || upper.contains("ALTER ")
+                || upper.contains("TRUNCATE ")
+            {
+                QueryIntent::Write
+            } else {
+                QueryIntent::Read
+            }
+        }
+        "SHOW" | "DESCRIBE" => QueryIntent::Read,
         _ => QueryIntent::Write,
     }
 }
@@ -91,6 +110,14 @@ mod tests {
         assert_eq!(
             classify_statement("EXPLAIN ANALYZE SELECT 1"),
             QueryIntent::Read
+        );
+        assert_eq!(
+            classify_statement("EXPLAIN ANALYZE DELETE FROM users WHERE id = 1"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("SELECT set_config('app.current_tenant_id', 'acme', true)"),
+            QueryIntent::Write
         );
         assert_eq!(classify_statement("BEGIN"), QueryIntent::Write);
     }

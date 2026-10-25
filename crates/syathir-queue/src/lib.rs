@@ -412,6 +412,7 @@ impl Job for DistributedJob {
 #[derive(Clone)]
 pub struct RedisQueue {
     client: redis::Client,
+    conn: Arc<tokio::sync::OnceCell<redis::aio::MultiplexedConnection>>,
     queue_name: String,
     prefix: String,
     registry: Arc<JobRegistry>,
@@ -434,10 +435,24 @@ impl RedisQueue {
             .map_err(|e| SyathirError::Config(format!("Invalid Redis connection URL: {e}")))?;
         Ok(Self {
             client,
+            conn: Arc::new(tokio::sync::OnceCell::new()),
             queue_name: syathir_core::config::DEFAULT_QUEUE_NAME.into(),
             prefix: syathir_core::config::DEFAULT_QUEUE_PREFIX.into(),
             registry: Arc::new(JobRegistry::new()),
         })
+    }
+
+    async fn get_conn(&self) -> Result<redis::aio::MultiplexedConnection> {
+        let c = self
+            .conn
+            .get_or_try_init(|| async {
+                self.client
+                    .get_multiplexed_async_connection()
+                    .await
+                    .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))
+            })
+            .await?;
+        Ok(c.clone())
     }
 
     /// Try to initialize RedisQueue from environment (`REDIS_URL`, `QUEUE_NAME`, `QUEUE_PREFIX`).
@@ -486,11 +501,7 @@ impl RedisQueue {
 
     pub async fn push_payload(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
         use redis::AsyncCommands;
-        let mut conn = self
-            .client
-            .get_multiplexed_async_connection()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
+        let mut conn = self.get_conn().await?;
 
         let id = format!("job-{}", Uuid::new_v4());
         let job = JobPayload {
@@ -517,11 +528,7 @@ impl RedisQueue {
 
     pub async fn pop_payload(&self) -> Result<Option<JobPayload>> {
         use redis::AsyncCommands;
-        let mut conn = self
-            .client
-            .get_multiplexed_async_connection()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
+        let mut conn = self.get_conn().await?;
 
         let key = self.redis_key();
         let val: Option<String> = conn
@@ -542,11 +549,7 @@ impl RedisQueue {
 
     pub async fn count(&self) -> Result<usize> {
         use redis::AsyncCommands;
-        let mut conn = self
-            .client
-            .get_multiplexed_async_connection()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
+        let mut conn = self.get_conn().await?;
 
         let key = self.redis_key();
         let len: usize = conn
@@ -667,38 +670,35 @@ impl DatabaseQueue {
             )));
         }
 
-        let ddl = match backend {
-            sea_orm::DatabaseBackend::Postgres => format!(
-                "CREATE TABLE IF NOT EXISTS {table} (
-                    id VARCHAR(64) PRIMARY KEY,
-                    queue VARCHAR(64) NOT NULL,
-                    name VARCHAR(128) NOT NULL,
-                    payload TEXT NOT NULL,
-                    attempts BIGINT NOT NULL DEFAULT 0,
-                    max_attempts BIGINT NOT NULL DEFAULT 3,
-                    available_at BIGINT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_{table}_queue_avail ON {table} (queue, available_at);"
-            ),
-            _ => format!(
-                "CREATE TABLE IF NOT EXISTS {table} (
-                    id VARCHAR(64) PRIMARY KEY,
-                    queue VARCHAR(64) NOT NULL,
-                    name VARCHAR(128) NOT NULL,
-                    payload TEXT NOT NULL,
-                    attempts INTEGER NOT NULL DEFAULT 0,
-                    max_attempts INTEGER NOT NULL DEFAULT 3,
-                    available_at BIGINT NOT NULL
-                );"
-            ),
+        let int_type = match backend {
+            sea_orm::DatabaseBackend::Postgres => "BIGINT",
+            _ => "INTEGER",
         };
+        // Executed as separate statements: Postgres rejects multiple commands inside a
+        // single prepared statement ("cannot insert multiple commands into a prepared statement").
+        let statements = [
+            format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    id VARCHAR(64) PRIMARY KEY,
+                    queue VARCHAR(64) NOT NULL,
+                    name VARCHAR(128) NOT NULL,
+                    payload TEXT NOT NULL,
+                    attempts {int_type} NOT NULL DEFAULT 0,
+                    max_attempts {int_type} NOT NULL DEFAULT 3,
+                    available_at BIGINT NOT NULL
+                )"
+            ),
+            format!("CREATE INDEX IF NOT EXISTS idx_{table}_queue_avail ON {table} (queue, available_at)"),
+        ];
 
-        self.db
-            .execute(Statement::from_string(backend, ddl))
-            .await
-            .map_err(|e| {
-                SyathirError::Database(format!("Failed to create queue table '{table}': {e}"))
-            })?;
+        for ddl in statements {
+            self.db
+                .execute(Statement::from_string(backend, ddl))
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Failed to create queue table '{table}': {e}"))
+                })?;
+        }
 
         Ok(())
     }
@@ -719,8 +719,11 @@ impl DatabaseQueue {
         max_retries: u32,
     ) -> Result<String> {
         use sea_orm::Statement;
-        let id = format!("job-{}", Uuid::new_v4());
         let now = current_timestamp_ms() as i64;
+        // Lexicographically sortable id (`job-<ms>-<seq>-<rand>`) so `ORDER BY available_at, id`
+        // yields FIFO order. A bare UUIDv4 id made the dequeue order effectively random.
+        let seq = JOB_COUNTER.fetch_add(1, Ordering::SeqCst) % 10_000_000_000;
+        let id = format!("job-{now:013}-{seq:010}-{}", &Uuid::new_v4().simple().to_string()[..12]);
         let backend = conn.get_database_backend();
         let table = &self.table_name;
 
@@ -755,6 +758,21 @@ impl DatabaseQueue {
     }
 
     /// Transactional Outbox: atomically push a Job within an active database transaction.
+    ///
+    /// The job row is written through `tx`, so it becomes visible to workers only if the
+    /// transaction commits; a rollback discards it together with the business mutation.
+    ///
+    /// ```no_run
+    /// # use syathir_queue::{DatabaseQueue, Job};
+    /// # use sea_orm::TransactionTrait;
+    /// # async fn demo(db: sea_orm::DatabaseConnection, job: Box<dyn Job>) -> syathir_core::Result<()> {
+    /// let queue = DatabaseQueue::new(db.clone());
+    /// let tx = db.begin().await.map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+    /// // ... business writes through `&tx` ...
+    /// queue.push_in_tx(&tx, job).await?;
+    /// tx.commit().await.map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+    /// # Ok(()) }
+    /// ```
     pub async fn push_in_tx(
         &self,
         tx: &sea_orm::DatabaseTransaction,
@@ -777,7 +795,7 @@ impl DatabaseQueue {
                     "DELETE FROM {table} WHERE id = (
                     SELECT id FROM {table}
                     WHERE queue = $1 AND available_at <= $2
-                    ORDER BY id ASC
+                    ORDER BY available_at ASC, id ASC
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
                 ) RETURNING id, queue, name, payload, attempts, max_attempts, available_at"
@@ -788,7 +806,7 @@ impl DatabaseQueue {
                     "DELETE FROM {table} WHERE id = (
                     SELECT id FROM {table}
                     WHERE queue = ? AND available_at <= ?
-                    ORDER BY id ASC
+                    ORDER BY available_at ASC, id ASC
                     LIMIT 1
                 ) RETURNING id, queue, name, payload, attempts, max_attempts, available_at"
                 )
@@ -982,26 +1000,66 @@ impl Worker {
 
     /// Run the worker loop until a termination signal (SIGINT / Ctrl+C) is received.
     pub async fn run_until_shutdown(&self) -> Result<()> {
-        tracing::info!("Queue worker daemon running (press Ctrl+C to terminate)...");
-        loop {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {
-                    tracing::info!("Termination signal received. Shutting down queue worker daemon...");
-                    break;
-                }
-                res = self.process_next() => {
-                    match res {
-                        Ok(true) => continue,
-                        Ok(false) => tokio::time::sleep(self.sleep_interval).await,
-                        Err(err) => {
-                            tracing::warn!(error = %err, "Worker encountered error, backing off");
-                            tokio::time::sleep(self.sleep_interval).await;
+        self.run_pool(1).await
+    }
+
+    /// Run a concurrent worker pool executing jobs with `concurrency` parallel tasks
+    /// until a termination signal (SIGINT / Ctrl+C) is received.
+    pub async fn run_pool(&self, concurrency: usize) -> Result<()> {
+        let concurrency = concurrency.max(1);
+        if concurrency == 1 {
+            tracing::info!("Queue worker daemon running (press Ctrl+C to terminate)...");
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {
+                        tracing::info!("Termination signal received. Shutting down queue worker daemon...");
+                        break;
+                    }
+                    res = self.process_next() => {
+                        match res {
+                            Ok(true) => continue,
+                            Ok(false) => tokio::time::sleep(self.sleep_interval).await,
+                            Err(err) => {
+                                tracing::warn!(error = %err, "Worker encountered error, backing off");
+                                tokio::time::sleep(self.sleep_interval).await;
+                            }
                         }
                     }
                 }
             }
+            tracing::info!("Queue worker stopped gracefully.");
+            return Ok(());
         }
-        tracing::info!("Queue worker stopped gracefully.");
+
+        tracing::info!(concurrency, "Queue worker pool starting (press Ctrl+C to terminate)...");
+        let mut set = tokio::task::JoinSet::new();
+        for id in 0..concurrency {
+            let queue = self.queue.clone();
+            let sleep_interval = self.sleep_interval;
+            set.spawn(async move {
+                let worker = Worker::new(queue).with_sleep_interval(sleep_interval);
+                tracing::debug!(worker_id = id, "Worker pool task started");
+                loop {
+                    match worker.process_next().await {
+                        Ok(true) => continue,
+                        Ok(false) => tokio::time::sleep(sleep_interval).await,
+                        Err(err) => {
+                            tracing::warn!(worker_id = id, error = %err, "Worker error, backing off");
+                            tokio::time::sleep(sleep_interval).await;
+                        }
+                    }
+                }
+            });
+        }
+
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                tracing::info!("Termination signal received. Shutting down queue worker pool...");
+            }
+            _ = set.join_next() => {}
+        }
+        set.abort_all();
+        tracing::info!("Queue worker pool stopped gracefully.");
         Ok(())
     }
 }
@@ -1250,6 +1308,81 @@ mod tests {
 
         // Next poll returns false as queue is now empty
         assert!(!worker.process_next().await.unwrap());
+    }
+}
+
+#[cfg(all(test, feature = "database-driver"))]
+mod database_queue_tests {
+    use super::*;
+    use sea_orm::{ConnectOptions, Database, TransactionTrait};
+
+    struct EmailJob(&'static str);
+
+    #[async_trait]
+    impl Job for EmailJob {
+        async fn handle(&self) -> Result<()> {
+            Ok(())
+        }
+        fn job_name(&self) -> &str {
+            "send_email"
+        }
+        fn serialize_payload(&self) -> Result<String> {
+            Ok(self.0.to_string())
+        }
+    }
+
+    async fn sqlite_queue() -> DatabaseQueue {
+        let mut opts = ConnectOptions::new("sqlite::memory:");
+        // Single connection: every pooled connection to `sqlite::memory:` is a separate database.
+        opts.max_connections(1).min_connections(1).sqlx_logging(false);
+        let db = Database::connect(opts).await.unwrap();
+        let queue = DatabaseQueue::new(db);
+        queue.ensure_table().await.unwrap();
+        queue
+    }
+
+    #[tokio::test]
+    async fn ensure_table_is_idempotent() {
+        let queue = sqlite_queue().await;
+        queue.ensure_table().await.unwrap();
+        assert_eq!(queue.count().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn push_in_tx_commit_persists_job() {
+        let queue = sqlite_queue().await;
+        let tx = queue.db.begin().await.unwrap();
+        queue.push_in_tx(&tx, Box::new(EmailJob("a@x.io"))).await.unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(queue.count().await.unwrap(), 1);
+        let job = queue.pop_payload().await.unwrap().unwrap();
+        assert_eq!(job.name, "send_email");
+        assert_eq!(job.payload, "a@x.io");
+    }
+
+    #[tokio::test]
+    async fn push_in_tx_rollback_discards_job() {
+        let queue = sqlite_queue().await;
+        let tx = queue.db.begin().await.unwrap();
+        queue.push_in_tx(&tx, Box::new(EmailJob("lost@x.io"))).await.unwrap();
+        tx.rollback().await.unwrap();
+
+        assert_eq!(queue.count().await.unwrap(), 0);
+        assert!(queue.pop_payload().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn pop_payload_is_fifo() {
+        let queue = sqlite_queue().await;
+        for i in 0..20 {
+            queue.push_payload("job", &i.to_string(), 1).await.unwrap();
+        }
+        for i in 0..20 {
+            let job = queue.pop_payload().await.unwrap().unwrap();
+            assert_eq!(job.payload, i.to_string(), "dequeue order must match enqueue order");
+        }
+        assert!(queue.pop_payload().await.unwrap().is_none());
     }
 }
 

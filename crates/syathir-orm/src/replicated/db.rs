@@ -167,4 +167,21 @@ impl ReplicatedDb {
             .with_tenant_location_transaction(tenant_id, location_id, f)
             .await
     }
+
+    /// Execute closure inside an N-scope isolated transaction on primary (Fail-Closed RLS).
+    pub async fn with_scope_transaction<F, T>(
+        &self,
+        scopes: &[(&str, &str)],
+        f: F,
+    ) -> Result<T>
+    where
+        F: for<'c> FnOnce(
+            &'c DatabaseTransaction,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
+        self.mark_written();
+        self.primary.with_scope_transaction(scopes, f).await
+    }
 }

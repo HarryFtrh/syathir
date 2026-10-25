@@ -15,7 +15,7 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-default = ["redis-driver", "http"]
+default = ["http"]
 redis-driver = ["dep:redis"]
 http = ["dep:axum"]
 

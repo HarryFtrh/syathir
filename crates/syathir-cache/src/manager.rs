@@ -62,6 +62,12 @@ impl Cache {
                 })?;
                 Self::redis(url)?
             }
+            #[cfg(not(feature = "redis-driver"))]
+            "redis" => {
+                return Err(SyathirError::Config(
+                    "CACHE_DRIVER is set to 'redis', but the 'redis' / 'redis-driver' Cargo feature is not enabled on syathir / syathir-cache".into(),
+                ));
+            }
             _ => Self::memory(),
         };
         Ok(cache.with_prefix(&config.prefix))

@@ -32,7 +32,7 @@ pub trait AppContracts {
 impl AppContracts for App {
     fn bind_contract<T: ?Sized + Send + Sync + 'static>(self, contract: Arc<T>) -> Self {
         self.set_service(contract.clone())
-            .map_router(|r| r.layer(Extension(contract)))
+            .layer(Extension(contract))
     }
 
     fn provide_contract<T: ?Sized + Send + Sync + 'static>(

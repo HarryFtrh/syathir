@@ -289,13 +289,13 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .route(
             "/docs",
             get(|| async {
-                Html(render_scalar_html("Syathir API Reference", "/docs/openapi.json"))
+                Html(render_scalar_html("/docs/openapi.json", "Syathir API Reference"))
             }),
         )
         .route(
             "/docs/swagger",
             get(|| async {
-                Html(render_swagger_html("Syathir Swagger UI", "/docs/openapi.json"))
+                Html(render_swagger_html("/docs/openapi.json", "Syathir Swagger UI"))
             }),
         )
         .route(

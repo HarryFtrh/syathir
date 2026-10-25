@@ -2410,6 +2410,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "sample_app"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "hex",
+ "hmac",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2",
+ "syathir",
+ "tokio",
+ "tower",
+ "tracing",
+ "validator",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3099,12 +3118,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "serde",
  "serde_json",
+ "sha1",
  "syathir-core",
  "syathir-storage",
  "tempfile",
+ "thiserror 2.0.20",
  "tokio",
  "tower",
  "tower-http",

@@ -253,6 +253,10 @@ impl Mail {
                 let smtp_cfg = SmtpConfig::try_from_env()?;
                 Ok(Self::smtp(smtp_cfg))
             }
+            #[cfg(not(feature = "smtp"))]
+            "smtp" => Err(syathir_core::SyathirError::Config(
+                "MAIL_DRIVER is set to 'smtp', but the 'smtp' Cargo feature is not enabled on syathir / syathir-mail".into(),
+            )),
             _ => Ok(Self::log()),
         }
     }

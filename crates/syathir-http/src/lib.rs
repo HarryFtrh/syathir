@@ -7,6 +7,7 @@ pub mod broadcast;
 pub mod csrf;
 pub mod health;
 pub mod idempotency;
+pub mod metrics;
 pub mod middleware;
 pub mod openapi_ui;
 pub mod pagination;
@@ -15,11 +16,20 @@ pub mod response;
 pub mod routing;
 pub mod scope;
 pub mod upload;
+pub mod ws;
 
 pub use acme::AcmeConfig;
 pub use broadcast::{BroadcastHub, BroadcastMessage};
+pub use ws::{
+    compute_accept_key, decode_frame, encode_frame, read_frame, validate_handshake, write_frame,
+    Message as WsMessage, WebSocketHub, WsError,
+};
 pub use health::{
     comprehensive_health_handler, ComponentHealth, HealthCheckRegistry, HealthReport, HealthStatus,
+};
+pub use metrics::{
+    prometheus_metrics_handler, prometheus_metrics_middleware, PrometheusMetrics,
+    DEFAULT_LATENCY_BUCKETS,
 };
 pub use openapi_ui::{render_scalar_html, render_swagger_html};
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
@@ -227,8 +237,8 @@ impl App {
         T: Clone + Send + Sync + 'static,
     {
         self.state.services.set(value.clone());
-        let router = std::mem::take(&mut self.router);
-        self.router = router.layer(Extension(value));
+        self.middleware_stack
+            .push(Box::new(move |r| r.layer(Extension(value))));
         self
     }
 
@@ -546,6 +556,7 @@ async fn default_fallback_handler(
             axum::http::StatusCode::NOT_FOUND,
             [(axum::http::header::CONTENT_TYPE, "application/json")],
             serde_json::json!({
+                "success": false,
                 "error": "NotFound",
                 "message": format!("Route '{}' not found", uri.path()),
                 "status": 404
@@ -554,6 +565,14 @@ async fn default_fallback_handler(
         )
             .into_response();
     }
+
+    let escaped_path = uri
+        .path()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;");
 
     let html = format!(
         r#"<!DOCTYPE html>
@@ -583,7 +602,7 @@ async fn default_fallback_handler(
   </div>
 </body>
 </html>"#,
-        uri.path()
+        escaped_path
     );
 
     (axum::http::StatusCode::NOT_FOUND, axum::response::Html(html)).into_response()

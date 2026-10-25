@@ -1,7 +1,7 @@
 //! `{{ ResourceName }}` API response transformer generated from `schema.syathir`.
 
 use syathir::resource::{Resource, ResourceObject};
-use {{ ModelImport }};
+{{ ModelImport }}
 
 pub struct {{ ResourceName }};
 

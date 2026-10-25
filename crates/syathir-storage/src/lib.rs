@@ -22,6 +22,44 @@ pub trait Driver: Send + Sync {
     async fn exists(&self, path: &str) -> Result<bool>;
 }
 
+fn validate_relative_path(path: &str) -> Result<&str> {
+    if path.contains('\0') {
+        return Err(SyathirError::Validation(format!(
+            "Null byte detected in storage path '{path}'"
+        )));
+    }
+    let clean = path.trim_start_matches(['/', '\\']);
+    if clean.is_empty() {
+        return Err(SyathirError::Validation(
+            "Storage path cannot be empty".to_string(),
+        ));
+    }
+    for segment in clean.split(['/', '\\']) {
+        if segment == ".." {
+            return Err(SyathirError::Validation(format!(
+                "Path traversal attempt detected in storage path '{path}'"
+            )));
+        }
+    }
+    let rel = Path::new(clean);
+    for c in rel.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                return Err(SyathirError::Validation(format!(
+                    "Path traversal attempt detected in storage path '{path}'"
+                )));
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return Err(SyathirError::Validation(format!(
+                    "Absolute path is forbidden in storage path '{path}'"
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(clean)
+}
+
 pub struct LocalDisk {
     root: PathBuf,
 }
@@ -32,29 +70,8 @@ impl LocalDisk {
     }
 
     fn resolve(&self, path: &str) -> Result<PathBuf> {
-        if path.contains('\0') {
-            return Err(SyathirError::Validation(format!(
-                "Null byte detected in storage path '{path}'"
-            )));
-        }
-        let clean = path.trim_start_matches(['/', '\\']);
-        let rel = Path::new(clean);
-        for c in rel.components() {
-            match c {
-                std::path::Component::ParentDir => {
-                    return Err(SyathirError::Validation(format!(
-                        "Path traversal attempt detected in storage path '{path}'"
-                    )));
-                }
-                std::path::Component::RootDir | std::path::Component::Prefix(_) => {
-                    return Err(SyathirError::Validation(format!(
-                        "Absolute path is forbidden in storage path '{path}'"
-                    )));
-                }
-                _ => {}
-            }
-        }
-        Ok(self.root.join(rel))
+        let clean = validate_relative_path(path)?;
+        Ok(self.root.join(clean))
     }
 }
 
@@ -102,29 +119,33 @@ pub struct MemoryDisk {
 #[async_trait]
 impl Driver for MemoryDisk {
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        let clean = validate_relative_path(path)?;
         self.files
             .write()
             .await
-            .insert(path.to_string(), bytes.to_vec());
+            .insert(clean.to_string(), bytes.to_vec());
         Ok(())
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
+        let clean = validate_relative_path(path)?;
         self.files
             .read()
             .await
-            .get(path)
+            .get(clean)
             .cloned()
-            .ok_or_else(|| SyathirError::NotFound(path.into()))
+            .ok_or_else(|| SyathirError::NotFound(clean.into()))
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
-        self.files.write().await.remove(path);
+        let clean = validate_relative_path(path)?;
+        self.files.write().await.remove(clean);
         Ok(())
     }
 
     async fn exists(&self, path: &str) -> Result<bool> {
-        Ok(self.files.read().await.contains_key(path))
+        let clean = validate_relative_path(path)?;
+        Ok(self.files.read().await.contains_key(clean))
     }
 }
 
@@ -395,5 +416,40 @@ mod tests {
             Some("https://account-id.r2.cloudflarestorage.com")
         );
         assert!(config.path_style);
+    }
+
+    #[tokio::test]
+    async fn test_spooled_uploaded_file_cleans_up_temp_file_on_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let spool_path = temp.path().join("spooled_upload.tmp");
+        std::fs::write(&spool_path, b"spooled-payload").unwrap();
+        assert!(spool_path.exists());
+
+        {
+            let file = UploadedFile::spooled(
+                "document".into(),
+                Some("C:\\Users\\admin\\..\\report.pdf".into()),
+                Some("application/pdf".into()),
+                15,
+                spool_path.clone(),
+            );
+            assert_eq!(file.sanitized_filename(), "report.pdf");
+            let cloned = file.clone();
+            assert_eq!(cloned.bytes().await.unwrap(), b"spooled-payload");
+            assert!(spool_path.exists());
+        }
+
+        // Once all clones of UploadedFile are dropped, the spooled temp file must be removed
+        assert!(!spool_path.exists(), "spooled temp file must be deleted on drop");
+    }
+
+    #[tokio::test]
+    async fn test_memory_disk_validates_and_normalizes_paths() {
+        let disk = MemoryDisk::default();
+        assert!(disk.put("/avatars/user.png", b"img").await.is_ok());
+        assert!(disk.exists("avatars/user.png").await.unwrap());
+        assert_eq!(disk.get("avatars/user.png").await.unwrap(), b"img");
+        assert!(disk.put("../evil.txt", b"x").await.is_err());
+        assert!(disk.get("../evil.txt").await.is_err());
     }
 }

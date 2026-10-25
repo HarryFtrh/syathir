@@ -14,6 +14,7 @@ pub mod token;
 pub mod totp;
 
 pub use extract::{bearer_auth, AuthUser, CurrentUser, MaybeUser};
+pub use syathir_core::IsolationScopes;
 pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
 pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
 pub use reset::{
@@ -427,8 +428,14 @@ impl Auth {
             return Err(SyathirError::TooManyRequests(retry_after));
         }
 
-        // 2. Find user
+        // 2. Find user (mitigate user enumeration timing side-channels when user does not exist)
         let Some(record) = self.users.find_by_email(&email_key).await? else {
+            static DUMMY_HASH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                crate::hasher::hash_password("syathir_dummy_timing_equalization_password")
+                    .unwrap_or_else(|_| "syathir_dummy_fallback".to_string())
+            });
+            let dummy_record = UserRecord::new(User::default(), DUMMY_HASH.as_str());
+            let _ = self.users.verify_password(&dummy_record, &creds.password).await;
             self.throttler.record_failure(&email_key).await;
             return Err(SyathirError::Unauthorized);
         };

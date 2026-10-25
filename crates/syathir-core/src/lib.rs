@@ -38,7 +38,6 @@ pub use container::ServiceContainer;
 pub use error::{Result, SyathirError};
 pub use scope::IsolationScopes;
 
-
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -68,12 +67,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Config) -> Self {
-        let app_config = AppConfig::default();
-        Self {
-            config: Arc::new(config),
-            app_config: Arc::new(app_config),
-            services: ServiceContainer::new(),
-        }
+        Self::with_app_config(AppConfig::from(config))
     }
 
     pub fn with_app_config(app_config: AppConfig) -> Self {
@@ -103,5 +97,26 @@ impl AppState {
         let filter = EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| EnvFilter::new(&self.config.log_level));
         let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_app_state_new_syncs_app_config_and_services() {
+        let cfg = Config {
+            app_name: "CustomApp".to_string(),
+            port: 9090,
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+        assert_eq!(state.config.app_name, "CustomApp");
+        assert_eq!(state.app_config.server.name, "CustomApp");
+        assert_eq!(state.app_config.server.port, 9090);
+        let server_cfg = state.services.get::<ServerConfig>().expect("ServerConfig in services");
+        assert_eq!(server_cfg.name, "CustomApp");
+        assert_eq!(server_cfg.port, 9090);
     }
 }

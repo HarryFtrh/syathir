@@ -28,6 +28,36 @@ members = [
     "crates/syathir-event",
     "crates/syathir-seeder",
     "crates/syathir-i18n",
+    "examples/sample_app",
+]
+default-members = [
+    "crates/syathir",
+    "crates/syathir-core",
+    "crates/syathir-http",
+    "crates/syathir-orm",
+    "crates/syathir-view",
+    "crates/syathir-auth",
+    "crates/syathir-queue",
+    "crates/syathir-validation",
+    "crates/syathir-resource",
+    "crates/syathir-pipeline",
+    "crates/syathir-storage",
+    "crates/syathir-sign",
+    "crates/syathir-test",
+    "crates/syathir-schedule",
+    "crates/syathir-mail",
+    "crates/syathir-notify",
+    "crates/syathir-module",
+    "crates/syathir-contracts",
+    "crates/syathir-cli",
+    "crates/syathir-inertia",
+    "crates/syathir-scout",
+    "crates/syathir-cache",
+    "crates/syathir-telemetry",
+    "crates/syathir-limiter",
+    "crates/syathir-event",
+    "crates/syathir-seeder",
+    "crates/syathir-i18n",
 ]
 
 
@@ -104,3 +134,22 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 validator = { version = "0.19", features = ["derive"] }
 tempfile = "3"
+
+# Prevent target/ directory bloat (was 125 GB due to full DWARF/PDB symbols on all dependencies
+# and hundreds of accumulated test binaries).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = false
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1

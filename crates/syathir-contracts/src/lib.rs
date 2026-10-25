@@ -87,6 +87,7 @@ impl axum::response::IntoResponse for ContractRejection {
             self.message
         };
         let body = serde_json::json!({
+            "success": false,
             "error": "ContractNotBound",
             "message": client_message,
         });

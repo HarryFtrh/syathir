@@ -106,7 +106,17 @@ impl Translator {
         count: usize,
         params: &[(&str, &str)],
     ) -> String {
-        let raw = self.trans(locale, key, params).await;
+        let raw = {
+            let read = self.translations.read().await;
+            read.get(&locale.to_lowercase())
+                .and_then(|map| map.get(key))
+                .or_else(|| {
+                    read.get(&self.fallback_locale.to_lowercase())
+                        .and_then(|map| map.get(key))
+                })
+                .cloned()
+                .unwrap_or_else(|| key.to_string())
+        };
         let parts: Vec<&str> = raw.split('|').collect();
 
         let selected = if count == 1 || parts.len() <= 1 {
@@ -147,5 +157,27 @@ fn flatten_json(prefix: &str, value: &Value, out: &mut HashMap<String, String>) 
             out.insert(prefix.to_string(), b.to_string());
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_choice_preserves_pipe_in_param_values() {
+        let translator = Translator::new();
+        translator
+            .load_json(
+                "en",
+                r#"{"items": ":count item (:label)|:count items (:label)"}"#,
+            )
+            .await
+            .unwrap();
+
+        let s = translator
+            .choice("en", "items", 2, &[("label", "A|B")])
+            .await;
+        assert_eq!(s, "2 items (A|B)");
     }
 }

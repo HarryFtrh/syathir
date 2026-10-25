@@ -1,8 +1,7 @@
 //! `{{ ModuleName }}` domain bounded context module.
 
-use axum::Router;
+use syathir::http::{App, Router};
 use syathir::module::Module;
-use syathir_http::App;
 
 pub struct {{ ModuleStructName }};
 

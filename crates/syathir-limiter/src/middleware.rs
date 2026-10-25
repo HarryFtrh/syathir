@@ -26,6 +26,7 @@ pub async fn rate_limit_middleware(
 
     if !status.allowed {
         let body = json!({
+            "success": false,
             "error": "Too Many Requests",
             "message": "Rate limit exceeded. Please try again later.",
             "retry_after": status.reset_after_secs

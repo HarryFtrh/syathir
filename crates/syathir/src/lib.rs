@@ -93,7 +93,7 @@ pub use jobs::enqueue;
 pub use syathir_cache as cache;
 #[cfg(all(feature = "cache", feature = "http"))]
 pub use syathir_cache::swr_cache_control_middleware;
-#[cfg(all(feature = "cache", feature = "redis-queue"))]
+#[cfg(all(feature = "cache", feature = "redis-cache"))]
 pub use syathir_cache::RedisDriver;
 #[cfg(feature = "cache")]
 pub use syathir_cache::{
@@ -122,9 +122,11 @@ pub use syathir_http::{
 pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
 #[cfg(feature = "scout")]
 pub use syathir_scout as scout;
+#[cfg(all(feature = "scout", feature = "meilisearch"))]
+pub use syathir_scout::MeilisearchEngine;
 #[cfg(feature = "scout")]
 pub use syathir_scout::{
-    DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob, MeilisearchEngine,
+    DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob,
     MemoryEngine, RawSearchResult, Scout, SearchDocument, SearchEngine, SearchHit, SearchQuery,
     SearchResult, Searchable,
 };
@@ -140,6 +142,8 @@ pub use syathir_telemetry::{
 
 #[cfg(feature = "limiter")]
 pub use syathir_limiter as limiter;
+#[cfg(all(feature = "limiter", feature = "redis-limiter"))]
+pub use syathir_limiter::RedisLimiter;
 #[cfg(feature = "limiter")]
 pub use syathir_limiter::{
     rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver, MemoryLimiter, RateLimitStatus,
@@ -157,7 +161,7 @@ pub use syathir_event::{
 pub use syathir_seeder as seeder;
 #[cfg(feature = "seeder")]
 pub use syathir_seeder::{
-    DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Seeder as DatabaseSeederContract,
+    DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Faker, Seeder as DatabaseSeederContract,
 };
 
 #[cfg(feature = "i18n")]
@@ -223,7 +227,7 @@ pub mod prelude {
     };
     #[cfg(all(feature = "cache", feature = "http"))]
     pub use syathir_cache::swr_cache_control_middleware;
-    #[cfg(all(feature = "cache", feature = "redis-queue"))]
+    #[cfg(all(feature = "cache", feature = "redis-cache"))]
     pub use syathir_cache::RedisDriver;
     #[cfg(feature = "cache")]
     pub use syathir_cache::{
@@ -330,12 +334,16 @@ pub mod prelude {
         UploadConfig,
         UploadedFile,
         Uri,
+        WebSocketHub,
         WorkspaceScope,
+        WsMessage,
     };
     #[cfg(feature = "i18n")]
     pub use syathir_i18n::{locale_middleware, parse_accept_language, Locale, Translator};
     #[cfg(feature = "inertia")]
     pub use syathir_inertia::{Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse};
+    #[cfg(all(feature = "limiter", feature = "redis-limiter"))]
+    pub use syathir_limiter::RedisLimiter;
     #[cfg(feature = "limiter")]
     pub use syathir_limiter::{
         rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver, MemoryLimiter, RateLimitStatus,
@@ -420,15 +428,17 @@ pub mod prelude {
     };
     #[cfg(feature = "schedule")]
     pub use syathir_schedule::{job, Schedule, Task, Trigger};
+    #[cfg(all(feature = "scout", feature = "meilisearch"))]
+    pub use syathir_scout::MeilisearchEngine;
     #[cfg(feature = "scout")]
     pub use syathir_scout::{
-        DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob, MeilisearchEngine,
+        DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob,
         MemoryEngine, RawSearchResult, Scout, SearchDocument, SearchEngine, SearchHit, SearchQuery,
         SearchResult, Searchable,
     };
     #[cfg(feature = "seeder")]
     pub use syathir_seeder::{
-        DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Seeder as DatabaseSeederContract,
+        DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Faker, Seeder as DatabaseSeederContract,
     };
     #[cfg(feature = "sign")]
     pub use syathir_sign::{UrlSigner, WebhookVerifier};

@@ -36,9 +36,10 @@ default = [
     "event",
     "seeder",
     "i18n",
-    "production-drivers",
+    "database-queue",
+    "database-notification",
 ]
-full = ["default"]
+full = ["default", "production-drivers", "socialite"]
 
 http = ["dep:syathir-http", "dep:axum"]
 scout = ["dep:syathir-scout"]
@@ -49,7 +50,11 @@ event = ["dep:syathir-event"]
 seeder = ["dep:syathir-seeder"]
 i18n = ["dep:syathir-i18n"]
 auth = ["dep:syathir-auth", "http"]
+socialite = ["auth", "syathir-auth/socialite"]
 orm = ["dep:syathir-orm"]
+sqlite = ["orm", "syathir-orm/sqlite"]
+postgres = ["orm", "syathir-orm/postgres"]
+mysql = ["orm", "syathir-orm/mysql"]
 validation = ["dep:syathir-validation"]
 module = ["dep:syathir-module", "http"]
 mail = ["dep:syathir-mail"]
@@ -63,11 +68,15 @@ inertia = ["dep:syathir-inertia", "view"]
 resource = ["dep:syathir-resource"]
 pipeline = ["dep:syathir-pipeline"]
 
-# Production external drivers
-production-drivers = ["smtp", "s3", "redis-queue", "database-queue", "database-notification"]
+# Production external drivers (opt-in or via `features = ["full"]`)
+production-drivers = ["smtp", "s3", "redis", "meilisearch", "database-queue", "database-notification"]
 smtp = ["mail", "syathir-mail/smtp"]
 s3 = ["storage", "syathir-storage/s3"]
+redis = ["redis-queue", "redis-cache", "redis-limiter"]
 redis-queue = ["queue", "syathir-queue/redis-driver"]
+redis-cache = ["cache", "syathir-cache/redis-driver"]
+redis-limiter = ["limiter", "syathir-limiter/redis-driver"]
+meilisearch = ["scout", "syathir-scout/meilisearch"]
 database-queue = ["queue", "orm", "syathir-queue/database-driver"]
 database-notification = ["notify", "orm", "syathir-notify/database-channel"]
 

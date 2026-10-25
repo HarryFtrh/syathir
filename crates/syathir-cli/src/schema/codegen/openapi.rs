@@ -194,7 +194,7 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
                         }
                     }
                 },
-                "put": {
+                "patch": {
                     "tags": [model_name],
                     "summary": format!("Update {model_name} by ID"),
                     "requestBody": {
@@ -249,21 +249,23 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
         );
     }
 
-    // Common ValidationError schema
+    // Common ValidationError schema matching syathir-validation runtime envelope
     schemas_map.insert(
         "ValidationError".to_string(),
         json!({
             "type": "object",
             "properties": {
-                "error": { "type": "string" },
-                "fields": {
+                "success": { "type": "boolean", "example": false },
+                "message": { "type": "string" },
+                "errors": {
                     "type": "object",
                     "additionalProperties": {
                         "type": "array",
                         "items": { "type": "string" }
                     }
                 }
-            }
+            },
+            "required": ["success", "message", "errors"]
         }),
     );
 
@@ -374,6 +376,9 @@ fn build_create_request_schema(model: &Model) -> Value {
             || f.name == "created_at"
             || f.name == "updated_at"
             || f.name == "deleted_at"
+            || f.scope.is_some()
+            || f.name == "tenant_id"
+            || f.name == "location_id"
         {
             continue;
         }
@@ -399,6 +404,9 @@ fn build_update_request_schema(model: &Model) -> Value {
             || f.name == "created_at"
             || f.name == "updated_at"
             || f.name == "deleted_at"
+            || f.scope.is_some()
+            || f.name == "tenant_id"
+            || f.name == "location_id"
         {
             continue;
         }

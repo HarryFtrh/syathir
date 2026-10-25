@@ -71,7 +71,7 @@ impl AppCoreExt for App {
     where
         T: Clone + Send + Sync + 'static,
     {
-        self.map_router(|r| r.layer(Extension(value)))
+        self.set_service(value.clone()).layer(Extension(value))
     }
 }
 
@@ -85,10 +85,10 @@ pub trait AppAuthExt {
 #[cfg(feature = "auth")]
 impl AppAuthExt for App {
     fn with_auth(self, auth: Auth) -> Self {
-        self.nest("/auth", auth_router()).map_router(|r| {
-            r.layer(axum::middleware::from_fn(bearer_auth))
-                .layer(Extension(auth))
-        })
+        self.set_service(auth.clone())
+            .nest("/auth", auth_router())
+            .layer(axum::middleware::from_fn(bearer_auth))
+            .layer(Extension(auth))
     }
 }
 
@@ -314,12 +314,10 @@ impl AppTelemetryExt for App {
                     async move { metrics_handler(axum::extract::State(r)).await }
                 }),
             )
-            .map_router(|r| {
-                r.layer(axum::middleware::from_fn_with_state(
-                    registry,
-                    metrics_middleware,
-                ))
-            })
+            .layer(axum::middleware::from_fn_with_state(
+                registry,
+                metrics_middleware,
+            ))
     }
 }
 
@@ -560,5 +558,40 @@ impl AppBootExt for App {
 
             Ok(app)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{http::StatusCode, routing::get, Extension};
+
+    #[derive(Clone)]
+    struct CustomService(&'static str);
+
+    #[tokio::test]
+    async fn test_deferred_extensions_and_auth_apply_to_routes_added_later() {
+        let mut app = App::with_config(syathir_core::Config::default())
+            .with_extension(CustomService("from_with_extension"));
+
+        #[cfg(feature = "auth")]
+        {
+            let auth = syathir_auth::Auth::memory_user("dev@example.com", "Admin", "secret123");
+            app = app.with_auth(auth);
+        }
+
+        // Register a route AFTER `.with_extension` and `.with_auth`
+        app = app.route(
+            "/after-boot",
+            get(|Extension(svc): Extension<CustomService>, syathir_auth::MaybeUser(user): syathir_auth::MaybeUser| async move {
+                format!("{}:{}", svc.0, user.is_some())
+            }),
+        );
+
+        let client = syathir_test::TestClient::new(app.into_router());
+        let res = client.get("/after-boot").await;
+
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.text(), "from_with_extension:false");
     }
 }

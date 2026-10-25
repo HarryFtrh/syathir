@@ -33,6 +33,27 @@ pub trait Auditable {
 }
 
 /// Central audit logging service.
+///
+/// Pass a transaction as `conn` to make the audit row atomic with the audited change.
+///
+/// ```no_run
+/// # use syathir_orm::{AuditLogger, Db};
+/// # async fn demo(db: Db) -> syathir_core::Result<()> {
+/// let audit = AuditLogger::new();
+/// audit.ensure_table(&db.conn).await?;
+/// audit.record(
+///     &db.conn,
+///     Some("admin-42"),                       // actor_id
+///     Some("192.168.1.50"),                   // actor_ip
+///     "update",                               // action
+///     "Product",                              // auditable_type
+///     "prod_42",                              // auditable_id
+///     Some(&serde_json::json!({ "price": 1200 })),
+///     Some(&serde_json::json!({ "price": 990 })),
+/// ).await?;
+/// let history = audit.for_entity(&db.conn, "Product", "prod_42").await?;
+/// # let _ = history; Ok(()) }
+/// ```
 #[derive(Clone, Default)]
 pub struct AuditLogger;
 
@@ -71,9 +92,9 @@ impl AuditLogger {
                     auditable_id VARCHAR(128) NOT NULL,
                     old_values JSON,
                     new_values JSON,
-                    created_at DATETIME NOT NULL
-                );
-                CREATE INDEX idx_audit_auditable ON syathir_audit_logs(auditable_type, auditable_id);"#
+                    created_at DATETIME(6) NOT NULL,
+                    INDEX idx_audit_auditable (auditable_type, auditable_id)
+                )"#
             }
             DatabaseBackend::Sqlite => {
                 r#"CREATE TABLE IF NOT EXISTS syathir_audit_logs (
@@ -117,13 +138,18 @@ impl AuditLogger {
         new_values: Option<&Value>,
     ) -> Result<()> {
         let backend = conn.get_database_backend();
-        let now_str = Utc::now().to_rfc3339();
+        // Postgres binds this as TEXT, so it is cast to TIMESTAMPTZ in SQL below.
+        // MySQL DATETIME rejects RFC 3339 offsets, so it receives a naive UTC timestamp.
+        let now_str = match backend {
+            DatabaseBackend::MySql => Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+            _ => Utc::now().to_rfc3339(),
+        };
         let old_str = old_values.map(|v| v.to_string());
         let new_str = new_values.map(|v| v.to_string());
 
         let sql = match backend {
             DatabaseBackend::Postgres => {
-                "INSERT INTO syathir_audit_logs (actor_id, actor_ip, action, auditable_type, auditable_id, old_values, new_values, created_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8)"
+                "INSERT INTO syathir_audit_logs (actor_id, actor_ip, action, auditable_type, auditable_id, old_values, new_values, created_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::timestamptz)"
             }
             DatabaseBackend::MySql | DatabaseBackend::Sqlite => {
                 "INSERT INTO syathir_audit_logs (actor_id, actor_ip, action, auditable_type, auditable_id, old_values, new_values, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"

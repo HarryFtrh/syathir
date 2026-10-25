@@ -1,0 +1,493 @@
+//! Bi-directional WebSocket communication channel and multi-room hub.
+//!
+//! Provides RFC 6455 compliant framing, handshake validation, direct messaging,
+//! and multi-room broadcast capabilities (`WebSocketHub`) for interactive realtime features
+//! (chat rooms, live collaboration, multiplayer, realtime dashboards).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::http::{HeaderMap, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use sha1::Digest;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{mpsc, RwLock};
+
+/// WebSocket GUID defined in RFC 6455 §1.3
+pub const WEBSOCKET_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/// WebSocket message variants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Message {
+    /// UTF-8 encoded text message.
+    Text(String),
+    /// Raw binary data message.
+    Binary(Vec<u8>),
+    /// Ping frame with optional application payload.
+    Ping(Vec<u8>),
+    /// Pong frame replying to a ping frame.
+    Pong(Vec<u8>),
+    /// Close connection control frame.
+    Close,
+}
+
+/// Errors occurring during WebSocket frame parsing and transport.
+#[derive(Debug, thiserror::Error)]
+pub enum WsError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Invalid UTF-8 payload: {0}")]
+    Utf8(#[from] std::string::FromUtf8Error),
+    #[error("Frame too large: {0} bytes")]
+    PayloadTooLarge(usize),
+    #[error("Unsupported opcode: {0}")]
+    UnsupportedOpcode(u8),
+    #[error("Protocol error: {0}")]
+    Protocol(&'static str),
+}
+
+/// Compute the Sec-WebSocket-Accept handshake header response per RFC 6455 §4.2.2.
+pub fn compute_accept_key(sec_websocket_key: &str) -> String {
+    let mut hasher = sha1::Sha1::new();
+    hasher.update(sec_websocket_key.trim().as_bytes());
+    hasher.update(WEBSOCKET_GUID);
+    STANDARD.encode(hasher.finalize())
+}
+
+/// Validate HTTP upgrade request headers for WebSocket compatibility.
+pub fn validate_handshake(headers: &HeaderMap) -> Result<String, StatusCode> {
+    let connection = headers
+        .get("connection")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase())
+        .ok_or(StatusCode::BAD_REQUEST)?;
+
+    if !connection.contains("upgrade") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let upgrade = headers
+        .get("upgrade")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase())
+        .ok_or(StatusCode::BAD_REQUEST)?;
+
+    if upgrade != "websocket" {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let version = headers
+        .get("sec-websocket-version")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+
+    if version != "13" {
+        return Err(StatusCode::UPGRADE_REQUIRED);
+    }
+
+    let key = headers
+        .get("sec-websocket-key")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(StatusCode::BAD_REQUEST)?;
+
+    Ok(compute_accept_key(key))
+}
+
+/// Encode a WebSocket message into an unmasked RFC 6455 frame (server -> client).
+pub fn encode_frame(msg: &Message) -> Vec<u8> {
+    let (opcode, payload) = match msg {
+        Message::Text(text) => (0x1u8, text.as_bytes()),
+        Message::Binary(bin) => (0x2u8, bin.as_slice()),
+        Message::Close => (0x8u8, &[][..]),
+        Message::Ping(payload) => (0x9u8, payload.as_slice()),
+        Message::Pong(payload) => (0xAu8, payload.as_slice()),
+    };
+
+    let mut frame = Vec::with_capacity(10 + payload.len());
+    // FIN (0x80) | opcode
+    frame.push(0x80 | opcode);
+
+    let len = payload.len();
+    if len <= 125 {
+        frame.push(len as u8);
+    } else if len <= 65535 {
+        frame.push(126);
+        frame.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        frame.push(127);
+        frame.extend_from_slice(&(len as u64).to_be_bytes());
+    }
+
+    frame.extend_from_slice(payload);
+    frame
+}
+
+/// Decode an RFC 6455 frame from a byte buffer.
+///
+/// Returns `Ok(Some((Message, bytes_consumed)))` if a complete frame was parsed,
+/// `Ok(None)` if more bytes are needed, or `Err(WsError)` on protocol violations.
+pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
+    if buf.len() < 2 {
+        return Ok(None);
+    }
+
+    let b0 = buf[0];
+    let b1 = buf[1];
+
+    let opcode = b0 & 0x0F;
+    let masked = (b1 & 0x80) != 0;
+    let base_len = (b1 & 0x7F) as usize;
+
+    let mut header_size = 2;
+    let payload_len: usize = if base_len <= 125 {
+        base_len
+    } else if base_len == 126 {
+        if buf.len() < 4 {
+            return Ok(None);
+        }
+        header_size += 2;
+        u16::from_be_bytes([buf[2], buf[3]]) as usize
+    } else {
+        if buf.len() < 10 {
+            return Ok(None);
+        }
+        header_size += 8;
+        u64::from_be_bytes([
+            buf[2], buf[3], buf[4], buf[5], buf[6], buf[7], buf[8], buf[9],
+        ]) as usize
+    };
+
+    let mask_size = if masked { 4 } else { 0 };
+    let total_size = header_size + mask_size + payload_len;
+
+    if buf.len() < total_size {
+        return Ok(None);
+    }
+
+    let mask_bytes = if masked {
+        Some(&buf[header_size..header_size + 4])
+    } else {
+        None
+    };
+
+    let raw_payload = &buf[header_size + mask_size..total_size];
+    let mut payload = raw_payload.to_vec();
+
+    if let Some(mask) = mask_bytes {
+        for (i, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[i % 4];
+        }
+    }
+
+    let message = match opcode {
+        0x1 => Message::Text(String::from_utf8(payload)?),
+        0x2 => Message::Binary(payload),
+        0x8 => Message::Close,
+        0x9 => Message::Ping(payload),
+        0xA => Message::Pong(payload),
+        other => return Err(WsError::UnsupportedOpcode(other)),
+    };
+
+    Ok(Some((message, total_size)))
+}
+
+/// Read a single RFC 6455 frame asynchronously from any AsyncRead stream.
+pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<Message>, WsError> {
+    let mut header = [0u8; 2];
+    match reader.read_exact(&mut header).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(WsError::Io(e)),
+    }
+
+    let opcode = header[0] & 0x0F;
+    let masked = (header[1] & 0x80) != 0;
+    let base_len = (header[1] & 0x7F) as usize;
+
+    let payload_len: usize = if base_len <= 125 {
+        base_len
+    } else if base_len == 126 {
+        let mut len_bytes = [0u8; 2];
+        reader.read_exact(&mut len_bytes).await?;
+        u16::from_be_bytes(len_bytes) as usize
+    } else {
+        let mut len_bytes = [0u8; 8];
+        reader.read_exact(&mut len_bytes).await?;
+        u64::from_be_bytes(len_bytes) as usize
+    };
+
+    let mask = if masked {
+        let mut m = [0u8; 4];
+        reader.read_exact(&mut m).await?;
+        Some(m)
+    } else {
+        None
+    };
+
+    let mut payload = vec![0u8; payload_len];
+    reader.read_exact(&mut payload).await?;
+
+    if let Some(m) = mask {
+        for (i, byte) in payload.iter_mut().enumerate() {
+            *byte ^= m[i % 4];
+        }
+    }
+
+    let message = match opcode {
+        0x1 => Message::Text(String::from_utf8(payload)?),
+        0x2 => Message::Binary(payload),
+        0x8 => Message::Close,
+        0x9 => Message::Ping(payload),
+        0xA => Message::Pong(payload),
+        other => return Err(WsError::UnsupportedOpcode(other)),
+    };
+
+    Ok(Some(message))
+}
+
+/// Write a single RFC 6455 unmasked frame asynchronously to an AsyncWrite stream.
+pub async fn write_frame<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    msg: &Message,
+) -> Result<(), WsError> {
+    let bytes = encode_frame(msg);
+    writer.write_all(&bytes).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+/// Central bi-directional WebSocket hub managing client channels and room subscriptions.
+#[derive(Clone, Default)]
+pub struct WebSocketHub {
+    // client_id -> channel sender
+    clients: Arc<RwLock<HashMap<String, mpsc::Sender<Message>>>>,
+    // room_name -> set of client_ids
+    rooms: Arc<RwLock<HashMap<String, Vec<String>>>>,
+}
+
+impl WebSocketHub {
+    /// Create a new empty WebSocket hub.
+    pub fn new() -> Self {
+        Self {
+            clients: Arc::new(RwLock::new(HashMap::new())),
+            rooms: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Register a new connected client.
+    pub async fn connect(&self, client_id: &str, sender: mpsc::Sender<Message>) {
+        let mut clients = self.clients.write().await;
+        clients.insert(client_id.to_string(), sender);
+    }
+
+    /// Disconnect a client, removing them from all registered rooms.
+    pub async fn disconnect(&self, client_id: &str) {
+        let mut clients = self.clients.write().await;
+        clients.remove(client_id);
+
+        let mut rooms = self.rooms.write().await;
+        for members in rooms.values_mut() {
+            members.retain(|id| id != client_id);
+        }
+        rooms.retain(|_, members| !members.is_empty());
+    }
+
+    /// Join a client into a named room/topic.
+    pub async fn join(&self, room: &str, client_id: &str) {
+        let mut rooms = self.rooms.write().await;
+        let members = rooms.entry(room.to_string()).or_default();
+        if !members.contains(&client_id.to_string()) {
+            members.push(client_id.to_string());
+        }
+    }
+
+    /// Remove a client from a named room/topic.
+    pub async fn leave(&self, room: &str, client_id: &str) {
+        let mut rooms = self.rooms.write().await;
+        if let Some(members) = rooms.get_mut(room) {
+            members.retain(|id| id != client_id);
+        }
+        rooms.retain(|_, members| !members.is_empty());
+    }
+
+    /// Send a message directly to a specific client.
+    pub async fn send_to(&self, client_id: &str, msg: Message) -> bool {
+        let clients = self.clients.read().await;
+        if let Some(sender) = clients.get(client_id) {
+            sender.send(msg).await.is_ok()
+        } else {
+            false
+        }
+    }
+
+    /// Broadcast a message to all members of a specific room.
+    pub async fn broadcast(&self, room: &str, msg: Message) -> usize {
+        let rooms = self.rooms.read().await;
+        let Some(members) = rooms.get(room) else {
+            return 0;
+        };
+
+        let clients = self.clients.read().await;
+        let mut delivered = 0;
+        for member_id in members {
+            if let Some(sender) = clients.get(member_id) {
+                if sender.send(msg.clone()).await.is_ok() {
+                    delivered += 1;
+                }
+            }
+        }
+        delivered
+    }
+
+    /// Broadcast a message to all connected clients across all rooms.
+    pub async fn broadcast_all(&self, msg: Message) -> usize {
+        let clients = self.clients.read().await;
+        let mut delivered = 0;
+        for sender in clients.values() {
+            if sender.send(msg.clone()).await.is_ok() {
+                delivered += 1;
+            }
+        }
+        delivered
+    }
+
+    /// Total number of active client connections.
+    pub async fn total_clients(&self) -> usize {
+        self.clients.read().await.len()
+    }
+
+    /// Number of active clients in a specific room.
+    pub async fn room_clients(&self, room: &str) -> usize {
+        let rooms = self.rooms.read().await;
+        rooms.get(room).map(|m| m.len()).unwrap_or(0)
+    }
+
+    /// List all currently active rooms.
+    pub async fn active_rooms(&self) -> Vec<String> {
+        let rooms = self.rooms.read().await;
+        rooms.keys().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn test_compute_accept_key_rfc_example() {
+        // Test vector from RFC 6455 Section 1.3
+        let client_key = "dGhlIHNhbXBsZSBub25jZQ==";
+        let accept = compute_accept_key(client_key);
+        assert_eq!(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    }
+
+    #[test]
+    fn test_validate_handshake_success() {
+        let mut headers = HeaderMap::new();
+        headers.insert("connection", HeaderValue::from_static("Upgrade"));
+        headers.insert("upgrade", HeaderValue::from_static("websocket"));
+        headers.insert("sec-websocket-version", HeaderValue::from_static("13"));
+        headers.insert(
+            "sec-websocket-key",
+            HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="),
+        );
+
+        let accept = validate_handshake(&headers).unwrap();
+        assert_eq!(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    }
+
+    #[test]
+    fn test_validate_handshake_rejects_missing_headers() {
+        let headers = HeaderMap::new();
+        let res = validate_handshake(&headers);
+        assert_eq!(res.unwrap_err(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn test_encode_and_decode_text_frame() {
+        let text = "Hello Syathir Realtime!";
+        let msg = Message::Text(text.to_string());
+        let encoded = encode_frame(&msg);
+
+        let (decoded, consumed) = decode_frame(&encoded).unwrap().unwrap();
+        assert_eq!(consumed, encoded.len());
+        assert_eq!(decoded, msg);
+    }
+
+    #[test]
+    fn test_encode_and_decode_binary_frame() {
+        let data = vec![0x00, 0x01, 0x02, 0x03, 0xFF, 0xFE];
+        let msg = Message::Binary(data);
+        let encoded = encode_frame(&msg);
+
+        let (decoded, consumed) = decode_frame(&encoded).unwrap().unwrap();
+        assert_eq!(consumed, encoded.len());
+        assert_eq!(decoded, msg);
+    }
+
+    #[test]
+    fn test_encode_and_decode_ping_pong() {
+        let ping = Message::Ping(b"heartbeat".to_vec());
+        let encoded = encode_frame(&ping);
+
+        let (decoded, _) = decode_frame(&encoded).unwrap().unwrap();
+        assert_eq!(decoded, ping);
+    }
+
+    #[tokio::test]
+    async fn test_websocket_hub_rooms_and_broadcast() {
+        let hub = WebSocketHub::new();
+
+        let (tx1, mut rx1) = mpsc::channel(10);
+        let (tx2, mut rx2) = mpsc::channel(10);
+        let (tx3, mut rx3) = mpsc::channel(10);
+
+        hub.connect("client_1", tx1).await;
+        hub.connect("client_2", tx2).await;
+        hub.connect("client_3", tx3).await;
+
+        assert_eq!(hub.total_clients().await, 3);
+
+        hub.join("chat_room", "client_1").await;
+        hub.join("chat_room", "client_2").await;
+
+        assert_eq!(hub.room_clients("chat_room").await, 2);
+
+        // Broadcast to room
+        let count = hub
+            .broadcast(
+                "chat_room",
+                Message::Text("Welcome to room!".to_string()),
+            )
+            .await;
+        assert_eq!(count, 2);
+
+        assert_eq!(
+            rx1.recv().await.unwrap(),
+            Message::Text("Welcome to room!".to_string())
+        );
+        assert_eq!(
+            rx2.recv().await.unwrap(),
+            Message::Text("Welcome to room!".to_string())
+        );
+        assert!(rx3.try_recv().is_err()); // client_3 not in room
+
+        // Direct send
+        let direct_ok = hub
+            .send_to("client_3", Message::Text("Direct msg".to_string()))
+            .await;
+        assert!(direct_ok);
+        assert_eq!(
+            rx3.recv().await.unwrap(),
+            Message::Text("Direct msg".to_string())
+        );
+
+        // Disconnect
+        hub.disconnect("client_1").await;
+        assert_eq!(hub.total_clients().await, 2);
+        assert_eq!(hub.room_clients("chat_room").await, 1);
+    }
+}

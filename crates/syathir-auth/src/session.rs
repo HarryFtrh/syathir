@@ -27,7 +27,7 @@ pub fn build_session_cookie_with_config(
         parts.push(format!("Max-Age={max_age}"));
     }
 
-    if secure {
+    if secure || config.cookie_same_site.eq_ignore_ascii_case("none") {
         parts.push("Secure".to_string());
     }
 
@@ -37,7 +37,7 @@ pub fn build_session_cookie_with_config(
 /// Build a `Set-Cookie` header value that expires/clears a session cookie using typed [`syathir_core::config::AuthConfig`].
 pub fn build_clear_session_cookie_with_config(config: &syathir_core::config::AuthConfig) -> String {
     let mut parts = vec![
-        format!("{}=;", config.cookie_name),
+        format!("{}=", config.cookie_name),
         format!("Path={}", config.cookie_path),
         "HttpOnly".to_string(),
         format!("SameSite={}", config.cookie_same_site),
@@ -46,6 +46,10 @@ pub fn build_clear_session_cookie_with_config(config: &syathir_core::config::Aut
 
     if let Some(domain) = &config.cookie_domain {
         parts.push(format!("Domain={domain}"));
+    }
+
+    if syathir_core::is_production() || config.cookie_same_site.eq_ignore_ascii_case("none") {
+        parts.push("Secure".to_string());
     }
 
     parts.join("; ")
@@ -129,6 +133,8 @@ mod tests {
 
         let clear = build_clear_session_cookie();
         assert!(clear.contains("Max-Age=0"));
+        assert!(!clear.contains("=;;"), "clear cookie must not contain double semicolon: {clear}");
+        assert!(clear.starts_with("_syathir_session=; Path=/"));
     }
 
     #[test]

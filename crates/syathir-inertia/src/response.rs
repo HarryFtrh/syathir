@@ -14,6 +14,7 @@ use super::page::InertiaPage;
 pub struct InertiaResponse {
     pub page: InertiaPage,
     pub is_inertia: bool,
+    pub is_partial: bool,
     pub is_version_mismatch: bool,
     pub root_template: String,
 }
@@ -24,6 +25,7 @@ impl InertiaResponse {
         Self {
             page: InertiaPage::new("", serde_json::Value::Null, url, version),
             is_inertia: true,
+            is_partial: false,
             is_version_mismatch: true,
             root_template: String::new(),
         }
@@ -57,11 +59,13 @@ impl InertiaResponse {
 
     /// Mark a prop as deferred in a specific group bundle (Inertia v2).
     pub fn with_deferred_group(mut self, group: &str, prop: &str) -> Self {
-        let prop_name = prop.to_string();
-        if let serde_json::Value::Object(ref mut map) = self.page.props {
-            map.remove(&prop_name);
+        if !self.is_partial {
+            let prop_name = prop.to_string();
+            if let serde_json::Value::Object(ref mut map) = self.page.props {
+                map.remove(&prop_name);
+            }
+            self.page = self.page.with_deferred_prop(group, prop_name);
         }
-        self.page = self.page.with_deferred_prop(group, prop_name);
         self
     }
 
@@ -93,7 +97,10 @@ impl Inertia {
         }
 
         let mut props_val = serde_json::to_value(props).map_err(InertiaError::SerializeProps)?;
-        if self.is_inertia && self.partial_component.as_deref() == Some(component) {
+        let is_partial = self.is_inertia
+            && self.partial_component.as_deref() == Some(component)
+            && (!self.partial_data.is_empty() || !self.partial_except.is_empty());
+        if is_partial {
             if let serde_json::Value::Object(ref mut map) = props_val {
                 // 1. Partial reload "only"
                 if !self.partial_data.is_empty() {
@@ -111,6 +118,7 @@ impl Inertia {
         Ok(InertiaResponse {
             page,
             is_inertia: self.is_inertia,
+            is_partial,
             is_version_mismatch: false,
             root_template: self.config.root_template.clone(),
         })

@@ -6,23 +6,26 @@ use axum::{
     Router,
 };
 use syathir::http::{ApiResponse, HttpResult, StatusCode};
+use syathir::resource::{Resource, ResourceObject};
 use syathir::validation::FormReq;
-use {{ ModelImport }};
-use {{ CreateRequestImport }};
-use {{ UpdateRequestImport }};
-use {{ ResourceImport }};
+{{ ModelImport }}
+{{ CreateRequestImport }}
+{{ UpdateRequestImport }}
+{{ ResourceImport }}
 
 pub struct {{ ControllerName }};
 
 impl {{ ControllerName }} {
     /// `GET /` — List / paginate records.
-    pub async fn index() -> HttpResult<ApiResponse<Vec<{{ ResourceName }}>>> {
-        Ok(ApiResponse::ok(Vec::new()))
+    pub async fn index() -> HttpResult<ApiResponse<Vec<ResourceObject>>> {
+        let items: Vec<{{ ModelName }}> = Vec::new();
+        Ok(ApiResponse::ok({{ ResourceName }}::collection(&items)))
     }
 
-    /// `GET /:id` — Show single record by ID.
-    pub async fn show(Path(_id): Path<i64>) -> HttpResult<ApiResponse<Option<{{ ResourceName }}>>> {
-        Ok(ApiResponse::ok(None))
+    /// `GET /{id}` — Show single record by ID.
+    pub async fn show(Path(_id): Path<i64>) -> HttpResult<ApiResponse<Option<ResourceObject>>> {
+        let item: Option<{{ ModelName }}> = None;
+        Ok(ApiResponse::ok(item.as_ref().map({{ ResourceName }}::to_object)))
     }
 
     /// `POST /` — Create a new record with validated input.
@@ -35,7 +38,7 @@ impl {{ ControllerName }} {
         ))
     }
 
-    /// `PATCH /:id` — Partial update existing record.
+    /// `PATCH /{id}` — Partial update existing record.
     pub async fn update(
         Path(_id): Path<i64>,
         FormReq(_payload): FormReq<Update{{ ModelName }}Request>,
@@ -43,7 +46,7 @@ impl {{ ControllerName }} {
         Ok(ApiResponse::ok(serde_json::json!({ "updated": true })))
     }
 
-    /// `DELETE /:id` — Remove record by ID.
+    /// `DELETE /{id}` — Remove record by ID.
     pub async fn destroy(Path(_id): Path<i64>) -> StatusCode {
         StatusCode::NO_CONTENT
     }
@@ -55,7 +58,7 @@ impl {{ ControllerName }} {
     {
         Router::new()
             .route("/", get(Self::index).post(Self::store))
-            .route("/:id", get(Self::show).patch(Self::update).delete(Self::destroy))
+            .route("/{id}", get(Self::show).patch(Self::update).delete(Self::destroy))
     }
 }
 

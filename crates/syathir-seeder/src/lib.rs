@@ -8,9 +8,11 @@
 #![forbid(unsafe_code)]
 
 pub mod factory;
+pub mod faker;
 pub mod registry;
 pub mod seeder;
 
 pub use factory::{Factory, FactoryInsert};
+pub use faker::Faker;
 pub use registry::DatabaseSeeder;
 pub use seeder::Seeder;

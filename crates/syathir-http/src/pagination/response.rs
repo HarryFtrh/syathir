@@ -24,21 +24,22 @@ pub struct PaginatedResponse<T> {
 impl<T> PaginatedResponse<T> {
     /// Constructs a standardized paginated response.
     pub fn new(items: Vec<T>, page: u64, per_page: u64, total: u64) -> Self {
-        let last_page = ((total + per_page.saturating_sub(1)) / per_page.max(1)).max(1);
+        let safe_per_page = per_page.max(1);
+        let last_page = total.div_ceil(safe_per_page).max(1);
         let count = items.len() as u64;
         let from = if count > 0 {
-            Some((page.saturating_sub(1) * per_page) + 1)
+            Some(page.saturating_sub(1).saturating_mul(safe_per_page).saturating_add(1))
         } else {
             None
         };
-        let to = from.map(|f| f + count - 1);
+        let to = from.map(|f| f.saturating_add(count).saturating_sub(1));
 
         Self {
             success: true,
             data: items,
             meta: PaginationMeta {
                 current_page: page,
-                per_page,
+                per_page: safe_per_page,
                 total,
                 last_page,
                 from,

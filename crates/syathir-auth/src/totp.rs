@@ -24,6 +24,18 @@ pub const DEFAULT_TOTP_DIGITS: u32 = 6;
 pub const DEFAULT_TOTP_TOLERANCE_STEPS: u64 = 1;
 
 /// RFC 6238 Time-based One-Time Password (TOTP) authenticator.
+///
+/// ```
+/// use syathir_auth::totp::Totp;
+///
+/// let secret = Totp::generate_secret();            // store per user (encrypted at rest)
+/// let totp = Totp::new(secret.clone()).unwrap();
+/// let uri = totp.provisioning_uri("Syathir", "user@company.com"); // render as QR code
+/// assert!(uri.starts_with("otpauth://totp/"));
+///
+/// let code = totp.generate_current_code().unwrap();
+/// assert!(totp.verify(&code));                      // ±1 step drift, constant-time compare
+/// ```
 #[derive(Clone, Debug)]
 pub struct Totp {
     secret_base32: String,

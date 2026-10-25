@@ -259,6 +259,8 @@ enum Commands {
         queue: String,
         #[arg(long, default_value = ".")]
         path: PathBuf,
+        #[arg(short, long, default_value = "1")]
+        concurrency: usize,
     },
 
     /// Task scheduler (list / run due jobs)
@@ -339,6 +341,9 @@ enum Commands {
         /// Optional command to execute non-interactively and exit
         #[arg(short, long)]
         execute: Option<String>,
+        /// Allow write SQL statements when APP_ENV=production without confirmation
+        #[arg(long)]
+        allow_write: bool,
     },
 }
 
@@ -550,7 +555,11 @@ pub fn main() -> Result<()> {
         } => migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?,
         Commands::MigrationStatus { path } => pollster_run(migration_status_cmd(path))?,
         Commands::Rollback { path, steps } => pollster_run(rollback_cmd(path, steps))?,
-        Commands::Work { queue, path } => work_cmd(&queue, &path)?,
+        Commands::Work {
+            queue,
+            path,
+            concurrency,
+        } => work_cmd(&queue, &path, concurrency)?,
         Commands::Schedule { action, path } => schedule_cmd(action, &path)?,
         Commands::Split { kind, name, path } => match kind {
             SplitKind::Module => split_module(&name, &path)?,
@@ -566,20 +575,18 @@ pub fn main() -> Result<()> {
         } => {
             clickhouse_ddl_cmd(&database, &pg_host, pg_port, &pg_db, &pg_user, &pg_password);
         }
-        Commands::ScoutFlush { index, path: _ } => {
-            println!("syathir scout:flush — clearing all records from index '{index}'");
-            println!("✓ Index '{index}' flushed successfully.");
-        }
-        Commands::ScoutIndex { index, path: _ } => {
-            println!("syathir scout:index — dispatching re-indexing batch for '{index}'");
-            println!("✓ Dispatched re-indexing jobs for '{index}'.");
-        }
-        Commands::Tinker { path, execute } => pollster_run(tinker::run_tinker(&path, execute))?,
+        Commands::ScoutFlush { index, path } => pollster_run(scout_flush_cmd(path, index))?,
+        Commands::ScoutIndex { index, path } => scout_index_cmd(&path, &index)?,
+        Commands::Tinker {
+            path,
+            execute,
+            allow_write,
+        } => pollster_run(tinker::run_tinker(&path, execute, allow_write))?,
     }
     Ok(())
 }
 
-fn work_cmd(queue: &str, path: &Path) -> Result<()> {
+fn work_cmd(queue: &str, path: &Path, concurrency: usize) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let has_worker_bin =
         root.join("src/bin/worker.rs").exists() || root.join("src/bin/work.rs").exists();
@@ -589,9 +596,10 @@ fn work_cmd(queue: &str, path: &Path) -> Result<()> {
         } else {
             "work"
         };
-        println!("syathir work — spawning cargo run --bin {bin_name} -- --queue {queue}");
+        let concurrency_str = concurrency.max(1).to_string();
+        println!("syathir work — spawning cargo run --bin {bin_name} -- --queue {queue} --concurrency {concurrency_str}");
         let status = std::process::Command::new("cargo")
-            .args(["run", "--bin", bin_name, "--", "--queue", queue])
+            .args(["run", "--bin", bin_name, "--", "--queue", queue, "--concurrency", &concurrency_str])
             .current_dir(&root)
             .status()
             .context("spawn worker binary")?;
@@ -601,7 +609,7 @@ fn work_cmd(queue: &str, path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    println!("syathir work — queue `{queue}`");
+    println!("syathir work — queue `{queue}`, concurrency {concurrency}");
     println!(
         "No src/bin/worker.rs or src/bin/work.rs found in {}.",
         root.display()
@@ -640,6 +648,72 @@ fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()> {
     Ok(())
 }
 
+
+/// `scout:flush <index>` — really remove every document from the configured search engine.
+async fn scout_flush_cmd(path: PathBuf, index: String) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let _ = dotenvy::from_path(root.join(".env"));
+    let driver = std::env::var("SCOUT_DRIVER")
+        .unwrap_or_else(|_| "database".to_string())
+        .to_ascii_lowercase();
+
+    let scout = match driver.as_str() {
+        "meilisearch" => {
+            let host = std::env::var("MEILISEARCH_HOST")
+                .or_else(|_| std::env::var("MEILISEARCH_URL"))
+                .unwrap_or_else(|_| "http://127.0.0.1:7700".to_string());
+            let api_key = std::env::var("MEILISEARCH_KEY")
+                .or_else(|_| std::env::var("MEILISEARCH_API_KEY"))
+                .ok()
+                .filter(|s| !s.trim().is_empty());
+            syathir_scout::Scout::meilisearch(host, api_key)
+        }
+        "database" => {
+            let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let db = syathir_orm::Db::connect(&url)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            syathir_scout::Scout::database(db.conn)
+        }
+        "memory" => bail!(
+            "SCOUT_DRIVER=memory keeps the index inside the running app process; there is nothing to flush from the CLI"
+        ),
+        other => bail!("unsupported SCOUT_DRIVER '{other}' (expected meilisearch, database or memory)"),
+    };
+
+    println!("syathir scout:flush — clearing index '{index}' on driver '{driver}'");
+    scout
+        .flush_index(&index)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to flush index '{index}': {e}"))?;
+    println!("✓ Index '{index}' flushed.");
+    Ok(())
+}
+
+/// `scout:index <index>` — re-indexing needs the app's `Searchable` models, so it is delegated
+/// to an app-provided `scout_index` binary instead of pretending to succeed.
+fn scout_index_cmd(path: &Path, index: &str) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let bin = ["scout_index", "scout-index"]
+        .into_iter()
+        .find(|b| root.join(format!("src/bin/{b}.rs")).exists());
+    let Some(bin) = bin else {
+        bail!(
+            "re-indexing '{index}' requires application models. Add `src/bin/scout_index.rs` that calls \
+             `scout.index(&models)` (or dispatches `IndexDocumentsJob`), then re-run this command."
+        );
+    };
+    println!("syathir scout:index — spawning cargo run --bin {bin} -- {index}");
+    let status = std::process::Command::new("cargo")
+        .args(["run", "--bin", bin, "--", index])
+        .current_dir(&root)
+        .status()
+        .context("spawn scout index binary")?;
+    if !status.success() {
+        bail!("{bin} exited with status {status}");
+    }
+    Ok(())
+}
 
 fn pollster_run<F, T, E>(fut: F) -> Result<T>
 where
@@ -751,9 +825,16 @@ fn new_app(name: &str, parent: &Path) -> Result<()> {
             let abs = path.canonicalize().unwrap_or(path);
             let s = abs.to_string_lossy();
             let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
-            format!(r#"syathir = {{ path = "{clean}", features = ["full"] }}"#)
+            format!(
+                r#"syathir = {{ path = "{clean}" }}
+# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, Socialite) when needed:
+# syathir = {{ path = "{clean}", features = ["full"] }}"#
+            )
         } else {
-            r#"syathir = { version = "0.1", features = ["full"] }"#.to_string()
+            r#"syathir = "0.1"
+# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, Socialite) when needed:
+# syathir = { version = "0.1", features = ["full"] }"#
+                .to_string()
         }
     };
 
@@ -767,8 +848,6 @@ version = "0.1.0"
 edition = "2021"
 default-run = "{crate_name}"
 
-[workspace]
-
 [dependencies]
 {syathir_dep}
 async-trait = "0.1"
@@ -776,6 +855,24 @@ serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
 tokio = {{ version = "1", features = ["full"] }}
 validator = {{ version = "0.19", features = ["derive"] }}
+
+# Keep target/ directory small and link times fast
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = false
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
 "#
         ),
     )?;
@@ -965,12 +1062,118 @@ body {
         "// Syathir Framework Frontend Runtime Helper\nconsole.log(\"[Syathir] Assets loaded.\");\n",
     )?;
 
+    fs::write(
+        root.join("package.json"),
+        format!(
+            r#"{{
+  "name": "{name}",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "vite build"
+  }},
+  "devDependencies": {{
+    "@inertiajs/vue3": "^2.0.0",
+    "@vitejs/plugin-vue": "^5.0.0",
+    "autoprefixer": "^10.4.19",
+    "tailwindcss": "^3.4.4",
+    "vite": "^5.3.0",
+    "vue": "^3.4.30"
+  }}
+}}
+"#
+        ),
+    )?;
+
+    fs::write(
+        root.join("vite.config.js"),
+        r#"import { defineConfig } from 'vite';
+import vue from '@vitejs/plugin-vue';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [vue()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './resources/js'),
+    },
+  },
+  build: {
+    outDir: 'public/build',
+    manifest: true,
+    rollupOptions: {
+      input: 'resources/js/app.js',
+    },
+  },
+});
+"#,
+    )?;
+
+    fs::write(
+        root.join("tailwind.config.js"),
+        r#"/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    './views/**/*.html',
+    './resources/**/*.{vue,js,ts,jsx,tsx}',
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"#,
+    )?;
+
+    fs::write(
+        root.join("postcss.config.js"),
+        r#"export default {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+};
+"#,
+    )?;
+
+    let res_js = root.join("resources/js");
+    let res_css = root.join("resources/css");
+    fs::create_dir_all(&res_js)?;
+    fs::create_dir_all(&res_css)?;
+
+    fs::write(
+        res_css.join("app.css"),
+        "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n",
+    )?;
+
+    fs::write(
+        res_js.join("app.js"),
+        r#"import { createApp, h } from 'vue';
+import { createInertiaApp } from '@inertiajs/vue3';
+import '../css/app.css';
+
+createInertiaApp({
+  resolve: name => {
+    const pages = import.meta.glob('./Pages/**/*.vue', { eager: true });
+    return pages[`./Pages/${name}.vue`];
+  },
+  setup({ el, App, props, plugin }) {
+    createApp({ render: () => h(App, props) })
+      .use(plugin)
+      .mount(el);
+  },
+});
+"#,
+    )?;
+
     let bin = src.join("bin");
     fs::create_dir_all(&bin)?;
 
     fs::write(
         bin.join("worker.rs"),
-        r#"use std::sync::Arc;
+        r#"use std::env;
+use std::sync::Arc;
 use syathir::prelude::*;
 use syathir::queue::{MemoryQueue, Worker};
 
@@ -978,11 +1181,18 @@ use syathir::queue::{MemoryQueue, Worker};
 async fn main() -> Result<()> {
     let _ = AppConfig::from_env()?;
 
-    println!("Starting Syathir Queue Worker daemon...");
+    let args: Vec<String> = env::args().collect();
+    let concurrency = args
+        .windows(2)
+        .find(|w| w[0] == "--concurrency" || w[0] == "-c")
+        .and_then(|w| w[1].parse::<usize>().ok())
+        .unwrap_or(1);
+
+    println!("Starting Syathir Queue Worker daemon (concurrency: {concurrency})...");
     let queue = Arc::new(MemoryQueue::new());
     let worker = Worker::new(queue).with_sleep_interval(std::time::Duration::from_millis(250));
 
-    worker.run_until_shutdown().await
+    worker.run_pool(concurrency).await
 }
 "#,
     )?;
@@ -1111,6 +1321,18 @@ model User {
     )?;
 
     // Production Deployment & Anti-Downtime Scaffolding
+    fs::write(
+        root.join(".dockerignore"),
+        r#"target/
+**/target/
+.git/
+.env
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+"#,
+    )?;
+
     fs::write(
         root.join("Dockerfile"),
         format!(
@@ -2006,19 +2228,27 @@ fn add_policy(name: &str, root: &Path) -> Result<()> {
     fs::write(
         &path,
         format!(
-            r#"use async_trait::async_trait;
-use syathir::auth::{{Policy, User}};
+            r#"//! Authorization policy for `{resource}` resources.
+
+use syathir::auth::User;
 
 pub struct {type_name};
 
-#[async_trait]
-impl Policy<()/* replace with your model, e.g. {resource} */> for {type_name} {{
-    async fn view_any(&self, user: Option<&User>) -> bool {{
+impl {type_name} {{
+    pub fn view_any(user: Option<&User>) -> bool {{
         user.is_some()
     }}
 
-    async fn create(&self, user: Option<&User>) -> bool {{
+    pub fn create(user: Option<&User>) -> bool {{
         user.is_some()
+    }}
+
+    pub fn update(user: Option<&User>) -> bool {{
+        user.map(|u| u.role == "admin").unwrap_or(false)
+    }}
+
+    pub fn delete(user: Option<&User>) -> bool {{
+        user.map(|u| u.role == "admin").unwrap_or(false)
     }}
 }}
 "#
@@ -2164,15 +2394,21 @@ fn add_seeder(name: &str, root: &Path) -> Result<()> {
         &path,
         format!(
             r#"use async_trait::async_trait;
-use syathir::core::Result;
-use syathir::orm::Seeder;
+use syathir::orm::sea_orm::DatabaseConnection;
+use syathir::prelude::*;
+use syathir::seeder::Seeder;
 
+#[derive(Default)]
 pub struct {type_name};
 
 #[async_trait]
 impl Seeder for {type_name} {{
-    async fn run(&self) -> Result<()> {{
-        // Factory.create(&store).await?;
+    fn name(&self) -> &'static str {{
+        "{type_name}"
+    }}
+
+    async fn run(&self, _db: &DatabaseConnection) -> Result<()> {{
+        // Insert seed records using active models or factories here
         Ok(())
     }}
 }}
@@ -2541,8 +2777,14 @@ async fn migrate_fresh_cmd(path: PathBuf, seed: bool) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let migrator = build_migrator(&root);
-    let _ = migrator.down(&db, 999).await;
-    println!("Dropped existing migration tables successfully.");
+    let rolled_back = migrator
+        .down(&db, 999)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to roll back existing migrations: {e}"))?;
+    println!(
+        "Rolled back {} existing migration(s) successfully.",
+        rolled_back.len()
+    );
 
     let ran = migrator.up(&db).await.map_err(|e| anyhow::anyhow!("{e}"))?;
     for name in &ran {
@@ -2592,12 +2834,26 @@ fn storage_link_cmd(path: &Path) -> Result<()> {
 
 fn cache_clear_cmd(path: &Path) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let _ = dotenvy::from_path(root.join(".env"));
     let cache_dir = root.join("storage/framework/cache");
     if cache_dir.exists() {
-        let _ = fs::remove_dir_all(&cache_dir);
-        let _ = fs::create_dir_all(&cache_dir);
+        fs::remove_dir_all(&cache_dir)
+            .with_context(|| format!("failed to remove {}", cache_dir.display()))?;
+        fs::create_dir_all(&cache_dir)
+            .with_context(|| format!("failed to recreate {}", cache_dir.display()))?;
+        println!("Cleared filesystem cache directory ({}).", cache_dir.display());
+    } else {
+        println!("No filesystem cache directory at {}.", cache_dir.display());
     }
-    println!("Application cache cleared successfully.");
+    let driver = std::env::var("CACHE_DRIVER").unwrap_or_else(|_| "memory".to_string());
+    if driver.eq_ignore_ascii_case("redis") {
+        println!(
+            "Note: CACHE_DRIVER=redis — in-Redis keys are not flushed by this CLI command; \
+             call `cache.flush().await` in your application or `redis-cli FLUSHDB`."
+        );
+    } else if driver.eq_ignore_ascii_case("memory") {
+        println!("Note: in-memory cache lives inside the running server process; restart the server to clear it.");
+    }
     Ok(())
 }
 
@@ -2661,6 +2917,12 @@ mod tests {
         assert!(app_dir.join("src/bin/worker.rs").exists());
         assert!(app_dir.join("src/bin/schedule.rs").exists());
         assert!(app_dir.join("src/bin/seed.rs").exists());
+        assert!(app_dir.join("package.json").exists());
+        assert!(app_dir.join("vite.config.js").exists());
+        assert!(app_dir.join("tailwind.config.js").exists());
+        assert!(app_dir.join("postcss.config.js").exists());
+        assert!(app_dir.join("resources/js/app.js").exists());
+        assert!(app_dir.join("resources/css/app.css").exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

@@ -114,7 +114,12 @@ impl RateLimiter {
                 let max_req = self.config.max_requests;
                 map.retain(|_, b| b.count >= max_req);
                 if map.len() > 10_000 {
-                    map.clear();
+                    let evict_count = (map.len() - 10_000).max(1_000).min(map.len());
+                    let keys_to_remove: Vec<String> =
+                        map.keys().take(evict_count).cloned().collect();
+                    for k in keys_to_remove {
+                        map.remove(&k);
+                    }
                 }
             }
         }

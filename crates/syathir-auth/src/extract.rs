@@ -96,7 +96,11 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
 
     if let Some(ref u) = user {
         if !u.scopes.is_empty() {
-            let mut iso = syathir_core::scope::IsolationScopes::new();
+            let mut iso = req
+                .extensions()
+                .get::<syathir_core::scope::IsolationScopes>()
+                .cloned()
+                .unwrap_or_else(syathir_core::scope::IsolationScopes::new);
             for (k, v) in &u.scopes {
                 iso.push(k, v);
             }

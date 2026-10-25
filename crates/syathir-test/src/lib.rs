@@ -57,7 +57,17 @@ impl TestClient {
 
     fn router_with_auth(&self) -> Router {
         let current = CurrentUser(self.acting_as.clone());
-        self.router.clone().layer(Extension(current))
+        let mut r = self.router.clone().layer(Extension(current));
+        if let Some(ref user) = self.acting_as {
+            if !user.scopes.is_empty() {
+                let mut iso = syathir_auth::IsolationScopes::new();
+                for (k, v) in &user.scopes {
+                    iso.push(k, v);
+                }
+                r = r.layer(Extension(iso));
+            }
+        }
+        r
     }
 
     pub async fn get(&self, path: &str) -> TestResponse {

@@ -1,0 +1,368 @@
+//! Deterministic Mock Data Generator (Faker) for database seeders and factories.
+//!
+//! Provides realistic fake datasets for names, emails, addresses, phones, companies,
+//! numbers, booleans, and paragraphs with zero external runtime dependencies.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const FIRST_NAMES: &[&str] = &[
+    "John", "Jane", "Michael", "Sarah", "David", "Emily", "James", "Jessica",
+    "Daniel", "Amanda", "Alex", "Budi", "Siti", "Agus", "Dewi", "Hendra",
+    "Rina", "Rizky", "Putri", "Bayu", "Lucas", "Sophia", "Liam", "Emma",
+    "Noah", "Olivia", "Ethan", "Ava", "Mason", "Isabella",
+];
+
+const LAST_NAMES: &[&str] = &[
+    "Smith", "Johnson", "Williams", "Brown", "Jones", "Garcia", "Miller", "Davis",
+    "Santoso", "Wijaya", "Kusuma", "Hidayat", "Saputra", "Pratama", "Setiawan",
+    "Tan", "Lee", "Kim", "Taylor", "Anderson", "Thomas", "Jackson", "White",
+    "Harris", "Martin", "Clark", "Lewis", "Robinson", "Walker", "Young",
+];
+
+const COMPANIES: &[&str] = &[
+    "Acme Corp", "Nexus Dynamics", "Globex Systems", "Wayne Enterprises",
+    "Cyberdyne Systems", "Initech Solutions", "Umbrella Tech", "Hooli Inc",
+    "Stark Industries", "Surya Cipta", "Nusantara Digital", "Maju Bersama",
+    "Apex Innovations", "Vanguard Labs", "Omni Consumer Products",
+];
+
+const JOB_TITLES: &[&str] = &[
+    "Software Engineer", "Backend Developer", "Frontend Developer", "Fullstack Engineer",
+    "Product Manager", "DevOps Engineer", "Data Analyst", "UI/UX Designer",
+    "QA Engineer", "Solutions Architect", "Engineering Manager", "CTO",
+];
+
+const CITIES: &[&str] = &[
+    "Jakarta", "Bandung", "Surabaya", "Yogyakarta", "Medan", "Bali", "Semarang",
+    "Singapore", "Tokyo", "London", "New York", "San Francisco", "Sydney", "Berlin",
+    "Amsterdam", "Toronto", "Seoul", "Bangkok",
+];
+
+const COUNTRIES: &[&str] = &[
+    "Indonesia", "Singapore", "Malaysia", "Japan", "United Kingdom", "United States",
+    "Germany", "Netherlands", "Australia", "Canada", "South Korea", "Thailand",
+];
+
+const STREET_PREFIXES: &[&str] = &[
+    "Jl. Sudirman", "Jl. Thamrin", "Jl. Gatot Subroto", "Jl. Asia Afrika",
+    "Jl. Diponegoro", "Jl. Malioboro", "Baker Street", "Wall Street",
+    "Broadway", "Market Street", "Sunset Boulevard", "Fifth Avenue",
+];
+
+const LOREM_WORDS: &[&str] = &[
+    "lorem", "ipsum", "dolor", "sit", "amet", "consectetur", "adipiscing", "elit",
+    "sed", "do", "eiusmod", "tempor", "incididunt", "ut", "labore", "et", "dolore",
+    "magna", "aliqua", "enim", "ad", "minim", "veniam", "quis", "nostrud",
+    "exercitation", "ullamco", "laboris", "nisi", "aliquip", "ex", "ea", "commodo",
+    "consequat", "duis", "aute", "irure", "in", "reprehenderit", "voluptate",
+    "velit", "esse", "cillum", "fugiat", "nulla", "pariatur", "excepteur", "sint",
+    "occaecat", "cupidatat", "non", "proident", "sunt", "culpa", "qui", "officia",
+    "deserunt", "mollit", "anim", "id", "est", "laborum",
+];
+
+/// Deterministic mock data generator using lock-free SplitMix64 pseudo-random generation.
+pub struct Faker {
+    state: AtomicU64,
+}
+
+impl Default for Faker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Faker {
+    /// Create a new Faker instance seeded from current system time.
+    pub fn new() -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x853c49e6748fea9b);
+        Self {
+            state: AtomicU64::new(nanos ^ 0x9e3779b97f4a7c15),
+        }
+    }
+
+    /// Create a new Faker with an explicit deterministic seed.
+    pub fn with_seed(seed: u64) -> Self {
+        Self {
+            state: AtomicU64::new(seed ^ 0x9e3779b97f4a7c15),
+        }
+    }
+
+    /// Re-seed the generator.
+    pub fn seed(&self, seed: u64) {
+        self.state.store(seed ^ 0x9e3779b97f4a7c15, Ordering::Relaxed);
+    }
+
+    /// Generate next 64-bit unsigned integer via SplitMix64.
+    pub fn next_u64(&self) -> u64 {
+        loop {
+            let current = self.state.load(Ordering::Relaxed);
+            let next = current.wrapping_add(0x9e3779b97f4a7c15);
+            if self
+                .state
+                .compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                let mut z = next;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+                return z ^ (z >> 31);
+            }
+        }
+    }
+
+    /// Pick a random element from a non-empty slice.
+    pub fn random_element<'a, T>(&self, slice: &'a [T]) -> &'a T {
+        assert!(!slice.is_empty(), "Cannot pick random element from empty slice");
+        let idx = (self.next_u64() % (slice.len() as u64)) as usize;
+        &slice[idx]
+    }
+
+    /// Generate an integer within the range `[min, max]`.
+    pub fn number_between(&self, min: i64, max: i64) -> i64 {
+        if min >= max {
+            return min;
+        }
+        let range = (max - min + 1) as u64;
+        min + (self.next_u64() % range) as i64
+    }
+
+    /// Generate a float within the range `[min, max]`.
+    pub fn float_between(&self, min: f64, max: f64) -> f64 {
+        if min >= max {
+            return min;
+        }
+        let fraction = (self.next_u64() as f64) / (u64::MAX as f64);
+        min + fraction * (max - min)
+    }
+
+    /// Generate a random boolean (50% probability).
+    pub fn boolean(&self) -> bool {
+        (self.next_u64() & 1) == 1
+    }
+
+    /// Generate a random boolean with specified true probability in `[0.0, 1.0]`.
+    pub fn boolean_with_probability(&self, probability: f64) -> bool {
+        self.float_between(0.0, 1.0) < probability
+    }
+
+    /// Generate a realistic first name.
+    pub fn first_name(&self) -> &'static str {
+        *self.random_element(FIRST_NAMES)
+    }
+
+    /// Generate a realistic last name.
+    pub fn last_name(&self) -> &'static str {
+        *self.random_element(LAST_NAMES)
+    }
+
+    /// Generate a full name ("First Last").
+    pub fn name(&self) -> String {
+        format!("{} {}", self.first_name(), self.last_name())
+    }
+
+    /// Generate a random email address matching a full name or random username.
+    pub fn email(&self) -> String {
+        let domains = ["example.com", "mail.test", "syathir.dev", "demo.org"];
+        let user = self.username();
+        let domain = self.random_element(&domains);
+        format!("{user}@{domain}")
+    }
+
+    /// Generate a realistic username.
+    pub fn username(&self) -> String {
+        let first = self.first_name().to_lowercase();
+        let num = self.number_between(10, 9999);
+        format!("{first}{num}")
+    }
+
+    /// Generate a realistic phone number.
+    pub fn phone(&self) -> String {
+        let prefix = self.random_element(&["0812", "0813", "0821", "0856", "0878", "+62812"]);
+        let suffix = self.number_between(1000000, 9999999);
+        format!("{prefix}{suffix}")
+    }
+
+    /// Generate a company name.
+    pub fn company(&self) -> String {
+        self.random_element(COMPANIES).to_string()
+    }
+
+    /// Generate a job title.
+    pub fn job_title(&self) -> &'static str {
+        *self.random_element(JOB_TITLES)
+    }
+
+    /// Generate a city name.
+    pub fn city(&self) -> &'static str {
+        *self.random_element(CITIES)
+    }
+
+    /// Generate a country name.
+    pub fn country(&self) -> &'static str {
+        *self.random_element(COUNTRIES)
+    }
+
+    /// Generate a street address.
+    pub fn address(&self) -> String {
+        let street = self.random_element(STREET_PREFIXES);
+        let num = self.number_between(1, 250);
+        let city = self.city();
+        format!("{street} No. {num}, {city}")
+    }
+
+    /// Generate a single lorem word.
+    pub fn word(&self) -> &'static str {
+        *self.random_element(LOREM_WORDS)
+    }
+
+    /// Generate a vector of lorem words.
+    pub fn words(&self, count: usize) -> Vec<&'static str> {
+        (0..count).map(|_| self.word()).collect()
+    }
+
+    /// Generate a sentence starting with a capital letter and ending with a period.
+    pub fn sentence(&self) -> String {
+        let count = self.number_between(6, 12) as usize;
+        let mut words = self.words(count);
+        if words.is_empty() {
+            return String::from("Lorem ipsum.");
+        }
+        let first = words.remove(0);
+        let mut first_cap = first.to_string();
+        if let Some(c) = first_cap.get_mut(0..1) {
+            c.make_ascii_uppercase();
+        }
+        let rest = words.join(" ");
+        if rest.is_empty() {
+            format!("{first_cap}.")
+        } else {
+            format!("{first_cap} {rest}.")
+        }
+    }
+
+    /// Generate a paragraph consisting of 3-5 sentences.
+    pub fn paragraph(&self) -> String {
+        let sentences = self.number_between(3, 5) as usize;
+        (0..sentences)
+            .map(|_| self.sentence())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Generate a pseudo UUID v4 string.
+    pub fn uuid_v4(&self) -> String {
+        let r1 = self.next_u64();
+        let r2 = self.next_u64();
+        let b = [
+            (r1 >> 56) as u8,
+            (r1 >> 48) as u8,
+            (r1 >> 40) as u8,
+            (r1 >> 32) as u8,
+            (r1 >> 24) as u8,
+            (r1 >> 16) as u8,
+            ((r1 >> 8) as u8 & 0x0f) | 0x40, // version 4
+            r1 as u8,
+            ((r2 >> 56) as u8 & 0x3f) | 0x80, // variant RFC 4122
+            (r2 >> 48) as u8,
+            (r2 >> 40) as u8,
+            (r2 >> 32) as u8,
+            (r2 >> 24) as u8,
+            (r2 >> 16) as u8,
+            (r2 >> 8) as u8,
+            r2 as u8,
+        ];
+        format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+        )
+    }
+}
+
+// Global thread-safe singleton helper functions
+static GLOBAL_FAKER: Faker = Faker {
+    state: AtomicU64::new(0x2545F4914F6CDD1D),
+};
+
+/// Generate a full name using global Faker.
+pub fn name() -> String {
+    GLOBAL_FAKER.name()
+}
+
+/// Generate a first name using global Faker.
+pub fn first_name() -> &'static str {
+    GLOBAL_FAKER.first_name()
+}
+
+/// Generate a last name using global Faker.
+pub fn last_name() -> &'static str {
+    GLOBAL_FAKER.last_name()
+}
+
+/// Generate an email using global Faker.
+pub fn email() -> String {
+    GLOBAL_FAKER.email()
+}
+
+/// Generate a username using global Faker.
+pub fn username() -> String {
+    GLOBAL_FAKER.username()
+}
+
+/// Generate a phone number using global Faker.
+pub fn phone() -> String {
+    GLOBAL_FAKER.phone()
+}
+
+/// Generate a company name using global Faker.
+pub fn company() -> String {
+    GLOBAL_FAKER.company()
+}
+
+/// Generate a job title using global Faker.
+pub fn job_title() -> &'static str {
+    GLOBAL_FAKER.job_title()
+}
+
+/// Generate a city using global Faker.
+pub fn city() -> &'static str {
+    GLOBAL_FAKER.city()
+}
+
+/// Generate a country using global Faker.
+pub fn country() -> &'static str {
+    GLOBAL_FAKER.country()
+}
+
+/// Generate a street address using global Faker.
+pub fn address() -> String {
+    GLOBAL_FAKER.address()
+}
+
+/// Generate a random number between `min` and `max`.
+pub fn number_between(min: i64, max: i64) -> i64 {
+    GLOBAL_FAKER.number_between(min, max)
+}
+
+/// Generate a random boolean.
+pub fn boolean() -> bool {
+    GLOBAL_FAKER.boolean()
+}
+
+/// Generate a random sentence.
+pub fn sentence() -> String {
+    GLOBAL_FAKER.sentence()
+}
+
+/// Generate a random paragraph.
+pub fn paragraph() -> String {
+    GLOBAL_FAKER.paragraph()
+}
+
+/// Generate a UUID v4 string.
+pub fn uuid_v4() -> String {
+    GLOBAL_FAKER.uuid_v4()
+}

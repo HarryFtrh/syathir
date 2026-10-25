@@ -48,6 +48,14 @@ impl Scout {
             return Self::meilisearch(&config.meilisearch_host, config.meilisearch_api_key.clone());
         }
 
+        #[cfg(not(feature = "meilisearch"))]
+        if config.driver.eq_ignore_ascii_case("meilisearch") {
+            tracing::warn!(
+                "SCOUT_DRIVER is configured as 'meilisearch' but the 'meilisearch' Cargo feature is disabled. Falling back to in-memory search."
+            );
+        }
+
+        let _ = config;
         Self::memory()
     }
 

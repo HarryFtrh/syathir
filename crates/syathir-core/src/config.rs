@@ -688,7 +688,24 @@ impl AppConfig {
             sqlx_logging: env_bool("DB_LOGGING", false),
         };
 
-        let auth = AuthConfig::default();
+        let auth = AuthConfig {
+            token_ttl_secs: Some(env_parse("AUTH_TOKEN_TTL_SECS", DEFAULT_TOKEN_TTL_SECS)?),
+            session_max_age_secs: env_parse("AUTH_SESSION_MAX_AGE_SECS", DEFAULT_SESSION_TTL_SECS)?,
+            remember_me_max_age_secs: env_parse(
+                "AUTH_REMEMBER_ME_MAX_AGE_SECS",
+                DEFAULT_REMEMBER_ME_MAX_AGE_SECS,
+            )?,
+            reset_token_ttl_secs: env_parse(
+                "AUTH_RESET_TOKEN_TTL_SECS",
+                DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS,
+            )?,
+            cookie_name: env_or("AUTH_COOKIE_NAME", DEFAULT_SESSION_COOKIE_NAME),
+            cookie_path: env_or("AUTH_COOKIE_PATH", DEFAULT_AUTH_COOKIE_PATH),
+            cookie_same_site: env_or("AUTH_COOKIE_SAME_SITE", DEFAULT_AUTH_COOKIE_SAME_SITE),
+            cookie_domain: env::var("AUTH_COOKIE_DOMAIN")
+                .ok()
+                .filter(|d| !d.trim().is_empty()),
+        };
 
         let queue = QueueConfig {
             default_queue: env_or("QUEUE_NAME", DEFAULT_QUEUE_NAME),
@@ -707,12 +724,24 @@ impl AppConfig {
             from_name: env_or("MAIL_FROM_NAME", &server.name),
         };
 
-        let cache = CacheConfig::default();
-        let limiter = LimiterConfig::default();
+        let cache = CacheConfig {
+            driver: env_or("CACHE_DRIVER", DEFAULT_CACHE_DRIVER),
+            redis_url: env::var("REDIS_URL").ok().filter(|s| !s.trim().is_empty()),
+            prefix: env_or("CACHE_PREFIX", DEFAULT_CACHE_PREFIX),
+            default_ttl_secs: env_parse("CACHE_TTL_SECS", DEFAULT_CACHE_TTL_SECS)?,
+        };
+        let limiter = LimiterConfig {
+            max: env_parse("LIMITER_MAX", DEFAULT_RATE_LIMIT_MAX)?,
+            window_secs: env_parse("LIMITER_WINDOW_SECS", DEFAULT_RATE_LIMIT_WINDOW_SECS)?,
+        };
         let i18n = I18nConfig::default();
         let cors = CorsConfig::from_env();
         let scout = ScoutConfig::default();
-        let security = SecurityConfig::default();
+        let security = SecurityConfig {
+            body_limit_bytes: env_parse("APP_BODY_LIMIT_BYTES", DEFAULT_BODY_LIMIT_BYTES)?,
+            hsts_max_age_secs: env_parse("SECURITY_HSTS_MAX_AGE", DEFAULT_HSTS_MAX_AGE_SECS)?,
+            ..SecurityConfig::default()
+        };
 
         Ok(Self {
             server,

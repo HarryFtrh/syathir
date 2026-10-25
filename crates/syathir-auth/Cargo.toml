@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Auth for Syathir — bearer tokens, extractors, Gate/Policy"
 
+[features]
+default = []
+socialite = ["dep:reqwest"]
+
 [dependencies]
 argon2 = { version = "0.6.0", features = ["password-hash", "rand_core"] }
 async-trait = { workspace = true }
@@ -12,7 +16,7 @@ axum = { workspace = true }
 chrono = { workspace = true }
 hex = "0.4"
 hmac = "0.12"
-reqwest = { workspace = true }
+reqwest = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha1 = "0.10"

@@ -2,15 +2,18 @@
 
 use async_trait::async_trait;
 use redis::AsyncCommands;
+use std::sync::Arc;
 use std::time::Duration;
 use syathir_core::{Result, SyathirError};
+use tokio::sync::OnceCell;
 
 use crate::driver::CacheDriver;
 
-/// Distributed Redis cache driver backed by a multiplexed async connection.
+/// Distributed Redis cache driver backed by a cached multiplexed async connection.
 #[derive(Clone)]
 pub struct RedisDriver {
     client: redis::Client,
+    conn: Arc<OnceCell<redis::aio::MultiplexedConnection>>,
 }
 
 impl RedisDriver {
@@ -18,14 +21,23 @@ impl RedisDriver {
     pub fn connect(url: &str) -> Result<Self> {
         let client = redis::Client::open(url)
             .map_err(|e| SyathirError::Config(format!("Invalid Redis URL '{url}': {e}")))?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            conn: Arc::new(OnceCell::new()),
+        })
     }
 
     async fn get_conn(&self) -> Result<redis::aio::MultiplexedConnection> {
-        self.client
-            .get_multiplexed_async_connection()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))
+        let c = self
+            .conn
+            .get_or_try_init(|| async {
+                self.client
+                    .get_multiplexed_async_connection()
+                    .await
+                    .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))
+            })
+            .await?;
+        Ok(c.clone())
     }
 }
 

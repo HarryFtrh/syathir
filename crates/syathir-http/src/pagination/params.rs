@@ -55,14 +55,35 @@ impl Default for PaginationParams {
 }
 
 impl PaginationParams {
-    /// SQL `OFFSET` calculation for database queries.
+    /// SQL `OFFSET` calculation for database queries (overflow-safe).
     pub fn offset(&self) -> u64 {
-        (self.page.saturating_sub(1)) * self.per_page
+        self.page.saturating_sub(1).saturating_mul(self.per_page)
     }
 
     /// SQL `LIMIT` value for database queries.
     pub fn limit(&self) -> u64 {
         self.per_page
+    }
+
+    /// Returns `per_page` clamped to a safe maximum (default: 100) to prevent volumetric OOM queries.
+    pub fn safe_limit(&self) -> u64 {
+        self.limit_capped(100)
+    }
+
+    /// Returns `per_page` clamped to a custom maximum limit.
+    pub fn limit_capped(&self, max_limit: u64) -> u64 {
+        self.per_page.clamp(1, max_limit.max(1))
+    }
+
+    /// Returns the offset computed with `safe_limit()`.
+    pub fn safe_offset(&self) -> u64 {
+        self.safe_offset_capped(100)
+    }
+
+    /// Returns the offset computed with a custom maximum limit.
+    pub fn safe_offset_capped(&self, max_limit: u64) -> u64 {
+        let per_page = self.limit_capped(max_limit);
+        self.page.saturating_sub(1).saturating_mul(per_page)
     }
 
     /// Retrieve filter value for a specific field name.

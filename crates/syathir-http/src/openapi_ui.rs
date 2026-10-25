@@ -13,7 +13,7 @@ pub fn render_scalar_html(spec_url_or_json: &str, title: &str) -> String {
     let data_attr = if serde_json::from_str::<Value>(spec_url_or_json).is_ok() {
         format!(r#"data-spec='{}'"#, html_escape_attr(spec_url_or_json))
     } else {
-        format!(r#"data-url="{}""#, spec_url_or_json)
+        format!(r#"data-url="{}""#, html_escape(spec_url_or_json))
     };
 
     format!(
@@ -43,9 +43,13 @@ pub fn render_scalar_html(spec_url_or_json: &str, title: &str) -> String {
 /// Render self-contained HTML for classic [Swagger UI](https://swagger.io/tools/swagger-ui/).
 pub fn render_swagger_html(spec_url_or_json: &str, title: &str) -> String {
     let url_config = if serde_json::from_str::<Value>(spec_url_or_json).is_ok() {
-        format!("spec: {},", spec_url_or_json)
+        format!("spec: {},", spec_url_or_json.replace("</", "<\\/"))
     } else {
-        format!("url: '{}',", spec_url_or_json)
+        let escaped_url = spec_url_or_json
+            .replace('\\', "\\\\")
+            .replace('\'', "\\'")
+            .replace("</", "<\\/");
+        format!("url: '{}',", escaped_url)
     };
 
     format!(
@@ -96,6 +100,8 @@ fn html_escape(s: &str) -> String {
 
 fn html_escape_attr(s: &str) -> String {
     s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
         .replace('\'', "&#39;")
 }
 

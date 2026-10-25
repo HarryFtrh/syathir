@@ -27,8 +27,11 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Verify Code Compilation
+      - name: Verify Code Compilation (Default Features)
         run: cargo check --workspace --all-targets
+
+      - name: Verify Code Compilation (All Features & Cloud Drivers)
+        run: cargo check --workspace --all-targets --all-features
 
       - name: Run Test Suite
         run: cargo test --workspace --no-fail-fast

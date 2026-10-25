@@ -60,8 +60,12 @@ fn test_rust_code_generation() {
     let ctrl_code = generate_controller_rs(model, &mgr, true);
     assert!(ctrl_code.contains("pub struct ProductController;"));
     assert!(ctrl_code.contains("use super::resources::ProductResource;"));
-    assert!(ctrl_code.contains("HttpResult<ApiResponse<Vec<ProductResource>>>"));
+    assert!(!ctrl_code.contains("use use "));
+    assert!(ctrl_code.contains("HttpResult<ApiResponse<Vec<ResourceObject>>>"));
     assert!(ctrl_code.contains("pub fn router<S>() -> Router<S>"));
+    // axum 0.8 panics at router construction on legacy `/:param` captures.
+    assert!(ctrl_code.contains(r#".route("/{id}","#));
+    assert!(!ctrl_code.contains(r#""/:"#), "generated controller uses axum<0.8 `/:param` syntax");
 
     // 6. Module
     let mod_code = generate_module_rs(model, &mgr);

@@ -117,7 +117,14 @@ impl LoginThrottler {
                 if records.len() > MAX_THROTTLE_CACHE_SIZE {
                     records.retain(|_, rec| rec.locked_until.map(|l| now < l).unwrap_or(false));
                     if records.len() > MAX_THROTTLE_CACHE_SIZE {
-                        records.clear();
+                        let evict_count = (records.len() - MAX_THROTTLE_CACHE_SIZE)
+                            .max(1_000)
+                            .min(records.len());
+                        let keys_to_remove: Vec<String> =
+                            records.keys().take(evict_count).cloned().collect();
+                        for k in keys_to_remove {
+                            records.remove(&k);
+                        }
                     }
                 }
             }

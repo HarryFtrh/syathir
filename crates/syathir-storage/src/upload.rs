@@ -15,6 +15,15 @@ pub enum FileStorage {
     Spooled(PathBuf),
 }
 
+#[derive(Debug)]
+struct SpooledFileGuard(PathBuf);
+
+impl Drop for SpooledFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Rich uploaded file abstraction supporting in-memory, disk-spooled storage, validation, and storage persistence.
 #[derive(Debug, Clone)]
 pub struct UploadedFile {
@@ -28,6 +37,7 @@ pub struct UploadedFile {
     pub size: usize,
     /// Underlying storage (Memory or Disk Spool).
     pub storage: FileStorage,
+    spool_guard: Option<std::sync::Arc<SpooledFileGuard>>,
 }
 
 impl UploadedFile {
@@ -45,10 +55,12 @@ impl UploadedFile {
             content_type,
             size,
             storage: FileStorage::Memory(bytes),
+            spool_guard: None,
         }
     }
 
     /// Creates a new uploaded file spooled to disk.
+    /// Automatically cleans up the temporary file when the last reference to this `UploadedFile` is dropped.
     pub fn spooled(
         field_name: String,
         client_filename: Option<String>,
@@ -56,12 +68,14 @@ impl UploadedFile {
         size: usize,
         path: PathBuf,
     ) -> Self {
+        let guard = std::sync::Arc::new(SpooledFileGuard(path.clone()));
         Self {
             field_name,
             client_filename,
             content_type,
             size,
             storage: FileStorage::Spooled(path),
+            spool_guard: Some(guard),
         }
     }
 
@@ -103,7 +117,7 @@ impl UploadedFile {
 
     /// Whether this file exceeded the memory threshold and was spooled to disk.
     pub fn is_spooled(&self) -> bool {
-        matches!(self.storage, FileStorage::Spooled(_))
+        matches!(self.storage, FileStorage::Spooled(_)) || self.spool_guard.is_some()
     }
 
     /// Spooled disk path if stored on disk.
@@ -124,13 +138,14 @@ impl UploadedFile {
         })
     }
 
-    /// Clean sanitized filename, preventing directory traversal attacks.
+    /// Clean sanitized filename, preventing directory traversal attacks across Unix and Windows paths.
     pub fn sanitized_filename(&self) -> String {
         let base = self.client_filename.as_deref().unwrap_or("file").trim();
-
-        let clean = Path::new(base)
+        let leaf = base.rsplit(['/', '\\']).next().unwrap_or("file").trim();
+        let clean = Path::new(leaf)
             .file_name()
             .and_then(|f| f.to_str())
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
             .unwrap_or("file");
 
         clean.replace(['/', '\\', '\0'], "_")

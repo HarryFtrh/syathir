@@ -65,6 +65,8 @@ pub const ERR_CODE_INTERNAL_ERROR: &str = "AUTH_INTERNAL_ERROR";
 /// If rate-limited / locked out, returns 429 Too Many Requests with `Retry-After`.
 pub async fn login(
     Extension(auth): Extension<Auth>,
+    connect_info: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    app_state: Option<Extension<std::sync::Arc<syathir_core::AppState>>>,
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
@@ -75,30 +77,38 @@ pub async fn login(
         .get("x-real-ip")
         .and_then(|v| v.to_str().ok());
 
-    let trusted_proxies = syathir_core::default_trusted_proxies();
+    let peer_ip = connect_info.map(|Extension(ci)| ci.0.ip());
+    let trusted_proxies = app_state
+        .as_ref()
+        .map(|Extension(state)| state.config.trusted_proxies.clone())
+        .unwrap_or_else(syathir_core::default_trusted_proxies);
     let client_ip = syathir_core::extract_client_ip(
-        None,
+        peer_ip,
         xff,
         x_real,
         &trusted_proxies,
-        "127.0.0.1",
+        "unknown",
     );
+    let has_known_ip = client_ip != "unknown";
+    let ip_key = format!("ip:{client_ip}");
 
-    let email_key = format!("email:{}", body.email.trim().to_lowercase());
+    let email_key = body.email.trim().to_lowercase();
 
-    // 1. Dual-key check: check IP-based lockout
-    if let Err(retry_after) = auth.throttler().check(&client_ip).await {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
-            Json(json!({
-                "success": false,
-                "code": ERR_CODE_TOO_MANY_REQUESTS,
-                "error": "Too many failed login attempts from your IP. Please try again later.",
-                "retry_after": retry_after
-            })),
-        )
-            .into_response();
+    // 1. Dual-key check: check IP-based lockout (only when client IP is known)
+    if has_known_ip {
+        if let Err(retry_after) = auth.throttler().check(&ip_key).await {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+                Json(json!({
+                    "success": false,
+                    "code": ERR_CODE_TOO_MANY_REQUESTS,
+                    "error": "Too many failed login attempts from your IP. Please try again later.",
+                    "retry_after": retry_after
+                })),
+            )
+                .into_response();
+        }
     }
 
     // 2. Dual-key check: check account/email-based lockout (mitigates distributed brute force)
@@ -123,8 +133,9 @@ pub async fn login(
 
     match auth.attempt_with_remember(&creds, body.remember_me).await {
         Ok((token, user)) => {
-            auth.throttler().clear(&client_ip).await;
-            auth.throttler().clear(&email_key).await;
+            if has_known_ip {
+                auth.throttler().clear(&ip_key).await;
+            }
 
             let is_prod = syathir_core::is_production();
 
@@ -161,8 +172,9 @@ pub async fn login(
         )
             .into_response(),
         Err(syathir_core::SyathirError::Forbidden) => {
-            auth.throttler().record_failure(&client_ip).await;
-            auth.throttler().record_failure(&email_key).await;
+            if has_known_ip {
+                auth.throttler().record_failure(&ip_key).await;
+            }
             (
                 StatusCode::FORBIDDEN,
                 Json(json!({
@@ -174,8 +186,9 @@ pub async fn login(
                 .into_response()
         }
         Err(_) => {
-            auth.throttler().record_failure(&client_ip).await;
-            auth.throttler().record_failure(&email_key).await;
+            if has_known_ip {
+                auth.throttler().record_failure(&ip_key).await;
+            }
             (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({

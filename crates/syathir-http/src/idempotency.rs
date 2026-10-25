@@ -232,6 +232,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
                 let mut resp = (
                     StatusCode::CONFLICT,
                     axum::Json(serde_json::json!({
+                        "success": false,
                         "error": "Conflict",
                         "message": "A request with this Idempotency-Key is currently being processed."
                     })),
@@ -272,6 +273,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         return (
             StatusCode::CONFLICT,
             axum::Json(serde_json::json!({
+                "success": false,
                 "error": "Conflict",
                 "message": "A request with this Idempotency-Key is already in progress."
             })),

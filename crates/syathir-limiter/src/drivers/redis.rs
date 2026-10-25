@@ -26,6 +26,7 @@ fn now_millis() -> u64 {
 #[derive(Clone)]
 pub struct RedisLimiter {
     client: redis::Client,
+    conn: std::sync::Arc<tokio::sync::OnceCell<MultiplexedConnection>>,
     prefix: String,
 }
 
@@ -39,7 +40,11 @@ impl RedisLimiter {
         let client = redis::Client::open(redis_url)
             .map_err(|e| SyathirError::Internal(format!("Redis limiter connection error: {e}")))?;
         let prefix = syathir_core::env_or("RATE_LIMIT_REDIS_PREFIX", DEFAULT_REDIS_LIMITER_PREFIX);
-        Ok(Self { client, prefix })
+        Ok(Self {
+            client,
+            conn: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+            prefix,
+        })
     }
 
     /// Set custom prefix for Redis keys.
@@ -49,10 +54,16 @@ impl RedisLimiter {
     }
 
     async fn get_conn(&self) -> Result<MultiplexedConnection> {
-        self.client
-            .get_multiplexed_async_connection()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection failed: {e}")))
+        let c = self
+            .conn
+            .get_or_try_init(|| async {
+                self.client
+                    .get_multiplexed_async_connection()
+                    .await
+                    .map_err(|e| SyathirError::Internal(format!("Redis connection failed: {e}")))
+            })
+            .await?;
+        Ok(c.clone())
     }
 }
 
@@ -85,7 +96,7 @@ impl LimiterDriver for RedisLimiter {
 
             if current_count >= limit then
                 local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
-                local oldest_score = tonumber(oldest[2])
+                local oldest_score = tonumber(oldest[2]) or now
                 return {0, current_count, oldest_score}
             else
                 redis.call('ZADD', key, now, member)
@@ -132,7 +143,7 @@ impl LimiterDriver for RedisLimiter {
             })
         } else {
             let time_until_reset = oldest_score.saturating_add(window_ms).saturating_sub(now);
-            let reset_after_secs = (time_until_reset / 1000).max(1);
+            let reset_after_secs = time_until_reset.div_ceil(1000).max(1);
             Ok(RateLimitStatus {
                 allowed: false,
                 limit,

@@ -115,7 +115,12 @@ impl TokenStore for MemoryTokenStore {
                 *self.last_pruned.write().await = now;
                 map.retain(|_, entry| entry.expires_at.map(|exp| exp > now).unwrap_or(true));
                 if map.len() > MAX_TOKEN_CACHE_SIZE {
-                    map.clear();
+                    let evict_count = (map.len() - MAX_TOKEN_CACHE_SIZE).max(1_000).min(map.len());
+                    let keys_to_remove: Vec<String> =
+                        map.keys().take(evict_count).cloned().collect();
+                    for k in keys_to_remove {
+                        map.remove(&k);
+                    }
                 }
             }
         }

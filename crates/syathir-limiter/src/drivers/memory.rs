@@ -45,6 +45,14 @@ impl LimiterDriver for MemoryLimiter {
                 ts.retain(|&t| t >= window_start);
                 !ts.is_empty()
             });
+            if map.len() > 10_000 {
+                let evict_count = (map.len() - 10_000).max(1_000).min(map.len());
+                let keys_to_remove: Vec<String> =
+                    map.keys().take(evict_count).cloned().collect();
+                for k in keys_to_remove {
+                    map.remove(&k);
+                }
+            }
         }
 
         let timestamps = map.entry(key.to_string()).or_default();

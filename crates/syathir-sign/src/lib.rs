@@ -104,18 +104,21 @@ fn decode_query(query: &str) -> Result<BTreeMap<String, String>> {
         let (k, v) = part.split_once('=').ok_or_else(|| {
             SyathirError::Validation(format!("Malformed query parameter '{part}': missing '='"))
         })?;
-        map.insert(
-            urlencoding::decode(k)
-                .map_err(|e| {
-                    SyathirError::Validation(format!("Invalid URL encoding for key '{k}': {e}"))
-                })?
-                .into_owned(),
-            urlencoding::decode(v)
-                .map_err(|e| {
-                    SyathirError::Validation(format!("Invalid URL encoding for value '{v}': {e}"))
-                })?
-                .into_owned(),
-        );
+        let decoded_k = urlencoding::decode(k)
+            .map_err(|e| {
+                SyathirError::Validation(format!("Invalid URL encoding for key '{k}': {e}"))
+            })?
+            .into_owned();
+        let decoded_v = urlencoding::decode(v)
+            .map_err(|e| {
+                SyathirError::Validation(format!("Invalid URL encoding for value '{v}': {e}"))
+            })?
+            .into_owned();
+        if map.insert(decoded_k.clone(), decoded_v).is_some() {
+            return Err(SyathirError::Validation(format!(
+                "Duplicate query parameter key '{decoded_k}' is not allowed in signed URLs"
+            )));
+        }
     }
     Ok(map)
 }
@@ -157,5 +160,16 @@ mod tests {
         assert!(signer
             .validate("/download?bad_param_without_equal")
             .is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_query_params_hpp() {
+        let signer = UrlSigner::new("secret-key");
+        let mut params = BTreeMap::new();
+        params.insert("user".into(), "999".into());
+        let signed = signer.sign("/download", params, 60).unwrap();
+        // Prepend user=1 before the signed query parameters (HTTP Parameter Pollution attempt)
+        let polluted = signed.replacen("/download?", "/download?user=1&", 1);
+        assert!(signer.validate(&polluted).is_err());
     }
 }
