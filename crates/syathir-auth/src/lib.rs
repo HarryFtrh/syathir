@@ -61,6 +61,10 @@ pub struct User {
     pub name: String,
     #[serde(default = "default_role")]
     pub role: String,
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
     #[serde(default = "default_true")]
     pub is_active: bool,
     #[serde(default)]
@@ -83,6 +87,8 @@ impl User {
             email: email.into(),
             name: name.into(),
             role: default_role(),
+            roles: Vec::new(),
+            permissions: Vec::new(),
             is_active: true,
             email_verified_at: None,
             scopes: HashMap::new(),
@@ -99,7 +105,37 @@ impl User {
     }
 
     pub fn with_role(mut self, role: impl Into<String>) -> Self {
-        self.role = role.into();
+        let r = role.into();
+        self.role = r.clone();
+        if !self.roles.contains(&r) {
+            self.roles.push(r);
+        }
+        self
+    }
+
+    pub fn with_roles(mut self, roles: Vec<String>) -> Self {
+        for r in roles {
+            if !self.roles.contains(&r) {
+                self.roles.push(r);
+            }
+        }
+        self
+    }
+
+    pub fn with_permission(mut self, permission: impl Into<String>) -> Self {
+        let p = permission.into();
+        if !self.permissions.contains(&p) {
+            self.permissions.push(p);
+        }
+        self
+    }
+
+    pub fn with_permissions(mut self, permissions: Vec<String>) -> Self {
+        for p in permissions {
+            if !self.permissions.contains(&p) {
+                self.permissions.push(p);
+            }
+        }
         self
     }
 
@@ -116,6 +152,40 @@ impl User {
     /// Stable token subject (`id` as decimal string).
     pub fn subject(&self) -> String {
         self.id.to_string()
+    }
+}
+
+/// Trait providing role-based and ability-based authorization checks.
+pub trait Authorizable {
+    fn can(&self, gate: &Gate, ability: &str) -> bool;
+    fn cannot(&self, gate: &Gate, ability: &str) -> bool {
+        !self.can(gate, ability)
+    }
+    fn has_role(&self, role: &str) -> bool;
+    fn has_any_role(&self, roles: &[&str]) -> bool;
+    fn has_all_roles(&self, roles: &[&str]) -> bool;
+    fn has_permission(&self, permission: &str) -> bool;
+}
+
+impl Authorizable for User {
+    fn can(&self, gate: &Gate, ability: &str) -> bool {
+        gate.allows(ability, Some(self))
+    }
+
+    fn has_role(&self, role: &str) -> bool {
+        self.role == role || self.roles.iter().any(|r| r == role)
+    }
+
+    fn has_any_role(&self, roles: &[&str]) -> bool {
+        roles.iter().any(|r| self.has_role(r))
+    }
+
+    fn has_all_roles(&self, roles: &[&str]) -> bool {
+        roles.iter().all(|r| self.has_role(r))
+    }
+
+    fn has_permission(&self, permission: &str) -> bool {
+        self.permissions.iter().any(|p| p == permission)
     }
 }
 
@@ -139,15 +209,23 @@ impl Guard for GuestGuard {
 
 /// Ability check — `define` / `allows`.
 pub type Ability = Arc<dyn Fn(Option<&User>) -> bool + Send + Sync>;
+/// Before check hook (e.g. Superadmin bypass).
+pub type BeforeHook = Arc<dyn Fn(Option<&User>, &str) -> Option<bool> + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct Gate {
     abilities: Arc<RwLock<HashMap<String, Ability>>>,
+    before_hook: Arc<RwLock<Option<BeforeHook>>>,
 }
 
 impl Gate {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Register a global before-hook (e.g., granting full access to superadmins).
+    pub fn before(&self, hook: BeforeHook) {
+        *self.before_hook.write().unwrap_or_else(|e| e.into_inner()) = Some(hook);
     }
 
     pub fn define(&self, ability: impl Into<String>, check: Ability) {
@@ -158,6 +236,12 @@ impl Gate {
     }
 
     pub fn allows(&self, ability: &str, user: Option<&User>) -> bool {
+        if let Some(ref hook) = *self.before_hook.read().unwrap_or_else(|e| e.into_inner()) {
+            if let Some(granted) = hook(user, ability) {
+                return granted;
+            }
+        }
+
         self.abilities
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -168,6 +252,14 @@ impl Gate {
 
     pub fn denies(&self, ability: &str, user: Option<&User>) -> bool {
         !self.allows(ability, user)
+    }
+
+    pub fn authorize(&self, ability: &str, user: Option<&User>) -> Result<()> {
+        if self.allows(ability, user) {
+            Ok(())
+        } else {
+            Err(SyathirError::Unauthorized)
+        }
     }
 }
 
@@ -690,6 +782,47 @@ mod tests {
             true,
         );
         assert!(res_valid.is_ok());
+    }
+
+    #[test]
+    fn test_gate_and_authorizable_rbac() {
+        let gate = Gate::new();
+
+        // 1. Superadmin before-hook bypass
+        gate.before(Arc::new(|user, _ability| {
+            if let Some(u) = user {
+                if u.has_role("superadmin") {
+                    return Some(true);
+                }
+            }
+            None
+        }));
+
+        gate.define("posts.edit", Arc::new(|user| {
+            user.map(|u| u.has_permission("posts.edit")).unwrap_or(false)
+        }));
+
+        let normal_user = User::new(1, "normal@app.com", "Normal")
+            .with_role("editor")
+            .with_permission("posts.edit");
+
+        let guest_user = User::new(2, "guest@app.com", "Guest");
+
+        let super_admin = User::new(999, "root@app.com", "Root")
+            .with_role("superadmin");
+
+        assert!(normal_user.can(&gate, "posts.edit"));
+        assert!(!guest_user.can(&gate, "posts.edit"));
+        assert!(super_admin.can(&gate, "posts.edit"));
+        assert!(super_admin.can(&gate, "billing.nuclear_wipe")); // Bypassed by before hook!
+
+        assert!(normal_user.has_role("editor"));
+        assert!(normal_user.has_any_role(&["admin", "editor"]));
+        assert!(!normal_user.has_all_roles(&["admin", "editor"]));
+        assert!(normal_user.has_permission("posts.edit"));
+
+        assert!(gate.authorize("posts.edit", Some(&normal_user)).is_ok());
+        assert!(gate.authorize("posts.edit", Some(&guest_user)).is_err());
     }
 }
 
