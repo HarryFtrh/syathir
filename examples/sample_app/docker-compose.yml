@@ -18,17 +18,14 @@ services:
         failure_action: rollback
         delay: 5s
 
-  caddy:
-    image: caddy:2-alpine
+  pingora:
+    build:
+      context: ./deploy/proxies/pingora
+      dockerfile: Dockerfile
     restart: unless-stopped
     ports:
       - "80:80"
       - "443:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./public:/var/www/public:ro
-      - caddy_data:/data
-      - caddy_config:/config
     depends_on:
       - app
 

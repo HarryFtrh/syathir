@@ -29,8 +29,8 @@ With Syathir, you get a unified developer experience:
 - **Rust Web Framework on Axum**: Native asynchronous performance with zero-cost abstractions.
 - **Modular Monolith by Default**: Single binary deployment, strict in-memory domain boundaries, and painless extraction to microservices (`syathir split`).
 - **Enterprise Security & Compliance**: PostgreSQL Fail-Closed Row Level Security (RLS), multi-tenant isolation, RFC 6238 TOTP 2FA, immutable `AuditLogger` compliance trails, sliding-window rate limiting, and tamper-resistant signed URLs.
-- **Integrated Tooling & Runtime REPL**: Declarative Schema DSL compiler (`.syathir`), interactive console (`syathir tinker`), reversible SQL migrations, Transactional Outbox queues, multi-worker concurrency pool (`syathir work -c N`), deterministic lock-free `Faker` database seeder, split FormRequest DTOs, and full-stack Vue 3 Inertia.js protocol adapter.
-- **Modern Web APIs & Observability**: Built-in interactive **Scalar** & **Swagger UI** (`/docs`), multi-channel Real-time Broadcast (SSE & WebSocket Hub), Prometheus OpenMetrics (`/metrics`), Socialite OAuth2 (Google & GitHub), and anti-replay Webhook Verifier (Stripe, GitHub, Midtrans).
+- **Integrated Tooling & Runtime REPL**: Declarative Schema DSL compiler (`.syathir`), interactive console (`syathir tinker`), reversible SQL migrations, Transactional Outbox queues, multi-worker concurrency pool (`syathir work -c N`), deterministic lock-free `Faker` database seeder, split FormRequest DTOs, and full-stack Svelte 5 (default) & Vue 3 Inertia.js protocol adapter.
+- **Modern Web APIs & Observability**: Built-in interactive **Scalar** & **Swagger UI** (`/docs`), multi-channel Real-time Broadcast (SSE & WebSocket Hub), Prometheus OpenMetrics (`/metrics`), Cloudflare Pingora Edge Gateway profile, Socialite OAuth2 (Google & GitHub), and anti-replay Webhook Verifier (Stripe, GitHub, Midtrans).
 
 ### Documentation Map
 
@@ -41,7 +41,7 @@ With Syathir, you get a unified developer experience:
 | **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Modular monolith paradigms, bounded contexts, and service extraction |
 | **[DATABASE.md](docs/DATABASE.md)** | Database drivers (PostgreSQL, SQLite, MySQL) and connection management |
 | **[SCHEMA_SPEC.md](docs/SCHEMA_SPEC.md)** | Schema DSL syntax, compiler pipeline, error codes, and codegen contracts |
-| **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Zero-downtime deployment: Docker Compose, Caddy reverse proxy, and Kubernetes |
+| **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Zero-downtime deployment: Docker Compose, Pingora, Caddy, Traefik, HAProxy, and Kubernetes |
 
 ### Quick Start
 
@@ -113,8 +113,8 @@ Keunggulan utama Syathir:
 - **Rust Web Framework di atas Axum**: Kecepatan asynchronous native dengan *zero-cost abstractions*.
 - **Monolit Modular Default**: Satu file binary deployment, batasan domain in-process yang terisolasi ketat, serta kemudahan ekstraksi microservice saat dibutuhkan (`syathir split`).
 - **Keamanan & Kepatuhan Enterprise**: PostgreSQL Fail-Closed Row Level Security (RLS), isolasi multi-tenant/multi-branch, TOTP 2FA (RFC 6238), jejak audit kepatuhan `AuditLogger`, rate limiting anti-IP spoofing, dan URL bertanda tangan (signed URLs).
-- **Tooling Terpadu & Runtime REPL**: Kompilator deklaratif Schema DSL (`.syathir`), konsol interaktif (`syathir tinker`), migrasi SQL yang dapat di-rollback, antrean Transactional Outbox, concurrency pool worker (`syathir work -c N`), database seeder dengan mock data generator lock-free `Faker`, DTO FormRequest terpisah (Create & Update), dan adapter protokol full-stack Vue 3 Inertia.js.
-- **Ekosistem API Modern & Observabilitas**: Dokumentasi interaktif bawaan **Scalar** & **Swagger UI** (`/docs`), Real-Time Multi-Channel Broadcast (SSE & WebSocket Hub), metrik OpenMetrics Prometheus (`/metrics`), Socialite OAuth2 (Google & GitHub), serta verifikasi Webhook anti-replay (Stripe, GitHub, Midtrans).
+- **Tooling Terpadu & Runtime REPL**: Kompilator deklaratif Schema DSL (`.syathir`), konsol interaktif (`syathir tinker`), migrasi SQL yang dapat di-rollback, antrean Transactional Outbox, concurrency pool worker (`syathir work -c N`), database seeder dengan mock data generator lock-free `Faker`, DTO FormRequest terpisah (Create & Update), dan adapter protokol full-stack Svelte 5 (default) & Vue 3 Inertia.js.
+- **Ekosistem API Modern & Observabilitas**: Dokumentasi interaktif bawaan **Scalar** & **Swagger UI** (`/docs`), Real-Time Multi-Channel Broadcast (SSE & WebSocket Hub), metrik OpenMetrics Prometheus (`/metrics`), Cloudflare Pingora Edge Gateway (100% Rust), Socialite OAuth2 (Google & GitHub), serta verifikasi Webhook anti-replay (Stripe, GitHub, Midtrans).
 
 ### Peta Dokumentasi
 
@@ -125,7 +125,7 @@ Keunggulan utama Syathir:
 | **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Paradigma arsitektur monolit modular, batasan domain, dan ekstraksi service |
 | **[DATABASE.md](docs/DATABASE.md)** | Driver database (PostgreSQL, SQLite, MySQL) dan manajemen koneksi pool |
 | **[SCHEMA_SPEC.md](docs/SCHEMA_SPEC.md)** | Sintaks Schema DSL, pipeline kompilator, kode error, dan kontrak codegen |
-| **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Panduan deployment tanpa downtime: Docker Compose, Caddy, dan Kubernetes |
+| **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Panduan deployment tanpa downtime: Docker Compose, Pingora, Caddy, Traefik, HAProxy, dan Kubernetes |
 
 ### Panduan Cepat
 

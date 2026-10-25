@@ -56,11 +56,11 @@ enum Commands {
         /// Parent directory (default: current dir)
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Frontend framework: vue (default) or svelte
-        #[arg(long, default_value = "vue")]
+        /// Frontend framework: svelte (default) or vue
+        #[arg(long, default_value = "svelte")]
         frontend: String,
-        /// Reverse proxy profile: caddy (default), traefik, haproxy, or nginx
-        #[arg(long, default_value = "caddy")]
+        /// Reverse proxy profile: pingora (default), caddy, traefik, haproxy, or nginx
+        #[arg(long, default_value = "pingora")]
         proxy: String,
     },
 
@@ -2179,14 +2179,14 @@ spec:
     );
     println!(" [✓] Initialized `src/config.rs` with fail-fast typed configuration");
     println!(" [✓] Initialized `schema.syathir` with `@tenant` Fail-Closed RLS & `@timestamps`");
-    println!(" [✓] Initialized Caddyfile, Dockerfile, docker-compose.yml & Kubernetes manifests");
+    println!(" [✓] Initialized Cloudflare Pingora Edge Gateway (100% Rust), Dockerfile, docker-compose.yml & Kubernetes manifests");
     println!(" [✓] Scaffolded modular architecture skeleton\n");
     println!("Next steps:");
     println!("  1. cd {}", slug);
     println!("  2. syathir schema generate   # Compile schema into models, DTOs & migrations");
     println!("  3. cargo run                 # Launch HTTP server");
     println!(
-        "  4. docker compose up -d      # Launch anti-downtime stack (App + Caddy + PostgreSQL)\n"
+        "  4. docker compose up -d      # Launch anti-downtime stack (App + Pingora + PostgreSQL)\n"
     );
     Ok(())
 }
@@ -3530,7 +3530,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let temp_dir = std::env::temp_dir().join(format!("syathir_test_{nanos}"));
-        let res = new_app("sample-app", &temp_dir, "vue", "caddy");
+        let res = new_app("sample-app", &temp_dir, "svelte", "pingora");
 
         assert!(res.is_ok(), "new_app failed: {:?}", res.err());
 
@@ -3546,7 +3546,7 @@ mod tests {
         assert!(app_dir.join("tailwind.config.js").exists());
         assert!(app_dir.join("postcss.config.js").exists());
         assert!(app_dir.join("resources/js/app.js").exists());
-        assert!(app_dir.join("resources/js/Pages/Welcome.vue").exists());
+        assert!(app_dir.join("resources/js/Pages/Welcome.svelte").exists());
         assert!(app_dir.join("resources/css/app.css").exists());
         assert!(app_dir.join("deploy/proxies/traefik/docker-compose.traefik.yml").exists());
         assert!(app_dir.join("deploy/proxies/haproxy/docker-compose.haproxy.yml").exists());
@@ -3554,11 +3554,11 @@ mod tests {
         assert!(app_dir.join("deploy/proxies/pingora/docker-compose.pingora.yml").exists());
         assert!(app_dir.join("deploy/proxies/pingora/src/main.rs").exists());
 
-        // Also test Svelte scaffolding
-        let svelte_res = new_app("svelte-app", &temp_dir, "svelte", "traefik");
-        assert!(svelte_res.is_ok(), "new_app svelte failed: {:?}", svelte_res.err());
-        let svelte_dir = temp_dir.join("svelte_app");
-        assert!(svelte_dir.join("resources/js/Pages/Welcome.svelte").exists());
+        // Also test Vue scaffolding
+        let vue_res = new_app("vue-app", &temp_dir, "vue", "caddy");
+        assert!(vue_res.is_ok(), "new_app vue failed: {:?}", vue_res.err());
+        let vue_dir = temp_dir.join("vue_app");
+        assert!(vue_dir.join("resources/js/Pages/Welcome.vue").exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
