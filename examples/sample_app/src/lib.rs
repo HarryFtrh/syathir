@@ -145,6 +145,8 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
     // receiving constructor arguments.
     let app = App::with_app_config(app_config)
         .with_health_checks()
+        .with_telemetry(Arc::new(MetricsRegistry::new()))
+        .with_telescope(Arc::new(Telescope::default()))
         // ── Wire framework services (must come BEFORE module mounts) ──────────
         .with_database(db.clone())
         .with_cache(cache.clone())

@@ -299,6 +299,14 @@ pub trait AppTelemetryExt {
     /// Wire telemetry: registers [`MetricsRegistry`] in container & extensions,
     /// mounts `GET /metrics` Prometheus exposition endpoint, and attaches metrics recording middleware.
     fn with_telemetry(self, registry: Arc<MetricsRegistry>) -> Self;
+
+    /// Register Syathir Telescope DevTools profiler and inspection dashboard.
+    ///
+    /// Mounts:
+    /// - `GET /__syathir/telescope` (Interactive DevTools Dashboard)
+    /// - `GET /__syathir/telescope/api/entries`
+    /// - `DELETE /__syathir/telescope/api/clear`
+    fn with_telescope(self, telescope: Arc<syathir_telemetry::Telescope>) -> Self;
 }
 
 #[cfg(feature = "telemetry")]
@@ -317,6 +325,16 @@ impl AppTelemetryExt for App {
             .layer(axum::middleware::from_fn_with_state(
                 registry,
                 metrics_middleware,
+            ))
+    }
+
+    fn with_telescope(self, telescope: Arc<syathir_telemetry::Telescope>) -> Self {
+        self.set_service(telescope.clone())
+            .with_extension(telescope.clone())
+            .merge(syathir_telemetry::telescope_routes(telescope.clone()))
+            .layer(axum::middleware::from_fn_with_state(
+                telescope,
+                syathir_telemetry::telescope_middleware,
             ))
     }
 }
@@ -516,11 +534,14 @@ impl AppBootExt for App {
                 app = app.with_limiter(limiter);
             }
 
-            // 11. Telemetry & Metrics (/metrics)
+            // 11. Telemetry & Metrics (/metrics) and Telescope Profiler (/__syathir/telescope)
             #[cfg(feature = "telemetry")]
             {
                 let registry = std::sync::Arc::new(syathir_telemetry::MetricsRegistry::new());
                 app = app.with_telemetry(registry);
+
+                let telescope = std::sync::Arc::new(syathir_telemetry::Telescope::default());
+                app = app.with_telescope(telescope);
             }
 
             // 12. Task Scheduler

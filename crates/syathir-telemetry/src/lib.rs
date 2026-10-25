@@ -11,8 +11,13 @@ pub mod handler;
 pub mod metrics;
 pub mod request_id;
 pub mod subscriber;
+pub mod telescope;
 
 pub use handler::{metrics_handler, metrics_middleware};
 pub use metrics::MetricsRegistry;
 pub use request_id::{request_id_middleware, RequestId, REQUEST_ID_HEADER};
 pub use subscriber::{init_subscriber, LogFormat, TelemetryConfig};
+pub use telescope::{
+    telescope_dashboard, telescope_middleware, telescope_routes, Telescope, TelescopeConfig,
+    TelescopeEntry, TelescopeSummary,
+};

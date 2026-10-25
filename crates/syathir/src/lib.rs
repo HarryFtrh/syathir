@@ -135,9 +135,10 @@ pub use syathir_scout::{
 pub use syathir_telemetry as telemetry;
 #[cfg(feature = "telemetry")]
 pub use syathir_telemetry::{
-    init_subscriber, metrics_handler, metrics_middleware, request_id_middleware, LogFormat,
-    MetricsRegistry, MetricsRegistry as TelemetryRegistry, RequestId, TelemetryConfig,
-    REQUEST_ID_HEADER,
+    init_subscriber, metrics_handler, metrics_middleware, request_id_middleware,
+    telescope_dashboard, telescope_middleware, telescope_routes, LogFormat, MetricsRegistry,
+    MetricsRegistry as TelemetryRegistry, RequestId, Telescope, TelescopeConfig, TelescopeEntry,
+    TelescopeSummary, TelemetryConfig, REQUEST_ID_HEADER,
 };
 
 #[cfg(feature = "limiter")]
@@ -448,9 +449,10 @@ pub mod prelude {
     pub use syathir_storage::{Disk, Driver, LocalDisk, MemoryDisk, S3Config, Storage};
     #[cfg(feature = "telemetry")]
     pub use syathir_telemetry::{
-        init_subscriber, metrics_handler, metrics_middleware, request_id_middleware, LogFormat,
-        MetricsRegistry, MetricsRegistry as TelemetryRegistry, RequestId, TelemetryConfig,
-        REQUEST_ID_HEADER,
+        init_subscriber, metrics_handler, metrics_middleware, request_id_middleware,
+        telescope_dashboard, telescope_middleware, telescope_routes, LogFormat, MetricsRegistry,
+        MetricsRegistry as TelemetryRegistry, RequestId, Telescope, TelescopeConfig, TelescopeEntry,
+        TelescopeSummary, TelemetryConfig, REQUEST_ID_HEADER,
     };
     #[cfg(feature = "validation")]
     pub use syathir_validation::{

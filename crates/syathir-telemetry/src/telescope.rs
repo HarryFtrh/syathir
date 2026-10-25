@@ -1,0 +1,833 @@
+//! Syathir Telescope — Developer Insight, Profiling, and Real-Time Introspection Dashboard.
+//!
+//! Provides a zero-overhead, in-memory ring-buffer logger and an interactive dark-mode
+//! dashboard mounted at `/__syathir/telescope` for inspecting HTTP traffic, latencies,
+//! memory RSS, status codes, and request headers.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use axum::extract::{Query, State};
+use axum::http::{header, StatusCode};
+use axum::middleware::Next;
+use axum::response::{Html, IntoResponse, Json, Response};
+use axum::routing::{delete, get};
+use axum::Router;
+use serde::{Deserialize, Serialize};
+use tokio::sync::RwLock;
+
+/// A recorded HTTP request entry in Telescope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelescopeEntry {
+    /// Unique identifier for this request trace.
+    pub id: String,
+    /// ISO 8601 / RFC 3339 timestamp.
+    pub timestamp: String,
+    /// HTTP Method (GET, POST, etc.).
+    pub method: String,
+    /// Requested URI path and query.
+    pub uri: String,
+    /// HTTP Status Code.
+    pub status: u16,
+    /// Total duration in milliseconds.
+    pub duration_ms: f64,
+    /// Client IP if resolved from headers.
+    pub ip: Option<String>,
+    /// Resident Set Size memory (in bytes) if available.
+    pub memory_bytes: Option<u64>,
+    /// Request headers (sanitized, sensitive tokens redacted).
+    pub headers: HashMap<String, String>,
+}
+
+/// Telescope aggregated statistics summary.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TelescopeSummary {
+    pub total_requests: usize,
+    pub avg_duration_ms: f64,
+    pub p95_duration_ms: f64,
+    pub error_count: usize,
+    pub error_rate_percent: f64,
+    pub memory_rss_bytes: Option<u64>,
+}
+
+/// Configuration settings for Telescope.
+#[derive(Debug, Clone)]
+pub struct TelescopeConfig {
+    /// Maximum number of requests kept in the ring buffer.
+    pub capacity: usize,
+    /// Ignored path prefixes that should not be recorded.
+    pub ignore_paths: Vec<String>,
+}
+
+impl Default for TelescopeConfig {
+    fn default() -> Self {
+        Self {
+            capacity: 250,
+            ignore_paths: vec![
+                "/__syathir/telescope".to_string(),
+                "/metrics".to_string(),
+                "/healthz".to_string(),
+                "/readyz".to_string(),
+                "/favicon.ico".to_string(),
+            ],
+        }
+    }
+}
+
+/// Syathir Telescope in-memory recorder and inspector.
+pub struct Telescope {
+    config: TelescopeConfig,
+    entries: RwLock<VecDeque<TelescopeEntry>>,
+}
+
+impl Default for Telescope {
+    fn default() -> Self {
+        Self::new(TelescopeConfig::default())
+    }
+}
+
+impl Telescope {
+    /// Create a new Telescope instance with custom configuration.
+    pub fn new(config: TelescopeConfig) -> Self {
+        Self {
+            config,
+            entries: RwLock::new(VecDeque::new()),
+        }
+    }
+
+    /// Record a new request entry into the ring buffer.
+    pub async fn record(&self, entry: TelescopeEntry) {
+        let mut lock = self.entries.write().await;
+        if lock.len() >= self.config.capacity {
+            lock.pop_front();
+        }
+        lock.push_back(entry);
+    }
+
+    /// Fetch all recorded entries in reverse chronological order (newest first).
+    pub async fn entries(&self) -> Vec<TelescopeEntry> {
+        let lock = self.entries.read().await;
+        lock.iter().rev().cloned().collect()
+    }
+
+    /// Clear all recorded entries.
+    pub async fn clear(&self) {
+        let mut lock = self.entries.write().await;
+        lock.clear();
+    }
+
+    /// Number of entries currently stored.
+    pub async fn len(&self) -> usize {
+        self.entries.read().await.len()
+    }
+
+    /// Check if the buffer is empty.
+    pub async fn is_empty(&self) -> bool {
+        self.entries.read().await.is_empty()
+    }
+
+    /// Compute summary statistics across all recorded entries.
+    pub async fn summary(&self) -> TelescopeSummary {
+        let lock = self.entries.read().await;
+        let total = lock.len();
+        if total == 0 {
+            return TelescopeSummary {
+                memory_rss_bytes: current_memory_rss(),
+                ..Default::default()
+            };
+        }
+
+        let mut durations: Vec<f64> = lock.iter().map(|e| e.duration_ms).collect();
+        durations.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+        let sum: f64 = durations.iter().sum();
+        let avg = sum / (total as f64);
+
+        let p95_idx = ((total as f64) * 0.95).floor() as usize;
+        let p95 = durations[p95_idx.min(total.saturating_sub(1))];
+
+        let error_count = lock.iter().filter(|e| e.status >= 400).count();
+        let error_rate = ((error_count as f64) / (total as f64)) * 100.0;
+
+        TelescopeSummary {
+            total_requests: total,
+            avg_duration_ms: (avg * 100.0).round() / 100.0,
+            p95_duration_ms: (p95 * 100.0).round() / 100.0,
+            error_count,
+            error_rate_percent: (error_rate * 10.0).round() / 10.0,
+            memory_rss_bytes: current_memory_rss(),
+        }
+    }
+}
+
+/// Safely inspect the current resident memory size without unsafe code.
+pub fn current_memory_rss() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
+            let mut parts = statm.split_whitespace();
+            let _total_pages = parts.next();
+            if let Some(rss_str) = parts.next() {
+                if let Ok(pages) = rss_str.parse::<u64>() {
+                    return Some(pages * 4096);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Telescope middleware that captures request & response execution metrics.
+pub async fn telescope_middleware(
+    State(telescope): State<Arc<Telescope>>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let uri = req.uri().path().to_string();
+
+    // Skip ignored paths
+    if telescope.config.ignore_paths.iter().any(|p| uri.starts_with(p)) {
+        return next.run(req).await;
+    }
+
+    let method = req.method().to_string();
+    let id = uuid::Uuid::new_v4().to_string();
+    let timestamp = chrono::Utc::now().to_rfc3339();
+
+    // Sanitize headers
+    let mut headers = HashMap::new();
+    for (k, v) in req.headers() {
+        let key = k.as_str().to_lowercase();
+        if key == "authorization" || key == "cookie" || key == "set-cookie" || key.contains("secret") || key.contains("token") {
+            headers.insert(k.to_string(), "[REDACTED]".to_string());
+        } else if let Ok(val) = v.to_str() {
+            headers.insert(k.to_string(), val.to_string());
+        }
+    }
+
+    let ip = headers
+        .get("x-forwarded-for")
+        .or_else(|| headers.get("x-real-ip"))
+        .cloned();
+
+    let start = std::time::Instant::now();
+    let response = next.run(req).await;
+    let duration_ms = (start.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    let status = response.status().as_u16();
+
+    let memory_bytes = current_memory_rss();
+
+    let entry = TelescopeEntry {
+        id,
+        timestamp,
+        method,
+        uri,
+        status,
+        duration_ms,
+        ip,
+        memory_bytes,
+        headers,
+    };
+
+    let recorder = telescope.clone();
+    tokio::spawn(async move {
+        recorder.record(entry).await;
+    });
+
+    response
+}
+
+/// Query parameters for filtering Telescope API entries.
+#[derive(Debug, Deserialize)]
+pub struct EntriesQuery {
+    pub method: Option<String>,
+    pub status: Option<u16>,
+    pub search: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct EntriesResponse {
+    pub entries: Vec<TelescopeEntry>,
+    pub summary: TelescopeSummary,
+}
+
+/// Returns Telescope API entries matching query parameters.
+pub async fn telescope_api_entries(
+    State(telescope): State<Arc<Telescope>>,
+    Query(query): Query<EntriesQuery>,
+) -> Json<EntriesResponse> {
+    let all = telescope.entries().await;
+    let summary = telescope.summary().await;
+
+    let filtered: Vec<TelescopeEntry> = all
+        .into_iter()
+        .filter(|e| {
+            if let Some(ref m) = query.method {
+                if !m.is_empty() && !e.method.eq_ignore_ascii_case(m) {
+                    return false;
+                }
+            }
+            if let Some(st) = query.status {
+                if st > 0 && e.status != st {
+                    return false;
+                }
+            }
+            if let Some(ref s) = query.search {
+                if !s.is_empty() {
+                    let needle = s.to_lowercase();
+                    let match_uri = e.uri.to_lowercase().contains(&needle);
+                    let match_method = e.method.to_lowercase().contains(&needle);
+                    if !match_uri && !match_method {
+                        return false;
+                    }
+                }
+            }
+            true
+        })
+        .collect();
+
+    Json(EntriesResponse {
+        entries: filtered,
+        summary,
+    })
+}
+
+/// Clears all entries from the Telescope recorder.
+pub async fn telescope_api_clear(State(telescope): State<Arc<Telescope>>) -> impl IntoResponse {
+    telescope.clear().await;
+    (StatusCode::OK, Json(serde_json::json!({ "cleared": true })))
+}
+
+/// Serves the standalone, zero-dependency dark-mode Telescope HTML dashboard.
+pub async fn telescope_dashboard() -> impl IntoResponse {
+    let html = r##"<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Syathir Telescope — Profiler & DevTools</title>
+  <style>
+    :root {
+      --bg: #090d16;
+      --card: #111827;
+      --border: #1f2937;
+      --text: #f3f4f6;
+      --text-muted: #9ca3af;
+      --accent: #f43f5e;
+      --accent-hover: #e11d48;
+      --badge-get: #0284c7;
+      --badge-post: #059669;
+      --badge-put: #d97706;
+      --badge-delete: #dc2626;
+      --badge-patch: #7c3aed;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    header {
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 1rem 1.5rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    .logo {
+      width: 32px;
+      height: 32px;
+      background: linear-gradient(135deg, #f43f5e, #fb923c);
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 900;
+      font-size: 16px;
+      color: white;
+    }
+    .title {
+      font-weight: 700;
+      font-size: 1.1rem;
+      letter-spacing: -0.02em;
+    }
+    .badge {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      letter-spacing: 0.05em;
+    }
+    .badge-dev {
+      background: rgba(244, 63, 94, 0.15);
+      color: #fda4af;
+      border: 1px solid rgba(244, 63, 94, 0.3);
+    }
+    .actions {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+    }
+    button {
+      cursor: pointer;
+      font-weight: 500;
+      border-radius: 6px;
+      padding: 0.45rem 0.85rem;
+      font-size: 13px;
+      transition: all 0.15s ease;
+      border: 1px solid var(--border);
+      background: #1f2937;
+      color: var(--text);
+    }
+    button:hover { background: #374151; }
+    button.btn-accent {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: white;
+    }
+    button.btn-accent:hover { background: var(--accent-hover); }
+    main {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.5rem;
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 1rem;
+    }
+    .stat-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.1rem 1.25rem;
+    }
+    .stat-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      font-weight: 600;
+    }
+    .stat-value {
+      font-size: 24px;
+      font-weight: 800;
+      margin-top: 0.35rem;
+    }
+    .controls {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem 1.25rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+    }
+    input[type="text"], select {
+      background: #0d131f;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.45rem 0.75rem;
+      border-radius: 6px;
+      font-size: 13px;
+      outline: none;
+    }
+    input[type="text"]:focus, select:focus {
+      border-color: var(--accent);
+    }
+    table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    th {
+      background: #141c2e;
+      color: var(--text-muted);
+      font-weight: 600;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      text-align: left;
+      padding: 0.75rem 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+    td {
+      padding: 0.75rem 1rem;
+      border-bottom: 1px solid #1a2333;
+      font-size: 13px;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(255, 255, 255, 0.02); }
+    .method {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-weight: 700;
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .method-get { background: rgba(2, 132, 199, 0.2); color: #38bdf8; }
+    .method-post { background: rgba(5, 150, 105, 0.2); color: #34d399; }
+    .method-put { background: rgba(217, 119, 6, 0.2); color: #fbbf24; }
+    .method-delete { background: rgba(220, 38, 38, 0.2); color: #f87171; }
+    .method-patch { background: rgba(124, 58, 237, 0.2); color: #c084fc; }
+    .status-badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-weight: 700;
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .status-2xx { background: rgba(16, 185, 129, 0.15); color: #10b981; }
+    .status-3xx { background: rgba(59, 130, 246, 0.15); color: #60a5fa; }
+    .status-4xx { background: rgba(245, 158, 11, 0.15); color: #f59e0b; }
+    .status-5xx { background: rgba(239, 68, 68, 0.15); color: #ef4444; }
+    .duration-fast { color: #34d399; }
+    .duration-medium { color: #fbbf24; }
+    .duration-slow { color: #f87171; font-weight: 700; }
+    .uri-cell {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #e2e8f0;
+      word-break: break-all;
+    }
+    /* Detail modal */
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.7);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      z-index: 50;
+    }
+    .modal {
+      background: #111827;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      max-width: 750px;
+      width: 100%;
+      max-height: 85vh;
+      overflow-y: auto;
+      padding: 1.5rem;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+    }
+    pre {
+      background: #090d16;
+      border: 1px solid #1f2937;
+      padding: 0.75rem;
+      border-radius: 8px;
+      font-size: 12px;
+      overflow-x: auto;
+      color: #cbd5e1;
+      margin-top: 0.5rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logo">S</div>
+      <div>
+        <div style="display:flex; align-items:center; gap:0.5rem;">
+          <span class="title">Syathir Telescope</span>
+          <span class="badge badge-dev">v1.0 Profiler</span>
+        </div>
+        <p style="font-size: 11px; color: var(--text-muted);">Real-Time Monolith Introspection Engine</p>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="refresh-btn" onclick="fetchEntries()">Refresh</button>
+      <button id="live-btn" class="btn-accent" onclick="toggleLive()">Live: ON (2s)</button>
+      <button onclick="clearEntries()">Clear All</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">Total Requests</div>
+        <div class="stat-value" id="kpi-total">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Avg Latency</div>
+        <div class="stat-value" id="kpi-avg">0 ms</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">P95 Latency</div>
+        <div class="stat-value" id="kpi-p95">0 ms</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Error Rate</div>
+        <div class="stat-value" id="kpi-errors">0%</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Memory RSS</div>
+        <div class="stat-value" id="kpi-memory">-</div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="filters">
+        <input type="text" id="search-input" placeholder="Search URI / method..." oninput="fetchEntries()">
+        <select id="method-select" onchange="fetchEntries()">
+          <option value="">All Methods</option>
+          <option value="GET">GET</option>
+          <option value="POST">POST</option>
+          <option value="PUT">PUT</option>
+          <option value="DELETE">DELETE</option>
+          <option value="PATCH">PATCH</option>
+        </select>
+        <select id="status-select" onchange="fetchEntries()">
+          <option value="">All Statuses</option>
+          <option value="200">200 OK</option>
+          <option value="400">400 Bad Request</option>
+          <option value="401">401 Unauthorized</option>
+          <option value="404">404 Not Found</option>
+          <option value="500">500 Server Error</option>
+        </select>
+      </div>
+      <div style="font-size:12px; color:var(--text-muted);" id="count-label">
+        Showing 0 requests
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Method</th>
+          <th>Status</th>
+          <th>URI</th>
+          <th>Duration</th>
+          <th>Time</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="entries-body">
+        <tr>
+          <td colspan="6" style="text-align:center; color:var(--text-muted); padding: 2rem;">
+            No requests recorded yet. Hit your application endpoints to see live traces.
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </main>
+
+  <div class="modal-overlay" id="modal-overlay" onclick="closeModal(event)">
+    <div class="modal" id="modal-content">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem;">
+        <h3 id="modal-title" style="font-size:1.1rem; font-weight:700;">Request Details</h3>
+        <button onclick="document.getElementById('modal-overlay').style.display='none'">Close</button>
+      </div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+  <script>
+    let liveInterval = null;
+    let entriesData = [];
+
+    function formatBytes(bytes) {
+      if (!bytes || bytes === 0) return '-';
+      const mb = (bytes / (1024 * 1024)).toFixed(1);
+      return mb + ' MB';
+    }
+
+    async function fetchEntries() {
+      const search = document.getElementById('search-input').value;
+      const method = document.getElementById('method-select').value;
+      const status = document.getElementById('status-select').value;
+
+      let url = '/__syathir/telescope/api/entries?';
+      if (search) url += `search=${encodeURIComponent(search)}&`;
+      if (method) url += `method=${encodeURIComponent(method)}&`;
+      if (status) url += `status=${encodeURIComponent(status)}&`;
+
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const data = await res.json();
+        entriesData = data.entries;
+
+        // Update KPIs
+        document.getElementById('kpi-total').textContent = data.summary.total_requests;
+        document.getElementById('kpi-avg').textContent = data.summary.avg_duration_ms + ' ms';
+        document.getElementById('kpi-p95').textContent = data.summary.p95_duration_ms + ' ms';
+        document.getElementById('kpi-errors').textContent = data.summary.error_rate_percent + '%';
+        document.getElementById('kpi-memory').textContent = formatBytes(data.summary.memory_rss_bytes);
+        document.getElementById('count-label').textContent = `Showing ${data.entries.length} of ${data.summary.total_requests} requests`;
+
+        renderTable(data.entries);
+      } catch (e) {
+        console.error("Failed to load telescope entries:", e);
+      }
+    }
+
+    function renderTable(entries) {
+      const tbody = document.getElementById('entries-body');
+      if (!entries || entries.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:2rem;">No matching requests found.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = entries.map((e, idx) => {
+        const methodClass = 'method-' + e.method.toLowerCase();
+        let statusClass = 'status-2xx';
+        if (e.status >= 300 && e.status < 400) statusClass = 'status-3xx';
+        else if (e.status >= 400 && e.status < 500) statusClass = 'status-4xx';
+        else if (e.status >= 500) statusClass = 'status-5xx';
+
+        let durationClass = 'duration-fast';
+        if (e.duration_ms > 200) durationClass = 'duration-slow';
+        else if (e.duration_ms > 50) durationClass = 'duration-medium';
+
+        const timeStr = new Date(e.timestamp).toLocaleTimeString();
+
+        return `<tr>
+          <td><span class="method ${methodClass}">${e.method}</span></td>
+          <td><span class="status-badge ${statusClass}">${e.status}</span></td>
+          <td class="uri-cell">${escapeHtml(e.uri)}</td>
+          <td><span class="${durationClass}">${e.duration_ms} ms</span></td>
+          <td style="color:var(--text-muted);">${timeStr}</td>
+          <td><button onclick="showDetails(${idx})">Inspect</button></td>
+        </tr>`;
+      }).join('');
+    }
+
+    function escapeHtml(str) {
+      return (str || '').replace(/[&<>"']/g, m => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
+      }[m]));
+    }
+
+    function showDetails(idx) {
+      const e = entriesData[idx];
+      if (!e) return;
+      document.getElementById('modal-title').textContent = `${e.method} ${e.uri} (${e.status})`;
+      document.getElementById('modal-body').innerHTML = `
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:0.5rem; margin-bottom:1rem; font-size:12px;">
+          <div><strong style="color:var(--text-muted)">Request ID:</strong> <span style="font-family:monospace">${e.id}</span></div>
+          <div><strong style="color:var(--text-muted)">Timestamp:</strong> ${e.timestamp}</div>
+          <div><strong style="color:var(--text-muted)">Client IP:</strong> ${e.ip || 'Unknown'}</div>
+          <div><strong style="color:var(--text-muted)">Duration:</strong> ${e.duration_ms} ms</div>
+        </div>
+        <h4 style="font-size:12px; text-transform:uppercase; color:var(--text-muted); margin-top:1rem;">Request Headers</h4>
+        <pre>${escapeHtml(JSON.stringify(e.headers, null, 2))}</pre>
+      `;
+      document.getElementById('modal-overlay').style.display = 'flex';
+    }
+
+    function closeModal(evt) {
+      if (evt.target.id === 'modal-overlay') {
+        document.getElementById('modal-overlay').style.display = 'none';
+      }
+    }
+
+    async function clearEntries() {
+      if (!confirm("Clear all recorded request logs?")) return;
+      await fetch('/__syathir/telescope/api/clear', { method: 'DELETE' });
+      fetchEntries();
+    }
+
+    function toggleLive() {
+      const btn = document.getElementById('live-btn');
+      if (liveInterval) {
+        clearInterval(liveInterval);
+        liveInterval = null;
+        btn.textContent = 'Live: OFF';
+        btn.classList.remove('btn-accent');
+      } else {
+        liveInterval = setInterval(fetchEntries, 2000);
+        btn.textContent = 'Live: ON (2s)';
+        btn.classList.add('btn-accent');
+      }
+    }
+
+    // Auto-start live polling
+    toggleLive();
+    fetchEntries();
+  </script>
+</body>
+</html>"##;
+
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], Html(html))
+}
+
+/// Mounts the Syathir Telescope dashboard and API endpoints into an Axum router.
+pub fn telescope_routes(telescope: Arc<Telescope>) -> Router {
+    Router::new()
+        .route("/__syathir/telescope", get(telescope_dashboard))
+        .route("/__syathir/telescope/api/entries", get(telescope_api_entries))
+        .route("/__syathir/telescope/api/clear", delete(telescope_api_clear))
+        .with_state(telescope)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_telescope_ring_buffer() {
+        let telescope = Telescope::new(TelescopeConfig {
+            capacity: 3,
+            ignore_paths: vec![],
+        });
+
+        assert_eq!(telescope.len().await, 0);
+        assert!(telescope.is_empty().await);
+
+        for i in 1..=5 {
+            telescope
+                .record(TelescopeEntry {
+                    id: format!("req-{}", i),
+                    timestamp: "2026-10-26T00:00:00Z".to_string(),
+                    method: "GET".to_string(),
+                    uri: format!("/api/item/{}", i),
+                    status: 200,
+                    duration_ms: 10.0 * (i as f64),
+                    ip: Some("127.0.0.1".to_string()),
+                    memory_bytes: None,
+                    headers: HashMap::new(),
+                })
+                .await;
+        }
+
+        assert_eq!(telescope.len().await, 3);
+        let entries = telescope.entries().await;
+        assert_eq!(entries[0].id, "req-5");
+        assert_eq!(entries[1].id, "req-4");
+        assert_eq!(entries[2].id, "req-3");
+
+        let summary = telescope.summary().await;
+        assert_eq!(summary.total_requests, 3);
+        assert_eq!(summary.error_count, 0);
+
+        telescope.clear().await;
+        assert_eq!(telescope.len().await, 0);
+    }
+}
