@@ -95,3 +95,24 @@ async fn test_locale_middleware_detection() {
         .unwrap();
     assert_eq!(String::from_utf8(body_override.to_vec()).unwrap(), "ja");
 }
+
+#[tokio::test]
+async fn test_load_directory() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let dir_path = temp_dir.path();
+    std::fs::write(dir_path.join("en.json"), r#"{"welcome": "Welcome, :name!"}"#).unwrap();
+    std::fs::write(dir_path.join("id.json"), r#"{"welcome": "Selamat datang, :name!"}"#).unwrap();
+
+    let translator = Translator::new();
+    let count = translator.load_directory(dir_path).await.unwrap();
+    assert_eq!(count, 2);
+
+    assert_eq!(
+        translator.trans("en", "welcome", &[("name", "Alice")]).await,
+        "Welcome, Alice!"
+    );
+    assert_eq!(
+        translator.trans("id", "welcome", &[("name", "Budi")]).await,
+        "Selamat datang, Budi!"
+    );
+}

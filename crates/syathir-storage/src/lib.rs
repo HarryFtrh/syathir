@@ -42,6 +42,12 @@ pub trait Driver: Send + Sync {
         let bytes = self.get(path).await?;
         Ok(Box::new(std::io::Cursor::new(bytes)))
     }
+
+    /// Return the file size in bytes, or NotFound if the file does not exist.
+    async fn size(&self, path: &str) -> Result<u64> {
+        let bytes = self.get(path).await?;
+        Ok(bytes.len() as u64)
+    }
 }
 
 fn validate_relative_path(path: &str) -> Result<&str> {
@@ -169,6 +175,17 @@ impl Driver for LocalDisk {
             Err(e) => Err(e.into()),
         }
     }
+
+    async fn size(&self, path: &str) -> Result<u64> {
+        let full = self.resolve(path)?;
+        match fs::metadata(full).await {
+            Ok(meta) => Ok(meta.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(SyathirError::NotFound(format!("File not found: '{path}'")))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
 }
 
 /// In-memory disk for tests.
@@ -208,6 +225,15 @@ impl Driver for MemoryDisk {
         let clean = validate_relative_path(path)?;
         Ok(self.files.read().await.contains_key(clean))
     }
+
+    async fn size(&self, path: &str) -> Result<u64> {
+        let clean = validate_relative_path(path)?;
+        let files = self.files.read().await;
+        match files.get(clean) {
+            Some(data) => Ok(data.len() as u64),
+            None => Err(SyathirError::NotFound(format!("File not found: '{path}'"))),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -226,6 +252,11 @@ impl Disk {
 
     pub async fn get(&self, path: &str) -> Result<Vec<u8>> {
         self.driver.get(path).await
+    }
+
+    /// Return the size of the file in bytes.
+    pub async fn size(&self, path: &str) -> Result<u64> {
+        self.driver.size(path).await
     }
 
     /// Stream an AsyncRead source directly from this storage disk.
@@ -315,6 +346,11 @@ impl Storage {
 
     pub async fn get(&self, path: &str) -> Result<Vec<u8>> {
         self.default_disk()?.get(path).await
+    }
+
+    /// Return the size of the file on the default storage disk in bytes.
+    pub async fn size(&self, path: &str) -> Result<u64> {
+        self.default_disk()?.size(path).await
     }
 
     /// Stream an AsyncRead source directly from the default storage disk.
@@ -611,6 +647,7 @@ mod tests {
 
         // Put a file and test get_stream
         disk.put("stream_test.txt", b"hello streaming world!").await.unwrap();
+        assert_eq!(disk.size("stream_test.txt").await.unwrap(), 22);
 
         let mut stream = disk.get_stream("stream_test.txt").await.unwrap();
         let mut buf = Vec::new();
@@ -620,5 +657,6 @@ mod tests {
         // Test stream on missing file
         let stream_res = disk.get_stream("missing_stream.txt").await;
         assert!(matches!(stream_res, Err(SyathirError::NotFound(_))));
+        assert!(matches!(disk.size("missing_stream.txt").await, Err(SyathirError::NotFound(_))));
     }
 }

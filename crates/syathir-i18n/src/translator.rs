@@ -72,6 +72,30 @@ impl Translator {
         Ok(())
     }
 
+    /// Automatically scan a directory and load all `.json` files.
+    /// E.g. `lang/en.json` -> loaded under `"en"`.
+    /// `lang/id.json` -> loaded under `"id"`.
+    /// Returns the number of loaded translation files.
+    pub async fn load_directory(&self, dir_path: impl AsRef<std::path::Path>) -> Result<usize> {
+        let dir = dir_path.as_ref();
+        if !dir.exists() || !dir.is_dir() {
+            return Ok(0);
+        }
+        let entries = std::fs::read_dir(dir).map_err(SyathirError::from)?;
+        let mut loaded = 0;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Some(locale) = path.file_stem().and_then(|s| s.to_str()) {
+                    let content = std::fs::read_to_string(&path).map_err(SyathirError::from)?;
+                    self.load_json(locale, &content).await?;
+                    loaded += 1;
+                }
+            }
+        }
+        Ok(loaded)
+    }
+
     async fn get_raw(&self, locale: &str, key: &str) -> Option<String> {
         let read = self.translations.read().await;
         let lower_locale = locale.trim().to_lowercase();
