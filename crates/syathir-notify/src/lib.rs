@@ -10,6 +10,8 @@ pub mod notifier;
 
 #[cfg(feature = "database-channel")]
 pub use channels::SqlDatabaseChannel;
+#[cfg(feature = "http-client")]
+pub use channels::HttpWebhookChannel;
 pub use channels::{
     CustomChannel, DatabaseChannel, LogDatabase, LogWebhookChannel, MemoryDatabase,
     MemoryWebhookChannel, WebhookChannel,
@@ -226,5 +228,18 @@ mod tests {
         let slack_msgs = slack_channel.messages.read().await;
         assert_eq!(slack_msgs.len(), 1);
         assert_eq!(slack_msgs[0], "User user-999 triggered order.completed");
+    }
+
+    #[cfg(feature = "http-client")]
+    #[tokio::test]
+    async fn test_http_webhook_channel_helpers() {
+        let slack = HttpWebhookChannel::slack("System alert: high load");
+        assert_eq!(slack["text"], "System alert: high load");
+
+        let discord = HttpWebhookChannel::discord("New signup registered");
+        assert_eq!(discord["content"], "New signup registered");
+
+        let channel = HttpWebhookChannel::new();
+        let _ = channel.clone();
     }
 }

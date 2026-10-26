@@ -429,3 +429,74 @@ impl WebhookChannel for LogWebhookChannel {
         Ok(())
     }
 }
+
+/// HTTP-backed webhook dispatcher with customizable client, timeouts, and payload builders.
+#[cfg(feature = "http-client")]
+#[derive(Clone)]
+pub struct HttpWebhookChannel {
+    client: reqwest::Client,
+}
+
+#[cfg(feature = "http-client")]
+impl HttpWebhookChannel {
+    pub fn new() -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self { client }
+    }
+
+    pub fn with_client(client: reqwest::Client) -> Self {
+        Self { client }
+    }
+
+    pub fn with_timeout(timeout: std::time::Duration) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(timeout)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self { client }
+    }
+
+    /// Build a standard Slack incoming webhook JSON payload.
+    pub fn slack(text: impl Into<String>) -> Value {
+        serde_json::json!({ "text": text.into() })
+    }
+
+    /// Build a standard Discord webhook JSON payload.
+    pub fn discord(content: impl Into<String>) -> Value {
+        serde_json::json!({ "content": content.into() })
+    }
+}
+
+#[cfg(feature = "http-client")]
+impl Default for HttpWebhookChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "http-client")]
+#[async_trait]
+impl WebhookChannel for HttpWebhookChannel {
+    async fn send(&self, webhook_url: &str, payload: Value) -> Result<()> {
+        let response = self
+            .client
+            .post(webhook_url)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Webhook HTTP request failed: {e}")))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let error_body = response.text().await.unwrap_or_default();
+            return Err(SyathirError::Internal(format!(
+                "Webhook endpoint returned HTTP error {status}: {error_body}"
+            )));
+        }
+
+        Ok(())
+    }
+}

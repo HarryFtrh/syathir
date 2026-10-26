@@ -162,3 +162,67 @@ pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
         )
     })
 }
+
+/// A rate limiting tier defining the client identification key, quota limit, and window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RateLimitTier {
+    pub key: String,
+    pub limit: u64,
+    pub window: Duration,
+}
+
+impl RateLimitTier {
+    pub fn new(key: impl Into<String>, limit: u64, window: Duration) -> Self {
+        Self {
+            key: key.into(),
+            limit,
+            window,
+        }
+    }
+
+    pub fn per_second(key: impl Into<String>, limit: u64) -> Self {
+        Self::new(key, limit, WINDOW_PER_SECOND)
+    }
+
+    pub fn per_minute(key: impl Into<String>, limit: u64) -> Self {
+        Self::new(key, limit, WINDOW_PER_MINUTE)
+    }
+
+    pub fn per_hour(key: impl Into<String>, limit: u64) -> Self {
+        Self::new(key, limit, WINDOW_PER_HOUR)
+    }
+}
+
+pub type TierResolver = Arc<dyn Fn(&Request) -> RateLimitTier + Send + Sync>;
+
+/// Multi-tier dynamic rate limiter (e.g. guests vs authenticated users vs premium API tiers).
+#[derive(Clone)]
+pub struct TieredLimiter {
+    pub(crate) driver: Arc<dyn LimiterDriver>,
+    pub(crate) resolver: TierResolver,
+}
+
+impl TieredLimiter {
+    pub fn new<F>(resolver: F) -> Self
+    where
+        F: Fn(&Request) -> RateLimitTier + Send + Sync + 'static,
+    {
+        Self {
+            driver: Arc::new(MemoryLimiter::new()),
+            resolver: Arc::new(resolver),
+        }
+    }
+
+    pub fn with_driver(mut self, driver: Arc<dyn LimiterDriver>) -> Self {
+        self.driver = driver;
+        self
+    }
+
+    pub async fn check(&self, tier: &RateLimitTier) -> Result<RateLimitStatus> {
+        self.driver.hit(&tier.key, tier.limit, tier.window).await
+    }
+
+    pub async fn reset(&self, key: &str) -> Result<()> {
+        self.driver.reset(key).await
+    }
+}

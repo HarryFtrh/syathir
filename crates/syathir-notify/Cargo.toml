@@ -6,11 +6,13 @@ license.workspace = true
 description = "Notification DX for Syathir — multi-channel notify"
 
 [features]
-default = ["database-channel"]
+default = ["database-channel", "http-client"]
 database-channel = ["dep:sea-orm"]
+http-client = ["dep:reqwest"]
 
 [dependencies]
 async-trait = { workspace = true }
+reqwest = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 syathir-core = { workspace = true }

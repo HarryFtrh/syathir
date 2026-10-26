@@ -17,5 +17,5 @@ pub use driver::{LimiterDriver, RateLimitStatus};
 pub use drivers::MemoryLimiter;
 #[cfg(feature = "redis-driver")]
 pub use drivers::RedisLimiter;
-pub use manager::{KeyExtractor, Limiter};
-pub use middleware::rate_limit_middleware;
+pub use manager::{KeyExtractor, Limiter, RateLimitTier, TierResolver, TieredLimiter};
+pub use middleware::{rate_limit_middleware, tiered_rate_limit_middleware};
