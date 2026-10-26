@@ -56,6 +56,12 @@ impl<T: Send + 'static> Pipeline<T> {
         self
     }
 
+    /// Add multiple boxed pipes to the pipeline.
+    pub fn through_pipes(mut self, mut pipes: Vec<Box<dyn Pipe<T>>>) -> Self {
+        self.pipes.append(&mut pipes);
+        self
+    }
+
     /// Add an async closure directly as a pipeline step.
     pub fn through_fn<F, Fut>(self, f: F) -> Self
     where
@@ -87,6 +93,11 @@ impl<T: Send + 'static> Pipeline<T> {
 
     pub async fn finish(self) -> Result<T> {
         self.then(|v| v).await
+    }
+
+    /// Alias for `finish()` to align with Laravel Pipeline `then_return`.
+    pub async fn then_return(self) -> Result<T> {
+        self.finish().await
     }
 }
 

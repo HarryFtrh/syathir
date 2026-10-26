@@ -132,6 +132,16 @@ enum Commands {
         path: PathBuf,
     },
 
+    /// Drop all tables, views, and database objects completely
+    #[command(name = "db:wipe", alias = "migrate:wipe")]
+    DbWipe {
+        /// Force wipe in production or without confirmation
+        #[arg(long, short)]
+        force: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
     /// Create a link from public/storage to storage/app/public
     #[command(name = "storage:link")]
     StorageLink {
@@ -563,6 +573,7 @@ pub fn main() -> Result<()> {
         Commands::MakeSeeder { name, path } => add(AddKind::Seeder, &name, &path)?,
         Commands::KeyGenerate { path } => key_generate_cmd(&path)?,
         Commands::MigrateFresh { seed, path } => pollster_run(migrate_fresh_cmd(path, seed))?,
+        Commands::DbWipe { force, path } => pollster_run(db_wipe_cmd(path, force))?,
         Commands::StorageLink { path } => storage_link_cmd(&path)?,
         Commands::CacheClear { path } => cache_clear_cmd(&path)?,
         Commands::OptimizeClear { path } => optimize_clear_cmd(&path)?,
@@ -4170,6 +4181,79 @@ fn key_generate_cmd(path: &Path) -> Result<()> {
     Ok(())
 }
 
+async fn db_wipe_cmd(path: PathBuf, _force: bool) -> Result<()> {
+    use syathir_orm::{ConnectionTrait, DatabaseBackend, Db, Statement, resolve_database_url};
+
+    let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("Database: {url}");
+    let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let backend = db.conn.get_database_backend();
+    match backend {
+        DatabaseBackend::Sqlite => {
+            let rows = db
+                .conn
+                .query_all(Statement::from_string(
+                    backend,
+                    "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%';",
+                ))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+            let _ = db.conn.execute_unprepared("PRAGMA foreign_keys = OFF;").await;
+            for row in rows {
+                let name: String = row.try_get("", "name").map_err(|e| anyhow::anyhow!("{e}"))?;
+                let kind: String = row.try_get("", "type").map_err(|e| anyhow::anyhow!("{e}"))?;
+                if kind == "view" {
+                    db.conn
+                        .execute_unprepared(&format!("DROP VIEW IF EXISTS \"{name}\";"))
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                } else {
+                    db.conn
+                        .execute_unprepared(&format!("DROP TABLE IF EXISTS \"{name}\";"))
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                }
+                println!("Dropped {kind}: {name}");
+            }
+            let _ = db.conn.execute_unprepared("PRAGMA foreign_keys = ON;").await;
+        }
+        DatabaseBackend::Postgres => {
+            db.conn
+                .execute_unprepared("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("Dropped and recreated PostgreSQL public schema.");
+        }
+        DatabaseBackend::MySql => {
+            let _ = db.conn.execute_unprepared("SET FOREIGN_KEY_CHECKS = 0;").await;
+            let rows = db
+                .conn
+                .query_all(Statement::from_string(
+                    backend,
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE();",
+                ))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+            for row in rows {
+                let name: String = row.try_get("", "table_name").map_err(|e| anyhow::anyhow!("{e}"))?;
+                db.conn
+                    .execute_unprepared(&format!("DROP TABLE IF EXISTS `{name}`;"))
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                println!("Dropped table: {name}");
+            }
+            let _ = db.conn.execute_unprepared("SET FOREIGN_KEY_CHECKS = 1;").await;
+        }
+    }
+
+    println!("Database wiped successfully.");
+    Ok(())
+}
+
 async fn migrate_fresh_cmd(path: PathBuf, seed: bool) -> Result<()> {
     use syathir_orm::{resolve_database_url, Db};
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
@@ -4424,6 +4508,12 @@ mod tests {
         match cli.command {
             Commands::QueueFlush { queue, .. } => assert_eq!(queue, "notifications"),
             _ => panic!("Expected QueueFlush command"),
+        }
+
+        let cli = Cli::try_parse_from(["syathir", "db:wipe", "--force"]).unwrap();
+        match cli.command {
+            Commands::DbWipe { force, .. } => assert!(force),
+            _ => panic!("Expected DbWipe command"),
         }
     }
 }

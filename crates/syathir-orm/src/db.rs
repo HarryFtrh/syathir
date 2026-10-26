@@ -117,6 +117,21 @@ impl Db {
         let conn = Database::connect(connect)
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
+
+        // On SQLite, enable WAL mode (for file DBs), active foreign key enforcement, and busy_timeout
+        if url.starts_with("sqlite:") {
+            let is_memory = url.starts_with("sqlite::memory:") || url.contains(":memory:");
+            if !is_memory {
+                let _ = conn
+                    .execute_unprepared("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
+                    .await;
+            } else {
+                let _ = conn
+                    .execute_unprepared("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
+                    .await;
+            }
+        }
+
         tracing::info!(backend = %Backend::from_url(url).as_str(), "database connected");
         Ok(Self { conn })
     }
