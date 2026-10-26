@@ -307,4 +307,25 @@ async fn test_cache_lock_get_and_block_helpers() {
     assert_eq!(res2, 42);
 }
 
+#[tokio::test]
+async fn test_cache_increment_and_decrement() {
+    let cache = Cache::memory();
+
+    // Increment non-existent key -> initialized to delta
+    let v1 = cache.increment("counter:hits", 1, Duration::from_secs(60)).await.unwrap();
+    assert_eq!(v1, 1);
+
+    // Increment again by 5
+    let v2 = cache.increment("counter:hits", 5, Duration::from_secs(60)).await.unwrap();
+    assert_eq!(v2, 6);
+
+    // Decrement by 2
+    let v3 = cache.decrement("counter:hits", 2, Duration::from_secs(60)).await.unwrap();
+    assert_eq!(v3, 4);
+
+    // Decrement by 10 (can become negative)
+    let v4 = cache.decrement("counter:hits", 10, Duration::from_secs(60)).await.unwrap();
+    assert_eq!(v4, -6);
+}
+
 

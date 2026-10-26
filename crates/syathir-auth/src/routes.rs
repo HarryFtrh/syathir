@@ -337,6 +337,11 @@ pub async fn forgot_password(
             if !is_prod {
                 res_data.insert("reset_token".into(), json!(token));
             }
+            if let Some(sender) = auth.password_reset_sender() {
+                if let Err(e) = sender.send_reset_instructions(&normalized_email, &token).await {
+                    tracing::error!(error = %e, email = %normalized_email, "Failed to dispatch password reset instructions");
+                }
+            }
         }
     } else {
         // Mitigation against user enumeration timing attacks: perform dummy HMAC to equalize response times

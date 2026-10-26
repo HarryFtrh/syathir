@@ -525,3 +525,42 @@ async fn test_custom_auth_config_propagation() {
     assert!(set_cookie_rem.contains("Domain=example.com"));
     assert!(set_cookie_rem.contains("Max-Age=864000"));
 }
+
+#[tokio::test]
+async fn test_forgot_password_custom_dispatcher() {
+    let password_hash = hash_password("secret123").expect("hash password");
+    let user = User::new(1, "alice@example.com", "Alice");
+    let provider = MemoryUserProvider::from_users([(user, password_hash)]);
+
+    let sent_email = Arc::new(tokio::sync::Mutex::new(None));
+    let sent_token = Arc::new(tokio::sync::Mutex::new(None));
+    let email_capture = sent_email.clone();
+    let token_capture = sent_token.clone();
+
+    let auth = Auth::memory(provider)
+        .with_password_reset_sender(Arc::new(move |email: String, token: String| {
+            let email_cap = email_capture.clone();
+            let token_cap = token_capture.clone();
+            async move {
+                *email_cap.lock().await = Some(email);
+                *token_cap.lock().await = Some(token);
+                Ok(())
+            }
+        }));
+
+    let app = Router::new()
+        .nest("/auth", auth_router())
+        .layer(axum::Extension(auth));
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/auth/forgot-password")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({ "email": "alice@example.com" })).unwrap()))
+        .unwrap();
+
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(sent_email.lock().await.as_deref(), Some("alice@example.com"));
+    assert!(sent_token.lock().await.is_some());
+}

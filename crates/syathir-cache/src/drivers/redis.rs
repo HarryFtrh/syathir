@@ -118,4 +118,26 @@ impl CacheDriver for RedisDriver {
             .map_err(|e| SyathirError::Internal(format!("Redis FLUSHDB failed: {e}")))?;
         Ok(())
     }
+
+    async fn increment(&self, key: &str, delta: i64, ttl: Duration) -> Result<i64> {
+        let mut conn = self.get_conn().await?;
+        let millis = ttl.as_millis().max(1) as u64;
+        let script = redis::Script::new(
+            r#"
+            local val = redis.call("INCRBY", KEYS[1], ARGV[1])
+            if redis.call("PTTL", KEYS[1]) < 0 then
+                redis.call("PEXPIRE", KEYS[1], ARGV[2])
+            end
+            return val
+            "#,
+        );
+        let new_val: i64 = script
+            .key(key)
+            .arg(delta)
+            .arg(millis)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis INCRBY '{key}' failed: {e}")))?;
+        Ok(new_val)
+    }
 }

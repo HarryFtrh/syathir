@@ -106,8 +106,69 @@ impl ViewEngine {
         let val = serde_json::to_value(data)
             .map_err(|e| SyathirError::Internal(format!("Failed to serialize view data: {e}")))?;
 
-        Ok(render_template(template, &val))
+        let expanded = expand_includes(template, &lock, 0)?;
+        Ok(render_template(&expanded, &val))
     }
+}
+
+const MAX_INCLUDE_DEPTH: usize = 10;
+
+/// Recursively expands `@include('partial')` and `@include("partial")` directives.
+fn expand_includes(
+    template: &str,
+    templates: &HashMap<String, String>,
+    depth: usize,
+) -> Result<String> {
+    if depth > MAX_INCLUDE_DEPTH {
+        return Err(SyathirError::Internal(
+            "Maximum view include recursion depth exceeded (circular include detected)".into(),
+        ));
+    }
+
+    let mut out = String::with_capacity(template.len());
+    let mut chars = template.char_indices().peekable();
+
+    while let Some((i, c)) = chars.next() {
+        let remainder = &template[i..];
+        if let Some(after) = remainder.strip_prefix("@include(") {
+            let quote = after.chars().next();
+            if quote == Some('\'') || quote == Some('"') {
+                if let Some(q) = quote {
+                    let inner = &after[1..];
+                    if let Some(end_quote) = inner.find(q) {
+                        let target_name = &inner[..end_quote];
+                        let after_target = inner[end_quote + 1..].trim_start();
+                        if after_target.starts_with(')') {
+                            if let Some(close_paren_offset) = remainder.find(')') {
+                                let skip_len = close_paren_offset + 1;
+
+                                let partial = templates.get(target_name).ok_or_else(|| {
+                                    SyathirError::NotFound(format!(
+                                        "Included view template '{target_name}' not found in registry"
+                                    ))
+                                })?;
+
+                                let expanded_partial = expand_includes(partial, templates, depth + 1)?;
+                                out.push_str(&expanded_partial);
+
+                                while let Some(&(next_idx, _)) = chars.peek() {
+                                    if next_idx < i + skip_len {
+                                        chars.next();
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out.push(c);
+    }
+
+    Ok(out)
 }
 
 static DEFAULT_ENGINE: std::sync::LazyLock<ViewEngine> =
@@ -353,5 +414,23 @@ mod tests {
         let template = "Email: {{ user.profile.email }} | Item: {{ items.0.name }}";
         let rendered = render_template(template, &data);
         assert_eq!(rendered, "Email: user@example.com | Item: First Item");
+    }
+
+    #[test]
+    fn test_view_includes_and_recursion_limit() {
+        let engine = ViewEngine::new();
+        engine.register("nav", "<nav>Brand: {{ brand }}</nav>");
+        engine.register("footer", "<footer>Copyright 2026</footer>");
+        engine.register("page", "<div>@include('nav')<main>Welcome</main>@include(\"footer\")</div>");
+
+        let res = engine.render("page", &json!({ "brand": "Syathir Enterprise" })).unwrap();
+        assert_eq!(res, "<div><nav>Brand: Syathir Enterprise</nav><main>Welcome</main><footer>Copyright 2026</footer></div>");
+
+        // Test circular recursion limit
+        let circular_engine = ViewEngine::new();
+        circular_engine.register("a", "@include('b')");
+        circular_engine.register("b", "@include('a')");
+        let err = circular_engine.render("a", &json!({})).unwrap_err();
+        assert!(matches!(err, SyathirError::Internal(msg) if msg.contains("recursion depth exceeded")));
     }
 }

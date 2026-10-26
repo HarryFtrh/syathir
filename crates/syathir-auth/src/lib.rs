@@ -294,6 +294,24 @@ pub trait Policy<T: Send + Sync>: Send + Sync {
     }
 }
 
+/// Handler for dispatching password reset instructions (e.g. sending emails or notifications).
+#[async_trait]
+pub trait PasswordResetSender: Send + Sync {
+    /// Send password reset instructions containing `token` to `email`.
+    async fn send_reset_instructions(&self, email: &str, token: &str) -> Result<()>;
+}
+
+#[async_trait]
+impl<F, Fut> PasswordResetSender for F
+where
+    F: Fn(String, String) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+{
+    async fn send_reset_instructions(&self, email: &str, token: &str) -> Result<()> {
+        (self)(email.to_string(), token.to_string()).await
+    }
+}
+
 /// Auth manager — `attempt` / `login` / `logout` / resolve token / session throttling.
 ///
 /// Holds a [`UserProvider`] (who can log in), a [`TokenStore`] (where
@@ -306,6 +324,7 @@ pub struct Auth {
     secret: String,
     cookie_name: String,
     config: syathir_core::config::AuthConfig,
+    password_reset_sender: Option<Arc<dyn PasswordResetSender>>,
 }
 
 impl std::fmt::Debug for Auth {
@@ -409,6 +428,7 @@ impl Auth {
             secret,
             cookie_name,
             config,
+            password_reset_sender: None,
         })
     }
 
@@ -428,7 +448,19 @@ impl Auth {
             secret: secret.into(),
             cookie_name,
             config,
+            password_reset_sender: None,
         }
+    }
+
+    /// Register a custom password reset dispatcher (e.g., mailer or notification sender).
+    pub fn with_password_reset_sender(mut self, sender: Arc<dyn PasswordResetSender>) -> Self {
+        self.password_reset_sender = Some(sender);
+        self
+    }
+
+    /// Access the registered password reset dispatcher, if configured.
+    pub fn password_reset_sender(&self) -> Option<&Arc<dyn PasswordResetSender>> {
+        self.password_reset_sender.as_ref()
     }
 
     /// Access typed authentication configuration.

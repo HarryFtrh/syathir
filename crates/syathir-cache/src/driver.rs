@@ -35,4 +35,13 @@ pub trait CacheDriver: Send + Sync {
 
     /// Clear all keys from the cache.
     async fn flush(&self) -> Result<()>;
+
+    /// Atomically increment an integer value stored at `key` by `delta`.
+    /// If the key does not exist or has expired, it is initialized to `delta` with `ttl`.
+    async fn increment(&self, key: &str, delta: i64, ttl: Duration) -> Result<i64>;
+
+    /// Atomically decrement an integer value stored at `key` by `delta`.
+    async fn decrement(&self, key: &str, delta: i64, ttl: Duration) -> Result<i64> {
+        self.increment(key, -delta, ttl).await
+    }
 }

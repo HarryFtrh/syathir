@@ -138,6 +138,19 @@ impl Cache {
         self.driver.add(&full_key, &json, ttl).await
     }
 
+    /// Atomically increment an integer counter in the cache.
+    /// If the key does not exist or has expired, it is initialized to `delta` with `ttl`.
+    pub async fn increment(&self, key: &str, delta: i64, ttl: Duration) -> Result<i64> {
+        let full_key = self.prefixed_key(key);
+        self.driver.increment(&full_key, delta, ttl).await
+    }
+
+    /// Atomically decrement an integer counter in the cache.
+    pub async fn decrement(&self, key: &str, delta: i64, ttl: Duration) -> Result<i64> {
+        let full_key = self.prefixed_key(key);
+        self.driver.decrement(&full_key, delta, ttl).await
+    }
+
     /// Obtain an atomic distributed lock instance.
     pub fn lock(&self, name: &str, ttl: Duration) -> Lock {
         let full_key = self.prefixed_key(&format!("lock:{name}"));

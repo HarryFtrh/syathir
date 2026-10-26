@@ -97,4 +97,22 @@ impl CacheDriver for MemoryDriver {
         store.clear();
         Ok(())
     }
+
+    async fn increment(&self, key: &str, delta: i64, ttl: Duration) -> Result<i64> {
+        let now = Instant::now();
+        let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
+        let current_val = if let Some((val_str, expires_at)) = store.get(key) {
+            if now < *expires_at {
+                val_str.parse::<i64>().unwrap_or(0)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let new_val = current_val.saturating_add(delta);
+        let expires_at = now + ttl;
+        store.insert(key.to_string(), (new_val.to_string(), expires_at));
+        Ok(new_val)
+    }
 }
