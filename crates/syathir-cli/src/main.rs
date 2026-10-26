@@ -58,7 +58,7 @@ enum Commands {
         /// Parent directory (default: current dir)
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Frontend framework: svelte (default) or vue
+        /// Frontend framework: svelte (default), vue, or react
         #[arg(long, default_value = "svelte")]
         frontend: String,
         /// Reverse proxy profile: pingora (default), caddy, traefik, haproxy, or nginx
@@ -169,7 +169,7 @@ enum Commands {
         path: PathBuf,
     },
 
-    /// Generate migrations, models, requests, resources, and Vue pages from schema.syathir
+    /// Generate migrations, models, requests, resources, and Inertia frontend pages from schema.syathir
     #[command(alias = "codegen")]
     Generate {
         /// Path to schema file (default: schema.syathir)
@@ -181,10 +181,10 @@ enum Commands {
         /// Database dialect (sqlite or postgres)
         #[arg(long, default_value = "postgres")]
         dialect: String,
-        /// Generate Inertia.js Vue 3 pages and TypeScript types
+        /// Generate Inertia.js frontend pages (Svelte, Vue, or React) and TypeScript types
         #[arg(long)]
         inertia: bool,
-        /// Generate backend only (Headless mode: skips Vue pages & TypeScript types)
+        /// Generate backend only (Headless mode: skips frontend pages & TypeScript types)
         #[arg(long)]
         api: bool,
         /// Generate domain-driven modular layout (src/modules/<domain>/)
@@ -449,10 +449,10 @@ enum SchemaCmd {
         /// Database dialect (sqlite or postgres)
         #[arg(long, default_value = "postgres")]
         dialect: String,
-        /// Generate Inertia.js Vue 3 pages and TypeScript types
+        /// Generate Inertia.js frontend pages (Svelte, Vue, or React) and TypeScript types
         #[arg(long)]
         inertia: bool,
-        /// Generate backend only (Headless mode: skips Vue pages & TypeScript types)
+        /// Generate backend only (Headless mode: skips frontend pages & TypeScript types)
         #[arg(long)]
         api: bool,
         /// Generate domain-driven modular layout (src/modules/<domain>/)
@@ -3252,7 +3252,7 @@ fn generate_cmd(
         );
     }
     if opts.inertia {
-        println!("  ✓ Generated Vue 3 Inertia SFCs in resources/js/Pages/ and types in resources/js/types/");
+        println!("  ✓ Generated Inertia frontend pages in resources/js/Pages/ and TypeScript types in resources/js/types/");
     } else if api_only {
         println!("  ✓ Headless API mode: generated backend models, migrations, DTOs, resources, and controllers.");
     }
