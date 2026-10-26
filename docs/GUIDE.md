@@ -407,6 +407,63 @@ curl http://localhost:8080/metrics
 ```
 Outputs `http_requests_total`, `http_request_duration_seconds_bucket`, `http_requests_in_flight`, and `process_uptime_seconds`.
 
+#### K. Tiered Dynamic Rate Limiting & Abuse Prevention
+Differentiate request quotas dynamically within a single route based on user tiers (e.g. Guest vs Standard vs Premium API):
+```rust
+use syathir::prelude::*;
+
+let tiered_limiter = TieredLimiter::new(|req: &Request| {
+    let auth = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("guest");
+
+    if auth.starts_with("Bearer premium-") {
+        RateLimitTier::per_minute(format!("tier:{auth}"), 1000)
+    } else if auth.starts_with("Bearer user-") {
+        RateLimitTier::per_minute(format!("tier:{auth}"), 100)
+    } else {
+        RateLimitTier::per_minute("tier:guest", 10)
+    }
+});
+
+let app = App::new()
+    .with_tiered_limiter(tiered_limiter.clone())
+    .route(
+        "/api/resource",
+        get(resource_handler).layer(from_fn_with_state(tiered_limiter, tiered_rate_limit_middleware)),
+    );
+```
+
+#### L. HTTP Webhook Notifications (Slack & Discord)
+Dispatch notifications to webhook endpoints with built-in formatters and configurable HTTP timeouts:
+```rust
+use syathir::prelude::*;
+
+// Standard Slack incoming webhook payload
+let slack_payload = HttpWebhookChannel::slack("System notification: deployment completed.");
+
+// Standard Discord webhook payload
+let discord_payload = HttpWebhookChannel::discord("Alert: High database load detected.");
+
+let webhook = HttpWebhookChannel::new();
+webhook.send("https://hooks.slack.com/services/...", slack_payload).await?;
+```
+
+#### M. Timezone-Aware Task Scheduling
+Evaluate cron schedules and interval tasks against specific timezones or UTC:
+```rust
+use syathir::prelude::*;
+
+// Run every midnight in Western Indonesia Time (WIB = UTC+7)
+let task_jkt = Task::cron("nightly_report", "0 0 * * *", job(|| async { Ok(()) }))
+    .with_timezone_offset(7 * 3600);
+
+// Run every hour in strict UTC
+let task_utc = Task::cron("hourly_audit", "0 * * * *", job(|| async { Ok(()) }))
+    .utc();
+```
 
 ### 12. Golden Rules
 
@@ -696,6 +753,53 @@ curl http://localhost:8080/metrics
 ```
 Menghasilkan metrik `http_requests_total`, `http_request_duration_seconds_bucket`, `http_requests_in_flight`, dan `process_uptime_seconds`.
 
+#### K. Pembatasan Laju Bertingkat (Tiered Rate Limiting)
+Menerapkan batas kuota permintaan yang berbeda secara dinamis pada route yang sama (misal: Tamu vs Pengguna Terotentikasi vs Akun Premium):
+```rust
+use syathir::prelude::*;
+
+let tiered_limiter = TieredLimiter::new(|req: &Request| {
+    let auth = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("guest");
+
+    if auth.starts_with("Bearer premium-") {
+        RateLimitTier::per_minute(format!("tier:{auth}"), 1000)
+    } else if auth.starts_with("Bearer user-") {
+        RateLimitTier::per_minute(format!("tier:{auth}"), 100)
+    } else {
+        RateLimitTier::per_minute("tier:guest", 10)
+    }
+});
+```
+
+#### L. Notifikasi HTTP Webhook (Slack & Discord)
+Mengirimkan notifikasi ke webhook eksternal menggunakan `HttpWebhookChannel` dengan payload standar dan batas timeout:
+```rust
+use syathir::prelude::*;
+
+let slack_payload = HttpWebhookChannel::slack("Notifikasi: Proses backup database selesai.");
+let discord_payload = HttpWebhookChannel::discord("Peringatan: Penggunaan memori melebihi 85%.");
+
+let webhook = HttpWebhookChannel::new();
+webhook.send("https://hooks.slack.com/services/...", slack_payload).await?;
+```
+
+#### M. Penjadwalan Tugas Berbasis Zona Waktu & UTC
+Mengevaluasi ekspresi cron sesuai dengan zona waktu spesifik atau standar UTC:
+```rust
+use syathir::prelude::*;
+
+// Berjalan setiap tengah malam WIB (UTC+7)
+let task_wib = Task::cron("laporan_malam", "0 0 * * *", job(|| async { Ok(()) }))
+    .with_timezone_offset(7 * 3600);
+
+// Berjalan setiap jam dalam UTC
+let task_utc = Task::cron("audit_per_jam", "0 * * * *", job(|| async { Ok(()) }))
+    .utc();
+```
 
 ### 8. Aturan Emas Arsitektur
 1. **Batasan Modul**: Komunikasi antar modul hanya boleh melalui trait `contract.rs` — jangan pernah mengimpor struct internal lintas modul.
