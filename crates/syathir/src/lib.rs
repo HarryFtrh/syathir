@@ -355,7 +355,8 @@ pub mod prelude {
     pub use syathir_limiter::RedisLimiter;
     #[cfg(feature = "limiter")]
     pub use syathir_limiter::{
-        rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver, MemoryLimiter, RateLimitStatus,
+        rate_limit_middleware, tiered_rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver,
+        MemoryLimiter, RateLimitStatus, RateLimitTier, TierResolver, TieredLimiter,
     };
     #[cfg(all(feature = "mail", feature = "smtp"))]
     pub use syathir_mail::SmtpMailer;
@@ -367,8 +368,9 @@ pub mod prelude {
     pub use syathir_notify::SqlDatabaseChannel;
     #[cfg(feature = "notify")]
     pub use syathir_notify::{
-        Channel, DatabaseChannel, DatabaseNotification, LogDatabase, MemoryDatabase, Notifiable,
-        Notification, Notifier,
+        channels::HttpWebhookChannel, Channel, CustomChannel, DatabaseChannel, DatabaseNotification,
+        LogDatabase, LogWebhookChannel, MemoryDatabase, MemoryWebhookChannel, Notifiable,
+        Notification, Notifier, WebhookChannel,
     };
     #[cfg(feature = "orm")]
     pub use syathir_orm::{

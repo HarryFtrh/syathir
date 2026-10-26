@@ -41,7 +41,7 @@ use syathir_notify::Notifier;
 use syathir_cache::Cache;
 
 #[cfg(feature = "limiter")]
-use syathir_limiter::Limiter;
+use syathir_limiter::{Limiter, TieredLimiter};
 
 #[cfg(feature = "event")]
 use syathir_event::EventBus;
@@ -272,11 +272,18 @@ impl AppCacheExt for App {
 pub trait AppLimiterExt {
     /// Wire rate limiter: registers [`Limiter`] in container & extensions.
     fn with_limiter(self, limiter: Limiter) -> Self;
+
+    /// Wire tiered rate limiter: registers [`TieredLimiter`] in container & extensions.
+    fn with_tiered_limiter(self, limiter: TieredLimiter) -> Self;
 }
 
 #[cfg(feature = "limiter")]
 impl AppLimiterExt for App {
     fn with_limiter(self, limiter: Limiter) -> Self {
+        self.set_service(limiter.clone()).with_extension(limiter)
+    }
+
+    fn with_tiered_limiter(self, limiter: TieredLimiter) -> Self {
         self.set_service(limiter.clone()).with_extension(limiter)
     }
 }
