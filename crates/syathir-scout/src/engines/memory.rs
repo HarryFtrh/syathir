@@ -150,7 +150,7 @@ impl SearchEngine for MemoryEngine {
         let paged_docs = if offset >= matched.len() {
             Vec::new()
         } else {
-            let end = (offset + limit).min(matched.len());
+            let end = offset.saturating_add(limit).min(matched.len());
             matched[offset..end].to_vec()
         };
 

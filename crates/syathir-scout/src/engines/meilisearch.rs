@@ -30,7 +30,7 @@ impl MeilisearchEngine {
         Self {
             client: reqwest::Client::new(),
             host: host.into().trim_end_matches('/').to_string(),
-            api_key,
+            api_key: api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
         }
     }
 
@@ -38,7 +38,12 @@ impl MeilisearchEngine {
         let url = format!("{}{}", self.host, path);
         let mut builder = self.client.request(method, url);
         if let Some(ref key) = self.api_key {
-            builder = builder.header("Authorization", format!("Bearer {key}"));
+            let auth_header = if key.starts_with("Bearer ") {
+                key.clone()
+            } else {
+                format!("Bearer {key}")
+            };
+            builder = builder.header("Authorization", auth_header);
         }
         builder
     }

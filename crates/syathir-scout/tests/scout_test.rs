@@ -234,3 +234,36 @@ async fn test_scout_database_engine_sqlite() {
     let res_after_del = engine.search(&q).await.unwrap();
     assert_eq!(res_after_del.total, 0);
 }
+
+#[tokio::test]
+async fn test_scout_query_offset_underflow_overflow_safety() {
+    // 1. page = 0 must not panic from underflow
+    let q_zero = SearchQuery {
+        index: "items".into(),
+        term: "test".into(),
+        scopes: std::collections::HashMap::new(),
+        filters: std::collections::HashMap::new(),
+        sort_field: None,
+        sort_ascending: true,
+        page: 0,
+        per_page: 20,
+    };
+    assert_eq!(q_zero.offset(), 0);
+
+    // 2. page = u64::MAX must not panic from arithmetic overflow
+    let q_max = SearchQuery {
+        index: "items".into(),
+        term: "test".into(),
+        scopes: std::collections::HashMap::new(),
+        filters: std::collections::HashMap::new(),
+        sort_field: None,
+        sort_ascending: true,
+        page: u64::MAX,
+        per_page: 20,
+    };
+    assert_eq!(q_max.offset(), u64::MAX);
+
+    // 3. Normal pagination
+    let q_normal = SearchQuery::new("items", "test").paginate(3, 15);
+    assert_eq!(q_normal.offset(), 30);
+}

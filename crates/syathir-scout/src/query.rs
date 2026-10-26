@@ -85,7 +85,7 @@ impl SearchQuery {
 
     /// Calculate offset for database or engine pagination.
     pub fn offset(&self) -> u64 {
-        (self.page - 1) * self.per_page
+        self.page.saturating_sub(1).saturating_mul(self.per_page)
     }
 }
 
