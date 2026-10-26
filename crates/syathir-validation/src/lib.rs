@@ -98,6 +98,39 @@ where
     }
 }
 
+/// Extractor that deserializes URL path parameters and runs `Validate`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ValidatedPath<T>(pub T);
+
+impl<T> std::ops::Deref for ValidatedPath<T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for ValidatedPath<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<S, T> FromRequestParts<S> for ValidatedPath<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Validate + Send,
+{
+    type Rejection = ValidationRejection;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let axum::extract::Path(value) = axum::extract::Path::<T>::from_request_parts(parts, state)
+            .await
+            .map_err(|e| ValidationRejection::message_only(e.to_string()))?;
+        value.validate().map_err(ValidationRejection::from_errors)?;
+        Ok(ValidatedPath(value))
+    }
+}
+
 #[derive(Debug)]
 pub struct ValidationRejection {
     pub message: String,
@@ -350,5 +383,36 @@ mod tests {
         assert!(map.contains_key("primary.sku"));
         assert!(map.contains_key("items.1.sku"));
         assert!(!map.contains_key("items.0.sku"));
+    }
+
+    #[derive(Deserialize, Validate, Debug)]
+    struct ProductPath {
+        #[validate(range(min = 1, max = 9999))]
+        id: u64,
+    }
+
+    #[tokio::test]
+    async fn test_validated_path_extraction() {
+        use tower::ServiceExt;
+        let app = axum::Router::new().route(
+            "/products/{id}",
+            axum::routing::get(|ValidatedPath(path): ValidatedPath<ProductPath>| async move {
+                axum::Json(json!({ "id": path.id }))
+            }),
+        );
+
+        let req = Request::builder()
+            .uri("/products/42")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let req_invalid = Request::builder()
+            .uri("/products/0")
+            .body(Body::empty())
+            .unwrap();
+        let res_invalid = app.oneshot(req_invalid).await.unwrap();
+        assert_eq!(res_invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 }

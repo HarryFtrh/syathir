@@ -72,6 +72,31 @@ impl EventBus {
         self.listen(FnListener(handler));
     }
 
+    /// Check whether any listeners are registered for an event type.
+    pub fn has_listeners<E: Event>(&self) -> bool {
+        self.listener_count::<E>() > 0
+    }
+
+    /// Return the count of registered listeners for an event type.
+    pub fn listener_count<E: Event>(&self) -> usize {
+        let type_id = TypeId::of::<E>();
+        let map = self.listeners.read().unwrap_or_else(|e| e.into_inner());
+        map.get(&type_id).map(|l| l.len()).unwrap_or(0)
+    }
+
+    /// Clear all listeners registered for a specific event type.
+    pub fn clear_listeners<E: Event>(&self) {
+        let type_id = TypeId::of::<E>();
+        let mut map = self.listeners.write().unwrap_or_else(|e| e.into_inner());
+        map.remove(&type_id);
+    }
+
+    /// Clear all registered event listeners across all events.
+    pub fn clear_all_listeners(&self) {
+        let mut map = self.listeners.write().unwrap_or_else(|e| e.into_inner());
+        map.clear();
+    }
+
     /// Dispatch an event to all registered listeners.
     pub async fn dispatch<E: Event>(&self, event: E) -> Result<()> {
         let type_id = TypeId::of::<E>();

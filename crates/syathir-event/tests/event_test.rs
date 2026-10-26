@@ -77,6 +77,13 @@ async fn test_event_bus_dispatch_and_multiple_listeners() {
 
     assert_eq!(email_counter.load(Ordering::SeqCst), 1);
     assert_eq!(audit_counter.load(Ordering::SeqCst), 1);
+
+    assert!(bus.has_listeners::<UserRegistered>());
+    assert_eq!(bus.listener_count::<UserRegistered>(), 2);
+
+    bus.clear_listeners::<UserRegistered>();
+    assert!(!bus.has_listeners::<UserRegistered>());
+    assert_eq!(bus.listener_count::<UserRegistered>(), 0);
 }
 
 #[test]

@@ -61,6 +61,15 @@ impl ResourceObject {
         }
     }
 
+    /// Include `key` with value `val` only if `opt` is `Some(val)`.
+    pub fn when_some<V: Serialize>(self, key: impl Into<String>, opt: Option<V>) -> Self {
+        if let Some(val) = opt {
+            self.put(key, val)
+        } else {
+            self
+        }
+    }
+
     /// Merge another object’s fields.
     pub fn merge(mut self, other: ResourceObject) -> Self {
         for (k, v) in other.map {
@@ -211,6 +220,30 @@ impl PaginationMeta {
             total_pages,
         }
     }
+
+    pub fn has_next_page(&self) -> bool {
+        self.page < self.total_pages
+    }
+
+    pub fn has_prev_page(&self) -> bool {
+        self.page > 1
+    }
+
+    pub fn next_page(&self) -> Option<u64> {
+        if self.has_next_page() {
+            Some(self.page + 1)
+        } else {
+            None
+        }
+    }
+
+    pub fn prev_page(&self) -> Option<u64> {
+        if self.has_prev_page() {
+            Some(self.page - 1)
+        } else {
+            None
+        }
+    }
 }
 
 /// Standard envelope for paginated resource responses.
@@ -271,6 +304,22 @@ mod tests {
         assert_eq!(meta.total_pages, 3);
         assert_eq!(meta.page, 1);
         assert_eq!(meta.total, 45);
+        assert!(meta.has_next_page());
+        assert!(!meta.has_prev_page());
+        assert_eq!(meta.next_page(), Some(2));
+        assert_eq!(meta.prev_page(), None);
+
+        let mid = PaginationMeta::new(2, 20, 45);
+        assert!(mid.has_next_page());
+        assert!(mid.has_prev_page());
+        assert_eq!(mid.next_page(), Some(3));
+        assert_eq!(mid.prev_page(), Some(1));
+
+        let last = PaginationMeta::new(3, 20, 45);
+        assert!(!last.has_next_page());
+        assert!(last.has_prev_page());
+        assert_eq!(last.next_page(), None);
+        assert_eq!(last.prev_page(), Some(2));
 
         let zero_page = PaginationMeta::new(0, 20, 45);
         assert_eq!(zero_page.page, 1);
@@ -278,8 +327,12 @@ mod tests {
         let obj = ResourceObject::new()
             .when_with(true, "computed", || 42)
             .when_with(false, "skipped", || -> i32 { panic!("should not be called") })
+            .when_some("bio", Some("Rust Engineer"))
+            .when_some::<String>("avatar", None)
             .into_value();
         assert_eq!(obj["computed"], 42);
+        assert_eq!(obj["bio"], "Rust Engineer");
+        assert!(obj.get("avatar").is_none());
         assert!(obj.get("skipped").is_none());
     }
 
