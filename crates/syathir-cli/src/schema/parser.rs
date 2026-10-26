@@ -419,13 +419,15 @@ impl Parser {
                     let mut end_pos = self.previous_position();
 
                     while !self.is_eof() {
-                        let tok = self.peek().cloned().unwrap();
+                        let Some(tok) = self.peek().cloned() else {
+                            break;
+                        };
                         if tok.kind == TokenKind::LParen {
                             depth += 1;
                         } else if tok.kind == TokenKind::RParen {
                             depth -= 1;
                             if depth == 0 {
-                                let rparen = self.advance().unwrap();
+                                let rparen = self.expect_token(TokenKind::RParen)?;
                                 end_pos = rparen.span.end;
                                 break;
                             }

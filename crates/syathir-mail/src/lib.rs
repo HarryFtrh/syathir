@@ -533,7 +533,7 @@ impl Mailer for SmtpMailer {
                 let ct = att
                     .content_type
                     .parse()
-                    .unwrap_or(ContentType::parse("application/octet-stream").unwrap());
+                    .unwrap_or(ContentType::TEXT_PLAIN);
                 let lettre_att =
                     LettreAttachment::new(att.filename.clone()).body(att.data.clone(), ct);
                 multipart = multipart.singlepart(lettre_att);

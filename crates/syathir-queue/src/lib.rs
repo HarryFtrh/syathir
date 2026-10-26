@@ -1765,6 +1765,35 @@ impl DatabaseQueue {
         Ok(true)
     }
 
+    pub fn db(&self) -> &sea_orm::DatabaseConnection {
+        &self.db
+    }
+
+    /// Flush all permanently failed jobs from the dead-letter table and return the number of removed jobs.
+    pub async fn flush_failed(&self) -> Result<u64> {
+        use sea_orm::Statement;
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => {
+                format!("DELETE FROM {table}_failed WHERE queue = $1")
+            }
+            _ => {
+                format!("DELETE FROM {table}_failed WHERE queue = ?")
+            }
+        };
+        let res = self
+            .db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [self.queue_name.clone().into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to flush database dead-letter queue: {e}")))?;
+        Ok(res.rows_affected())
+    }
+
     pub async fn count(&self) -> Result<usize> {
         use sea_orm::Statement;
         let backend = self.db.get_database_backend();

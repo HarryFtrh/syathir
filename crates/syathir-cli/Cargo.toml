@@ -23,6 +23,7 @@ clap = { workspace = true }
 chrono = { workspace = true }
 dotenvy = { workspace = true }
 syathir-orm = { workspace = true }
+syathir-queue = { workspace = true }
 syathir-schedule = { workspace = true }
 syathir-scout = { workspace = true, features = ["database", "meilisearch"] }
 serde = { workspace = true }

@@ -272,6 +272,55 @@ enum Commands {
         concurrency: usize,
     },
 
+    /// List permanently failed jobs in the dead-letter queue
+    #[command(name = "queue:failed")]
+    QueueFailed {
+        /// Queue name (default: "default")
+        #[arg(long, default_value = "default")]
+        queue: String,
+        /// Maximum number of failed jobs to display (default: 50)
+        #[arg(long, default_value_t = 50)]
+        limit: u64,
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Retry a permanently failed job from the dead-letter queue
+    #[command(name = "queue:retry")]
+    QueueRetry {
+        /// ID of the failed job to retry, or "all" to retry all failed jobs
+        id: String,
+        /// Queue name (default: "default")
+        #[arg(long, default_value = "default")]
+        queue: String,
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Flush / clear all permanently failed jobs from the dead-letter queue
+    #[command(name = "queue:flush")]
+    QueueFlush {
+        /// Queue name (default: "default")
+        #[arg(long, default_value = "default")]
+        queue: String,
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Inspect current queue statistics (pending, in-flight, failed)
+    #[command(name = "queue:stats", alias = "queue:status")]
+    QueueStats {
+        /// Queue name (default: "default")
+        #[arg(long, default_value = "default")]
+        queue: String,
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
     /// Task scheduler (list / run due jobs)
     Schedule {
         #[command(subcommand)]
@@ -574,6 +623,18 @@ pub fn main() -> Result<()> {
             path,
             concurrency,
         } => work_cmd(&queue, &path, concurrency)?,
+        Commands::QueueFailed { queue, limit, path } => {
+            pollster_run(queue_failed_cmd(path, queue, limit))?
+        }
+        Commands::QueueRetry { id, queue, path } => {
+            pollster_run(queue_retry_cmd(path, queue, id))?
+        }
+        Commands::QueueFlush { queue, path } => {
+            pollster_run(queue_flush_cmd(path, queue))?
+        }
+        Commands::QueueStats { queue, path } => {
+            pollster_run(queue_stats_cmd(path, queue))?
+        }
         Commands::Schedule { action, path } => schedule_cmd(action, &path)?,
         Commands::Split { kind, name, path } => match kind {
             SplitKind::Module => split_module(&name, &path)?,
@@ -631,6 +692,97 @@ fn work_cmd(queue: &str, path: &Path, concurrency: usize) -> Result<()> {
     println!("To process queued jobs with your application's registered jobs, create `src/bin/worker.rs`");
     println!("or start your queue worker from your application entrypoint.");
     println!("Hint: see `syathir::queue::Queue` and `syathir_queue::MemoryQueue`.");
+    Ok(())
+}
+
+async fn queue_failed_cmd(path: PathBuf, queue: String, limit: u64) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let _ = dotenvy::from_path(root.join(".env"));
+    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db_queue = syathir_queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+
+    let failed = db_queue.failed_jobs(limit).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    if failed.is_empty() {
+        println!("No failed jobs found in dead-letter queue '{queue}'.");
+        return Ok(());
+    }
+
+    println!("\x1b[1;37mFailed Jobs in DLQ (Queue: {queue}, Total: {})\x1b[0m", failed.len());
+    println!("{:-<100}", "");
+    println!("{:<24} {:<24} {:<10} {:<38}", "ID", "JOB NAME", "ATTEMPTS", "ERROR");
+    println!("{:-<100}", "");
+    for f in failed {
+        let err_preview = if f.error.len() > 36 {
+            format!("{}...", &f.error[..33])
+        } else {
+            f.error.clone()
+        };
+        println!("{:<24} {:<24} {:<10} {:<38}", f.metadata.job_id, f.job_name, f.attempts, err_preview);
+    }
+    println!("{:-<100}", "");
+    Ok(())
+}
+
+async fn queue_retry_cmd(path: PathBuf, queue: String, id: String) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let _ = dotenvy::from_path(root.join(".env"));
+    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db_queue = syathir_queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+
+    if id.eq_ignore_ascii_case("all") {
+        let failed = db_queue.failed_jobs(1000).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        if failed.is_empty() {
+            println!("No failed jobs found to retry in queue '{queue}'.");
+            return Ok(());
+        }
+        let total = failed.len();
+        let mut retried = 0;
+        for f in failed {
+            if db_queue.retry_failed(&f.metadata.job_id).await.unwrap_or(false) {
+                retried += 1;
+            }
+        }
+        println!("\x1b[1;32m✓\x1b[0m Successfully retried {retried}/{total} failed jobs in queue '{queue}'.");
+    } else {
+        let ok = db_queue.retry_failed(&id).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        if ok {
+            println!("\x1b[1;32m✓\x1b[0m Successfully requeued failed job '{id}' for execution.");
+        } else {
+            println!("\x1b[1;31m✗\x1b[0m Failed job '{id}' was not found in queue '{queue}' dead-letter table.");
+        }
+    }
+    Ok(())
+}
+
+async fn queue_flush_cmd(path: PathBuf, queue: String) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let _ = dotenvy::from_path(root.join(".env"));
+    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db_queue = syathir_queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+
+    let removed = db_queue.flush_failed().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("\x1b[1;32m✓\x1b[0m Flushed {removed} failed jobs from dead-letter table in queue '{queue}'.");
+    Ok(())
+}
+
+async fn queue_stats_cmd(path: PathBuf, queue: String) -> Result<()> {
+    use syathir_queue::Queue;
+    let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let _ = dotenvy::from_path(root.join(".env"));
+    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db_queue = syathir_queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+
+    let stats = db_queue.stats().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("\x1b[1;37mQueue Statistics\x1b[0m");
+    println!("  Queue:     {queue}");
+    println!("  Driver:    database");
+    println!("  Pending:   \x1b[1;36m{}\x1b[0m", stats.pending);
+    println!("  In-Flight: \x1b[1;33m{}\x1b[0m", stats.in_flight);
+    println!("  Failed:    \x1b[1;31m{}\x1b[0m", stats.failed);
     Ok(())
 }
 
@@ -4226,6 +4378,50 @@ mod tests {
             .exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_queue_cli_commands_parsing() {
+        use clap::Parser;
+
+        let cli = Cli::try_parse_from(["syathir", "queue:stats", "--queue", "emails"]).unwrap();
+        match cli.command {
+            Commands::QueueStats { queue, .. } => assert_eq!(queue, "emails"),
+            _ => panic!("Expected QueueStats command"),
+        }
+
+        let cli = Cli::try_parse_from(["syathir", "queue:failed", "--limit", "25"]).unwrap();
+        match cli.command {
+            Commands::QueueFailed { limit, queue, .. } => {
+                assert_eq!(limit, 25);
+                assert_eq!(queue, "default");
+            }
+            _ => panic!("Expected QueueFailed command"),
+        }
+
+        let cli = Cli::try_parse_from(["syathir", "queue:retry", "job-999"]).unwrap();
+        match cli.command {
+            Commands::QueueRetry { id, queue, .. } => {
+                assert_eq!(id, "job-999");
+                assert_eq!(queue, "default");
+            }
+            _ => panic!("Expected QueueRetry command"),
+        }
+
+        let cli = Cli::try_parse_from(["syathir", "queue:retry", "all", "--queue", "orders"]).unwrap();
+        match cli.command {
+            Commands::QueueRetry { id, queue, .. } => {
+                assert_eq!(id, "all");
+                assert_eq!(queue, "orders");
+            }
+            _ => panic!("Expected QueueRetry command"),
+        }
+
+        let cli = Cli::try_parse_from(["syathir", "queue:flush", "--queue", "notifications"]).unwrap();
+        match cli.command {
+            Commands::QueueFlush { queue, .. } => assert_eq!(queue, "notifications"),
+            _ => panic!("Expected QueueFlush command"),
+        }
     }
 }
 
