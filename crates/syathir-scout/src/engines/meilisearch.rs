@@ -253,3 +253,57 @@ impl SearchEngine for MeilisearchEngine {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "meilisearch"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_meilisearch_request_builder_authorization_header() {
+        // 1. Raw API key is correctly formatted with "Bearer <key>"
+        let engine = MeilisearchEngine::new(
+            "http://localhost:7700",
+            Some("my-super-secret-api-key-999".into()),
+        );
+        let req = engine
+            .request_builder(reqwest::Method::GET, "/indexes")
+            .build()
+            .unwrap();
+        let auth = req.headers().get("Authorization").unwrap().to_str().unwrap();
+        assert_eq!(auth, "Bearer my-super-secret-api-key-999");
+        assert!(!auth.contains("******"));
+
+        // 2. Already prefixed Bearer token is not double-prefixed
+        let engine_bearer = MeilisearchEngine::new(
+            "http://localhost:7700",
+            Some("Bearer custom-master-token".into()),
+        );
+        let req_bearer = engine_bearer
+            .request_builder(reqwest::Method::GET, "/indexes")
+            .build()
+            .unwrap();
+        let auth_bearer = req_bearer
+            .headers()
+            .get("Authorization")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(auth_bearer, "Bearer custom-master-token");
+
+        // 3. None api_key has no Authorization header
+        let engine_none = MeilisearchEngine::new("http://localhost:7700", None);
+        let req_none = engine_none
+            .request_builder(reqwest::Method::GET, "/indexes")
+            .build()
+            .unwrap();
+        assert!(req_none.headers().get("Authorization").is_none());
+
+        // 4. Whitespace-only api_key is trimmed and treated as None
+        let engine_blank = MeilisearchEngine::new("http://localhost:7700", Some("   ".into()));
+        let req_blank = engine_blank
+            .request_builder(reqwest::Method::GET, "/indexes")
+            .build()
+            .unwrap();
+        assert!(req_blank.headers().get("Authorization").is_none());
+    }
+}
