@@ -150,6 +150,13 @@ pub trait Mailable: Send + Sync {
     async fn envelope(&self) -> Result<Message>;
 }
 
+#[async_trait]
+impl Mailable for Message {
+    async fn envelope(&self) -> Result<Message> {
+        Ok(self.clone())
+    }
+}
+
 /// Transport driver.
 #[async_trait]
 pub trait Mailer: Send + Sync {
@@ -173,6 +180,10 @@ impl Mail {
 
     pub fn memory(store: Arc<MemoryMailer>) -> Self {
         Self::new(store)
+    }
+
+    pub fn in_memory() -> Self {
+        Self::memory(MemoryMailer::new())
     }
 
     pub async fn send<M: Mailable>(&self, mailable: M) -> Result<()> {

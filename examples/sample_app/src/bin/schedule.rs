@@ -7,14 +7,22 @@ async fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     let action = args.get(1).map(|s| s.as_str()).unwrap_or("run");
 
-    let schedule = Schedule::new().task(Task::cron(
-        "heartbeat",
-        every_minute(),
-        job(|| async {
-            println!("Scheduled heartbeat executed.");
-            Ok(())
+    let schedule = Schedule::new().task(
+        Task::cron(
+            "heartbeat",
+            every_minute(),
+            job(|| async {
+                println!("Scheduled heartbeat executed.");
+                Ok(())
+            }),
+        )
+        .on_success(|| async {
+            println!("Task [heartbeat] completed successfully.");
+        })
+        .on_failure(|err| async move {
+            eprintln!("Task [heartbeat] failed: {err}");
         }),
-    ));
+    );
 
     match action {
         "list" => {

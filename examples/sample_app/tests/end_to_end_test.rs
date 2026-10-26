@@ -470,4 +470,167 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .await
         .unwrap();
     assert_eq!(auth_webhook.status(), StatusCode::OK);
+
+    // -------------------------------------------------------------
+    // 13. BATCH QUEUE ENQUEUEING & UNIFIED QUEUE STATS
+    // -------------------------------------------------------------
+    let batch_jobs = json!([
+        { "action": "batch_index_1", "target_id": 101 },
+        { "action": "batch_index_2", "target_id": 102 },
+        { "action": "batch_index_3", "target_id": 103 }
+    ]);
+    let batch_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/queue/batch")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(batch_jobs.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(batch_res.status(), StatusCode::ACCEPTED);
+
+    let stats_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/queue/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats_res.status(), StatusCode::OK);
+    let stats_body = axum::body::to_bytes(stats_res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let stats_json: serde_json::Value = serde_json::from_slice(&stats_body).unwrap();
+    assert!(
+        stats_json["pending"].as_u64().unwrap_or(0) >= 3,
+        "Pending queue count must reflect batch enqueueing"
+    );
+
+    // -------------------------------------------------------------
+    // 14. QUEUED EMAIL DISPATCHING
+    // -------------------------------------------------------------
+    let mail_payload = json!({
+        "to": "dev@syathir.enterprise",
+        "subject": "System Verification Complete",
+        "body": "<h1>Syathir Operational Status: 100%</h1>"
+    });
+    let mail_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mail/dispatch")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(mail_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mail_res.status(), StatusCode::ACCEPTED);
+
+    // -------------------------------------------------------------
+    // 15. ZERO-COPY STREAMING STORAGE DOWNLOADS
+    // -------------------------------------------------------------
+    let test_content = b"Zero-copy streaming storage download payload verification 2026";
+    let put_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/storage/file")
+                .body(Body::from(test_content.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_res.status(), StatusCode::CREATED);
+
+    let stream_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/storage/stream/test_doc.txt")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream_res.status(), StatusCode::OK);
+    assert_eq!(
+        stream_res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "application/octet-stream"
+    );
+    let streamed_bytes = axum::body::to_bytes(stream_res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(streamed_bytes.as_ref(), test_content);
+
+    // Stream download non-existent -> 404
+    let not_found_stream = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/storage/stream/missing_file.bin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(not_found_stream.status(), StatusCode::NOT_FOUND);
+
+    // -------------------------------------------------------------
+    // 16. PERSISTENT DATABASE TOKEN STORE VERIFICATION
+    // -------------------------------------------------------------
+    use syathir::auth::DatabaseTokenStore;
+    use syathir::auth::TokenStore;
+    let db_token_store = DatabaseTokenStore::new(Arc::new(context.db.conn.clone()));
+    db_token_store
+        .ensure_table()
+        .await
+        .expect("DatabaseTokenStore must auto-migrate schema and initialize");
+
+    let issued_token = db_token_store
+        .issue("enterprise_auditor_99")
+        .await
+        .expect("Must issue token into database store");
+    assert!(!issued_token.is_empty());
+
+    let validated_user = db_token_store
+        .subject(&issued_token)
+        .await
+        .expect("Must validate token from database store");
+    assert_eq!(
+        validated_user,
+        Some("enterprise_auditor_99".to_string()),
+        "Validated user ID must match issued subject"
+    );
+
+    db_token_store
+        .revoke(&issued_token)
+        .await
+        .expect("Must revoke token in database store");
+
+    let revoked_user = db_token_store
+        .subject(&issued_token)
+        .await
+        .expect("Revoked token validation must not error");
+    assert_eq!(
+        revoked_user, None,
+        "Revoked token must return None on subsequent validation"
+    );
 }

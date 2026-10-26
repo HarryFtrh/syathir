@@ -45,6 +45,7 @@ pub struct AppStateContext {
     pub translator: Translator,
     pub view_engine: syathir::view::ViewEngine,
     pub broadcast_hub: Arc<BroadcastHub>,
+    pub mail: Mail,
 }
 
 // ─── App Builder ──────────────────────────────────────────────────────────────
@@ -124,6 +125,9 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
     // 10. Real-time Multi-Channel Broadcast Engine
     let broadcast_hub = Arc::new(BroadcastHub::new());
 
+    // 11. Mailer (in-memory for demo & tests)
+    let mail = Mail::in_memory();
+
     // ── Return context for tests / workers ────────────────────────────────────
     let context = Arc::new(AppStateContext {
         db: db.clone(),
@@ -135,6 +139,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         translator: translator.clone(),
         view_engine: view_engine.clone(),
         broadcast_hub: broadcast_hub.clone(),
+        mail: mail.clone(),
     });
 
     // ── Scaffold App ──────────────────────────────────────────────────────────
@@ -153,6 +158,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .with_event_bus(event_bus.clone())
         .with_memory_queue(queue.clone())
         .with_storage(storage.clone())
+        .with_mail(mail.clone())
         .with_i18n(translator.clone())
         .with_view_engine(view_engine.clone())
         .with_auth(auth)
@@ -216,6 +222,78 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
+        // Batch Queue dispatch
+        .route(
+            "/queue/batch",
+            post({
+                let q = queue.clone();
+                move |Json(payloads): Json<Vec<ProcessAuditJob>>| {
+                    let q = q.clone();
+                    async move {
+                        let count = payloads.len();
+                        let jobs: Vec<Box<dyn Job>> = payloads
+                            .into_iter()
+                            .map(|p| Box::new(p) as Box<dyn Job>)
+                            .collect();
+                        q.push_batch(jobs).await.map_err(|e| {
+                            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                        })?;
+                        Ok::<_, (StatusCode, String)>((
+                            StatusCode::ACCEPTED,
+                            Json(serde_json::json!({ "queued_count": count })),
+                        ))
+                    }
+                }
+            }),
+        )
+        // Queue Stats inspection
+        .route(
+            "/queue/stats",
+            get({
+                let q = queue.clone();
+                move || {
+                    let q = q.clone();
+                    async move {
+                        let stats = q.stats().await.map_err(|e| {
+                            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                        })?;
+                        Ok::<_, (StatusCode, String)>((
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "pending": stats.pending,
+                                "in_flight": stats.in_flight,
+                                "failed": stats.failed
+                            })).to_string(),
+                        ))
+                    }
+                }
+            }),
+        )
+        // Queued Mail dispatch
+        .route(
+            "/mail/dispatch",
+            post({
+                let m = mail.clone();
+                let q = queue.clone();
+                move |Json(payload): Json<serde_json::Value>| {
+                    let m = m.clone();
+                    let q = q.clone();
+                    async move {
+                        let to = payload.get("to").and_then(|v| v.as_str()).unwrap_or("user@example.com");
+                        let subject = payload.get("subject").and_then(|v| v.as_str()).unwrap_or("System Notice");
+                        let body = payload.get("body").and_then(|v| v.as_str()).unwrap_or("<p>Hello!</p>");
+                        let msg = syathir::mail::Message::to(to).subject(subject).html(body);
+                        m.send_queued(&q, msg).await.map_err(|e| {
+                            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                        })?;
+                        Ok::<_, (StatusCode, String)>((
+                            StatusCode::ACCEPTED,
+                            Json(serde_json::json!({ "queued": true, "recipient": to })),
+                        ))
+                    }
+                }
+            }),
+        )
         // Storage test endpoints
         .route(
             "/storage/file",
@@ -238,6 +316,29 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                     async move {
                         match s.get("test_doc.txt").await {
                             Ok(bytes) => Ok(bytes),
+                            Err(_) => Err((StatusCode::NOT_FOUND, "file not found")),
+                        }
+                    }
+                }
+            }),
+        )
+        // Streaming Storage Download (zero-copy AsyncRead streaming)
+        .route(
+            "/storage/stream/{filename}",
+            get({
+                let s = storage.clone();
+                move |Path(filename): Path<String>| {
+                    let s = s.clone();
+                    async move {
+                        match s.get_stream(&filename).await {
+                            Ok(reader) => {
+                                let stream = tokio_util::io::ReaderStream::new(reader);
+                                let body = Body::from_stream(stream);
+                                Ok::<_, (StatusCode, &'static str)>((
+                                    [(header::CONTENT_TYPE, "application/octet-stream")],
+                                    body,
+                                ))
+                            }
                             Err(_) => Err((StatusCode::NOT_FOUND, "file not found")),
                         }
                     }

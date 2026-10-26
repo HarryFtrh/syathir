@@ -2299,16 +2299,19 @@ impl ProxyHttp for SyathirLoadBalancer {
 
     async fn request_filter(&self, session: &mut Session, _ctx: &mut Self::CTX) -> Result<bool> {
         let path = session.req_header().uri.path();
-        if path.starts_with("/.well-known/acme-challenge/") {
-            let token = path.trim_start_matches("/.well-known/acme-challenge/");
-            let challenge_file = format!("/var/www/acme-challenges/.well-known/acme-challenge/{token}");
-            if let Ok(content) = std::fs::read(&challenge_file) {
-                let mut header = pingora_core::http::ResponseHeader::build(200, None).unwrap();
-                header.insert_header("Content-Type", "text/plain").unwrap();
-                header.insert_header("Content-Length", content.len().to_string()).unwrap();
-                session.write_response_header(Box::new(header)).await?;
-                session.write_response_body(Some(content.into()), true).await?;
-                return Ok(true);
+        if let Some(token) = path.strip_prefix("/.well-known/acme-challenge/") {
+            // Validate ACME token format to prevent path traversal (must be non-empty base64url characters)
+            if !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                let challenge_file = format!("/var/www/acme-challenges/.well-known/acme-challenge/{token}");
+                if let Ok(content) = std::fs::read(&challenge_file) {
+                    if let Ok(mut header) = pingora_core::http::ResponseHeader::build(200, None) {
+                        let _ = header.insert_header("Content-Type", "text/plain");
+                        let _ = header.insert_header("Content-Length", content.len().to_string());
+                        session.write_response_header(Box::new(header)).await?;
+                        session.write_response_body(Some(content.into()), true).await?;
+                        return Ok(true);
+                    }
+                }
             }
         }
         Ok(false)
