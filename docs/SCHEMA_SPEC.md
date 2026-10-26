@@ -20,7 +20,7 @@ The `.syathir` schema definition file serves as the definitive Single Source of 
 2. **Domain Models**: Generates strongly-typed SeaORM models implementing `syathir::orm::Model`.
 3. **HTTP Input DTOs**: Generates split `Create<Model>Request` and `Update<Model>Request` structs implementing `FormRequest`.
 4. **API Resources**: Generates JSON API serialization transformers implementing `Resource`.
-5. **Frontend Pages**: Generates responsive Vue 3 Inertia.js components.
+5. **Frontend Pages**: Generates responsive Inertia.js components supporting Svelte 5 (`.svelte`, default), Vue 3 (`.vue`, `--frontend vue`), or React TypeScript (`.tsx`, `--frontend react`).
 6. **OpenAPI Specification**: Exports standards-compliant OpenAPI v3.1 schemas.
 
 ### 2. Multi-Stage Compiler Pipeline
@@ -42,7 +42,7 @@ Source Text (.syathir)
   Semantic Intermediate Representation (ir::Schema)
          ├── SQL Codegen (PostgreSQL & SQLite Dialects)
          ├── Rust Codegen (SeaORM Models, FormRequests, Resources)
-         ├── Vue 3 SFCs (Inertia.js CRUD Pages)
+         ├── Inertia Pages (Svelte 5, Vue 3 SFCs, or React TSX)
          └── OpenAPI v3.1 Specification JSON
 ```
 
@@ -129,7 +129,7 @@ File definisi skema `.syathir` berfungsi sebagai Sumber Kebenaran Tunggal (*Sing
 2. **Model Domain**: Menghasilkan model SeaORM bertipe aman yang mengimplementasikan `syathir::orm::Model`.
 3. **DTO Input HTTP**: Menghasilkan struct terpisah `Create<Model>Request` dan `Update<Model>Request` yang mengimplementasikan `FormRequest`.
 4. **API Resource**: Menghasilkan transformer serialisasi respons JSON yang mengimplementasikan `Resource`.
-5. **Halaman Frontend**: Menghasilkan komponen halaman Vue 3 Inertia.js yang responsif.
+5. **Halaman Frontend**: Menghasilkan komponen halaman Inertia.js responsif mendukung Svelte 5 (`.svelte`, default), Vue 3 (`.vue`, `--frontend vue`), atau React TypeScript (`.tsx`, `--frontend react`).
 6. **Spesifikasi OpenAPI**: Mengekspor skema OpenAPI v3.1 standar industri.
 
 ### 2. Pipeline Kompilator Multi-Tahap
@@ -151,7 +151,7 @@ Teks Sumber (.syathir)
   Representasi Menengah Semantik / IR (ir::Schema)
          ├── Codegen SQL (Dialek PostgreSQL & SQLite)
          ├── Codegen Rust (Model SeaORM, FormRequest, Resource DTO)
-         ├── Komponen Vue 3 SFC (Halaman CRUD Inertia.js)
+         ├── Halaman Inertia (Svelte 5, Vue 3 SFC, atau React TSX)
          └── Spesifikasi OpenAPI v3.1 JSON
 ```
 

@@ -368,14 +368,39 @@ let faker = Faker::with_seed(42);
 assert_eq!(faker.name(), Faker::with_seed(42).name());
 ```
 
-#### H. Queue Worker Concurrency Pool
-Run parallel Tokio worker pools consuming from Redis or in-memory queues:
+#### H. Queue Worker Concurrency Pool & Dead-Letter Queue Suite
+Run parallel Tokio worker pools and manage dead-letter queues (DLQ) via CLI:
 ```bash
 # Run 16 concurrent workers with graceful SIGINT/SIGTERM shutdown
 syathir work -c 16
+
+# Inspect real-time queue health (pending, in-flight, failed)
+syathir queue:stats
+
+# List permanently failed jobs in the dead-letter queue
+syathir queue:failed --limit 50
+
+# Retry a failed job (or 'all' failed jobs) with attempt reset
+syathir queue:retry job-9876543210
+syathir queue:retry all
+
+# Purge all failed jobs from dead-letter storage
+syathir queue:flush
 ```
 
-#### I. Prometheus Metrics Exporter
+#### I. Task Lifecycle Hooks & Worker Timeouts
+Protect workers against stalled executions and attach success/failure handlers:
+```rust
+// Worker-level timeout (e.g. 60 seconds)
+let worker = Worker::new(queue.clone()).with_job_timeout(Duration::from_secs(60));
+
+// Task lifecycle callbacks
+let task = Task::every("sync", Duration::from_secs(300), job(|| async { Ok(()) }))
+    .on_success(|| async { tracing::info!("Sync task succeeded"); })
+    .on_failure(|err| async move { tracing::error!(error = %err, "Sync task failed"); });
+```
+
+#### J. Prometheus Metrics Exporter
 Scrape application throughput and latency histograms via OpenMetrics:
 ```bash
 curl http://localhost:8080/metrics
@@ -632,14 +657,39 @@ let faker = Faker::with_seed(12345);
 let user_email = faker.email();
 ```
 
-#### H. Concurrency Pool Worker Antrean
-Menjalankan pool worker Tokio paralel untuk antrean background:
+#### H. Concurrency Pool Worker & Suite Dead-Letter Queue (DLQ)
+Menjalankan pool worker Tokio paralel dan mengelola job yang gagal secara tuntas:
 ```bash
 # Menjalankan 16 worker bersamaan dengan graceful shutdown
 syathir work -c 16
+
+# Memeriksa statistik antrean real-time (pending, in-flight, failed)
+syathir queue:stats
+
+# Melihat daftar job yang gagal di dead-letter queue
+syathir queue:failed --limit 50
+
+# Menjadwalkan ulang job yang gagal (atau seluruhnya dengan 'all')
+syathir queue:retry job-9876543210
+syathir queue:retry all
+
+# Membersihkan seluruh riwayat job gagal dari DLQ
+syathir queue:flush
 ```
 
-#### I. Eksportir Metrik Prometheus
+#### I. Hook Siklus Hidup Task & Timeout Worker
+Melindungi antrean dari job yang menggantung (hanging) dan memasang callback sukses/gagal:
+```rust
+// Timeout di level worker (misal: 60 detik)
+let worker = Worker::new(queue.clone()).with_job_timeout(Duration::from_secs(60));
+
+// Callback hook pada task scheduler
+let task = Task::every("sinkronisasi", Duration::from_secs(300), job(|| async { Ok(()) }))
+    .on_success(|| async { tracing::info!("Tugas sinkronisasi berhasil!"); })
+    .on_failure(|err| async move { tracing::error!(error = %err, "Tugas sinkronisasi gagal!"); });
+```
+
+#### J. Eksportir Metrik Prometheus
 Scraping metrik throughput, gauge in-flight, dan histogram latensi via endpoint OpenMetrics:
 ```bash
 curl http://localhost:8080/metrics
