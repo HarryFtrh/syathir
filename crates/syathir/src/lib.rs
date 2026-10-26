@@ -9,6 +9,8 @@ mod boot;
 #[cfg(all(feature = "queue", feature = "schedule"))]
 mod jobs;
 
+pub use tracing;
+
 #[cfg(feature = "auth")]
 pub use syathir_auth as auth;
 pub use syathir_core as core;
@@ -414,8 +416,8 @@ pub mod prelude {
         SoftDeletable,
         SoftDeleteQuery,
         TransactionTrait,
-
     };
+    pub use tracing;
     #[cfg(feature = "pipeline")]
     pub use syathir_pipeline::{Pipe, Pipeline};
     #[cfg(all(feature = "queue", feature = "database-queue"))]

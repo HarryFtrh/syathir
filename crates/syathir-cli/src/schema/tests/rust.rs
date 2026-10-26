@@ -61,7 +61,7 @@ fn test_rust_code_generation() {
     assert!(ctrl_code.contains("pub struct ProductController;"));
     assert!(ctrl_code.contains("use super::resources::ProductResource;"));
     assert!(!ctrl_code.contains("use use "));
-    assert!(ctrl_code.contains("HttpResult<ApiResponse<Vec<ResourceObject>>>"));
+    assert!(ctrl_code.contains("HttpResult<ApiResponse<serde_json::Value>>"));
     assert!(ctrl_code.contains("pub fn router<S>() -> Router<S>"));
     // axum 0.8 panics at router construction on legacy `/:param` captures.
     assert!(ctrl_code.contains(r#".route("/{id}","#));

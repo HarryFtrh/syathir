@@ -246,13 +246,14 @@ enum Commands {
     },
 
     /// View migration status (applied vs pending)
-    #[command(name = "migration:status", alias = "migration-status")]
+    #[command(name = "migration:status", alias = "migration-status", alias = "migrate:status")]
     MigrationStatus {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
     /// Roll back the last migration batch
+    #[command(name = "rollback", alias = "migrate:rollback")]
     Rollback {
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -3374,9 +3375,9 @@ fn add_middleware(name: &str, root: &Path) -> Result<()> {
     fs::write(
         &path,
         format!(
-            r#"use axum::extract::Request;
-use axum::middleware::Next;
-use axum::response::Response;
+            r#"use syathir::http::extract::Request;
+use syathir::http::middleware::Next;
+use syathir::http::response::Response;
 
 pub async fn {file_stem}(req: Request, next: Next) -> Response {{
     // {type_name}
@@ -3622,7 +3623,7 @@ pub struct {type_name};
 
 #[async_trait]
 impl Seeder for {type_name} {{
-    fn name(&self) -> &'static str {{
+    fn seeder_name(&self) -> &'static str {{
         "{type_name}"
     }}
 

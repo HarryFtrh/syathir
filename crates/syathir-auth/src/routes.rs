@@ -1,11 +1,15 @@
 //! Built-in auth HTTP routes — nest under `/auth`.
 
+use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use syathir_core::AppState;
 
 use crate::session::{
     build_clear_session_cookie_with_config, build_session_cookie_with_config,
@@ -253,8 +257,49 @@ pub async fn logout_all(AuthUser(user): AuthUser, Extension(auth): Extension<Aut
 /// Emits uniform response message to prevent email enumeration.
 pub async fn forgot_password(
     Extension(auth): Extension<Auth>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    app_state: Option<Extension<Arc<AppState>>>,
+    headers: HeaderMap,
     Json(body): Json<ForgotPasswordRequest>,
 ) -> Response {
+    let xff = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok());
+    let x_real = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok());
+
+    let peer_ip = connect_info.map(|Extension(ci)| ci.0.ip());
+    let trusted_proxies = app_state
+        .as_ref()
+        .map(|Extension(state)| state.config.trusted_proxies.clone())
+        .unwrap_or_else(syathir_core::default_trusted_proxies);
+    let client_ip = syathir_core::extract_client_ip(
+        peer_ip,
+        xff,
+        x_real,
+        &trusted_proxies,
+        "unknown",
+    );
+    let has_known_ip = client_ip != "unknown";
+    let ip_key = format!("ip:{client_ip}");
+
+    if has_known_ip {
+        if let Err(retry_after) = auth.throttler().check(&ip_key).await {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+                Json(json!({
+                    "success": false,
+                    "code": ERR_CODE_TOO_MANY_REQUESTS,
+                    "error": "Too many password reset requests from your IP. Please try again later.",
+                    "retry_after": retry_after
+                })),
+            )
+                .into_response();
+        }
+    }
+
     let normalized_email = body.email.trim().to_lowercase();
     let user = match auth.users().find_by_email(&normalized_email).await {
         Ok(u) => u,
@@ -309,11 +354,55 @@ pub async fn forgot_password(
 /// `POST /auth/reset-password` body: `{ "token": "...", "password": "..." }`.
 pub async fn reset_password(
     Extension(auth): Extension<Auth>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    app_state: Option<Extension<Arc<AppState>>>,
+    headers: HeaderMap,
     Json(body): Json<ResetPasswordRequest>,
 ) -> Response {
+    let xff = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok());
+    let x_real = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok());
+
+    let peer_ip = connect_info.map(|Extension(ci)| ci.0.ip());
+    let trusted_proxies = app_state
+        .as_ref()
+        .map(|Extension(state)| state.config.trusted_proxies.clone())
+        .unwrap_or_else(syathir_core::default_trusted_proxies);
+    let client_ip = syathir_core::extract_client_ip(
+        peer_ip,
+        xff,
+        x_real,
+        &trusted_proxies,
+        "unknown",
+    );
+    let has_known_ip = client_ip != "unknown";
+    let ip_key = format!("ip:{client_ip}");
+
+    if has_known_ip {
+        if let Err(retry_after) = auth.throttler().check(&ip_key).await {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+                Json(json!({
+                    "success": false,
+                    "code": ERR_CODE_TOO_MANY_REQUESTS,
+                    "error": "Too many password reset attempts from your IP. Please try again later.",
+                    "retry_after": retry_after
+                })),
+            )
+                .into_response();
+        }
+    }
+
     let email = match crate::reset::extract_token_email(&body.token) {
         Ok(email) => email.trim().to_lowercase(),
         Err(_) => {
+            if has_known_ip {
+                auth.throttler().record_failure(&ip_key).await;
+            }
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({
@@ -329,6 +418,9 @@ pub async fn reset_password(
     let user_record = match auth.users().find_by_email(&email).await {
         Ok(Some(u)) => u,
         _ => {
+            if has_known_ip {
+                auth.throttler().record_failure(&ip_key).await;
+            }
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({
@@ -343,6 +435,9 @@ pub async fn reset_password(
 
     // Verify cryptographic signature bound to current user password state (anti-replay)
     if crate::reset::verify_reset_token_bound(&body.token, user_record.password(), auth.secret()).is_err() {
+        if has_known_ip {
+            auth.throttler().record_failure(&ip_key).await;
+        }
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({

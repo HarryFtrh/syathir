@@ -12,6 +12,31 @@ pub trait Pipe<T: Send>: Send + Sync {
     async fn handle(&self, passable: T) -> Result<T>;
 }
 
+/// A pipe adapter created from an async closure or function.
+pub struct FnPipe<F>(pub F);
+
+#[async_trait]
+impl<T, F, Fut> Pipe<T> for FnPipe<F>
+where
+    T: Send + 'static,
+    F: Fn(T) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+{
+    async fn handle(&self, passable: T) -> Result<T> {
+        (self.0)(passable).await
+    }
+}
+
+/// Helper constructor to create a pipe from an async closure.
+pub fn pipe_fn<T, F, Fut>(f: F) -> FnPipe<F>
+where
+    T: Send + 'static,
+    F: Fn(T) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+{
+    FnPipe(f)
+}
+
 /// Run `passable` through each pipe in order.
 pub struct Pipeline<T> {
     passable: T,
@@ -31,12 +56,33 @@ impl<T: Send + 'static> Pipeline<T> {
         self
     }
 
+    /// Add an async closure directly as a pipeline step.
+    pub fn through_fn<F, Fut>(self, f: F) -> Self
+    where
+        F: Fn(T) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        self.through(pipe_fn(f))
+    }
+
     pub async fn then<R>(self, f: impl FnOnce(T) -> R) -> Result<R> {
         let mut value = self.passable;
         for pipe in self.pipes {
             value = pipe.handle(value).await?;
         }
         Ok(f(value))
+    }
+
+    /// Complete the pipeline using an asynchronous terminal handler.
+    pub async fn then_async<R, Fut>(self, f: impl FnOnce(T) -> Fut) -> Result<R>
+    where
+        Fut: std::future::Future<Output = Result<R>>,
+    {
+        let mut value = self.passable;
+        for pipe in self.pipes {
+            value = pipe.handle(value).await?;
+        }
+        f(value).await
     }
 
     pub async fn finish(self) -> Result<T> {
@@ -65,5 +111,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(n, 6);
+    }
+
+    #[tokio::test]
+    async fn test_through_fn_and_then_async() {
+        let n = Pipeline::send(10)
+            .through_fn(|x| async move { Ok(x * 2) })
+            .through(Add(5))
+            .then_async(|final_val| async move { Ok(format!("result: {final_val}")) })
+            .await
+            .unwrap();
+        assert_eq!(n, "result: 25");
     }
 }

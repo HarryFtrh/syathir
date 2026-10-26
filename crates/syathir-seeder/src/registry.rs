@@ -41,11 +41,17 @@ impl DatabaseSeeder {
 
     /// Run all registered seeders sequentially.
     pub async fn run(&self, db: &DatabaseConnection) -> Result<()> {
+        tracing::info!(count = self.seeders.len(), "Starting database seeders...");
         for seeder in &self.seeders {
-            tracing::info!(seeder = seeder.seeder_name(), "Seeding database...");
-            seeder.run(db).await?;
-            tracing::info!(seeder = seeder.seeder_name(), "Seeded successfully.");
+            let name = seeder.seeder_name();
+            tracing::info!(seeder = %name, "Running seeder...");
+            if let Err(e) = seeder.run(db).await {
+                tracing::error!(seeder = %name, error = %e, "Seeder execution failed");
+                return Err(e);
+            }
+            tracing::info!(seeder = %name, "Seeder completed successfully.");
         }
+        tracing::info!("All database seeders completed successfully.");
         Ok(())
     }
 }

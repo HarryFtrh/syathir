@@ -110,10 +110,12 @@ impl ViewEngine {
     }
 }
 
+static DEFAULT_ENGINE: std::sync::LazyLock<ViewEngine> =
+    std::sync::LazyLock::new(ViewEngine::default);
+
 /// Render a named view using the default ViewEngine.
 pub fn render<T: Serialize>(name: &str, data: &T) -> Result<String> {
-    let engine = ViewEngine::default();
-    engine.render(name, data)
+    DEFAULT_ENGINE.render(name, data)
 }
 
 /// Convenience helper: render a named view directly into an Axum `Html<String>` response.
@@ -131,6 +133,32 @@ pub fn escape_html(s: &str) -> String {
         .replace('\'', "&#x27;")
 }
 
+fn get_json_value<'a>(data: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    if path.is_empty() {
+        return None;
+    }
+    // Direct lookup first (for keys that contain dots)
+    if let serde_json::Value::Object(map) = data {
+        if let Some(val) = map.get(path) {
+            return Some(val);
+        }
+    }
+    let mut cur = data;
+    for part in path.split('.') {
+        match cur {
+            serde_json::Value::Object(map) => {
+                cur = map.get(part)?;
+            }
+            serde_json::Value::Array(arr) => {
+                let idx = part.parse::<usize>().ok()?;
+                cur = arr.get(idx)?;
+            }
+            _ => return None,
+        }
+    }
+    Some(cur)
+}
+
 /// Render a raw template string with JSON value interpolation.
 ///
 /// - `{{ key }}`: Safely HTML-escaped output (XSS-safe).
@@ -139,12 +167,6 @@ pub fn escape_html(s: &str) -> String {
 /// Uses a single-pass scanner to completely prevent secondary template injection
 /// (e.g. user input containing `{{ secret }}` will NEVER be evaluated).
 pub fn render_template(template: &str, data: &serde_json::Value) -> String {
-    let empty_map = serde_json::Map::new();
-    let map = match data {
-        serde_json::Value::Object(m) => m,
-        _ => &empty_map,
-    };
-
     let mut out = String::with_capacity(template.len());
     let mut chars = template.char_indices().peekable();
 
@@ -156,7 +178,7 @@ pub fn render_template(template: &str, data: &serde_json::Value) -> String {
             if let Some(end) = stripped.find("}}}") {
                 let skip_len = 3 + end + 3;
                 let key = stripped[..end].trim();
-                if let Some(val) = map.get(key) {
+                if let Some(val) = get_json_value(data, key) {
                     let s = match val {
                         serde_json::Value::String(s) => s.clone(),
                         _ => val.to_string(),
@@ -182,7 +204,7 @@ pub fn render_template(template: &str, data: &serde_json::Value) -> String {
             if let Some(end) = stripped.find("!!}") {
                 let skip_len = 3 + end + 3;
                 let key = stripped[..end].trim();
-                if let Some(val) = map.get(key) {
+                if let Some(val) = get_json_value(data, key) {
                     let s = match val {
                         serde_json::Value::String(s) => s.clone(),
                         _ => val.to_string(),
@@ -208,7 +230,7 @@ pub fn render_template(template: &str, data: &serde_json::Value) -> String {
             if let Some(end) = stripped.find("}}") {
                 let skip_len = 2 + end + 2;
                 let key = stripped[..end].trim();
-                if let Some(val) = map.get(key) {
+                if let Some(val) = get_json_value(data, key) {
                     let s = match val {
                         serde_json::Value::String(s) => s.clone(),
                         _ => val.to_string(),
@@ -312,5 +334,24 @@ mod tests {
         assert!(!rendered.contains("EXPOSED_SUPER_SECRET_123"));
         assert!(!rendered.contains("EXPOSED_ADMIN_456"));
         assert!(rendered.contains("User says: Malicious payload: {{ secret_token }} and {{{ admin_secret }}}"));
+    }
+
+    #[test]
+    fn test_view_nested_dot_notation_and_arrays() {
+        let data = json!({
+            "user": {
+                "profile": {
+                    "email": "user@example.com"
+                }
+            },
+            "items": [
+                { "name": "First Item" },
+                { "name": "Second Item" }
+            ]
+        });
+
+        let template = "Email: {{ user.profile.email }} | Item: {{ items.0.name }}";
+        let rendered = render_template(template, &data);
+        assert_eq!(rendered, "Email: user@example.com | Item: First Item");
     }
 }

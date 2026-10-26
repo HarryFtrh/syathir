@@ -17,7 +17,7 @@ pub struct {{ ControllerName }};
 
 impl {{ ControllerName }} {
     /// `GET /` — List / paginate records.
-    pub async fn index() -> HttpResult<ApiResponse<Vec<ResourceObject>>> {
+    pub async fn index() -> HttpResult<ApiResponse<serde_json::Value>> {
         let items: Vec<{{ ModelName }}> = Vec::new();
         Ok(ApiResponse::ok({{ ResourceName }}::collection(&items)))
     }
