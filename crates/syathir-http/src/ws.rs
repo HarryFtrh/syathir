@@ -18,6 +18,9 @@ use tokio::sync::{mpsc, RwLock};
 /// WebSocket GUID defined in RFC 6455 §1.3
 pub const WEBSOCKET_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
+/// Maximum allowed WebSocket frame payload size (default: 16 MiB) to prevent OOM DoS attacks.
+pub const DEFAULT_MAX_WS_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
 /// WebSocket message variants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
@@ -159,6 +162,10 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
         ]) as usize
     };
 
+    if payload_len > DEFAULT_MAX_WS_FRAME_BYTES {
+        return Err(WsError::PayloadTooLarge(payload_len));
+    }
+
     let mask_size = if masked { 4 } else { 0 };
     let total_size = header_size + mask_size + payload_len;
 
@@ -217,6 +224,10 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
         reader.read_exact(&mut len_bytes).await?;
         u64::from_be_bytes(len_bytes) as usize
     };
+
+    if payload_len > DEFAULT_MAX_WS_FRAME_BYTES {
+        return Err(WsError::PayloadTooLarge(payload_len));
+    }
 
     let mask = if masked {
         let mut m = [0u8; 4];
@@ -489,5 +500,20 @@ mod tests {
         hub.disconnect("client_1").await;
         assert_eq!(hub.total_clients().await, 2);
         assert_eq!(hub.room_clients("chat_room").await, 1);
+    }
+
+    #[tokio::test]
+    async fn test_ws_decode_and_read_frame_rejects_oversized_payload() {
+        // Craft a 10-byte header claiming a 100 MiB payload (> 16 MiB limit)
+        let mut header = vec![0x81u8, 127u8];
+        let oversized_len: u64 = 100 * 1024 * 1024;
+        header.extend_from_slice(&oversized_len.to_be_bytes());
+
+        let decode_err = decode_frame(&header).unwrap_err();
+        assert!(matches!(decode_err, WsError::PayloadTooLarge(_)));
+
+        let mut cursor = std::io::Cursor::new(header);
+        let read_err = read_frame(&mut cursor).await.unwrap_err();
+        assert!(matches!(read_err, WsError::PayloadTooLarge(_)));
     }
 }

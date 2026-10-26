@@ -91,7 +91,8 @@ fn test_should_queue_event_job_serialization() {
     };
 
     assert_eq!(job.job_name(), "syathir::event::queued_job");
-    let serialized = serde_json::to_string(&job).unwrap();
+    let serialized = job.serialize_payload().unwrap();
+    assert!(!serialized.is_empty());
     let deserialized: syathir_event::QueuedEventJob = serde_json::from_str(&serialized).unwrap();
     assert_eq!(deserialized.event_name, "order.placed");
 }

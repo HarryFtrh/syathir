@@ -80,6 +80,18 @@ impl CacheDriver for MemoryDriver {
         Ok(store.remove(key).is_some())
     }
 
+    async fn release_lock(&self, key: &str, owner: &str) -> Result<bool> {
+        let now = Instant::now();
+        let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
+        if let Some((current_owner, expires_at)) = store.get(key) {
+            if now < *expires_at && current_owner == owner {
+                store.remove(key);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     async fn flush(&self) -> Result<()> {
         let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
         store.clear();

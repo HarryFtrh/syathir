@@ -195,17 +195,29 @@ pub trait AppQueueExt {
 #[cfg(feature = "queue")]
 impl AppQueueExt for App {
     fn with_memory_queue(self, queue: MemoryQueue) -> Self {
-        self.set_service(queue.clone()).with_extension(queue)
+        let dyn_queue: Arc<dyn syathir_queue::Queue> = Arc::new(queue.clone());
+        self.set_service(queue.clone())
+            .with_extension(queue)
+            .set_service(dyn_queue.clone())
+            .with_extension(dyn_queue)
     }
 
     #[cfg(feature = "redis-queue")]
     fn with_redis_queue(self, queue: RedisQueue) -> Self {
-        self.set_service(queue.clone()).with_extension(queue)
+        let dyn_queue: Arc<dyn syathir_queue::Queue> = Arc::new(queue.clone());
+        self.set_service(queue.clone())
+            .with_extension(queue)
+            .set_service(dyn_queue.clone())
+            .with_extension(dyn_queue)
     }
 
     #[cfg(feature = "database-queue")]
     fn with_database_queue(self, queue: DatabaseQueue) -> Self {
-        self.set_service(queue.clone()).with_extension(queue)
+        let dyn_queue: Arc<dyn syathir_queue::Queue> = Arc::new(queue.clone());
+        self.set_service(queue.clone())
+            .with_extension(queue)
+            .set_service(dyn_queue.clone())
+            .with_extension(dyn_queue)
     }
 }
 
@@ -432,25 +444,57 @@ impl AppBootExt for App {
                 app = app.with_event_bus(bus);
             }
 
-            // 5. Job Queue
+            // 5. Job Queue (explicit driver selection via `config.queue.driver`)
             #[cfg(feature = "queue")]
             {
-                #[cfg(feature = "redis-queue")]
-                let is_redis = config.queue.default_queue.eq_ignore_ascii_case("redis")
-                    || std::env::var("REDIS_URL").is_ok();
-
-                #[cfg(not(feature = "redis-queue"))]
-                let is_redis = false;
-
-                if is_redis {
-                    #[cfg(feature = "redis-queue")]
-                    {
-                        let queue = syathir_queue::RedisQueue::try_from_env()?;
-                        app = app.with_redis_queue(queue);
+                let driver = config.queue.driver.trim().to_ascii_lowercase();
+                match driver.as_str() {
+                    "memory" | "sync" | "" => {
+                        let queue = syathir_queue::MemoryQueue::new();
+                        app = app.with_memory_queue(queue);
                     }
-                } else {
-                    let queue = syathir_queue::MemoryQueue::new();
-                    app = app.with_memory_queue(queue);
+                    "redis" => {
+                        #[cfg(feature = "redis-queue")]
+                        {
+                            let queue = syathir_queue::RedisQueue::try_from_env()?
+                                .with_queue(&config.queue.default_queue);
+                            app = app.with_redis_queue(queue);
+                        }
+                        #[cfg(not(feature = "redis-queue"))]
+                        {
+                            return Err(syathir_core::SyathirError::Config(
+                                "QUEUE_DRIVER=redis requires the `redis-queue` feature to be enabled"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    "database" | "db" => {
+                        #[cfg(all(feature = "database-queue", feature = "orm"))]
+                        {
+                            let Some(ref db) = maybe_db else {
+                                return Err(syathir_core::SyathirError::Config(
+                                    "QUEUE_DRIVER=database requires DATABASE_URL to be configured"
+                                        .into(),
+                                ));
+                            };
+                            let queue = syathir_queue::DatabaseQueue::try_from_env(db.conn.clone())?
+                                .with_queue(&config.queue.default_queue);
+                            queue.ensure_table().await?;
+                            app = app.with_database_queue(queue);
+                        }
+                        #[cfg(not(all(feature = "database-queue", feature = "orm")))]
+                        {
+                            return Err(syathir_core::SyathirError::Config(
+                                "QUEUE_DRIVER=database requires the `database-queue` and `orm` features to be enabled"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(syathir_core::SyathirError::Config(format!(
+                            "Unsupported queue driver '{other}'. Valid values are 'memory', 'redis', or 'database'."
+                        )));
+                    }
                 }
             }
 
@@ -540,8 +584,12 @@ impl AppBootExt for App {
                 let registry = std::sync::Arc::new(syathir_telemetry::MetricsRegistry::new());
                 app = app.with_telemetry(registry);
 
-                let telescope = std::sync::Arc::new(syathir_telemetry::Telescope::default());
-                app = app.with_telescope(telescope);
+                if !syathir_core::is_production()
+                    || syathir_core::env_bool("TELESCOPE_ENABLED", false)
+                {
+                    let telescope = std::sync::Arc::new(syathir_telemetry::Telescope::default());
+                    app = app.with_telescope(telescope);
+                }
             }
 
             // 12. Task Scheduler

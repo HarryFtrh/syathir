@@ -90,6 +90,26 @@ impl CacheDriver for RedisDriver {
         Ok(deleted > 0)
     }
 
+    async fn release_lock(&self, key: &str, owner: &str) -> Result<bool> {
+        let mut conn = self.get_conn().await?;
+        let script = redis::Script::new(
+            r#"
+            if redis.call("GET", KEYS[1]) == ARGV[1] then
+                return redis.call("DEL", KEYS[1])
+            else
+                return 0
+            end
+            "#,
+        );
+        let deleted: i64 = script
+            .key(key)
+            .arg(owner)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis atomic lock release '{key}' failed: {e}")))?;
+        Ok(deleted > 0)
+    }
+
     async fn flush(&self) -> Result<()> {
         let mut conn = self.get_conn().await?;
         redis::cmd("FLUSHDB")

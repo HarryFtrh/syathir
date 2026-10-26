@@ -23,6 +23,16 @@ pub trait CacheDriver: Send + Sync {
     /// Delete a key from the cache. Returns `true` if key existed.
     async fn delete(&self, key: &str) -> Result<bool>;
 
+    /// Atomically delete a lock key if and only if its current stored value matches `owner`.
+    async fn release_lock(&self, key: &str, owner: &str) -> Result<bool> {
+        if let Some(current_owner) = self.get(key).await? {
+            if current_owner == owner {
+                return self.delete(key).await;
+            }
+        }
+        Ok(false)
+    }
+
     /// Clear all keys from the cache.
     async fn flush(&self) -> Result<()>;
 }

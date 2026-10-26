@@ -82,6 +82,15 @@ pub struct Task {
     last_run_minute: Arc<RwLock<Option<i64>>>,
 }
 
+static DEFAULT_PROCESS_LOCK_DRIVER: std::sync::OnceLock<Arc<dyn ScheduleLockDriver>> =
+    std::sync::OnceLock::new();
+
+fn default_process_lock_driver() -> Arc<dyn ScheduleLockDriver> {
+    DEFAULT_PROCESS_LOCK_DRIVER
+        .get_or_init(|| Arc::new(InMemoryScheduleLockDriver::new()))
+        .clone()
+}
+
 impl Task {
     pub fn cron(name: impl Into<String>, expr: impl Into<String>, job: JobFn) -> Self {
         Self {
@@ -171,20 +180,67 @@ impl Task {
         *self.last_run_instant.write().await = Some(Instant::now());
 
         if self.on_one_server {
-            if let Some(driver) = &self.lock_driver {
-                let lock_key = format!("schedule:task:{}", self.name);
-                let acquired = driver.acquire(&lock_key, self.lock_ttl).await?;
-                if !acquired {
-                    tracing::info!(
+            let driver: Arc<dyn ScheduleLockDriver> = match &self.lock_driver {
+                Some(d) => d.clone(),
+                None => {
+                    tracing::warn!(
                         task = %self.name,
-                        "task execution skipped: already acquired by another cluster node"
+                        "Task is configured with on_one_server() without an explicit distributed ScheduleLockDriver; using process-local lock driver"
                     );
-                    return Ok(false);
+                    default_process_lock_driver()
                 }
-                let res = self.execute_job().await;
-                let _ = driver.release(&lock_key).await;
-                return res;
+            };
+
+            // 1. Acquire time-slot lock (prevents a second node that polls slightly later in the
+            //    same cron minute or interval window from re-running a task that already finished).
+            let (slot_key, slot_ttl) = match &self.trigger {
+                Trigger::Cron(_) => (
+                    format!("schedule:slot:{}:min:{current_minute}", self.name),
+                    Duration::from_secs(65).max(self.lock_ttl),
+                ),
+                Trigger::Every(interval) => {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    let interval_ms = (interval.as_millis() as u64).max(1);
+                    let bucket = now_ms / interval_ms;
+                    (
+                        format!("schedule:slot:{}:iv:{bucket}", self.name),
+                        *interval,
+                    )
+                }
+            };
+
+            if !driver.acquire(&slot_key, slot_ttl).await? {
+                tracing::info!(
+                    task = %self.name,
+                    "task execution skipped: time slot already claimed by another cluster node"
+                );
+                return Ok(false);
             }
+
+            // 2. Acquire active-execution lock (prevents overlapping runs across cluster nodes if
+            //    a previous run is still executing with `lock_ttl`).
+            let exec_key = format!("schedule:exec:{}", self.name);
+            if !driver.acquire(&exec_key, self.lock_ttl).await? {
+                let _ = driver.release(&slot_key).await;
+                tracing::info!(
+                    task = %self.name,
+                    "task execution skipped: previous execution still active on another cluster node"
+                );
+                return Ok(false);
+            }
+
+            let res = self.execute_job().await;
+            let _ = driver.release(&exec_key).await;
+            // Only release the slot lock if execution failed; on success, keep `slot_key` locked
+            // for the remainder of the scheduled window so sequential nodes in the same minute do
+            // not duplicate the run.
+            if !matches!(res, Ok(true)) {
+                let _ = driver.release(&slot_key).await;
+            }
+            return res;
         }
 
         self.execute_job().await
@@ -585,5 +641,48 @@ mod tests {
         // Exactly one node should have executed the task!
         assert_eq!(ran1.len() + ran2.len(), 1);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Even if a third node polls AFTER node 1 has already finished within the same cron minute,
+        // the slot lock prevents duplicate execution in that minute window!
+        let h3 = hits.clone();
+        let node3_cron = Task::cron(
+            "minute_sync",
+            every_minute(),
+            job(move || {
+                let h = h3.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            }),
+        )
+        .on_one_server();
+
+        let h4 = hits.clone();
+        let node4_cron = Task::cron(
+            "minute_sync",
+            every_minute(),
+            job(move || {
+                let h = h4.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            }),
+        )
+        .on_one_server();
+
+        let sched_a = Schedule::new()
+            .with_lock_driver(lock_driver.clone())
+            .task(node3_cron);
+        let sched_b = Schedule::new()
+            .with_lock_driver(lock_driver.clone())
+            .task(node4_cron);
+
+        // Node A runs and finishes immediately
+        assert_eq!(sched_a.run_due().await.unwrap().len(), 1);
+        // Node B polls later in the exact same minute -> MUST be skipped!
+        assert_eq!(sched_b.run_due().await.unwrap().len(), 0);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 }

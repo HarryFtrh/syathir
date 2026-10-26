@@ -50,14 +50,9 @@ impl Lock {
         self.driver.add(&self.name, &self.owner, self.ttl).await
     }
 
-    /// Release the lock if and only if the current holder matches this lock's owner.
+    /// Atomically release the lock if and only if the current holder matches this lock's owner.
     pub async fn release(&self) -> Result<bool> {
-        if let Some(current_owner) = self.driver.get(&self.name).await? {
-            if current_owner == self.owner {
-                return self.driver.delete(&self.name).await;
-            }
-        }
-        Ok(false)
+        self.driver.release_lock(&self.name, &self.owner).await
     }
 
     /// Forcefully release the lock regardless of owner.

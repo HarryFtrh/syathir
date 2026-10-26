@@ -33,6 +33,12 @@ pub trait FormRequest: DeserializeOwned + Validate + Send + Sync {
     async fn authorize(&self) -> bool {
         true
     }
+
+    /// Authorize with access to request headers and extensions (e.g. `CurrentUser`, `IsolationScopes`).
+    /// Defaults to delegating to [`FormRequest::authorize`].
+    async fn authorize_with_parts(&self, _parts: &axum::http::request::Parts) -> bool {
+        self.authorize().await
+    }
 }
 
 /// Extractor: JSON → authorize → validate → `FormReq(T)`.
@@ -90,11 +96,13 @@ where
     type Rejection = FormRequestRejection;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        let Json(value) = Json::<T>::from_request(req, state)
+        let (parts, body) = req.into_parts();
+        let rebuilt_req = Request::from_parts(parts.clone(), body);
+        let Json(value) = Json::<T>::from_request(rebuilt_req, state)
             .await
             .map_err(|e| FormRequestRejection::Other(e.to_string()))?;
 
-        if !value.authorize().await {
+        if !value.authorize_with_parts(&parts).await {
             return Err(FormRequestRejection::Forbidden);
         }
 

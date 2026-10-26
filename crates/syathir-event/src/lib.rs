@@ -15,4 +15,7 @@ pub mod queued;
 pub use bus::EventBus;
 pub use event::Event;
 pub use listener::Listener;
-pub use queued::{set_queued_event_dispatcher, QueuedEventDispatcher, QueuedEventJob, ShouldQueue};
+pub use queued::{
+    register_event_jobs, set_queued_event_dispatcher, QueuedEventDispatcher, QueuedEventJob,
+    ShouldQueue,
+};

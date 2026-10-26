@@ -29,7 +29,7 @@ fn current_timestamp_ms() -> u64 {
 }
 
 /// Rich operational metadata for a queued job.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobMetadata {
     pub job_id: String,
     pub queue: String,
@@ -121,13 +121,54 @@ pub trait Queue: Send + Sync {
     }
 }
 
+#[derive(Clone)]
 struct JobEnvelope {
-    job: Box<dyn Job>,
+    job: Arc<Box<dyn Job>>,
     metadata: JobMetadata,
 }
 
+struct LeasedMemoryJob {
+    job: Arc<Box<dyn Job>>,
+    metadata: JobMetadata,
+}
+
+#[async_trait]
+impl Job for LeasedMemoryJob {
+    async fn handle(&self) -> Result<()> {
+        self.job.handle().await
+    }
+
+    fn max_retries(&self) -> u32 {
+        self.job.max_retries()
+    }
+
+    fn job_name(&self) -> &str {
+        self.job.job_name()
+    }
+
+    fn queue_name(&self) -> &str {
+        self.job.queue_name()
+    }
+
+    fn base_backoff_ms(&self) -> u64 {
+        self.job.base_backoff_ms()
+    }
+
+    fn serialize_payload(&self) -> Result<String> {
+        self.job.serialize_payload()
+    }
+
+    fn job_id(&self) -> Option<&str> {
+        Some(&self.metadata.job_id)
+    }
+
+    fn attempts(&self) -> u32 {
+        self.metadata.attempts
+    }
+}
+
 /// Permanently failed job in the Dead-Letter Queue (DLQ) with rich operational context.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FailedJob {
     pub job_name: String,
     pub attempts: u32,
@@ -139,10 +180,11 @@ pub struct FailedJob {
 /// Default maximum capacity of the in-memory dead-letter queue before oldest entries are evicted.
 pub const DEFAULT_MAX_DLQ_CAPACITY: usize = 2000;
 
-/// In-process FIFO queue with exponential retry policy and Dead-Letter Queue (DLQ).
+/// In-process FIFO queue with lease-based acknowledgment, exponential retry policy, and Dead-Letter Queue (DLQ).
 #[derive(Clone)]
 pub struct MemoryQueue {
     inner: Arc<Mutex<VecDeque<JobEnvelope>>>,
+    in_flight: Arc<Mutex<HashMap<String, JobEnvelope>>>,
     dlq: Arc<Mutex<VecDeque<FailedJob>>>,
     max_dlq_capacity: usize,
 }
@@ -151,6 +193,7 @@ impl Default for MemoryQueue {
     fn default() -> Self {
         Self {
             inner: Arc::new(Mutex::new(VecDeque::new())),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
             dlq: Arc::new(Mutex::new(VecDeque::new())),
             max_dlq_capacity: DEFAULT_MAX_DLQ_CAPACITY,
         }
@@ -303,19 +346,84 @@ impl Queue for MemoryQueue {
         };
 
         tracing::debug!(job_id = %metadata.job_id, job = %job_name, "queue push");
-        self.inner
-            .lock()
-            .await
-            .push_back(JobEnvelope { job, metadata });
+        self.inner.lock().await.push_back(JobEnvelope {
+            job: Arc::new(job),
+            metadata,
+        });
         Ok(())
     }
 
     async fn pop(&self) -> Result<Option<Box<dyn Job>>> {
-        Ok(self.inner.lock().await.pop_front().map(|e| e.job))
+        let now = current_timestamp_ms();
+        let mut guard = self.inner.lock().await;
+        let mut found_idx = None;
+        for (idx, env) in guard.iter().enumerate() {
+            if env.metadata.available_at_ms <= now {
+                found_idx = Some(idx);
+                break;
+            }
+        }
+        let Some(idx) = found_idx else {
+            return Ok(None);
+        };
+        let Some(mut envelope) = guard.remove(idx) else {
+            return Ok(None);
+        };
+        drop(guard);
+
+        envelope.metadata.attempts += 1;
+        let job_id = envelope.metadata.job_id.clone();
+        let leased = LeasedMemoryJob {
+            job: envelope.job.clone(),
+            metadata: envelope.metadata.clone(),
+        };
+        self.in_flight.lock().await.insert(job_id, envelope);
+        Ok(Some(Box::new(leased)))
     }
 
     async fn len(&self) -> usize {
         self.inner.lock().await.len()
+    }
+
+    async fn ack(&self, job_id: &str) -> Result<()> {
+        self.in_flight.lock().await.remove(job_id);
+        Ok(())
+    }
+
+    async fn fail(&self, job_id: &str, error: &str, retry_delay_ms: Option<u64>) -> Result<()> {
+        let Some(mut envelope) = self.in_flight.lock().await.remove(job_id) else {
+            return Ok(());
+        };
+        envelope.metadata.last_error = Some(error.to_string());
+        let name = envelope.metadata.job_name.clone();
+        let max_attempts = envelope.metadata.max_attempts;
+
+        if envelope.metadata.attempts < max_attempts {
+            let delay_ms = retry_delay_ms.unwrap_or_else(|| {
+                calculate_backoff_ms(envelope.metadata.attempts, envelope.job.base_backoff_ms())
+            });
+            envelope.metadata.available_at_ms = current_timestamp_ms() + delay_ms;
+            self.inner.lock().await.push_back(envelope);
+        } else {
+            envelope.metadata.failed_at_ms = Some(current_timestamp_ms());
+            let mut dlq_guard = self.dlq.lock().await;
+            if dlq_guard.len() >= self.max_dlq_capacity && !dlq_guard.is_empty() {
+                dlq_guard.pop_front();
+            }
+            let payload = envelope
+                .job
+                .serialize_payload()
+                .ok()
+                .filter(|s| !s.is_empty());
+            dlq_guard.push_back(FailedJob {
+                job_name: name,
+                attempts: envelope.metadata.attempts,
+                error: error.to_string(),
+                payload,
+                metadata: envelope.metadata,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -534,6 +642,14 @@ impl RedisQueue {
         format!("{}:{}", self.prefix, self.queue_name)
     }
 
+    fn inflight_key(&self) -> String {
+        format!("{}:{}:inflight", self.prefix, self.queue_name)
+    }
+
+    fn failed_key(&self) -> String {
+        format!("{}:{}:failed", self.prefix, self.queue_name)
+    }
+
     pub async fn push_payload(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
@@ -567,19 +683,94 @@ impl RedisQueue {
 
         let key = self.redis_key();
         let val: Option<String> = conn
-            .lpop(key, None)
+            .lpop(&key, None)
             .await
             .map_err(|e| SyathirError::Internal(format!("Redis LPOP error: {e}")))?;
 
         match val {
             Some(json) => {
-                let job: JobPayload = serde_json::from_str(&json).map_err(|e| {
+                let mut job: JobPayload = serde_json::from_str(&json).map_err(|e| {
                     SyathirError::Internal(format!("Invalid job JSON from Redis: {e}"))
                 })?;
+                job.attempts += 1;
+                let updated_json = serde_json::to_string(&job).map_err(|e| {
+                    SyathirError::Internal(format!("Failed to serialize leased Redis job: {e}"))
+                })?;
+                let _: () = conn
+                    .hset(self.inflight_key(), &job.id, updated_json)
+                    .await
+                    .map_err(|e| SyathirError::Internal(format!("Redis HSET inflight error: {e}")))?;
                 Ok(Some(job))
             }
             None => Ok(None),
         }
+    }
+
+    /// Acknowledge a leased job in Redis by removing it from the in-flight hash.
+    pub async fn ack(&self, id: &str) -> Result<()> {
+        use redis::AsyncCommands;
+        let mut conn = self.get_conn().await?;
+        let _: () = conn
+            .hdel(self.inflight_key(), id)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis HDEL ack error: {e}")))?;
+        Ok(())
+    }
+
+    /// Mark a leased Redis job as failed, either re-enqueuing it or moving it to the `{key}:failed` DLQ.
+    pub async fn fail(&self, id: &str, error: &str, delay_ms: Option<u64>) -> Result<()> {
+        use redis::AsyncCommands;
+        let mut conn = self.get_conn().await?;
+        let inflight_key = self.inflight_key();
+
+        let raw: Option<String> = conn
+            .hget(&inflight_key, id)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis HGET inflight error: {e}")))?;
+        let _: () = conn
+            .hdel(&inflight_key, id)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis HDEL inflight error: {e}")))?;
+
+        let Some(json) = raw else {
+            return Ok(());
+        };
+        let mut job: JobPayload = serde_json::from_str(&json)
+            .map_err(|e| SyathirError::Internal(format!("Invalid job JSON in inflight: {e}")))?;
+
+        if job.attempts < job.max_attempts {
+            job.available_at_ms = current_timestamp_ms() + delay_ms.unwrap_or(1000);
+            let retry_json = serde_json::to_string(&job)
+                .map_err(|e| SyathirError::Internal(format!("Failed to serialize retry job: {e}")))?;
+            let _: () = conn
+                .rpush(self.redis_key(), retry_json)
+                .await
+                .map_err(|e| SyathirError::Internal(format!("Redis RPUSH retry error: {e}")))?;
+        } else {
+            let failed = FailedJob {
+                job_name: job.name.clone(),
+                attempts: job.attempts,
+                error: error.to_string(),
+                payload: Some(job.payload),
+                metadata: JobMetadata {
+                    job_id: job.id,
+                    queue: job.queue,
+                    job_name: job.name,
+                    attempts: job.attempts,
+                    max_attempts: job.max_attempts,
+                    available_at_ms: job.available_at_ms,
+                    failed_at_ms: Some(current_timestamp_ms()),
+                    last_error: Some(error.to_string()),
+                },
+            };
+            let dlq_json = serde_json::to_string(&failed)
+                .map_err(|e| SyathirError::Internal(format!("Failed to serialize DLQ job: {e}")))?;
+            let _: () = conn
+                .rpush(self.failed_key(), dlq_json)
+                .await
+                .map_err(|e| SyathirError::Internal(format!("Redis RPUSH DLQ error: {e}")))?;
+        }
+        Ok(())
     }
 
     pub async fn count(&self) -> Result<usize> {
@@ -633,6 +824,14 @@ impl Queue for RedisQueue {
 
     async fn len(&self) -> usize {
         self.count().await.unwrap_or(0)
+    }
+
+    async fn ack(&self, job_id: &str) -> Result<()> {
+        RedisQueue::ack(self, job_id).await
+    }
+
+    async fn fail(&self, job_id: &str, error: &str, retry_delay_ms: Option<u64>) -> Result<()> {
+        RedisQueue::fail(self, job_id, error, retry_delay_ms).await
     }
 }
 
@@ -717,36 +916,57 @@ impl DatabaseQueue {
             _ => "INTEGER",
         };
         // Executed as separate statements: Postgres rejects multiple commands inside a
-        // single prepared statement ("cannot insert multiple commands into a prepared statement").
-        let statements = [
-            format!(
-                "CREATE TABLE IF NOT EXISTS {table} (
-                    id VARCHAR(64) PRIMARY KEY,
-                    queue VARCHAR(64) NOT NULL,
-                    name VARCHAR(128) NOT NULL,
-                    payload TEXT NOT NULL,
-                    attempts {int_type} NOT NULL DEFAULT 0,
-                    max_attempts {int_type} NOT NULL DEFAULT 3,
-                    available_at BIGINT NOT NULL,
-                    reserved_at BIGINT
-                )"
-            ),
-            format!("CREATE INDEX IF NOT EXISTS idx_{table}_queue_avail ON {table} (queue, available_at, reserved_at)"),
-            // Dead-letter table: jobs that exhausted `max_attempts` are moved here (with the
-            // last error) instead of being silently deleted, so they can be audited or retried.
-            format!(
-                "CREATE TABLE IF NOT EXISTS {table}_failed (
-                    id VARCHAR(64) PRIMARY KEY,
-                    queue VARCHAR(64) NOT NULL,
-                    name VARCHAR(128) NOT NULL,
-                    payload TEXT NOT NULL,
-                    attempts {int_type} NOT NULL,
-                    max_attempts {int_type} NOT NULL,
-                    error TEXT,
-                    failed_at BIGINT NOT NULL
-                )"
-            ),
-        ];
+        // single prepared statement ("cannot insert multiple commands into a prepared statement"),
+        // while MySQL rejects `CREATE INDEX IF NOT EXISTS` (so MySQL declares the index inline).
+        let failed_table_ddl = format!(
+            "CREATE TABLE IF NOT EXISTS {table}_failed (
+                id VARCHAR(64) PRIMARY KEY,
+                queue VARCHAR(64) NOT NULL,
+                name VARCHAR(128) NOT NULL,
+                payload TEXT NOT NULL,
+                attempts {int_type} NOT NULL,
+                max_attempts {int_type} NOT NULL,
+                error TEXT,
+                failed_at BIGINT NOT NULL
+            )"
+        );
+
+        let statements: Vec<String> = match backend {
+            sea_orm::DatabaseBackend::MySql => vec![
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {table} (
+                        id VARCHAR(64) PRIMARY KEY,
+                        queue VARCHAR(64) NOT NULL,
+                        name VARCHAR(128) NOT NULL,
+                        payload TEXT NOT NULL,
+                        attempts {int_type} NOT NULL DEFAULT 0,
+                        max_attempts {int_type} NOT NULL DEFAULT 3,
+                        available_at BIGINT NOT NULL,
+                        reserved_at BIGINT,
+                        INDEX idx_{table}_queue_avail (queue, available_at, reserved_at)
+                    )"
+                ),
+                failed_table_ddl,
+            ],
+            _ => vec![
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {table} (
+                        id VARCHAR(64) PRIMARY KEY,
+                        queue VARCHAR(64) NOT NULL,
+                        name VARCHAR(128) NOT NULL,
+                        payload TEXT NOT NULL,
+                        attempts {int_type} NOT NULL DEFAULT 0,
+                        max_attempts {int_type} NOT NULL DEFAULT 3,
+                        available_at BIGINT NOT NULL,
+                        reserved_at BIGINT
+                    )"
+                ),
+                format!(
+                    "CREATE INDEX IF NOT EXISTS idx_{table}_queue_avail ON {table} (queue, available_at, reserved_at)"
+                ),
+                failed_table_ddl,
+            ],
+        };
 
         for ddl in statements {
             self.db
@@ -842,12 +1062,72 @@ impl DatabaseQueue {
     }
 
     pub async fn pop_payload(&self) -> Result<Option<JobPayload>> {
-        use sea_orm::Statement;
+        use sea_orm::{Statement, TransactionTrait};
         let now = current_timestamp_ms() as i64;
         let cutoff = now.saturating_sub(self.visibility_timeout.as_millis() as i64);
         let table = &self.table_name;
+        let backend = self.db.get_database_backend();
 
-        let select_sql = match self.db.get_database_backend() {
+        // MySQL does not support `UPDATE ... RETURNING` or target-table subqueries inside UPDATE;
+        // use an explicit transaction with `SELECT ... FOR UPDATE SKIP LOCKED` + `UPDATE`.
+        if backend == sea_orm::DatabaseBackend::MySql {
+            let map_err =
+                |e: sea_orm::DbErr| SyathirError::Database(format!("Failed to pop MySQL job: {e}"));
+            let txn = self.db.begin().await.map_err(map_err)?;
+            let select_sql = format!(
+                "SELECT id, queue, name, payload, attempts, max_attempts, available_at
+                 FROM {table}
+                 WHERE queue = ? AND available_at <= ? AND (reserved_at IS NULL OR reserved_at <= ?)
+                 ORDER BY available_at ASC, id ASC
+                 LIMIT 1
+                 FOR UPDATE SKIP LOCKED"
+            );
+            let row_opt = txn
+                .query_one(Statement::from_sql_and_values(
+                    backend,
+                    &select_sql,
+                    [self.queue_name.clone().into(), now.into(), cutoff.into()],
+                ))
+                .await
+                .map_err(map_err)?;
+
+            let Some(row) = row_opt else {
+                txn.rollback().await.map_err(map_err)?;
+                return Ok(None);
+            };
+
+            let id: String = row.try_get("", "id").map_err(map_err)?;
+            let queue: String = row.try_get("", "queue").map_err(map_err)?;
+            let name: String = row.try_get("", "name").map_err(map_err)?;
+            let payload: String = row.try_get("", "payload").map_err(map_err)?;
+            let attempts: i64 = row.try_get("", "attempts").map_err(map_err)?;
+            let max_attempts: i64 = row.try_get("", "max_attempts").map_err(map_err)?;
+            let available_at: i64 = row.try_get("", "available_at").map_err(map_err)?;
+
+            let update_sql = format!(
+                "UPDATE {table} SET reserved_at = ?, attempts = attempts + 1 WHERE id = ?"
+            );
+            txn.execute(Statement::from_sql_and_values(
+                backend,
+                &update_sql,
+                [now.into(), id.clone().into()],
+            ))
+            .await
+            .map_err(map_err)?;
+            txn.commit().await.map_err(map_err)?;
+
+            return Ok(Some(JobPayload {
+                id,
+                name,
+                queue,
+                payload,
+                attempts: (attempts + 1) as u32,
+                max_attempts: max_attempts as u32,
+                available_at_ms: available_at as u64,
+            }));
+        }
+
+        let select_sql = match backend {
             sea_orm::DatabaseBackend::Postgres => {
                 format!(
                     "UPDATE {table} SET reserved_at = $1, attempts = attempts + 1
@@ -1258,7 +1538,7 @@ impl Worker {
                     Ok(()) => {
                         tracing::info!(job = %name, "queue worker job completed successfully");
                         if let Some(ref id) = job_id {
-                            let _ = self.queue.ack(id).await;
+                            self.queue.ack(id).await?;
                         }
                         Ok(true)
                     }
@@ -1266,7 +1546,16 @@ impl Worker {
                         tracing::error!(job = %name, attempt = attempts, error = %err, "queue worker job failed");
                         if let Some(ref id) = job_id {
                             let delay = calculate_backoff_ms(attempts, backoff_ms);
-                            let _ = self.queue.fail(id, &err.to_string(), Some(delay)).await;
+                            if let Err(fail_err) =
+                                self.queue.fail(id, &err.to_string(), Some(delay)).await
+                            {
+                                tracing::error!(
+                                    job_id = %id,
+                                    job = %name,
+                                    error = %fail_err,
+                                    "failed to record job failure in queue backend"
+                                );
+                            }
                         }
                         Err(err)
                     }
@@ -1605,6 +1894,51 @@ mod tests {
 
         // Next poll returns false as queue is now empty
         assert!(!worker.process_next().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_worker_retries_and_moves_to_dlq_on_memory_queue() {
+        let queue = Arc::new(MemoryQueue::new());
+        let attempts_seen = Arc::new(AtomicU32::new(0));
+
+        struct AlwaysFails {
+            counter: Arc<AtomicU32>,
+        }
+        #[async_trait]
+        impl Job for AlwaysFails {
+            async fn handle(&self) -> Result<()> {
+                self.counter.fetch_add(1, Ordering::SeqCst);
+                Err(SyathirError::Internal("downstream unavailable".into()))
+            }
+            fn max_retries(&self) -> u32 {
+                2
+            }
+            fn base_backoff_ms(&self) -> u64 {
+                0
+            }
+            fn job_name(&self) -> &str {
+                "always_fails"
+            }
+        }
+
+        queue
+            .push(Box::new(AlwaysFails {
+                counter: attempts_seen.clone(),
+            }))
+            .await
+            .unwrap();
+
+        let worker = Worker::new(queue.clone());
+        // Attempt 1 fails -> re-queued via Queue::fail
+        assert!(worker.process_next().await.is_err());
+        assert_eq!(attempts_seen.load(Ordering::SeqCst), 1);
+        assert_eq!(queue.dlq_len().await, 0);
+
+        // Attempt 2 fails -> reaches max_retries (2) -> moved to DLQ!
+        assert!(worker.process_next().await.is_err());
+        assert_eq!(attempts_seen.load(Ordering::SeqCst), 2);
+        assert_eq!(queue.dlq_len().await, 1);
+        assert_eq!(queue.len().await, 0);
     }
 }
 

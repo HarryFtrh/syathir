@@ -77,4 +77,22 @@ impl Job for QueuedEventJob {
     fn job_name(&self) -> &'static str {
         "syathir::event::queued_job"
     }
+
+    fn serialize_payload(&self) -> Result<String> {
+        serde_json::to_string(self).map_err(|e| {
+            syathir_core::SyathirError::Internal(format!("Failed to serialize QueuedEventJob: {e}"))
+        })
+    }
+}
+
+/// Register the built-in `"syathir::event::queued_job"` handler into a distributed [`syathir_queue::JobRegistry`].
+pub fn register_event_jobs(registry: &syathir_queue::JobRegistry) {
+    registry.register("syathir::event::queued_job", |payload: String| async move {
+        let job: QueuedEventJob = serde_json::from_str(&payload).map_err(|e| {
+            syathir_core::SyathirError::Internal(format!(
+                "Failed to deserialize QueuedEventJob from queue payload: {e}"
+            ))
+        })?;
+        job.handle().await
+    });
 }

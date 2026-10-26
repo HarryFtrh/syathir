@@ -41,8 +41,20 @@ pub trait Module: Send + Sync {
     /// Phase 1 — before routes mount. Provide services, nest extra routers, etc.
     fn register(&self, _app: &mut App) {}
 
+    /// Fallible Phase 1 — override when module registration can fail (e.g., validating config or wiring dependencies).
+    fn try_register(&self, app: &mut App) -> syathir_core::Result<()> {
+        self.register(app);
+        Ok(())
+    }
+
     /// Phase 2 — after this module's routes are mounted.
     fn boot(&self, _app: &App) {}
+
+    /// Fallible Phase 2 — override when module boot can fail.
+    fn try_boot(&self, app: &App) -> syathir_core::Result<()> {
+        self.boot(app);
+        Ok(())
+    }
 
     /// Optional path to this module's SQL migrations directory (e.g. `src/modules/<name>/migrations`).
     fn migrations(&self) -> Option<std::path::PathBuf> {
@@ -50,9 +62,9 @@ pub trait Module: Send + Sync {
     }
 }
 
-/// Mount a [`Module`] onto an [`App`] (register → nest/merge routes → boot).
-pub fn mount(mut app: App, module: &dyn Module) -> App {
-    module.register(&mut app);
+/// Mount a [`Module`] onto an [`App`] (try_register → nest/merge routes → try_boot), propagating any startup error.
+pub fn try_mount(mut app: App, module: &dyn Module) -> syathir_core::Result<App> {
+    module.try_register(&mut app)?;
 
     let name = module.name();
     let prefix = module.prefix();
@@ -65,8 +77,23 @@ pub fn mount(mut app: App, module: &dyn Module) -> App {
         app.nest_router(prefix, routes);
     }
 
-    module.boot(&app);
-    app
+    module.try_boot(&app)?;
+    Ok(app)
+}
+
+/// Mount many modules in order, short-circuiting on the first startup error.
+pub fn try_mount_all(mut app: App, modules: &[&dyn Module]) -> syathir_core::Result<App> {
+    for m in modules {
+        app = try_mount(app, *m)?;
+    }
+    Ok(app)
+}
+
+/// Mount a [`Module`] onto an [`App`] (register → nest/merge routes → boot).
+pub fn mount(app: App, module: &dyn Module) -> App {
+    try_mount(app, module).unwrap_or_else(|e| {
+        panic!("Failed to mount module '{}': {e}", module.name())
+    })
 }
 
 /// Mount many modules in order.
@@ -78,9 +105,11 @@ pub fn mount_all(mut app: App, modules: &[&dyn Module]) -> App {
 }
 
 /// Extension helpers on [`App`].
-pub trait AppModules {
+pub trait AppModules: Sized {
     fn module(self, module: &dyn Module) -> Self;
     fn modules(self, modules: &[&dyn Module]) -> Self;
+    fn try_module(self, module: &dyn Module) -> syathir_core::Result<Self>;
+    fn try_modules(self, modules: &[&dyn Module]) -> syathir_core::Result<Self>;
 }
 
 impl AppModules for App {
@@ -90,6 +119,14 @@ impl AppModules for App {
 
     fn modules(self, modules: &[&dyn Module]) -> Self {
         mount_all(self, modules)
+    }
+
+    fn try_module(self, module: &dyn Module) -> syathir_core::Result<Self> {
+        try_mount(self, module)
+    }
+
+    fn try_modules(self, modules: &[&dyn Module]) -> syathir_core::Result<Self> {
+        try_mount_all(self, modules)
     }
 }
 

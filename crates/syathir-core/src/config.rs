@@ -103,6 +103,8 @@ pub const DEFAULT_STORAGE_ROOT: &str = "storage/app";
 pub const DEFAULT_STORAGE_DIR: &str = "storage";
 /// Default session cookie name.
 pub const DEFAULT_SESSION_COOKIE_NAME: &str = "_syathir_session";
+/// Default background queue driver (`"memory"`, `"redis"`, or `"database"`).
+pub const DEFAULT_QUEUE_DRIVER: &str = "memory";
 /// Default background queue name.
 pub const DEFAULT_QUEUE_NAME: &str = "default";
 /// Default queue key prefix in Redis/distributed stores.
@@ -397,16 +399,31 @@ impl Default for AuthConfig {
 }
 
 /// Background queue worker configuration.
+/// Background job queue configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueueConfig {
+    /// Queue backend driver (`"memory"`, `"redis"`, or `"database"`).
+    pub driver: String,
+    /// Logical queue channel name (e.g. `"default"`, `"high"`, `"emails"`).
     pub default_queue: String,
     pub max_retries: u32,
     pub base_backoff_ms: u64,
 }
 
+fn resolve_queue_driver_from_env() -> String {
+    if let Ok(val) = env::var("QUEUE_DRIVER").or_else(|_| env::var("QUEUE_CONNECTION")) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    DEFAULT_QUEUE_DRIVER.to_string()
+}
+
 impl Default for QueueConfig {
     fn default() -> Self {
         Self {
+            driver: resolve_queue_driver_from_env(),
             default_queue: env_or("QUEUE_NAME", DEFAULT_QUEUE_NAME),
             max_retries: env_parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)
                 .unwrap_or(DEFAULT_QUEUE_MAX_RETRIES),
@@ -708,6 +725,7 @@ impl AppConfig {
         };
 
         let queue = QueueConfig {
+            driver: resolve_queue_driver_from_env(),
             default_queue: env_or("QUEUE_NAME", DEFAULT_QUEUE_NAME),
             max_retries: env_parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)?,
             base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", DEFAULT_QUEUE_BACKOFF_MS)?,

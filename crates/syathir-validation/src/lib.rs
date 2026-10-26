@@ -246,4 +246,45 @@ mod tests {
         let rej = res_err.err().unwrap();
         assert!(rej.errors.contains_key("email"));
     }
+
+    #[derive(Deserialize, Validate, Debug)]
+    struct AdminActionRequest {
+        #[validate(length(min = 3))]
+        target: String,
+    }
+
+    #[derive(Clone)]
+    struct RoleExt(&'static str);
+
+    #[async_trait::async_trait]
+    impl FormRequest for AdminActionRequest {
+        async fn authorize_with_parts(&self, parts: &axum::http::request::Parts) -> bool {
+            parts
+                .extensions
+                .get::<RoleExt>()
+                .is_some_and(|r| r.0 == "admin")
+        }
+    }
+
+    #[tokio::test]
+    async fn test_form_request_authorize_with_parts_inspects_extensions() {
+        let mut req_forbidden = Request::builder()
+            .method("POST")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"target":"system"}"#))
+            .unwrap();
+        req_forbidden.extensions_mut().insert(RoleExt("guest"));
+        let res_forbidden = FormReq::<AdminActionRequest>::from_request(req_forbidden, &()).await;
+        assert!(matches!(res_forbidden, Err(FormRequestRejection::Forbidden)));
+
+        let mut req_allowed = Request::builder()
+            .method("POST")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"target":"system"}"#))
+            .unwrap();
+        req_allowed.extensions_mut().insert(RoleExt("admin"));
+        let res_allowed = FormReq::<AdminActionRequest>::from_request(req_allowed, &()).await;
+        assert!(res_allowed.is_ok());
+        assert_eq!(res_allowed.unwrap().target, "system");
+    }
 }

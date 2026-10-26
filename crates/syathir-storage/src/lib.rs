@@ -379,7 +379,7 @@ impl S3Driver {
 #[async_trait]
 impl Driver for S3Driver {
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        let clean = path.trim_start_matches('/');
+        let clean = validate_relative_path(path)?;
         self.bucket
             .put_object(clean, bytes)
             .await
@@ -388,7 +388,7 @@ impl Driver for S3Driver {
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
-        let clean = path.trim_start_matches('/');
+        let clean = validate_relative_path(path)?;
         let response =
             self.bucket.get_object(clean).await.map_err(|e| {
                 SyathirError::NotFound(format!("S3 object not found '{clean}': {e}"))
@@ -397,7 +397,7 @@ impl Driver for S3Driver {
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
-        let clean = path.trim_start_matches('/');
+        let clean = validate_relative_path(path)?;
         self.bucket
             .delete_object(clean)
             .await
@@ -406,7 +406,7 @@ impl Driver for S3Driver {
     }
 
     async fn exists(&self, path: &str) -> Result<bool> {
-        let clean = path.trim_start_matches('/');
+        let clean = validate_relative_path(path)?;
         match self.bucket.head_object(clean).await {
             Ok((_, 200..=299)) => Ok(true),
             Ok((_, 404)) => Ok(false),
@@ -417,6 +417,19 @@ impl Driver for S3Driver {
                 "S3 head_object error on '{clean}': {e}"
             ))),
         }
+    }
+
+    async fn put_stream(
+        &self,
+        path: &str,
+        mut reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+    ) -> Result<()> {
+        let clean = validate_relative_path(path)?;
+        self.bucket
+            .put_object_stream(&mut reader, clean)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("S3 put_stream error on '{clean}': {e}")))?;
+        Ok(())
     }
 }
 

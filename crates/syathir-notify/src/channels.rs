@@ -113,33 +113,52 @@ impl SqlDatabaseChannel {
             )));
         }
 
-        let create_table_sql = format!(
-            "CREATE TABLE IF NOT EXISTS {} (
-                id VARCHAR(64) PRIMARY KEY,
-                notifiable_id VARCHAR(64) NOT NULL,
-                data TEXT NOT NULL,
-                read INTEGER NOT NULL DEFAULT 0,
-                created_at BIGINT NOT NULL
-            )",
-            self.table_name
-        );
-        self.db
-            .execute(Statement::from_string(backend, create_table_sql))
-            .await
-            .map_err(|e| {
-                SyathirError::Database(format!("Failed to create notification table: {e}"))
-            })?;
+        if backend == sea_orm::DatabaseBackend::MySql {
+            let create_table_sql = format!(
+                "CREATE TABLE IF NOT EXISTS {0} (
+                    id VARCHAR(64) PRIMARY KEY,
+                    notifiable_id VARCHAR(64) NOT NULL,
+                    data TEXT NOT NULL,
+                    read INTEGER NOT NULL DEFAULT 0,
+                    created_at BIGINT NOT NULL,
+                    INDEX idx_{0}_notifiable (notifiable_id, read, created_at)
+                )",
+                self.table_name
+            );
+            self.db
+                .execute(Statement::from_string(backend, create_table_sql))
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Failed to create notification table: {e}"))
+                })?;
+        } else {
+            let create_table_sql = format!(
+                "CREATE TABLE IF NOT EXISTS {} (
+                    id VARCHAR(64) PRIMARY KEY,
+                    notifiable_id VARCHAR(64) NOT NULL,
+                    data TEXT NOT NULL,
+                    read INTEGER NOT NULL DEFAULT 0,
+                    created_at BIGINT NOT NULL
+                )",
+                self.table_name
+            );
+            self.db
+                .execute(Statement::from_string(backend, create_table_sql))
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Failed to create notification table: {e}"))
+                })?;
 
-        let index_sql = format!(
-            "CREATE INDEX IF NOT EXISTS idx_{}_notifiable ON {}(notifiable_id, read, created_at)",
-            self.table_name, self.table_name
-        );
-        if let Err(e) = self
-            .db
-            .execute(Statement::from_string(backend, index_sql))
-            .await
-        {
-            tracing::warn!(error = %e, "Failed to create notification index (may already exist)");
+            let index_sql = format!(
+                "CREATE INDEX IF NOT EXISTS idx_{}_notifiable ON {}(notifiable_id, read, created_at)",
+                self.table_name, self.table_name
+            );
+            self.db
+                .execute(Statement::from_string(backend, index_sql))
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Failed to create notification index: {e}"))
+                })?;
         }
 
         Ok(())
