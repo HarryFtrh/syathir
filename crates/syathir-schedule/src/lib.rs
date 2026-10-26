@@ -81,6 +81,7 @@ pub struct Task {
     pub without_overlapping: bool,
     pub on_one_server: bool,
     pub lock_ttl: Duration,
+    pub timezone_offset_secs: Option<i32>,
     lock_driver: Option<Arc<dyn ScheduleLockDriver>>,
     running: Arc<Mutex<()>>,
     last_run_instant: Arc<RwLock<Option<Instant>>>,
@@ -107,6 +108,7 @@ impl Task {
             without_overlapping: false,
             on_one_server: false,
             lock_ttl: Duration::from_secs(300),
+            timezone_offset_secs: None,
             lock_driver: None,
             running: Arc::new(Mutex::new(())),
             last_run_instant: Arc::new(RwLock::new(None)),
@@ -124,6 +126,7 @@ impl Task {
             without_overlapping: false,
             on_one_server: false,
             lock_ttl: Duration::from_secs(300),
+            timezone_offset_secs: None,
             lock_driver: None,
             running: Arc::new(Mutex::new(())),
             last_run_instant: Arc::new(RwLock::new(None)),
@@ -176,6 +179,29 @@ impl Task {
         self
     }
 
+    /// Set a custom timezone offset in seconds (e.g. +7 hours for Asia/Jakarta = 7 * 3600 = 25200).
+    pub fn with_timezone_offset(mut self, offset_secs: i32) -> Self {
+        self.timezone_offset_secs = Some(offset_secs);
+        self
+    }
+
+    /// Force this scheduled task to evaluate against UTC (offset 0).
+    pub fn utc(mut self) -> Self {
+        self.timezone_offset_secs = Some(0);
+        self
+    }
+
+    fn current_minute(&self) -> i64 {
+        match self.timezone_offset_secs {
+            Some(offset) => {
+                let tz = chrono::FixedOffset::east_opt(offset)
+                    .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
+                chrono::Utc::now().with_timezone(&tz).timestamp() / 60
+            }
+            None => Local::now().timestamp() / 60,
+        }
+    }
+
     /// Check if this task is due to run right now.
     pub async fn is_due(&self) -> Result<bool> {
         match &self.trigger {
@@ -187,18 +213,18 @@ impl Task {
                 }
             }
             Trigger::Cron(expr) => {
-                let current_minute = Local::now().timestamp() / 60;
+                let current_minute = self.current_minute();
                 let last = *self.last_run_minute.read().await;
                 if last == Some(current_minute) {
                     return Ok(false);
                 }
-                cron_matches_current_minute(expr)
+                cron_matches_current_minute(expr, self.timezone_offset_secs)
             }
         }
     }
 
     pub async fn fire(&self) -> Result<bool> {
-        let current_minute = Local::now().timestamp() / 60;
+        let current_minute = self.current_minute();
         if let Trigger::Cron(_) = self.trigger {
             if *self.last_run_minute.read().await == Some(current_minute) {
                 return Ok(false);
@@ -490,23 +516,40 @@ fn get_or_parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
     Ok(schedule)
 }
 
-fn cron_matches_current_minute(expr: &str) -> Result<bool> {
+fn cron_matches_current_minute(expr: &str, offset_secs: Option<i32>) -> Result<bool> {
     use chrono::{Duration as ChronoDuration, Timelike};
 
     let schedule = get_or_parse_cron_schedule(expr)?;
 
-    let now = Local::now();
-    let start_of_minute = now
-        .with_second(0)
-        .and_then(|t| t.with_nanosecond(0))
-        .unwrap_or(now);
-    let from = start_of_minute - ChronoDuration::seconds(1);
-    let end_of_minute = start_of_minute + ChronoDuration::seconds(59);
+    if let Some(offset) = offset_secs {
+        let tz = chrono::FixedOffset::east_opt(offset)
+            .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
+        let now = chrono::Utc::now().with_timezone(&tz);
+        let start_of_minute = now
+            .with_second(0)
+            .and_then(|t| t.with_nanosecond(0))
+            .unwrap_or(now);
+        let from = start_of_minute - ChronoDuration::seconds(1);
+        let end_of_minute = start_of_minute + ChronoDuration::seconds(59);
 
-    Ok(schedule
-        .after(&from)
-        .next()
-        .is_some_and(|t| t <= end_of_minute))
+        Ok(schedule
+            .after(&from)
+            .next()
+            .is_some_and(|t| t <= end_of_minute))
+    } else {
+        let now = Local::now();
+        let start_of_minute = now
+            .with_second(0)
+            .and_then(|t| t.with_nanosecond(0))
+            .unwrap_or(now);
+        let from = start_of_minute - ChronoDuration::seconds(1);
+        let end_of_minute = start_of_minute + ChronoDuration::seconds(59);
+
+        Ok(schedule
+            .after(&from)
+            .next()
+            .is_some_and(|t| t <= end_of_minute))
+    }
 }
 
 pub fn daily_at(hour: u32, minute: u32) -> String {
@@ -786,5 +829,18 @@ mod tests {
 
         assert!(fail_task.fire().await.is_err());
         assert!(failure_msg.lock().unwrap().contains("bad input"));
+    }
+
+    #[tokio::test]
+    async fn test_task_timezone_offset_evaluation() {
+        let task_utc = Task::cron("utc_task", "* * * * *", job(|| async { Ok(()) }))
+            .utc();
+        assert_eq!(task_utc.timezone_offset_secs, Some(0));
+        assert!(task_utc.is_due().await.unwrap());
+
+        let task_jkt = Task::cron("jkt_task", "* * * * *", job(|| async { Ok(()) }))
+            .with_timezone_offset(7 * 3600);
+        assert_eq!(task_jkt.timezone_offset_secs, Some(25200));
+        assert!(task_jkt.is_due().await.unwrap());
     }
 }
