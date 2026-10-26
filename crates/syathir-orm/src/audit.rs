@@ -93,7 +93,8 @@ impl AuditLogger {
                     old_values JSON,
                     new_values JSON,
                     created_at DATETIME(6) NOT NULL,
-                    INDEX idx_audit_auditable (auditable_type, auditable_id)
+                    INDEX idx_audit_auditable (auditable_type, auditable_id),
+                    INDEX idx_audit_actor (actor_id)
                 )"#
             }
             DatabaseBackend::Sqlite => {
@@ -108,7 +109,8 @@ impl AuditLogger {
                     new_values TEXT,
                     created_at TEXT NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS idx_audit_auditable ON syathir_audit_logs(auditable_type, auditable_id);"#
+                CREATE INDEX IF NOT EXISTS idx_audit_auditable ON syathir_audit_logs(auditable_type, auditable_id);
+                CREATE INDEX IF NOT EXISTS idx_audit_actor ON syathir_audit_logs(actor_id);"#
             }
         };
 
@@ -188,7 +190,10 @@ impl AuditLogger {
             DatabaseBackend::Postgres => {
                 "SELECT id, actor_id, actor_ip, action, auditable_type, auditable_id, old_values::text, new_values::text, created_at::text FROM syathir_audit_logs WHERE auditable_type = $1 AND auditable_id = $2 ORDER BY id DESC"
             }
-            DatabaseBackend::MySql | DatabaseBackend::Sqlite => {
+            DatabaseBackend::MySql => {
+                "SELECT id, actor_id, actor_ip, action, auditable_type, auditable_id, CAST(old_values AS CHAR) AS old_values, CAST(new_values AS CHAR) AS new_values, CAST(created_at AS CHAR) AS created_at FROM syathir_audit_logs WHERE auditable_type = ? AND auditable_id = ? ORDER BY id DESC"
+            }
+            DatabaseBackend::Sqlite => {
                 "SELECT id, actor_id, actor_ip, action, auditable_type, auditable_id, old_values, new_values, created_at FROM syathir_audit_logs WHERE auditable_type = ? AND auditable_id = ? ORDER BY id DESC"
             }
         };

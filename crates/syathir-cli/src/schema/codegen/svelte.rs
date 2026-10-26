@@ -57,7 +57,8 @@ pub fn generate_svelte_index(model: &Model) -> String {
   import {{ router }} from '@inertiajs/svelte';
   import type {{ {name} }} from '../../types/{snake}';
 
-  let {{ items = [], search = '' }}: {{ items: {name}[]; search?: string }} = $props();
+  let {{ {plural} = undefined, items = [], search = '' }}: {{ {plural}?: {name}[]; items?: {name}[]; search?: string }} = $props();
+  let rows = $derived({plural} ?? items);
   let query = $state(search);
 
   function handleSearch(e: Event) {{
@@ -101,7 +102,7 @@ pub fn generate_svelte_index(model: &Model) -> String {
         </tr>
       </thead>
       <tbody class="bg-white divide-y divide-gray-200">
-        {{#each items as item (item.id)}}
+        {{#each rows as item (item.id)}}
           <tr>
 {cells}
             <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
@@ -192,11 +193,36 @@ pub fn generate_svelte_form(model: &Model) -> String {
             | ResolvedType::BigInt
             | ResolvedType::Decimal(_)
             | ResolvedType::Double => "0".to_string(),
+            ResolvedType::Enum { variants, .. } => variants
+                .first()
+                .map(|v| format!("'{v}'"))
+                .unwrap_or_else(|| "''".to_string()),
             _ => "''".to_string(),
         };
         state_inits.push(format!("    {0}: item?.{0} ?? {default_val},", f.name));
 
         let label = to_title(&f.name);
+        if let ResolvedType::Enum { variants, .. } = &f.field_type {
+            let options = variants
+                .iter()
+                .map(|v| format!(r#"          <option value="{v}">{v}</option>"#))
+                .collect::<Vec<_>>()
+                .join("\n");
+            inputs.push(format!(
+                r#"      <div>
+        <label for="{0}" class="block text-sm font-medium text-gray-700">{label}</label>
+        <select id="{0}" bind:value={{form.{0}}} class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm px-3 py-2 border">
+{options}
+        </select>
+        {{#if errors.{0}}}
+          <p class="mt-1 text-sm text-red-600">{{errors.{0}}}</p>
+        {{/if}}
+      </div>"#,
+                f.name
+            ));
+            continue;
+        }
+
         let input_type = match &f.field_type {
             ResolvedType::Int
             | ResolvedType::BigInt

@@ -101,7 +101,9 @@ impl LimiterDriver for RedisLimiter {
             else
                 redis.call('ZADD', key, now, member)
                 redis.call('EXPIRE', key, expire_secs)
-                return {1, current_count + 1, now}
+                local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+                local oldest_score = tonumber(oldest[2]) or now
+                return {1, current_count + 1, oldest_score}
             end
         "#;
 
@@ -132,6 +134,8 @@ impl LimiterDriver for RedisLimiter {
         let allowed = result.first().copied().unwrap_or(0) == 1;
         let count = result.get(1).copied().unwrap_or(0) as u64;
         let oldest_score = result.get(2).copied().unwrap_or(now as i64) as u64;
+        let time_until_reset = oldest_score.saturating_add(window_ms).saturating_sub(now);
+        let reset_after_secs = time_until_reset.div_ceil(1000).max(1);
 
         if allowed {
             let remaining = limit.saturating_sub(count);
@@ -139,11 +143,9 @@ impl LimiterDriver for RedisLimiter {
                 allowed: true,
                 limit,
                 remaining,
-                reset_after_secs: window.as_secs().max(1),
+                reset_after_secs,
             })
         } else {
-            let time_until_reset = oldest_score.saturating_add(window_ms).saturating_sub(now);
-            let reset_after_secs = time_until_reset.div_ceil(1000).max(1);
             Ok(RateLimitStatus {
                 allowed: false,
                 limit,

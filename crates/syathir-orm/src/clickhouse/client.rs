@@ -45,11 +45,19 @@ impl ClickHouseClient {
         let mut buf = self.buffer.lock().await;
         if buf.len() >= MAX_CLICKHOUSE_BUFFER_CAPACITY {
             tracing::warn!("ClickHouse batch buffer reached capacity (50000); pruning oldest items to prevent OOM");
-            let drop_count = 1000.min(buf.len());
+            let drop_count = self.config.batch_size.max(1).min(1000).min(buf.len());
             buf.drain(0..drop_count);
         }
         buf.push((table_str, row));
-        buf.len()
+        let len = buf.len();
+        if len >= self.config.batch_size.max(1) {
+            tracing::debug!(
+                pending = len,
+                batch_size = self.config.batch_size,
+                "ClickHouse buffer reached configured batch_size"
+            );
+        }
+        len
     }
 
     /// Retrieve and drain all buffered rows, grouped by target table name.
@@ -81,10 +89,16 @@ impl ClickHouseClient {
         } else {
             "unnamed_table"
         };
+        let clean_db: String = self
+            .config
+            .database
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
         let body = Self::format_json_each_row(rows);
         let path = format!(
             "/?database={}&query={}",
-            self.config.database,
+            urlencoding::encode(&clean_db),
             urlencoding::encode(&format!("INSERT INTO {clean_table} FORMAT JSONEachRow"))
         );
         (path, body)
@@ -105,58 +119,113 @@ impl ClickHouseClient {
             return Ok(0);
         }
 
-        let host_port = self
+        let is_https = self.config.url.starts_with("https://");
+        let raw_host_port = self
             .config
             .url
             .trim_start_matches("http://")
             .trim_start_matches("https://")
             .split('/')
             .next()
-            .unwrap_or("localhost:8123");
+            .unwrap_or("localhost:8123")
+            .trim()
+            .trim_matches(|c| c == '\r' || c == '\n');
+        let host_port = if raw_host_port.is_empty() {
+            if is_https {
+                "localhost:8443".to_string()
+            } else {
+                "localhost:8123".to_string()
+            }
+        } else if raw_host_port.contains(':') {
+            raw_host_port.to_string()
+        } else if is_https {
+            format!("{raw_host_port}:8443")
+        } else {
+            format!("{raw_host_port}:8123")
+        };
+
+        let chunk_size = self.config.batch_size.max(1);
+        let mut work_chunks: Vec<(String, Vec<Value>)> = Vec::new();
+        for (table, rows) in batches {
+            for chunk in rows.chunks(chunk_size) {
+                if !chunk.is_empty() {
+                    work_chunks.push((table.clone(), chunk.to_vec()));
+                }
+            }
+        }
 
         let mut total_rows = 0;
-        for (table, rows) in batches {
-            if rows.is_empty() {
-                continue;
-            }
-            let (path, body) = self.build_http_request(&table, &rows);
-            let mut headers = format!(
-                "POST {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n",
-                body.len()
-            );
-            if let Some(ref user) = self.config.user {
-                headers.push_str(&format!("X-ClickHouse-User: {user}\r\n"));
-            }
-            if let Some(ref pass) = self.config.password {
-                headers.push_str(&format!("X-ClickHouse-Key: {pass}\r\n"));
-            }
-            headers.push_str("\r\n");
+        for (idx, (table, rows)) in work_chunks.iter().enumerate() {
+            let send_res: syathir_core::Result<()> = async {
+                let (path, body) = self.build_http_request(table, rows);
+                let mut headers = format!(
+                    "POST {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    body.len()
+                );
+                if let Some(ref user) = self.config.user {
+                    let clean_user: String =
+                        user.chars().filter(|&c| c != '\r' && c != '\n').collect();
+                    headers.push_str(&format!("X-ClickHouse-User: {clean_user}\r\n"));
+                }
+                if let Some(ref pass) = self.config.password {
+                    let clean_pass: String =
+                        pass.chars().filter(|&c| c != '\r' && c != '\n').collect();
+                    headers.push_str(&format!("X-ClickHouse-Key: {clean_pass}\r\n"));
+                }
+                headers.push_str("\r\n");
 
-            let mut stream = tokio::net::TcpStream::connect(host_port).await.map_err(|e| {
-                syathir_core::SyathirError::Database(format!(
-                    "ClickHouse connection failed ({host_port}): {e}"
-                ))
-            })?;
+                let mut stream =
+                    tokio::net::TcpStream::connect(&host_port).await.map_err(|e| {
+                        syathir_core::SyathirError::Database(format!(
+                            "ClickHouse connection failed ({host_port}): {e}"
+                        ))
+                    })?;
 
-            stream.write_all(headers.as_bytes()).await.map_err(|e| {
-                syathir_core::SyathirError::Database(format!("ClickHouse write header error: {e}"))
-            })?;
-            stream.write_all(body.as_bytes()).await.map_err(|e| {
-                syathir_core::SyathirError::Database(format!("ClickHouse write body error: {e}"))
-            })?;
+                stream.write_all(headers.as_bytes()).await.map_err(|e| {
+                    syathir_core::SyathirError::Database(format!(
+                        "ClickHouse write header error: {e}"
+                    ))
+                })?;
+                stream.write_all(body.as_bytes()).await.map_err(|e| {
+                    syathir_core::SyathirError::Database(format!(
+                        "ClickHouse write body error: {e}"
+                    ))
+                })?;
 
-            let mut resp_buf = Vec::with_capacity(512);
-            stream.read_to_end(&mut resp_buf).await.map_err(|e| {
-                syathir_core::SyathirError::Database(format!("ClickHouse read response error: {e}"))
-            })?;
+                let mut resp_buf = Vec::with_capacity(512);
+                stream.read_to_end(&mut resp_buf).await.map_err(|e| {
+                    syathir_core::SyathirError::Database(format!(
+                        "ClickHouse read response error: {e}"
+                    ))
+                })?;
 
-            let resp_str = String::from_utf8_lossy(&resp_buf);
-            if !resp_str.starts_with("HTTP/1.1 200") && !resp_str.starts_with("HTTP/1.0 200") {
-                return Err(syathir_core::SyathirError::Database(format!(
-                    "ClickHouse ingestion rejected for table '{table}': {}",
-                    resp_str.lines().next().unwrap_or("unknown status")
-                )));
+                let resp_str = String::from_utf8_lossy(&resp_buf);
+                if !resp_str.starts_with("HTTP/1.1 200") && !resp_str.starts_with("HTTP/1.0 200") {
+                    return Err(syathir_core::SyathirError::Database(format!(
+                        "ClickHouse ingestion rejected for table '{table}': {}",
+                        resp_str.lines().next().unwrap_or("unknown status")
+                    )));
+                }
+                Ok(())
             }
+            .await;
+
+            if let Err(err) = send_res {
+                let mut buf = self.buffer.lock().await;
+                let mut unsent: Vec<(String, Value)> = Vec::new();
+                for (rem_table, rem_rows) in &work_chunks[idx..] {
+                    for row in rem_rows {
+                        unsent.push((rem_table.clone(), row.clone()));
+                    }
+                }
+                unsent.append(&mut *buf);
+                if unsent.len() > MAX_CLICKHOUSE_BUFFER_CAPACITY {
+                    unsent.truncate(MAX_CLICKHOUSE_BUFFER_CAPACITY);
+                }
+                *buf = unsent;
+                return Err(err);
+            }
+
             total_rows += rows.len();
         }
 
@@ -282,5 +351,29 @@ mod tests {
         let received_http = server_task.await.unwrap();
         assert!(received_http.contains("POST /?database=analytics&query=INSERT%20INTO%20events%20FORMAT%20JSONEachRow"));
         assert!(received_http.contains("\"event\":\"checkout\""));
+    }
+
+    #[tokio::test]
+    async fn test_clickhouse_flush_failure_preserves_unsent_rows() {
+        let cfg = ClickHouseConfig {
+            url: "http://127.0.0.1:1".into(),
+            database: "analytics\r\nInjected: bad".into(),
+            batch_size: 2,
+            ..Default::default()
+        };
+
+        let client = ClickHouseClient::new(cfg);
+        client.enqueue("events", json!({ "id": 1 })).await;
+        client.enqueue("events", json!({ "id": 2 })).await;
+        client.enqueue("events", json!({ "id": 3 })).await;
+        assert_eq!(client.pending_count().await, 3);
+
+        // Flush to unreachable port must fail AND preserve all 3 rows in the buffer
+        assert!(client.flush().await.is_err());
+        assert_eq!(client.pending_count().await, 3);
+
+        let (path, _) = client.build_http_request("events", &[json!({"id": 1})]);
+        assert!(!path.contains('\r'));
+        assert!(!path.contains('\n'));
     }
 }

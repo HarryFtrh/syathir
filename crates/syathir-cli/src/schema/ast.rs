@@ -148,6 +148,7 @@ pub enum Attribute {
     Min(i64),
     Max(usize),
     Email,
+    Regex(String),
     // Value Metadata
     Default(DefaultValue),
 }
@@ -212,6 +213,13 @@ impl FieldDef {
     pub fn check_expression(&self) -> Option<&str> {
         self.attributes.iter().find_map(|a| match &a.node {
             Attribute::Check(expr) => Some(expr.as_str()),
+            _ => None,
+        })
+    }
+
+    pub fn regex_pattern(&self) -> Option<&str> {
+        self.attributes.iter().find_map(|a| match &a.node {
+            Attribute::Regex(pat) => Some(pat.as_str()),
             _ => None,
         })
     }

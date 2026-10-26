@@ -420,11 +420,21 @@ fn resolve_queue_driver_from_env() -> String {
     DEFAULT_QUEUE_DRIVER.to_string()
 }
 
+fn resolve_queue_name_from_env() -> String {
+    if let Ok(val) = env::var("QUEUE_NAME").or_else(|_| env::var("QUEUE_DEFAULT")) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    DEFAULT_QUEUE_NAME.to_string()
+}
+
 impl Default for QueueConfig {
     fn default() -> Self {
         Self {
             driver: resolve_queue_driver_from_env(),
-            default_queue: env_or("QUEUE_NAME", DEFAULT_QUEUE_NAME),
+            default_queue: resolve_queue_name_from_env(),
             max_retries: env_parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)
                 .unwrap_or(DEFAULT_QUEUE_MAX_RETRIES),
             base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", DEFAULT_QUEUE_BACKOFF_MS)
@@ -495,12 +505,27 @@ pub struct LimiterConfig {
     pub window_secs: u64,
 }
 
+fn resolve_limiter_max_from_env() -> Result<u32> {
+    if env::var("LIMITER_MAX").is_ok() {
+        env_parse("LIMITER_MAX", DEFAULT_RATE_LIMIT_MAX)
+    } else {
+        env_parse("RATE_LIMIT_MAX", DEFAULT_RATE_LIMIT_MAX)
+    }
+}
+
+fn resolve_limiter_window_from_env() -> Result<u64> {
+    if env::var("LIMITER_WINDOW_SECS").is_ok() {
+        env_parse("LIMITER_WINDOW_SECS", DEFAULT_RATE_LIMIT_WINDOW_SECS)
+    } else {
+        env_parse("RATE_LIMIT_WINDOW_SECS", DEFAULT_RATE_LIMIT_WINDOW_SECS)
+    }
+}
+
 impl Default for LimiterConfig {
     fn default() -> Self {
         Self {
-            max: env_parse("LIMITER_MAX", DEFAULT_RATE_LIMIT_MAX)
-                .unwrap_or(DEFAULT_RATE_LIMIT_MAX),
-            window_secs: env_parse("LIMITER_WINDOW_SECS", DEFAULT_RATE_LIMIT_WINDOW_SECS)
+            max: resolve_limiter_max_from_env().unwrap_or(DEFAULT_RATE_LIMIT_MAX),
+            window_secs: resolve_limiter_window_from_env()
                 .unwrap_or(DEFAULT_RATE_LIMIT_WINDOW_SECS),
         }
     }
@@ -535,15 +560,7 @@ pub struct CorsConfig {
 
 impl Default for CorsConfig {
     fn default() -> Self {
-        Self {
-            allowed_origins: Vec::new(),
-            allowed_methods: DEFAULT_CORS_ALLOWED_METHODS
-                .split(',')
-                .map(|m| m.trim().to_string())
-                .collect(),
-            allowed_headers: Vec::new(),
-            allow_credentials: true,
-        }
+        Self::from_env()
     }
 }
 
@@ -726,7 +743,7 @@ impl AppConfig {
 
         let queue = QueueConfig {
             driver: resolve_queue_driver_from_env(),
-            default_queue: env_or("QUEUE_NAME", DEFAULT_QUEUE_NAME),
+            default_queue: resolve_queue_name_from_env(),
             max_retries: env_parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)?,
             base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", DEFAULT_QUEUE_BACKOFF_MS)?,
         };
@@ -749,8 +766,8 @@ impl AppConfig {
             default_ttl_secs: env_parse("CACHE_TTL_SECS", DEFAULT_CACHE_TTL_SECS)?,
         };
         let limiter = LimiterConfig {
-            max: env_parse("LIMITER_MAX", DEFAULT_RATE_LIMIT_MAX)?,
-            window_secs: env_parse("LIMITER_WINDOW_SECS", DEFAULT_RATE_LIMIT_WINDOW_SECS)?,
+            max: resolve_limiter_max_from_env()?,
+            window_secs: resolve_limiter_window_from_env()?,
         };
         let i18n = I18nConfig::default();
         let cors = CorsConfig::from_env();

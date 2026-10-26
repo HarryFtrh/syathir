@@ -227,7 +227,7 @@ pub trait AppNotifyExt {
     /// Wire notification dispatcher: registers [`Notifier`] in container & extensions.
     fn with_notifier(self, notifier: Notifier) -> Self;
 
-    #[cfg(feature = "orm")]
+    #[cfg(feature = "database-notification")]
     /// Wire persistent database notifications using the active [`Db`] connection.
     fn with_database_notifications(self, db: &Db) -> Self;
 }
@@ -238,10 +238,14 @@ impl AppNotifyExt for App {
         self.set_service(notifier.clone()).with_extension(notifier)
     }
 
-    #[cfg(feature = "orm")]
+    #[cfg(feature = "database-notification")]
     fn with_database_notifications(self, db: &Db) -> Self {
         let channel = std::sync::Arc::new(syathir_notify::SqlDatabaseChannel::new(db.conn.clone()));
-        let notifier = Notifier::new().with_database(channel.clone());
+        let mut notifier = Notifier::new().with_database(channel.clone());
+        #[cfg(feature = "mail")]
+        if let Some(mail) = self.services().get::<syathir_mail::Mail>() {
+            notifier = notifier.with_mail((*mail).clone());
+        }
         self.set_service(notifier.clone())
             .with_extension(notifier)
             .set_service(channel.clone())
@@ -301,7 +305,9 @@ pub trait AppI18nExt {
 #[cfg(feature = "i18n")]
 impl AppI18nExt for App {
     fn with_i18n(self, translator: Translator) -> Self {
-        self.set_service(translator.clone()).with_extension(translator)
+        self.set_service(translator.clone())
+            .with_extension(translator)
+            .layer(axum::middleware::from_fn(syathir_i18n::locale_middleware))
     }
 }
 
@@ -337,6 +343,9 @@ impl AppTelemetryExt for App {
             .layer(axum::middleware::from_fn_with_state(
                 registry,
                 metrics_middleware,
+            ))
+            .layer(axum::middleware::from_fn(
+                syathir_telemetry::request_id_middleware,
             ))
     }
 
@@ -412,7 +421,18 @@ impl AppBootExt for App {
             // 1. Storage
             #[cfg(feature = "storage")]
             {
-                let storage = syathir_storage::Storage::with_local(&config.storage.local_root);
+                let mut storage = syathir_storage::Storage::with_local(&config.storage.local_root);
+                if !config.storage.default_disk.trim().is_empty()
+                    && config.storage.default_disk != "local"
+                {
+                    let disk = syathir_storage::Disk::new(std::sync::Arc::new(
+                        syathir_storage::LocalDisk::new(&config.storage.local_root),
+                    ));
+                    storage.register(config.storage.default_disk.clone(), disk);
+                }
+                if !config.storage.default_disk.trim().is_empty() {
+                    storage.set_default(&config.storage.default_disk);
+                }
                 app = app.with_storage(storage);
             }
 
@@ -420,7 +440,16 @@ impl AppBootExt for App {
             #[cfg(feature = "orm")]
             let maybe_db: Option<syathir_orm::Db> = if let Some(ref db_url) = config.database.url {
                 if !db_url.trim().is_empty() {
-                    let db = syathir_orm::Db::connect(db_url).await?;
+                    let db_opts = syathir_orm::DbOptions {
+                        max_connections: config.database.max_connections,
+                        min_connections: config.database.min_connections,
+                        connect_timeout: std::time::Duration::from_secs(
+                            config.database.connect_timeout_secs,
+                        ),
+                        sqlx_logging: config.database.sqlx_logging,
+                        ..Default::default()
+                    };
+                    let db = syathir_orm::Db::connect_with_options(db_url, db_opts).await?;
                     app = app.with_database(db.clone());
                     Some(db)
                 } else {
@@ -437,16 +466,14 @@ impl AppBootExt for App {
                 app = app.with_cache(cache);
             }
 
-            // 4. Event Bus
-            #[cfg(feature = "event")]
-            {
-                let bus = syathir_event::EventBus::new();
-                app = app.with_event_bus(bus);
-            }
-
-            // 5. Job Queue (explicit driver selection via `config.queue.driver`)
+            // 4. Job Queue (explicit driver selection via `config.queue.driver`)
             #[cfg(feature = "queue")]
             {
+                let job_registry = syathir_queue::JobRegistry::new();
+                #[cfg(feature = "event")]
+                syathir_event::register_event_jobs(&job_registry);
+                app = app.with_extension(job_registry);
+
                 let driver = config.queue.driver.trim().to_ascii_lowercase();
                 match driver.as_str() {
                     "memory" | "sync" | "" => {
@@ -496,6 +523,26 @@ impl AppBootExt for App {
                         )));
                     }
                 }
+            }
+
+            // 5. Event Bus
+            #[cfg(feature = "event")]
+            {
+                let mut bus = syathir_event::EventBus::new();
+                #[cfg(feature = "queue")]
+                if let Some(dyn_queue) = app
+                    .services()
+                    .get::<std::sync::Arc<dyn syathir_queue::Queue>>()
+                {
+                    bus = bus.with_queue((*dyn_queue).clone());
+                }
+                app = app.with_event_bus(bus);
+            }
+
+            // 6. Inertia.js protocol
+            #[cfg(feature = "inertia")]
+            {
+                app = app.with_inertia(syathir_inertia::InertiaConfig::default());
             }
 
             // 6. View Engine & default welcome landing page
@@ -556,8 +603,11 @@ impl AppBootExt for App {
             // 8. Auth
             #[cfg(feature = "auth")]
             {
-                if !syathir_core::is_production() {
-                    let auth = syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password");
+                let is_prod =
+                    config.server.env.is_production() || syathir_core::is_production();
+                if !is_prod {
+                    let auth = syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password")
+                        .with_config(config.auth.clone());
                     app = app.with_auth(auth);
                 } else {
                     tracing::warn!("Production environment detected: skipping ephemeral dev memory_user in boot(). Wire a production UserProvider via with_auth().");
@@ -584,9 +634,9 @@ impl AppBootExt for App {
                 let registry = std::sync::Arc::new(syathir_telemetry::MetricsRegistry::new());
                 app = app.with_telemetry(registry);
 
-                if !syathir_core::is_production()
-                    || syathir_core::env_bool("TELESCOPE_ENABLED", false)
-                {
+                let is_prod =
+                    config.server.env.is_production() || syathir_core::is_production();
+                if !is_prod || syathir_core::env_bool("TELESCOPE_ENABLED", false) {
                     let telescope = std::sync::Arc::new(syathir_telemetry::Telescope::default());
                     app = app.with_telescope(telescope);
                 }

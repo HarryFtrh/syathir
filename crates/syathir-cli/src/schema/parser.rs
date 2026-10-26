@@ -326,7 +326,7 @@ impl Parser {
             "text" => Ok(FieldType::Text),
             "int" | "integer" => Ok(FieldType::Int),
             "bigint" | "biginteger" => Ok(FieldType::BigInt),
-            "decimal" | "float" => {
+            "decimal" => {
                 let mut precision = None;
                 if self.match_token(&TokenKind::LParen) {
                     let p = self.expect_number()? as u8;
@@ -336,6 +336,17 @@ impl Parser {
                     precision = Some((p, s));
                 }
                 Ok(FieldType::Decimal(precision))
+            }
+            "float" => {
+                if self.match_token(&TokenKind::LParen) {
+                    let p = self.expect_number()? as u8;
+                    self.expect_token(TokenKind::Comma)?;
+                    let s = self.expect_number()? as u8;
+                    self.expect_token(TokenKind::RParen)?;
+                    Ok(FieldType::Decimal(Some((p, s))))
+                } else {
+                    Ok(FieldType::Double)
+                }
             }
             "double" => Ok(FieldType::Double),
             "bool" | "boolean" => Ok(FieldType::Boolean),
@@ -387,7 +398,96 @@ impl Parser {
             }
             "check" => {
                 self.expect_token(TokenKind::LParen)?;
-                let expr = match self.peek().map(|t| &t.kind) {
+                let is_single_string = matches!(
+                    (
+                        self.tokens.get(self.cursor).map(|t| &t.kind),
+                        self.tokens.get(self.cursor + 1).map(|t| &t.kind),
+                    ),
+                    (Some(TokenKind::StringLit(_)), Some(TokenKind::RParen))
+                );
+                if is_single_string {
+                    let expr = match self.advance().map(|t| &t.kind) {
+                        Some(TokenKind::StringLit(s)) => s.clone(),
+                        _ => String::new(),
+                    };
+                    let rparen = self.expect_token(TokenKind::RParen)?;
+                    (Attribute::Check(expr), rparen.span.end)
+                } else {
+                    let mut depth = 1usize;
+                    let mut expr = String::new();
+                    let mut prev_end: Option<usize> = None;
+                    let mut end_pos = self.previous_position();
+
+                    while !self.is_eof() {
+                        let tok = self.peek().cloned().unwrap();
+                        if tok.kind == TokenKind::LParen {
+                            depth += 1;
+                        } else if tok.kind == TokenKind::RParen {
+                            depth -= 1;
+                            if depth == 0 {
+                                let rparen = self.advance().unwrap();
+                                end_pos = rparen.span.end;
+                                break;
+                            }
+                        }
+
+                        self.advance();
+                        if let Some(pe) = prev_end {
+                            if tok.span.start.offset > pe {
+                                expr.push(' ');
+                            }
+                        }
+                        prev_end = Some(tok.span.end.offset);
+                        match &tok.kind {
+                            TokenKind::Model => expr.push_str("model"),
+                            TokenKind::Enum => expr.push_str("enum"),
+                            TokenKind::Scope => expr.push_str("scope"),
+                            TokenKind::Parent => expr.push_str("parent"),
+                            TokenKind::Ident(s) => expr.push_str(s),
+                            TokenKind::At => expr.push('@'),
+                            TokenKind::LParen => expr.push('('),
+                            TokenKind::RParen => expr.push(')'),
+                            TokenKind::LBrace => expr.push('{'),
+                            TokenKind::RBrace => expr.push('}'),
+                            TokenKind::Comma => expr.push(','),
+                            TokenKind::Dot => expr.push('.'),
+                            TokenKind::Question => expr.push('?'),
+                            TokenKind::Colon => expr.push(':'),
+                            TokenKind::Eq => expr.push('='),
+                            TokenKind::Op(op) => expr.push_str(op),
+                            TokenKind::Number(n) => expr.push_str(&n.to_string()),
+                            TokenKind::FloatNumber(f) => expr.push_str(&f.to_string()),
+                            TokenKind::StringLit(s) => {
+                                expr.push('\'');
+                                expr.push_str(s);
+                                expr.push('\'');
+                            }
+                            TokenKind::Eof => break,
+                        }
+                    }
+
+                    if depth != 0 {
+                        return Err(Diagnostic::error(
+                            "E0001",
+                            "Unclosed `@check(...)` expression",
+                            at_tok.span,
+                        )
+                        .boxed());
+                    }
+                    if expr.trim().is_empty() {
+                        return Err(Diagnostic::error(
+                            "E0001",
+                            "Empty `@check(...)` expression",
+                            at_tok.span,
+                        )
+                        .boxed());
+                    }
+                    (Attribute::Check(expr), end_pos)
+                }
+            }
+            "regex" | "pattern" => {
+                self.expect_token(TokenKind::LParen)?;
+                let pat = match self.peek().map(|t| &t.kind) {
                     Some(TokenKind::StringLit(s)) => {
                         let s = s.clone();
                         self.advance();
@@ -396,7 +496,7 @@ impl Parser {
                     _ => self.expect_ident()?,
                 };
                 let rparen = self.expect_token(TokenKind::RParen)?;
-                (Attribute::Check(expr), rparen.span.end)
+                (Attribute::Regex(pat), rparen.span.end)
             }
             "references" | "relation" => {
                 self.expect_token(TokenKind::LParen)?;
@@ -523,6 +623,7 @@ impl Parser {
                 (TokenKind::Question, TokenKind::Question) => true,
                 (TokenKind::Colon, TokenKind::Colon) => true,
                 (TokenKind::Eq, TokenKind::Eq) => true,
+                (TokenKind::Op(a), TokenKind::Op(b)) => a == b,
                 (TokenKind::Number(_), TokenKind::Number(_)) => true,
                 (TokenKind::FloatNumber(_), TokenKind::FloatNumber(_)) => true,
                 (TokenKind::StringLit(_), TokenKind::StringLit(_)) => true,

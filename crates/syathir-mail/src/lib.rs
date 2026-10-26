@@ -21,8 +21,8 @@ pub struct Attachment {
 impl Attachment {
     pub fn new(filename: impl Into<String>, content_type: impl Into<String>, data: Vec<u8>) -> Self {
         Self {
-            filename: filename.into(),
-            content_type: content_type.into(),
+            filename: sanitize_header(&filename.into()),
+            content_type: sanitize_header(&content_type.into()),
             data,
         }
     }
@@ -246,6 +246,7 @@ pub struct SmtpConfig {
     pub username: Option<String>,
     pub password: Option<String>,
     pub from_address: Option<String>,
+    pub from_name: Option<String>,
     pub starttls: bool,
 }
 
@@ -257,6 +258,7 @@ impl SmtpConfig {
             username: None,
             password: None,
             from_address: None,
+            from_name: None,
             starttls: true,
         }
     }
@@ -276,25 +278,45 @@ impl SmtpConfig {
         self
     }
 
+    pub fn from_name(mut self, name: impl Into<String>) -> Self {
+        self.from_name = Some(name.into());
+        self
+    }
+
     pub fn starttls(mut self, enabled: bool) -> Self {
         self.starttls = enabled;
         self
     }
 
-    /// Try to construct SMTP configuration from standard environment variables (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM_ADDRESS`, `SMTP_STARTTLS`).
+    /// Try to construct SMTP configuration from standard environment variables (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`, `SMTP_STARTTLS`).
     pub fn try_from_env() -> Result<Self> {
         let host = std::env::var("SMTP_HOST").map_err(|_| {
             syathir_core::SyathirError::Config("SMTP_HOST environment variable is required for SMTP mailer".into())
         })?;
         let port = syathir_core::env_parse("SMTP_PORT", 587)?;
         let mut cfg = Self::new(host, port);
-        if let Ok(user) = std::env::var("SMTP_USERNAME") {
-            if let Ok(pass) = std::env::var("SMTP_PASSWORD") {
-                cfg = cfg.with_credentials(user, pass);
+        let user = std::env::var("SMTP_USERNAME").ok().filter(|s| !s.is_empty());
+        let pass = std::env::var("SMTP_PASSWORD").ok().filter(|s| !s.is_empty());
+        match (user, pass) {
+            (Some(u), Some(p)) => {
+                cfg = cfg.with_credentials(u, p);
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                return Err(syathir_core::SyathirError::Config(
+                    "Both SMTP_USERNAME and SMTP_PASSWORD must be set together for SMTP authentication".into(),
+                ));
+            }
+            (None, None) => {}
+        }
+        if let Ok(from) = std::env::var("SMTP_FROM").or_else(|_| std::env::var("MAIL_FROM_ADDRESS")) {
+            if !from.trim().is_empty() {
+                cfg = cfg.from_address(from);
             }
         }
-        if let Ok(from) = std::env::var("MAIL_FROM_ADDRESS") {
-            cfg = cfg.from_address(from);
+        if let Ok(from_name) = std::env::var("MAIL_FROM_NAME") {
+            if !from_name.trim().is_empty() {
+                cfg = cfg.from_name(from_name);
+            }
         }
         let starttls = syathir_core::env_bool("SMTP_STARTTLS", true);
         cfg = cfg.starttls(starttls);
@@ -310,17 +332,28 @@ impl Mail {
 
     /// Construct a Mail service from a typed [`syathir_core::config::MailConfig`].
     pub fn from_config(config: &syathir_core::config::MailConfig) -> Result<Self> {
-        match config.driver.to_ascii_lowercase().as_str() {
+        match config.driver.trim().to_ascii_lowercase().as_str() {
+            "log" | "" => Ok(Self::log()),
+            "memory" | "array" => Ok(Self::memory(MemoryMailer::new())),
             #[cfg(feature = "smtp")]
             "smtp" => {
-                let smtp_cfg = SmtpConfig::try_from_env()?;
+                let mut smtp_cfg = SmtpConfig::try_from_env()?;
+                if smtp_cfg.from_address.is_none() && !config.from_address.trim().is_empty() {
+                    smtp_cfg = smtp_cfg.from_address(config.from_address.clone());
+                }
+                if smtp_cfg.from_name.is_none() && !config.from_name.trim().is_empty() {
+                    smtp_cfg = smtp_cfg.from_name(config.from_name.clone());
+                }
                 Ok(Self::smtp(smtp_cfg))
             }
             #[cfg(not(feature = "smtp"))]
             "smtp" => Err(syathir_core::SyathirError::Config(
                 "MAIL_DRIVER is set to 'smtp', but the 'smtp' Cargo feature is not enabled on syathir / syathir-mail".into(),
             )),
-            _ => Ok(Self::log()),
+            other => Err(syathir_core::SyathirError::Config(format!(
+                "Unknown mail driver '{}'. Supported drivers are 'log', 'memory', and 'smtp'.",
+                other
+            ))),
         }
     }
 }
@@ -377,16 +410,26 @@ impl Mailer for SmtpMailer {
         use lettre::AsyncTransport;
         use syathir_core::SyathirError;
 
-        let from_addr = message
-            .from
-            .as_ref()
-            .or(self.config.from_address.as_ref())
-            .cloned()
-            .ok_or_else(|| {
-                SyathirError::Config(
-                    "Missing sender email address: configure MAIL_FROM_ADDRESS or set 'from' on Message".into(),
-                )
-            })?;
+        let from_addr = match &message.from {
+            Some(explicit_from) => explicit_from.clone(),
+            None => {
+                let addr = self.config.from_address.as_ref().ok_or_else(|| {
+                    SyathirError::Config(
+                        "Missing sender email address: configure MAIL_FROM_ADDRESS or set 'from' on Message".into(),
+                    )
+                })?;
+                if let Some(ref name) = self.config.from_name {
+                    let clean_name = sanitize_header(name);
+                    if !clean_name.is_empty() && !addr.contains('<') {
+                        format!("{clean_name} <{addr}>")
+                    } else {
+                        addr.clone()
+                    }
+                } else {
+                    addr.clone()
+                }
+            }
+        };
 
         let from_mailbox: Mailbox = from_addr.parse().map_err(|e| {
             SyathirError::Validation(format!("Invalid 'from' address '{from_addr}': {e}"))
@@ -540,5 +583,19 @@ mod tests {
         let sent = store.all().await;
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].attachments.len(), 2);
+    }
+
+    #[test]
+    fn test_attachment_crlf_sanitization_and_from_config_validation() {
+        let att = Attachment::new("report\r\n.pdf", "application/pdf\r\nX-Evil: 1", vec![1, 2]);
+        assert_eq!(att.filename, "report.pdf");
+        assert_eq!(att.content_type, "application/pdfX-Evil: 1");
+
+        let mut cfg = syathir_core::config::MailConfig::default();
+        cfg.driver = "memory".into();
+        assert!(Mail::from_config(&cfg).is_ok());
+
+        cfg.driver = "invalid_driver".into();
+        assert!(Mail::from_config(&cfg).is_err());
     }
 }

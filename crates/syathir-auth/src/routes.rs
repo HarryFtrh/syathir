@@ -92,9 +92,8 @@ pub async fn login(
     let has_known_ip = client_ip != "unknown";
     let ip_key = format!("ip:{client_ip}");
 
-    let email_key = body.email.trim().to_lowercase();
-
-    // 1. Dual-key check: check IP-based lockout (only when client IP is known)
+    // 1. Check IP-based lockout (only when client IP is known).
+    // Account/email-based throttling is checked & recorded inside `auth.attempt_with_remember`.
     if has_known_ip {
         if let Err(retry_after) = auth.throttler().check(&ip_key).await {
             return (
@@ -109,21 +108,6 @@ pub async fn login(
             )
                 .into_response();
         }
-    }
-
-    // 2. Dual-key check: check account/email-based lockout (mitigates distributed brute force)
-    if let Err(retry_after) = auth.throttler().check(&email_key).await {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
-            Json(json!({
-                "success": false,
-                "code": ERR_CODE_TOO_MANY_REQUESTS,
-                "error": "Too many failed login attempts for this account. Please try again later.",
-                "retry_after": retry_after
-            })),
-        )
-            .into_response();
     }
 
     let creds = Credentials {

@@ -3127,6 +3127,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "subtle",
  "syathir-core",
  "syathir-storage",
  "tempfile",
@@ -3325,6 +3326,7 @@ dependencies = [
  "hex",
  "hmac",
  "sha2",
+ "subtle",
  "syathir-core",
  "urlencoding",
 ]

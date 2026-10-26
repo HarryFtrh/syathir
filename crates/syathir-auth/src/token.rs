@@ -61,6 +61,7 @@ struct Entry {
 pub struct MemoryTokenStore {
     inner: Arc<RwLock<HashMap<String, Entry>>>,
     ttl: Option<Duration>,
+    explicit_ttl: bool,
     last_pruned: Arc<RwLock<Instant>>,
 }
 
@@ -76,6 +77,7 @@ impl Default for MemoryTokenStore {
         Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
             ttl: Some(DEFAULT_TOKEN_LIFETIME),
+            explicit_ttl: false,
             last_pruned: Arc::new(RwLock::new(Instant::now())),
         }
     }
@@ -91,6 +93,7 @@ impl MemoryTokenStore {
         Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
             ttl: Some(ttl),
+            explicit_ttl: true,
             last_pruned: Arc::new(RwLock::new(Instant::now())),
         }
     }
@@ -106,7 +109,14 @@ impl TokenStore for MemoryTokenStore {
     async fn issue_with_ttl(&self, subject: &str, ttl: Option<Duration>) -> Result<String> {
         let token = generate_secure_token();
         let hashed = hash_token(&token);
-        let effective_ttl = ttl.or(self.ttl);
+        let effective_ttl = if self.explicit_ttl {
+            match (ttl, self.ttl) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
+        } else {
+            ttl.or(self.ttl)
+        };
         let expires_at = effective_ttl.map(|d| Instant::now() + d);
 
         let mut map = self.inner.write().await;

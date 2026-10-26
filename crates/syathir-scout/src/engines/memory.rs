@@ -44,7 +44,11 @@ impl SearchEngine for MemoryEngine {
             }
         };
 
-        let term_lower = query.term.trim().to_lowercase();
+        let tokens: Vec<String> = query
+            .term
+            .split_whitespace()
+            .map(|t| t.to_lowercase())
+            .collect();
 
         let mut matched: Vec<SearchDocument> = docs_map
             .values()
@@ -65,41 +69,48 @@ impl SearchEngine for MemoryEngine {
                     }
                 }
 
-                // 3. Keyword / full-text match
-                if term_lower.is_empty() {
+                // 3. Keyword / full-text match (all whitespace-delimited tokens must match)
+                if tokens.is_empty() {
                     return true;
                 }
 
-                if doc.id.to_lowercase().contains(&term_lower) {
-                    return true;
-                }
+                let id_lower = doc.id.to_lowercase();
+                tokens.iter().all(|tok| {
+                    if id_lower.contains(tok) {
+                        return true;
+                    }
 
-                for val in doc.fields.values() {
-                    match val {
-                        serde_json::Value::String(s) => {
-                            if s.to_lowercase().contains(&term_lower) {
-                                return true;
+                    for val in doc.fields.values() {
+                        match val {
+                            serde_json::Value::String(s) => {
+                                if s.to_lowercase().contains(tok) {
+                                    return true;
+                                }
                             }
-                        }
-                        serde_json::Value::Number(n) => {
-                            if n.to_string().contains(&term_lower) {
-                                return true;
+                            serde_json::Value::Number(n) => {
+                                if n.to_string().contains(tok) {
+                                    return true;
+                                }
                             }
-                        }
-                        serde_json::Value::Array(arr) => {
-                            for item in arr {
-                                if let serde_json::Value::String(s) = item {
-                                    if s.to_lowercase().contains(&term_lower) {
-                                        return true;
+                            serde_json::Value::Array(arr) => {
+                                for item in arr {
+                                    if let serde_json::Value::String(s) = item {
+                                        if s.to_lowercase().contains(tok) {
+                                            return true;
+                                        }
+                                    } else if let serde_json::Value::Number(n) = item {
+                                        if n.to_string().contains(tok) {
+                                            return true;
+                                        }
                                     }
                                 }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
-                }
 
-                false
+                    false
+                })
             })
             .cloned()
             .collect();

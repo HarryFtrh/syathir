@@ -26,6 +26,13 @@ impl std::fmt::Display for RequestId {
     }
 }
 
+fn is_valid_request_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
 /// Middleware that inspects incoming `X-Request-Id` or generates a fresh UUIDv4.
 ///
 /// Propagates the ID to:
@@ -37,7 +44,8 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
         .headers()
         .get(REQUEST_ID_HEADER)
         .and_then(|h| h.to_str().ok())
-        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim())
+        .filter(|s| is_valid_request_id(s))
         .map(|s| s.to_string())
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
@@ -65,4 +73,18 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
     }
 
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_valid_request_id() {
+        assert!(is_valid_request_id("req-123_abc.456:789"));
+        assert!(!is_valid_request_id(""));
+        assert!(!is_valid_request_id(&"a".repeat(129)));
+        assert!(!is_valid_request_id("bad id with spaces"));
+        assert!(!is_valid_request_id("<script>alert(1)</script>"));
+    }
 }

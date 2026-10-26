@@ -10,12 +10,13 @@ use crate::manager::Scout;
 use syathir_queue::{Job, JobRegistry};
 
 #[cfg(feature = "queue")]
-static SCOUT_INSTANCE: std::sync::OnceLock<std::sync::Arc<Scout>> = std::sync::OnceLock::new();
+static SCOUT_INSTANCE: std::sync::RwLock<Option<std::sync::Arc<Scout>>> =
+    std::sync::RwLock::new(None);
 
 #[cfg(feature = "queue")]
 /// Bind a global Scout instance for background queue execution.
 pub fn set_queue_scout(scout: std::sync::Arc<Scout>) {
-    let _ = SCOUT_INSTANCE.set(scout);
+    *SCOUT_INSTANCE.write().unwrap_or_else(|e| e.into_inner()) = Some(scout);
 }
 
 #[cfg(feature = "queue")]
@@ -76,12 +77,16 @@ impl IndexDocumentsJob {
 #[async_trait::async_trait]
 impl Job for IndexDocumentsJob {
     async fn handle(&self) -> Result<()> {
-        let scout = SCOUT_INSTANCE.get().ok_or_else(|| {
-            syathir_core::SyathirError::Internal(
-                "Scout instance not bound for queue processing. Call syathir_scout::jobs::set_queue_scout() first.".into(),
-            )
-        })?;
-        self.handle(scout).await
+        let scout = SCOUT_INSTANCE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                syathir_core::SyathirError::Internal(
+                    "Scout instance not bound for queue processing. Call syathir_scout::jobs::set_queue_scout() first.".into(),
+                )
+            })?;
+        self.handle(&scout).await
     }
 
     fn job_name(&self) -> &str {
@@ -121,12 +126,16 @@ impl DeleteDocumentsJob {
 #[async_trait::async_trait]
 impl Job for DeleteDocumentsJob {
     async fn handle(&self) -> Result<()> {
-        let scout = SCOUT_INSTANCE.get().ok_or_else(|| {
-            syathir_core::SyathirError::Internal(
-                "Scout instance not bound for queue processing. Call syathir_scout::jobs::set_queue_scout() first.".into(),
-            )
-        })?;
-        self.handle(scout).await
+        let scout = SCOUT_INSTANCE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                syathir_core::SyathirError::Internal(
+                    "Scout instance not bound for queue processing. Call syathir_scout::jobs::set_queue_scout() first.".into(),
+                )
+            })?;
+        self.handle(&scout).await
     }
 
     fn job_name(&self) -> &str {
@@ -161,12 +170,16 @@ impl FlushIndexJob {
 #[async_trait::async_trait]
 impl Job for FlushIndexJob {
     async fn handle(&self) -> Result<()> {
-        let scout = SCOUT_INSTANCE.get().ok_or_else(|| {
-            syathir_core::SyathirError::Internal(
-                "Scout instance not bound for queue processing. Call syathir_scout::jobs::set_queue_scout() first.".into(),
-            )
-        })?;
-        self.handle(scout).await
+        let scout = SCOUT_INSTANCE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                syathir_core::SyathirError::Internal(
+                    "Scout instance not bound for queue processing. Call syathir_scout::jobs::set_queue_scout() first.".into(),
+                )
+            })?;
+        self.handle(&scout).await
     }
 
     fn job_name(&self) -> &str {

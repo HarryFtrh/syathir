@@ -194,6 +194,45 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
                         }
                     }
                 },
+                "put": {
+                    "tags": [model_name],
+                    "summary": format!("Replace/Update {model_name} by ID"),
+                    "requestBody": {
+                        "required": true,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": format!("#/components/schemas/Update{model_name}Request")
+                                }
+                            }
+                        }
+                    },
+                    "responses": {
+                        "200": {
+                            "description": format!("{model_name} updated successfully"),
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "$ref": format!("#/components/schemas/{model_name}")
+                                    }
+                                }
+                            }
+                        },
+                        "404": {
+                            "description": "Record not found"
+                        },
+                        "422": {
+                            "description": "Validation error",
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "$ref": "#/components/schemas/ValidationError"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
                 "patch": {
                     "tags": [model_name],
                     "summary": format!("Update {model_name} by ID"),

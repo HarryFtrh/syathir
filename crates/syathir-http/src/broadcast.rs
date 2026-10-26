@@ -175,6 +175,30 @@ pub async fn sse_channel_handler(
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
+fn extract_cookie_session_token(headers: &HeaderMap) -> Option<String> {
+    let cookie_name = syathir_core::env_or(
+        "AUTH_COOKIE_NAME",
+        syathir_core::config::DEFAULT_SESSION_COOKIE_NAME,
+    );
+    for cookie_header in headers.get_all(header::COOKIE) {
+        let Ok(cookie_str) = cookie_header.to_str() else {
+            continue;
+        };
+        for pair in cookie_str.split(';') {
+            let mut parts = pair.trim().splitn(2, '=');
+            if let (Some(name), Some(val)) = (parts.next(), parts.next()) {
+                if name.trim() == cookie_name {
+                    let val = val.trim();
+                    if !val.is_empty() {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Handler serving SSE stream with real-time channel authorization checks.
 pub async fn authorized_sse_channel_handler(
     State(hub): State<Arc<BroadcastHub>>,
@@ -184,9 +208,17 @@ pub async fn authorized_sse_channel_handler(
     let auth_token = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
-        .map(|s| s.strip_prefix("Bearer ").unwrap_or(s));
+        .map(|s| {
+            s.strip_prefix("Bearer ")
+                .or_else(|| s.strip_prefix("bearer "))
+                .unwrap_or(s)
+                .trim()
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .or_else(|| extract_cookie_session_token(&headers));
 
-    if !hub.can_access(&channel, auth_token).await {
+    if !hub.can_access(&channel, auth_token.as_deref()).await {
         return StatusCode::FORBIDDEN.into_response();
     }
 

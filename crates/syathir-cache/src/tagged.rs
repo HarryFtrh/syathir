@@ -58,12 +58,20 @@ impl TaggedCache {
             return Ok(ver);
         }
 
-        // Initialize version to current timestamp in millis
+        // Initialize version to current timestamp in millis via atomic SETNX (add)
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
         let initial_ver = now_ms.to_string();
+        if self.driver.add(&v_key, &initial_ver, TAG_VERSION_TTL).await? {
+            return Ok(initial_ver);
+        }
+
+        if let Some(existing_ver) = self.driver.get(&v_key).await? {
+            return Ok(existing_ver);
+        }
+
         self.driver.set(&v_key, &initial_ver, TAG_VERSION_TTL).await?;
         Ok(initial_ver)
     }
@@ -95,7 +103,7 @@ impl TaggedCache {
                 let entry: CacheEntry<T> = serde_json::from_str(&json).map_err(|e| {
                     SyathirError::Internal(format!("Cache deserialize failed: {e}"))
                 })?;
-                if entry.is_expired() {
+                if !entry.is_fresh() {
                     Ok(None)
                 } else {
                     Ok(Some(entry.value))
@@ -180,17 +188,25 @@ impl TaggedCache {
 
                     tokio::spawn(async move {
                         let fk_target = fk.clone();
+                        let swr_key = format!("swr:{fk}");
                         let _ = sf
-                            .execute(&fk, move || async move {
+                            .execute(&swr_key, move || async move {
                                 match fetcher().await {
                                     Ok(fresh) => {
-                                        let new_entry = CacheEntry::new(&fresh, fresh_ttl, stale_grace);
-                                        if let Ok(new_json) = serde_json::to_string(&new_entry) {
-                                            if let Err(err) = driver.set(&fk_target, &new_json, total_ttl).await {
-                                                warn!("SWR background cache write failed for '{fk_target}': {err}");
-                                            }
+                                        let new_entry =
+                                            CacheEntry::new(&fresh, fresh_ttl, stale_grace);
+                                        let new_json =
+                                            serde_json::to_string(&new_entry).map_err(|e| {
+                                                SyathirError::Internal(format!(
+                                                    "Cache serialize error: {e}"
+                                                ))
+                                            })?;
+                                        if let Err(err) =
+                                            driver.set(&fk_target, &new_json, total_ttl).await
+                                        {
+                                            warn!("SWR background cache write failed for '{fk_target}': {err}");
                                         }
-                                        Ok(String::new())
+                                        Ok(new_json)
                                     }
                                     Err(err) => {
                                         warn!("SWR background revalidation failed for '{fk_target}': {err}");

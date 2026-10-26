@@ -22,6 +22,10 @@ pub const DEFAULT_TOTP_STEP_SECS: u64 = 30;
 pub const DEFAULT_TOTP_DIGITS: u32 = 6;
 /// Default step tolerance (+/- 1 step for clock drift mitigation).
 pub const DEFAULT_TOTP_TOLERANCE_STEPS: u64 = 1;
+/// Maximum allowed step tolerance to prevent CPU DoS via huge step ranges.
+pub const MAX_TOTP_TOLERANCE_STEPS: u64 = 10;
+/// Maximum number of tracked secrets in the process-wide TOTP replay cache.
+pub const MAX_GLOBAL_TOTP_CACHE_SIZE: usize = 10_000;
 
 /// Process-wide replay tracker keyed by Base32 secret so that even when an application
 /// instantiates `Totp::new(secret)` per HTTP request, replayed time-steps within the same
@@ -183,6 +187,21 @@ impl Totp {
         if ok {
             if let Some(step) = tracker {
                 *instance_guard = Some(step);
+                if global_guard.len() >= MAX_GLOBAL_TOTP_CACHE_SIZE
+                    && !global_guard.contains_key(&self.secret_base32)
+                {
+                    let cutoff = step.saturating_sub(MAX_TOTP_TOLERANCE_STEPS * 2);
+                    global_guard.retain(|_, &mut s| s >= cutoff);
+                    if global_guard.len() >= MAX_GLOBAL_TOTP_CACHE_SIZE {
+                        if let Some(min_key) = global_guard
+                            .iter()
+                            .min_by_key(|(_, &s)| s)
+                            .map(|(k, _)| k.clone())
+                        {
+                            global_guard.remove(&min_key);
+                        }
+                    }
+                }
                 global_guard.insert(self.secret_base32.clone(), step);
             }
         }
@@ -203,9 +222,10 @@ impl Totp {
             return false;
         }
 
+        let clamped_tolerance = tolerance_steps.min(MAX_TOTP_TOLERANCE_STEPS);
         let current_step = timestamp / self.step_secs;
-        let min_step = current_step.saturating_sub(tolerance_steps);
-        let max_step = current_step.saturating_add(tolerance_steps);
+        let min_step = current_step.saturating_sub(clamped_tolerance);
+        let max_step = current_step.saturating_add(clamped_tolerance);
 
         let mut matched_step = None;
         for step in min_step..=max_step {

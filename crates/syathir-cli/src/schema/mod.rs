@@ -122,6 +122,7 @@ pub fn generate_from_schema(
     let mut controller_mod_lines = Vec::new();
     let mut factory_mod_lines = Vec::new();
 
+    let mut enum_reexports = Vec::new();
     for enum_def in &schema.enums {
         let snake = codegen::rust::to_snake(&enum_def.name);
         let enum_rs = codegen::rust::generate_enum_rs(enum_def);
@@ -130,11 +131,19 @@ pub fn generate_from_schema(
         generated.push(enum_path);
 
         model_mod_lines.push(format!("pub mod {snake};\npub use {snake}::*;"));
+        enum_reexports.push(format!("    pub use super::{snake}::*;"));
+    }
+    if !enum_reexports.is_empty() {
+        model_mod_lines.push(format!(
+            "pub mod enums {{\n{}\n}}",
+            enum_reexports.join("\n")
+        ));
     }
 
     let stub_manager = StubManager::new(project_root, options.stubs_dir.clone());
     let should_generate_frontend = options.inertia && !options.api_only;
     let use_svelte = is_svelte_project(project_root);
+    let use_react = is_react_project(project_root);
 
     if options.modular {
         let modules_dir = project_root.join("src/modules");
@@ -160,9 +169,7 @@ pub fn generate_from_schema(
             generated.push(model_path);
 
             // 3. requests.rs
-            let create_req = codegen::rust::generate_create_request_rs(model, &stub_manager);
-            let update_req = codegen::rust::generate_update_request_rs(model, &stub_manager);
-            let req_content = format!("{create_req}\n\n{update_req}\n");
+            let req_content = codegen::rust::generate_combined_requests_rs(model, &stub_manager);
             let req_path = domain_dir.join("requests.rs");
             fs::write(&req_path, req_content)?;
             generated.push(req_path);
@@ -193,7 +200,7 @@ pub fn generate_from_schema(
                 model.name
             ));
 
-            // 7. Frontend (Vue 3 or Svelte 5)
+            // 7. Frontend (Vue 3, Svelte 5, or React)
             if should_generate_frontend {
                 let pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
                 let types_dir = project_root.join("resources/js/types");
@@ -205,7 +212,22 @@ pub fn generate_from_schema(
                 fs::write(&ts_path, ts_types)?;
                 generated.push(ts_path);
 
-                if use_svelte {
+                if use_react {
+                    let index_tsx = codegen::react::generate_react_index(model);
+                    let index_path = pages_dir.join("Index.tsx");
+                    fs::write(&index_path, index_tsx)?;
+                    generated.push(index_path);
+
+                    let show_tsx = codegen::react::generate_react_show(model);
+                    let show_path = pages_dir.join("Show.tsx");
+                    fs::write(&show_path, show_tsx)?;
+                    generated.push(show_path);
+
+                    let form_tsx = codegen::react::generate_react_form(model, &schema.enums);
+                    let form_path = pages_dir.join("Form.tsx");
+                    fs::write(&form_path, form_tsx)?;
+                    generated.push(form_path);
+                } else if use_svelte {
                     let index_svelte = codegen::svelte::generate_svelte_index(model);
                     let index_path = pages_dir.join("Index.svelte");
                     fs::write(&index_path, index_svelte)?;
@@ -238,6 +260,18 @@ pub fn generate_from_schema(
                     generated.push(form_path);
                 }
             }
+        }
+
+        if !model_mod_lines.is_empty() {
+            let models_mod_path = models_dir.join("mod.rs");
+            fs::write(
+                &models_mod_path,
+                format!(
+                    "//! Auto-generated domain models and enums.\n\n{}\n",
+                    model_mod_lines.join("\n\n")
+                ),
+            )?;
+            generated.push(models_mod_path);
         }
 
         let modules_mod_path = modules_dir.join("mod.rs");
@@ -330,7 +364,22 @@ pub fn generate_from_schema(
             fs::write(&ts_path, ts_types)?;
             generated.push(ts_path);
 
-            if use_svelte {
+            if use_react {
+                let index_tsx = codegen::react::generate_react_index(model);
+                let index_path = pages_dir.join("Index.tsx");
+                fs::write(&index_path, index_tsx)?;
+                generated.push(index_path);
+
+                let show_tsx = codegen::react::generate_react_show(model);
+                let show_path = pages_dir.join("Show.tsx");
+                fs::write(&show_path, show_tsx)?;
+                generated.push(show_path);
+
+                let form_tsx = codegen::react::generate_react_form(model, &schema.enums);
+                let form_path = pages_dir.join("Form.tsx");
+                fs::write(&form_path, form_tsx)?;
+                generated.push(form_path);
+            } else if use_svelte {
                 let index_svelte = codegen::svelte::generate_svelte_index(model);
                 let index_path = pages_dir.join("Index.svelte");
                 fs::write(&index_path, index_svelte)?;
@@ -430,6 +479,17 @@ pub fn is_svelte_project(project_root: &Path) -> bool {
     if let Ok(content) = fs::read_to_string(pkg_path) {
         let lower = content.to_ascii_lowercase();
         lower.contains("\"svelte\"") || lower.contains("@inertiajs/svelte")
+    } else {
+        false
+    }
+}
+
+/// Detect whether the target project uses React (via `package.json` inspecting `"react"`).
+pub fn is_react_project(project_root: &Path) -> bool {
+    let pkg_path = project_root.join("package.json");
+    if let Ok(content) = fs::read_to_string(pkg_path) {
+        let lower = content.to_ascii_lowercase();
+        lower.contains("\"react\"") || lower.contains("@inertiajs/react")
     } else {
         false
     }

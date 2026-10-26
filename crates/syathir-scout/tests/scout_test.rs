@@ -79,6 +79,12 @@ async fn test_scout_memory_engine_crud_and_search() {
     assert_eq!(res_all.total, 2);
     assert_eq!(res_all.ids, vec!["1", "3"]);
 
+    // 1b. Multi-word tokenized search ("Mechanical Pro") matches "Mechanical Keyboard Pro" (id 1)
+    let q_tokenized = SearchQuery::for_entity::<Product>("Mechanical Pro");
+    let res_tokenized = scout.search(&q_tokenized).await.unwrap();
+    assert_eq!(res_tokenized.total, 1);
+    assert_eq!(res_tokenized.ids, vec!["1"]);
+
     // 2. Strict multi-tenant scoped search: only tenant-alpha
     let q_tenant_a =
         SearchQuery::for_entity::<Product>("Mechanical Keyboard").with_scope("tenant", "tenant-alpha");
@@ -187,9 +193,11 @@ async fn test_scout_background_jobs_serialization() {
 #[cfg(feature = "database")]
 #[tokio::test]
 async fn test_scout_database_engine_sqlite() {
-    use sea_orm::Database;
+    use sea_orm::{ConnectOptions, Database};
 
-    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let mut opts = ConnectOptions::new("sqlite::memory:");
+    opts.max_connections(1).min_connections(1).sqlx_logging(false);
+    let db = Database::connect(opts).await.unwrap();
     let engine = syathir_scout::DatabaseEngine::new(db);
     engine.ensure_table().await.unwrap();
 

@@ -18,7 +18,8 @@ pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
                     && v.len() <= 16
                     && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             })
-            .map(|v| v.to_string())
+            .map(|v| v.split(['-', '_']).next().unwrap_or(v).to_lowercase())
+            .filter(|v| !v.is_empty())
     });
 
     let default_locale = req

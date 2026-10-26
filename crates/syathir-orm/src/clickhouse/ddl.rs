@@ -10,6 +10,38 @@ fn sanitize_identifier(ident: &str) -> String {
     }
 }
 
+fn sanitize_partition_expr(expr: &str) -> String {
+    let trimmed = expr.trim();
+    if let Some((fn_name, rest)) = trimmed.split_once('(') {
+        if let Some(args_str) = rest.strip_suffix(')') {
+            let safe_fn = sanitize_identifier(fn_name);
+            let safe_args: Vec<String> = args_str
+                .split(',')
+                .map(|a| a.trim())
+                .filter(|a| !a.is_empty())
+                .map(sanitize_identifier)
+                .collect();
+            return format!("{safe_fn}({})", safe_args.join(", "));
+        }
+    }
+    sanitize_identifier(trimmed)
+}
+
+fn sanitize_column_type(col_type: &str) -> String {
+    let without_line_comment = col_type.split("--").next().unwrap_or("");
+    let without_comments = without_line_comment.replace("/*", "").replace("*/", "");
+    let clean: String = without_comments
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '(' | ')' | ',' | ' ' | '\''))
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        "String".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn escape_sql_literal(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('\'', "\\'")
@@ -81,18 +113,25 @@ impl ClickHouseDdl {
         let safe_table = sanitize_identifier(table_name);
         let mut ddl = format!("CREATE TABLE IF NOT EXISTS {safe_table} (\n");
         for (col_name, col_type) in columns {
-            ddl.push_str(&format!("    {col_name} {col_type},\n"));
+            let safe_col = sanitize_identifier(col_name);
+            let safe_type = sanitize_column_type(col_type);
+            ddl.push_str(&format!("    {safe_col} {safe_type},\n"));
         }
         ddl.push_str("    created_at DateTime DEFAULT now()\n) ENGINE = ReplacingMergeTree()\n");
 
         if let Some(part) = partition_by {
-            ddl.push_str(&format!("PARTITION BY {part}\n"));
+            let safe_part = sanitize_partition_expr(part);
+            ddl.push_str(&format!("PARTITION BY {safe_part}\n"));
         }
 
         if order_by.is_empty() {
             ddl.push_str("ORDER BY (created_at);");
         } else {
-            ddl.push_str(&format!("ORDER BY ({});", order_by.join(", ")));
+            let safe_order: Vec<String> = order_by
+                .iter()
+                .map(|col| sanitize_identifier(col))
+                .collect();
+            ddl.push_str(&format!("ORDER BY ({});", safe_order.join(", ")));
         }
 
         ddl
@@ -149,5 +188,23 @@ mod tests {
         assert!(ddl.contains("ENGINE = ReplacingMergeTree()"));
         assert!(ddl.contains("PARTITION BY toYYYYMM(created_at)"));
         assert!(ddl.contains("ORDER BY (tenant_id, id);"));
+    }
+
+    #[test]
+    fn test_mergetree_table_ddl_sanitizes_identifiers_and_types() {
+        let cols = [
+            ("id; DROP TABLE x", "UInt64; DROP TABLE y -- comment"),
+            ("tenant-id", "String"),
+        ];
+        let ddl = ClickHouseDdl::create_analytics_mergetree_table(
+            "audit_logs",
+            &cols,
+            &["tenant-id", "id; --"],
+            Some("tenant-id; DROP"),
+        );
+        assert!(ddl.contains("idDROPTABLEx UInt64 DROP TABLE y,"));
+        assert!(ddl.contains("PARTITION BY tenantidDROP"));
+        assert!(ddl.contains("ORDER BY (tenantid, id);"));
+        assert!(!ddl.contains("--"));
     }
 }

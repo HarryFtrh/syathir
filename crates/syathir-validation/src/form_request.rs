@@ -77,10 +77,11 @@ impl IntoResponse for FormRequestRejection {
                 .into_response(),
             Self::Validation(v) => v.into_response(),
             Self::Other(message) => (
-                StatusCode::BAD_REQUEST,
+                StatusCode::UNPROCESSABLE_ENTITY,
                 Json(json!({
                     "success": false,
                     "message": message,
+                    "errors": {},
                 })),
             )
                 .into_response(),

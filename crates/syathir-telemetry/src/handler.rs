@@ -23,6 +23,14 @@ pub async fn metrics_handler(State(registry): State<Arc<MetricsRegistry>>) -> im
     )
 }
 
+struct InFlightGuard<'a>(&'a MetricsRegistry);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.dec_in_flight();
+    }
+}
+
 /// Middleware that records HTTP request metrics (count, in-flight, duration).
 pub async fn metrics_middleware(
     State(registry): State<Arc<MetricsRegistry>>,
@@ -37,22 +45,20 @@ pub async fn metrics_middleware(
         .unwrap_or_else(|| "unmatched".to_string());
 
     registry.inc_in_flight();
+    let _in_flight_guard = InFlightGuard(&registry);
     let start = Instant::now();
 
     let response = next.run(req).await;
 
     let duration_secs = start.elapsed().as_secs_f64();
-    registry.dec_in_flight();
+    drop(_in_flight_guard);
 
     let status = response.status().as_u16();
 
-    // Async record metrics
-    let reg = registry.clone();
-    tokio::spawn(async move {
-        reg.inc_request(&method, &path, status).await;
-        reg.observe_request_duration(&method, &path, duration_secs)
-            .await;
-    });
+    registry.inc_request(&method, &path, status).await;
+    registry
+        .observe_request_duration(&method, &path, duration_secs)
+        .await;
 
     response
 }

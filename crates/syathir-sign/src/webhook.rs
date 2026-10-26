@@ -71,7 +71,17 @@ impl WebhookVerifier {
             if let Some((k, v)) = item.split_once('=') {
                 match k.trim() {
                     "t" => {
-                        timestamp = v.trim().parse::<u64>().ok();
+                        if timestamp.is_some() {
+                            return Err(SyathirError::Validation(
+                                "Malformed Stripe signature header: duplicate timestamp 't'".into(),
+                            ));
+                        }
+                        let parsed = v.trim().parse::<u64>().map_err(|_| {
+                            SyathirError::Validation(
+                                "Malformed Stripe signature header: invalid timestamp 't'".into(),
+                            )
+                        })?;
+                        timestamp = Some(parsed);
                     }
                     "v1" => {
                         signatures.push(v.trim());
@@ -107,10 +117,8 @@ impl WebhookVerifier {
     /// GitHub format: `sha256=d57c68d10b93d85d5028161443ec91f60c46fb2629c5a4224034857433ad44ac`
     pub fn verify_github(secret: &str, payload: &[u8], sig_header: &str) -> bool {
         let clean_sig = sig_header.trim();
-        let sig_hex = if let Some(stripped) = clean_sig.strip_prefix("sha256=") {
-            stripped
-        } else {
-            clean_sig
+        let Some(sig_hex) = clean_sig.strip_prefix("sha256=") else {
+            return false;
         };
 
         Self::verify_hmac_sha256(secret.as_bytes(), payload, sig_hex)
@@ -125,6 +133,7 @@ impl WebhookVerifier {
         gross_amount: &str,
         signature_key_hex: &str,
     ) -> bool {
+        use subtle::ConstantTimeEq;
         let Ok(sig_bytes) = hex::decode(signature_key_hex.trim()) else {
             return false;
         };
@@ -135,14 +144,7 @@ impl WebhookVerifier {
         hasher.update(server_key.as_bytes());
         let expected = hasher.finalize();
 
-        if sig_bytes.len() != expected.len() {
-            return false;
-        }
-        let mut diff = 0u8;
-        for (a, b) in sig_bytes.iter().zip(expected.iter()) {
-            diff |= a ^ b;
-        }
-        diff == 0
+        bool::from(sig_bytes.as_slice().ct_eq(expected.as_slice()))
     }
 }
 
@@ -183,6 +185,8 @@ mod tests {
 
         assert!(WebhookVerifier::verify_github(secret, payload, &header));
         assert!(!WebhookVerifier::verify_github(secret, payload, "sha256=wrong"));
+        // Rejects raw hex without sha256= prefix
+        assert!(!WebhookVerifier::verify_github(secret, payload, &sig_hex));
     }
 
     #[test]
@@ -202,6 +206,10 @@ mod tests {
 
         let header = format!("t={now},v1={sig_hex}");
         assert!(WebhookVerifier::verify_stripe(secret, payload, &header, 300).unwrap());
+
+        // Reject duplicate t= timestamps
+        let dup_header = format!("t=1,t={now},v1={sig_hex}");
+        assert!(WebhookVerifier::verify_stripe(secret, payload, &dup_header, 300).is_err());
 
         // Test expired timestamp (> 300s)
         let old_ts = now - 500;

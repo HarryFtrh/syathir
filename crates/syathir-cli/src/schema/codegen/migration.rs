@@ -1,7 +1,10 @@
 //! Incremental migration generator from `SchemaDiff`.
 
 use super::super::diff::SchemaDiff;
-use super::sql::{format_default_clause, generate_column_def, to_snake_plural, SqlDialect};
+use super::sql::{
+    build_rls_policy_expr, format_default_clause, generate_column_def,
+    generate_column_def_with_composite, to_snake_plural, SqlDialect,
+};
 
 /// Generate full SQL migration file containing `-- migrate:up` and `-- migrate:down` blocks.
 pub fn generate_diff_migration_sql(
@@ -15,10 +18,15 @@ pub fn generate_diff_migration_sql(
     // 1. Created models
     for model in &diff.created_models {
         let table_name = to_snake_plural(&model.name);
+        let is_composite = model.primary_keys.len() > 1;
 
         let mut col_defs = Vec::new();
         for field in &model.fields {
-            col_defs.push(format!("    {}", generate_column_def(field, dialect)));
+            let is_pk_field = model.primary_keys.contains(&field.name) || field.is_primary;
+            col_defs.push(format!(
+                "    {}",
+                generate_column_def_with_composite(field, dialect, is_composite && is_pk_field)
+            ));
         }
 
         for field in &model.fields {
@@ -36,41 +44,66 @@ pub fn generate_diff_migration_sql(
             }
         }
 
+        if is_composite {
+            col_defs.push(format!("    PRIMARY KEY ({})", model.primary_keys.join(", ")));
+        }
+
+        for u_cols in &model.composite_uniques {
+            col_defs.push(format!("    UNIQUE ({})", u_cols.join(", ")));
+        }
+
         up_lines.push(format!(
             "CREATE TABLE {table_name} (\n{}\n);",
             col_defs.join(",\n")
         ));
         down_lines.push(format!("DROP TABLE IF EXISTS {table_name};"));
 
-        // Indexes for newly created model
+        // Non-unique indexes for newly created model (inline UNIQUE is already in column def)
         for field in &model.fields {
-            if (field.is_unique || field.is_indexed) && !field.is_primary {
+            if field.is_indexed && !field.is_primary && !field.is_unique {
                 let idx_name = format!("idx_{table_name}_{}", field.name);
-                let unique = if field.is_unique { "UNIQUE " } else { "" };
                 up_lines.push(format!(
-                    "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
+                    "CREATE INDEX {idx_name} ON {table_name} ({});",
                     field.name
                 ));
                 down_lines.insert(0, format!("DROP INDEX IF EXISTS {idx_name};"));
             }
         }
 
+        for idx_cols in &model.composite_indexes {
+            let idx_name = format!("idx_{table_name}_{}", idx_cols.join("_"));
+            up_lines.push(format!(
+                "CREATE INDEX {idx_name} ON {table_name} ({});",
+                idx_cols.join(", ")
+            ));
+            down_lines.insert(0, format!("DROP INDEX IF EXISTS {idx_name};"));
+        }
+
+        for m2m in &model.many_to_many {
+            let pivot_name = m2m.pivot_table.clone().unwrap_or_else(|| {
+                let mut parts = vec![to_snake_plural(&model.name), to_snake_plural(&m2m.target_model)];
+                parts.sort();
+                parts.join("_")
+            });
+            let source_col = format!("{}_id", super::rust::to_snake(&model.name));
+            let target_col = format!("{}_id", super::rust::to_snake(&m2m.target_model));
+            let target_table = to_snake_plural(&m2m.target_model);
+            let id_type = if dialect.name() == "postgres" { "BIGINT" } else { "INTEGER" };
+            up_lines.push(format!(
+                "CREATE TABLE IF NOT EXISTS {pivot_name} (\n\
+                    {source_col} {id_type} NOT NULL,\n\
+                    {target_col} {id_type} NOT NULL,\n\
+                    PRIMARY KEY ({source_col}, {target_col}),\n\
+                    FOREIGN KEY ({source_col}) REFERENCES {table_name}(id) ON DELETE CASCADE,\n\
+                    FOREIGN KEY ({target_col}) REFERENCES {target_table}(id) ON DELETE CASCADE\n\
+                );"
+            ));
+            down_lines.insert(0, format!("DROP TABLE IF EXISTS {pivot_name};"));
+        }
+
         // Fail-Closed PostgreSQL Row Level Security (RLS)
         if model.is_scoped() && dialect.name() == "postgres" {
-            let scoped = model.scoped_fields();
-            let policy_expr = if !scoped.is_empty() {
-                scoped
-                    .iter()
-                    .map(|f| format!("{name} = NULLIF(current_setting('app.current_{name}', true), '')::bigint", name = f.name))
-                    .collect::<Vec<_>>()
-                    .join("\n                AND ")
-            } else if model.fields.iter().any(|f| f.name == "location_id") {
-                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
-                AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint".to_string()
-            } else {
-                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
-                    .to_string()
-            };
+            let policy_expr = build_rls_policy_expr(model);
             up_lines.push(format!(
                 "-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\
                 ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
@@ -85,12 +118,17 @@ pub fn generate_diff_migration_sql(
     // 2. Dropped models (truly reversible down-migration)
     for model in &diff.dropped_models {
         let table_name = to_snake_plural(&model.name);
+        let is_composite = model.primary_keys.len() > 1;
         up_lines.push(format!("DROP TABLE IF EXISTS {table_name};"));
 
         // Rollback: Re-create dropped table with all its original columns & constraints
         let mut col_defs = Vec::new();
         for field in &model.fields {
-            col_defs.push(format!("    {}", generate_column_def(field, dialect)));
+            let is_pk_field = model.primary_keys.contains(&field.name) || field.is_primary;
+            col_defs.push(format!(
+                "    {}",
+                generate_column_def_with_composite(field, dialect, is_composite && is_pk_field)
+            ));
         }
         for field in &model.fields {
             if let Some(fk) = &field.foreign_key {
@@ -106,37 +144,29 @@ pub fn generate_diff_migration_sql(
                 ));
             }
         }
+        if is_composite {
+            col_defs.push(format!("    PRIMARY KEY ({})", model.primary_keys.join(", ")));
+        }
+        for u_cols in &model.composite_uniques {
+            col_defs.push(format!("    UNIQUE ({})", u_cols.join(", ")));
+        }
         down_lines.insert(
             0,
             format!("CREATE TABLE {table_name} (\n{}\n);", col_defs.join(",\n")),
         );
 
         for field in &model.fields {
-            if (field.is_unique || field.is_indexed) && !field.is_primary {
+            if field.is_indexed && !field.is_primary && !field.is_unique {
                 let idx_name = format!("idx_{table_name}_{}", field.name);
-                let unique = if field.is_unique { "UNIQUE " } else { "" };
                 down_lines.push(format!(
-                    "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
+                    "CREATE INDEX {idx_name} ON {table_name} ({});",
                     field.name
                 ));
             }
         }
 
         if model.is_scoped() && dialect.name() == "postgres" {
-            let scoped = model.scoped_fields();
-            let policy_expr = if !scoped.is_empty() {
-                scoped
-                    .iter()
-                    .map(|f| format!("{name} = NULLIF(current_setting('app.current_{name}', true), '')::bigint", name = f.name))
-                    .collect::<Vec<_>>()
-                    .join("\n                AND ")
-            } else if model.fields.iter().any(|f| f.name == "location_id") {
-                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
-                AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint".to_string()
-            } else {
-                "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
-                    .to_string()
-            };
+            let policy_expr = build_rls_policy_expr(model);
             down_lines.push(format!(
                 "ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
                 ALTER TABLE {table_name} FORCE ROW LEVEL SECURITY;\n\

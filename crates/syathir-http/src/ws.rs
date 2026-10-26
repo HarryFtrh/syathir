@@ -139,11 +139,19 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
     let b0 = buf[0];
     let b1 = buf[1];
 
+    let fin = (b0 & 0x80) != 0;
     let opcode = b0 & 0x0F;
     let masked = (b1 & 0x80) != 0;
     let base_len = (b1 & 0x7F) as usize;
 
-    let mut header_size = 2;
+    // RFC 6455 §5.5: Control frames (opcodes 0x8..=0xF) MUST NOT be fragmented and MUST have payload <= 125 bytes
+    if opcode >= 0x8 && (!fin || base_len > 125) {
+        return Err(WsError::Protocol(
+            "RFC 6455 control frame must not be fragmented and payload must not exceed 125 bytes",
+        ));
+    }
+
+    let mut header_size = 2usize;
     let payload_len: usize = if base_len <= 125 {
         base_len
     } else if base_len == 126 {
@@ -157,17 +165,21 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
             return Ok(None);
         }
         header_size += 8;
-        u64::from_be_bytes([
+        let len_u64 = u64::from_be_bytes([
             buf[2], buf[3], buf[4], buf[5], buf[6], buf[7], buf[8], buf[9],
-        ]) as usize
+        ]);
+        usize::try_from(len_u64).map_err(|_| WsError::PayloadTooLarge(usize::MAX))?
     };
 
     if payload_len > DEFAULT_MAX_WS_FRAME_BYTES {
         return Err(WsError::PayloadTooLarge(payload_len));
     }
 
-    let mask_size = if masked { 4 } else { 0 };
-    let total_size = header_size + mask_size + payload_len;
+    let mask_size = if masked { 4usize } else { 0usize };
+    let total_size = header_size
+        .checked_add(mask_size)
+        .and_then(|s| s.checked_add(payload_len))
+        .ok_or(WsError::PayloadTooLarge(payload_len))?;
 
     if buf.len() < total_size {
         return Ok(None);
@@ -209,9 +221,17 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
         Err(e) => return Err(WsError::Io(e)),
     }
 
+    let fin = (header[0] & 0x80) != 0;
     let opcode = header[0] & 0x0F;
     let masked = (header[1] & 0x80) != 0;
     let base_len = (header[1] & 0x7F) as usize;
+
+    // RFC 6455 §5.5: Control frames (opcodes 0x8..=0xF) MUST NOT be fragmented and MUST have payload <= 125 bytes
+    if opcode >= 0x8 && (!fin || base_len > 125) {
+        return Err(WsError::Protocol(
+            "RFC 6455 control frame must not be fragmented and payload must not exceed 125 bytes",
+        ));
+    }
 
     let payload_len: usize = if base_len <= 125 {
         base_len
@@ -222,7 +242,8 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
     } else {
         let mut len_bytes = [0u8; 8];
         reader.read_exact(&mut len_bytes).await?;
-        u64::from_be_bytes(len_bytes) as usize
+        let len_u64 = u64::from_be_bytes(len_bytes);
+        usize::try_from(len_u64).map_err(|_| WsError::PayloadTooLarge(usize::MAX))?
     };
 
     if payload_len > DEFAULT_MAX_WS_FRAME_BYTES {
@@ -237,8 +258,17 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
         None
     };
 
-    let mut payload = vec![0u8; payload_len];
-    reader.read_exact(&mut payload).await?;
+    let mut payload = Vec::with_capacity(payload_len.min(64 * 1024));
+    (&mut *reader)
+        .take(payload_len as u64)
+        .read_to_end(&mut payload)
+        .await?;
+    if payload.len() != payload_len {
+        return Err(WsError::Io(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "incomplete WebSocket frame payload",
+        )));
+    }
 
     if let Some(m) = mask {
         for (i, byte) in payload.iter_mut().enumerate() {
@@ -325,8 +355,11 @@ impl WebSocketHub {
 
     /// Send a message directly to a specific client.
     pub async fn send_to(&self, client_id: &str, msg: Message) -> bool {
-        let clients = self.clients.read().await;
-        if let Some(sender) = clients.get(client_id) {
+        let sender = {
+            let clients = self.clients.read().await;
+            clients.get(client_id).cloned()
+        };
+        if let Some(sender) = sender {
             sender.send(msg).await.is_ok()
         } else {
             false
@@ -335,18 +368,22 @@ impl WebSocketHub {
 
     /// Broadcast a message to all members of a specific room.
     pub async fn broadcast(&self, room: &str, msg: Message) -> usize {
-        let rooms = self.rooms.read().await;
-        let Some(members) = rooms.get(room) else {
-            return 0;
+        let senders: Vec<mpsc::Sender<Message>> = {
+            let rooms = self.rooms.read().await;
+            let Some(members) = rooms.get(room) else {
+                return 0;
+            };
+            let clients = self.clients.read().await;
+            members
+                .iter()
+                .filter_map(|member_id| clients.get(member_id).cloned())
+                .collect()
         };
 
-        let clients = self.clients.read().await;
         let mut delivered = 0;
-        for member_id in members {
-            if let Some(sender) = clients.get(member_id) {
-                if sender.send(msg.clone()).await.is_ok() {
-                    delivered += 1;
-                }
+        for sender in senders {
+            if sender.send(msg.clone()).await.is_ok() {
+                delivered += 1;
             }
         }
         delivered
@@ -354,9 +391,13 @@ impl WebSocketHub {
 
     /// Broadcast a message to all connected clients across all rooms.
     pub async fn broadcast_all(&self, msg: Message) -> usize {
-        let clients = self.clients.read().await;
+        let senders: Vec<mpsc::Sender<Message>> = {
+            let clients = self.clients.read().await;
+            clients.values().cloned().collect()
+        };
+
         let mut delivered = 0;
-        for sender in clients.values() {
+        for sender in senders {
             if sender.send(msg.clone()).await.is_ok() {
                 delivered += 1;
             }
@@ -515,5 +556,28 @@ mod tests {
         let mut cursor = std::io::Cursor::new(header);
         let read_err = read_frame(&mut cursor).await.unwrap_err();
         assert!(matches!(read_err, WsError::PayloadTooLarge(_)));
+    }
+
+    #[tokio::test]
+    async fn test_ws_rejects_fragmented_or_oversized_control_frames() {
+        // Fragmented Ping (FIN=0, opcode=0x9)
+        let frag_ping = vec![0x09u8, 0x00u8];
+        assert!(matches!(
+            decode_frame(&frag_ping).unwrap_err(),
+            WsError::Protocol(_)
+        ));
+
+        // Ping with 126-byte payload indicator (RFC 6455 forbids > 125 bytes on control frames)
+        let huge_ping = vec![0x89u8, 126u8, 0x00, 126];
+        assert!(matches!(
+            decode_frame(&huge_ping).unwrap_err(),
+            WsError::Protocol(_)
+        ));
+
+        let mut cursor = std::io::Cursor::new(huge_ping);
+        assert!(matches!(
+            read_frame(&mut cursor).await.unwrap_err(),
+            WsError::Protocol(_)
+        ));
     }
 }

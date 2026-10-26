@@ -15,10 +15,13 @@ async fn test_limiter_memory_sliding_window_rejection() {
         .route("/sensitive", get(|| async { "sensitive data" }))
         .layer(from_fn_with_state(limiter.clone(), rate_limit_middleware));
 
+    let proxy_peer = axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 8080)));
+
     // Request 1: OK (remaining 2)
     let req1 = Request::builder()
         .uri("/sensitive")
         .header("x-forwarded-for", "203.0.113.1")
+        .extension(proxy_peer)
         .body(Body::empty())
         .unwrap();
     let res1 = app.clone().oneshot(req1).await.unwrap();
@@ -36,6 +39,7 @@ async fn test_limiter_memory_sliding_window_rejection() {
     let req2 = Request::builder()
         .uri("/sensitive")
         .header("x-forwarded-for", "203.0.113.1")
+        .extension(proxy_peer)
         .body(Body::empty())
         .unwrap();
     let res2 = app.clone().oneshot(req2).await.unwrap();
@@ -53,6 +57,7 @@ async fn test_limiter_memory_sliding_window_rejection() {
     let req3 = Request::builder()
         .uri("/sensitive")
         .header("x-forwarded-for", "203.0.113.1")
+        .extension(proxy_peer)
         .body(Body::empty())
         .unwrap();
     let res3 = app.clone().oneshot(req3).await.unwrap();
@@ -70,6 +75,7 @@ async fn test_limiter_memory_sliding_window_rejection() {
     let req4 = Request::builder()
         .uri("/sensitive")
         .header("x-forwarded-for", "203.0.113.1")
+        .extension(proxy_peer)
         .body(Body::empty())
         .unwrap();
     let res4 = app.clone().oneshot(req4).await.unwrap();
@@ -84,10 +90,11 @@ async fn test_limiter_memory_sliding_window_rejection() {
         .unwrap();
     assert!((1..=10).contains(&retry_after));
 
-    // Different IP: still OK!
+    // Different IP via trusted proxy: still OK!
     let req_other = Request::builder()
         .uri("/sensitive")
         .header("x-forwarded-for", "203.0.113.2")
+        .extension(proxy_peer)
         .body(Body::empty())
         .unwrap();
     let res_other = app.oneshot(req_other).await.unwrap();
@@ -116,3 +123,18 @@ async fn test_limiter_custom_key_extractor() {
     assert!(status4.allowed);
     assert_eq!(status4.remaining, 1);
 }
+
+#[tokio::test]
+async fn test_memory_limiter_reset_after_tracks_oldest_timestamp() {
+    let limiter = Limiter::new(2, Duration::from_secs(5));
+    let s1 = limiter.check("client-1").await.unwrap();
+    assert!(s1.allowed);
+    assert_eq!(s1.reset_after_secs, 5);
+
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let s2 = limiter.check("client-1").await.unwrap();
+    assert!(s2.allowed);
+    // Oldest hit was ~1.2s ago in a 5s window -> reset_after_secs should be <= 4
+    assert!(s2.reset_after_secs <= 4);
+}
+

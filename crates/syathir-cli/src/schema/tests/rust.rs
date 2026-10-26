@@ -1,6 +1,6 @@
 use super::super::codegen::rust::{
-    generate_controller_rs, generate_create_request_rs, generate_model_rs, generate_module_rs,
-    generate_resource_rs, generate_update_request_rs,
+    generate_combined_requests_rs, generate_controller_rs, generate_create_request_rs,
+    generate_model_rs, generate_module_rs, generate_resource_rs, generate_update_request_rs,
 };
 use super::super::parser::parse_str;
 use super::super::stubs::StubManager;
@@ -98,4 +98,31 @@ fn test_rust_generation_determinism() {
     let u1 = generate_update_request_rs(model, &mgr);
     let u2 = generate_update_request_rs(model, &mgr);
     assert_eq!(u1, u2);
+}
+
+#[test]
+fn test_rust_pk_types_and_deduplicated_regex_requests() {
+    let source = r#"
+        model ApiKey {
+            key_id uuid @primary
+            code string(64) @regex("^[A-Z0-9_]+$")
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let model = &ir.models[0];
+    let mgr = StubManager::new(".", None);
+
+    let model_rs = generate_model_rs(model, &mgr, false);
+    assert!(model_rs.contains("type Key = uuid::Uuid;"));
+    assert!(model_rs.contains("self.key_id"));
+
+    let ctrl_rs = generate_controller_rs(model, &mgr, false);
+    assert!(ctrl_rs.contains("Path(_id): Path<uuid::Uuid>"));
+    assert!(ctrl_rs.contains(".put(Self::update).patch(Self::update)"));
+
+    let combined_req = generate_combined_requests_rs(model, &mgr);
+    assert!(combined_req.contains("static RE_CODE:"));
+    assert!(combined_req.contains("static RE_UPDATE_CODE:"));
+    assert_eq!(combined_req.matches("use serde::Deserialize;").count(), 1);
 }

@@ -71,6 +71,7 @@ impl<'a> SemanticResolver<'a> {
             }
         }
 
+        let mut parent_map: HashMap<&str, &str> = HashMap::new();
         for scope_def in &self.ast.scopes {
             if let Some(ref parent) = scope_def.parent {
                 if !seen_scopes.contains_key(parent) {
@@ -87,7 +88,32 @@ impl<'a> SemanticResolver<'a> {
                             "define `scope {parent}` before referencing it as a parent"
                         )),
                     );
+                } else if parent != &scope_def.name {
+                    parent_map.insert(scope_def.name.as_str(), parent.as_str());
                 }
+            }
+        }
+
+        // Detect multi-hop cycles in scope hierarchy (e.g. a -> b -> a)
+        for scope_def in &self.ast.scopes {
+            let mut visited = std::collections::HashSet::new();
+            visited.insert(scope_def.name.as_str());
+            let mut cur = parent_map.get(scope_def.name.as_str()).copied();
+            while let Some(parent_name) = cur {
+                if !visited.insert(parent_name) {
+                    if parent_name == scope_def.name.as_str() {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0106",
+                            format!(
+                                "cyclic scope hierarchy detected involving `{}`",
+                                scope_def.name
+                            ),
+                            scope_def.span,
+                        ));
+                    }
+                    break;
+                }
+                cur = parent_map.get(parent_name).copied();
             }
         }
     }
@@ -253,6 +279,22 @@ impl<'a> SemanticResolver<'a> {
                             .with_help(format!("ensure `{col}` is defined in model `{}`", model.name)),
                         );
                     }
+                }
+            }
+
+            for m2m in &model.many_to_many {
+                if self.symbols.resolve_model(&m2m.target_model).is_none() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0201",
+                            format!(
+                                "cannot find model `{}` referenced in @manyToMany on model `{}`",
+                                m2m.target_model, model.name
+                            ),
+                            model.span,
+                        )
+                        .with_help("ensure the target model in @manyToMany is declared in schema.syathir"),
+                    );
                 }
             }
 
@@ -447,18 +489,26 @@ impl<'a> SemanticResolver<'a> {
                     }
                 },
                 Attribute::Min(_) => {
-                    if !matches!(field.field_type, FieldType::Int | FieldType::Decimal(_)) {
+                    if !matches!(
+                        field.field_type,
+                        FieldType::Int
+                            | FieldType::BigInt
+                            | FieldType::Decimal(_)
+                            | FieldType::Double
+                            | FieldType::String(_)
+                            | FieldType::Text
+                    ) {
                         self.diagnostics.push(
                             Diagnostic::error(
                                 "E0304",
                                 format!(
-                                    "field `{}.{}` has `@min` constraint but is not numeric",
+                                    "field `{}.{}` has `@min` constraint on incompatible type",
                                     model.name, field.name
                                 ),
                                 attr.span,
                             )
                             .with_help(
-                                "`@min` constraint can only be used on `int` or `decimal` fields",
+                                "`@min` constraint can only be used on numeric or string/text fields",
                             ),
                         );
                     }
@@ -469,7 +519,9 @@ impl<'a> SemanticResolver<'a> {
                         FieldType::String(_)
                             | FieldType::Text
                             | FieldType::Int
+                            | FieldType::BigInt
                             | FieldType::Decimal(_)
+                            | FieldType::Double
                     ) {
                         self.diagnostics.push(Diagnostic::error(
                             "E0304",
@@ -480,6 +532,18 @@ impl<'a> SemanticResolver<'a> {
                             attr.span,
                         ));
                     }
+                }
+                Attribute::Regex(_)
+                    if !matches!(field.field_type, FieldType::String(_) | FieldType::Text) =>
+                {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0304",
+                        format!(
+                            "field `{}.{}` has `@regex` validation on non-string type",
+                            model.name, field.name
+                        ),
+                        attr.span,
+                    ));
                 }
                 Attribute::Email
                     if !matches!(field.field_type, FieldType::String(_) | FieldType::Text) =>
@@ -698,6 +762,7 @@ impl<'a> SemanticResolver<'a> {
                     default_value: resolved_default,
                     foreign_key: resolved_fk,
                     check_expr: ast_field.check_expression().map(|s| s.to_string()),
+                    regex_pattern: ast_field.regex_pattern().map(|s| s.to_string()),
                     span: ast_field.span,
                 };
 

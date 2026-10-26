@@ -76,6 +76,7 @@ impl Migrator {
     /// Discover `*.sql` files from all registered directories sorted by name (timestamp prefix).
     pub fn discover(&self) -> Result<Vec<MigrationFile>> {
         let mut files = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for dir in &self.dirs {
             if !dir.exists() {
                 continue;
@@ -93,6 +94,9 @@ impl Migrator {
                         SyathirError::Config(format!("bad migration name: {}", path.display()))
                     })?
                     .to_string();
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
                 let body = fs::read_to_string(&path)?
                     .trim_start_matches('\u{feff}')
                     .to_string();
@@ -106,6 +110,7 @@ impl Migrator {
             }
         }
         files.sort_by(|a, b| a.name.cmp(&b.name));
+        files.dedup_by(|a, b| a.name == b.name);
         Ok(files)
     }
 
@@ -224,14 +229,18 @@ impl Migrator {
         let max_batch = applied.iter().map(|(_, b)| *b).max().unwrap_or(0);
         let min_batch = (max_batch - steps as i32 + 1).max(1);
 
-        let mut to_rollback: Vec<_> = applied
+        let mut to_rollback: Vec<(usize, (String, i32))> = applied
             .into_iter()
-            .filter(|(_, b)| *b >= min_batch)
+            .enumerate()
+            .filter(|(_, (_, b))| *b >= min_batch)
             .collect();
-        to_rollback.sort_by(|a, b| b.0.cmp(&a.0)); // reverse chronological within batches
+        // Sort in reverse application order: batch DESC, then reverse position in `applied` (id DESC)
+        to_rollback.sort_by(|(idx_a, (_, batch_a)), (idx_b, (_, batch_b))| {
+            batch_b.cmp(batch_a).then_with(|| idx_b.cmp(idx_a))
+        });
 
         let mut rolled = Vec::new();
-        for (name, _) in to_rollback {
+        for (_, (name, _)) in to_rollback {
             let Some(file) = by_name.get(&name) else {
                 return Err(SyathirError::Config(format!(
                     "applied migration `{name}` missing from {}",
@@ -339,12 +348,15 @@ async fn exec_migration_up(db: &Db, name: &str, up_sql: &str, batch: i32) -> Res
         txn.execute_unprepared(script).await.map_err(db_err)?;
     }
 
-    let now = Utc::now().to_rfc3339();
     let backend = txn.get_database_backend();
+    let now = match backend {
+        DatabaseBackend::MySql => Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        _ => Utc::now().to_rfc3339(),
+    };
     let stmt = match backend {
         DatabaseBackend::Postgres => Statement::from_sql_and_values(
             backend,
-            "INSERT INTO syathir_migrations (migration, batch, applied_at) VALUES ($1, $2, $3)",
+            "INSERT INTO syathir_migrations (migration, batch, applied_at) VALUES ($1, $2, $3::timestamptz)",
             [name.into(), batch.into(), now.into()],
         ),
         _ => Statement::from_sql_and_values(
@@ -551,5 +563,53 @@ DROP TABLE users;
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].name, "20260101_core");
         assert_eq!(files[1].name, "20260102_billing");
+    }
+
+    #[tokio::test]
+    async fn discover_deduplicates_duplicate_stems_and_down_orders_by_batch_desc() {
+        let dir1 = tempfile::tempdir().unwrap();
+        let dir2 = tempfile::tempdir().unwrap();
+
+        fs::write(
+            dir1.path().join("02_late_name_applied_first.sql"),
+            "-- migrate:up\nCREATE TABLE first_tbl (id INT);\n-- migrate:down\nDROP TABLE first_tbl;\n",
+        )
+        .unwrap();
+        // Duplicate stem in second dir should be deduplicated
+        fs::write(
+            dir2.path().join("02_late_name_applied_first.sql"),
+            "-- migrate:up\nCREATE TABLE duplicate_tbl (id INT);\n-- migrate:down\nDROP TABLE duplicate_tbl;\n",
+        )
+        .unwrap();
+
+        let mut migrator = Migrator::new(dir1.path());
+        migrator.add_dir(dir2.path());
+
+        let discovered = migrator.discover().unwrap();
+        assert_eq!(discovered.len(), 1);
+
+        let db = Db::memory().await.unwrap();
+        // Batch 1 applies 02_late_name_applied_first
+        let ran1 = migrator.up(&db).await.unwrap();
+        assert_eq!(ran1, vec!["02_late_name_applied_first"]);
+
+        // Now add an alphabetically earlier migration that gets applied in Batch 2
+        fs::write(
+            dir1.path().join("01_early_name_applied_second.sql"),
+            "-- migrate:up\nCREATE TABLE second_tbl (id INT);\n-- migrate:down\nDROP TABLE second_tbl;\n",
+        )
+        .unwrap();
+        let ran2 = migrator.up(&db).await.unwrap();
+        assert_eq!(ran2, vec!["01_early_name_applied_second"]);
+
+        // Rolling back 2 batches must roll back Batch 2 (`01_early_name_applied_second`) BEFORE Batch 1 (`02_late_name_applied_first`)
+        let rolled = migrator.down(&db, 2).await.unwrap();
+        assert_eq!(
+            rolled,
+            vec![
+                "01_early_name_applied_second",
+                "02_late_name_applied_first"
+            ]
+        );
     }
 }

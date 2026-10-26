@@ -44,6 +44,9 @@ pub fn parse_accept_language(header: &str) -> Vec<String> {
                 }
             }
         }
+        if q <= 0.0 || !q.is_finite() {
+            continue;
+        }
         // Normalize language code, taking base e.g. "id-ID" -> "id"
         let base_lang = lang.split('-').next().unwrap_or(lang).to_lowercase();
         if !base_lang.is_empty()

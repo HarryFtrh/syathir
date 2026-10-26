@@ -23,7 +23,7 @@ impl {{ ControllerName }} {
     }
 
     /// `GET /{id}` — Show single record by ID.
-    pub async fn show(Path(_id): Path<i64>) -> HttpResult<ApiResponse<Option<ResourceObject>>> {
+    pub async fn show(Path(_id): Path<{{ PkType }}>) -> HttpResult<ApiResponse<Option<ResourceObject>>> {
         let item: Option<{{ ModelName }}> = None;
         Ok(ApiResponse::ok(item.as_ref().map({{ ResourceName }}::to_object)))
     }
@@ -38,16 +38,16 @@ impl {{ ControllerName }} {
         ))
     }
 
-    /// `PATCH /{id}` — Partial update existing record.
+    /// `PUT /{id}` / `PATCH /{id}` — Update existing record.
     pub async fn update(
-        Path(_id): Path<i64>,
+        Path(_id): Path<{{ PkType }}>,
         FormReq(_payload): FormReq<Update{{ ModelName }}Request>,
     ) -> HttpResult<ApiResponse<serde_json::Value>> {
         Ok(ApiResponse::ok(serde_json::json!({ "updated": true })))
     }
 
     /// `DELETE /{id}` — Remove record by ID.
-    pub async fn destroy(Path(_id): Path<i64>) -> StatusCode {
+    pub async fn destroy(Path(_id): Path<{{ PkType }}>) -> StatusCode {
         StatusCode::NO_CONTENT
     }
 
@@ -58,7 +58,7 @@ impl {{ ControllerName }} {
     {
         Router::new()
             .route("/", get(Self::index).post(Self::store))
-            .route("/{id}", get(Self::show).patch(Self::update).delete(Self::destroy))
+            .route("/{id}", get(Self::show).put(Self::update).patch(Self::update).delete(Self::destroy))
     }
 }
 

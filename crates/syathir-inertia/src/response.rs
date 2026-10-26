@@ -17,6 +17,17 @@ pub struct SsrResponse {
     pub body: String,
 }
 
+#[cfg(feature = "ssr")]
+fn ssr_http_client() -> &'static reqwest::Client {
+    static SSR_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    SSR_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(2000))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 /// Inertia response representation satisfying the full protocol specification.
 #[derive(Debug, Clone)]
 pub struct InertiaResponse {
@@ -26,6 +37,9 @@ pub struct InertiaResponse {
     pub is_version_mismatch: bool,
     pub root_template: String,
     pub ssr_rendered: Option<String>,
+    pub partial_data: Vec<String>,
+    pub partial_except: Vec<String>,
+    pub reset_props: Vec<String>,
 }
 
 impl InertiaResponse {
@@ -38,6 +52,9 @@ impl InertiaResponse {
             is_version_mismatch: true,
             root_template: String::new(),
             ssr_rendered: None,
+            partial_data: Vec::new(),
+            partial_except: Vec::new(),
+            reset_props: Vec::new(),
         }
     }
 
@@ -99,6 +116,13 @@ impl InertiaResponse {
                 map.remove(&prop_name);
             }
             self.page = self.page.with_deferred_prop(group, prop_name);
+        } else if let serde_json::Value::Object(ref mut map) = self.page.props {
+            if !self.partial_data.is_empty() && !self.partial_data.iter().any(|d| d == prop) {
+                map.remove(prop);
+            }
+            if !self.partial_except.is_empty() && self.partial_except.iter().any(|e| e == prop) {
+                map.remove(prop);
+            }
         }
         self
     }
@@ -106,8 +130,13 @@ impl InertiaResponse {
     /// Mark a prop to be merged/appended on the client (Inertia v2).
     ///
     /// Ideal for infinite scrolling, pagination, and activity feeds.
+    /// If the client included `prop` in `X-Inertia-Reset`, it is omitted from `mergeProps`
+    /// so the client replaces rather than merges the prop.
     pub fn with_merge(mut self, prop: impl Into<String>) -> Self {
-        self.page = self.page.with_merge_prop(prop);
+        let prop_name = prop.into();
+        if !self.reset_props.iter().any(|r| r == &prop_name) {
+            self.page = self.page.with_merge_prop(prop_name);
+        }
         self
     }
 }
@@ -156,6 +185,9 @@ impl Inertia {
             is_version_mismatch: false,
             root_template: self.config.root_template.clone(),
             ssr_rendered: None,
+            partial_data: self.partial_data.clone(),
+            partial_except: self.partial_except.clone(),
+            reset_props: self.reset_props.clone(),
         })
     }
 
@@ -174,17 +206,45 @@ impl Inertia {
         if !res.is_inertia && self.config.ssr_enabled {
             #[cfg(feature = "ssr")]
             {
-                if let Ok(client) = reqwest::Client::builder()
-                    .timeout(std::time::Duration::from_millis(2000))
-                    .build()
+                let client = ssr_http_client();
+                match client
+                    .post(&self.config.ssr_url)
+                    .json(&res.page)
+                    .send()
+                    .await
                 {
-                    if let Ok(resp) = client.post(&self.config.ssr_url).json(&res.page).send().await {
+                    Ok(resp) => {
                         if resp.status().is_success() {
-                            if let Ok(ssr_data) = resp.json::<SsrResponse>().await {
-                                let html = res.build_ssr_html(&ssr_data.head, &ssr_data.body);
-                                res = res.with_ssr_rendered(html);
+                            match resp.json::<SsrResponse>().await {
+                                Ok(ssr_data) => {
+                                    let html = res.build_ssr_html(&ssr_data.head, &ssr_data.body);
+                                    res = res.with_ssr_rendered(html);
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        component = %component,
+                                        ssr_url = %self.config.ssr_url,
+                                        error = %err,
+                                        "Failed to deserialize Inertia SSR response; falling back to client-side rendering"
+                                    );
+                                }
                             }
+                        } else {
+                            tracing::warn!(
+                                component = %component,
+                                ssr_url = %self.config.ssr_url,
+                                status = %resp.status(),
+                                "Inertia SSR server returned non-success status; falling back to client-side rendering"
+                            );
                         }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            component = %component,
+                            ssr_url = %self.config.ssr_url,
+                            error = %err,
+                            "Inertia SSR server request failed; falling back to client-side rendering"
+                        );
                     }
                 }
             }

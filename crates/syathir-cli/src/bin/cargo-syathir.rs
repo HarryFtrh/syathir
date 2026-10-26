@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 #[path = "../main.rs"]
 mod cli_main;
 

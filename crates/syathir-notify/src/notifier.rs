@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde_json::json;
 use syathir_core::{Result, SyathirError};
 use syathir_mail::Mail;
 
@@ -73,12 +72,10 @@ impl Notifier {
                 }
                 Channel::Database => {
                     if let Some(db) = &self.database {
-                        let data = n
-                            .to_database(notifiable)
-                            .await?
-                            .unwrap_or_else(|| json!({}));
-                        db.store(DatabaseNotification::new(notifiable.key(), data))
-                            .await?;
+                        if let Some(data) = n.to_database(notifiable).await? {
+                            db.store(DatabaseNotification::new(notifiable.key(), data))
+                                .await?;
+                        }
                     }
                 }
                 Channel::Webhook => {
@@ -102,11 +99,12 @@ impl Notifier {
                     }
                 }
                 Channel::Custom(name) => {
-                    if let Some(custom_channel) = self.custom_channels.get(&name) {
-                        let payload = n
-                            .to_database(notifiable)
-                            .await?
-                            .unwrap_or_else(|| json!({}));
+                    let custom_channel = self.custom_channels.get(&name).ok_or_else(|| {
+                        SyathirError::Config(format!(
+                            "Custom notification channel '{name}' is not registered"
+                        ))
+                    })?;
+                    if let Some(payload) = n.to_custom(&name, notifiable).await? {
                         custom_channel.send(notifiable, payload).await?;
                     }
                 }

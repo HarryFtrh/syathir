@@ -48,6 +48,8 @@ pub fn render_swagger_html(spec_url_or_json: &str, title: &str) -> String {
         let escaped_url = spec_url_or_json
             .replace('\\', "\\\\")
             .replace('\'', "\\'")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
             .replace("</", "<\\/");
         format!("url: '{}',", escaped_url)
     };

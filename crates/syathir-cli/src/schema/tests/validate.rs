@@ -259,3 +259,19 @@ fn test_validate_scope_self_parent_error() {
     let diags = res.unwrap_err();
     assert!(diags.iter().any(|d| d.code == "E0106"));
 }
+
+#[test]
+fn test_validate_scope_multihop_cycle_and_m2m_target() {
+    let source = r#"
+        scope a parent b
+        scope b parent a
+        model Item {
+            id id @primary
+            @manyToMany(MissingModel)
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let diags = validate_schema(&ast).unwrap_err();
+    assert!(diags.iter().any(|d| d.code == "E0106"));
+    assert!(diags.iter().any(|d| d.code == "E0201"));
+}

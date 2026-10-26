@@ -58,26 +58,26 @@ impl CacheDriver for RedisDriver {
 
     async fn set(&self, key: &str, value: &str, ttl: Duration) -> Result<()> {
         let mut conn = self.get_conn().await?;
-        let seconds = ttl.as_secs().max(1);
+        let millis = ttl.as_millis().max(1) as u64;
         let () = conn
-            .set_ex(key, value, seconds)
+            .pset_ex(key, value, millis)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis SETEX '{key}' failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis PSETEX '{key}' failed: {e}")))?;
         Ok(())
     }
 
     async fn add(&self, key: &str, value: &str, ttl: Duration) -> Result<bool> {
         let mut conn = self.get_conn().await?;
-        let seconds = ttl.as_secs().max(1);
+        let millis = ttl.as_millis().max(1) as u64;
         let res: Option<String> = redis::cmd("SET")
             .arg(key)
             .arg(value)
             .arg("NX")
-            .arg("EX")
-            .arg(seconds)
+            .arg("PX")
+            .arg(millis)
             .query_async(&mut conn)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis SET NX '{key}' failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis SET NX PX '{key}' failed: {e}")))?;
         Ok(res.is_some())
     }
 

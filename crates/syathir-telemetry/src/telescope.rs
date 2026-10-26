@@ -96,8 +96,11 @@ impl Telescope {
 
     /// Record a new request entry into the ring buffer.
     pub async fn record(&self, entry: TelescopeEntry) {
+        if self.config.capacity == 0 {
+            return;
+        }
         let mut lock = self.entries.write().await;
-        if lock.len() >= self.config.capacity {
+        while lock.len() >= self.config.capacity {
             lock.pop_front();
         }
         lock.push_back(entry);
@@ -160,20 +163,56 @@ impl Telescope {
 }
 
 /// Safely inspect the current resident memory size without unsafe code.
+/// Caches the value for up to 1 second to avoid synchronous `/proc` reads on every request.
 pub fn current_memory_rss() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LAST_READ_SECS: AtomicU64 = AtomicU64::new(0);
+        static CACHED_RSS_BYTES: AtomicU64 = AtomicU64::new(0);
+
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let last = LAST_READ_SECS.load(Ordering::Relaxed);
+        let cached = CACHED_RSS_BYTES.load(Ordering::Relaxed);
+        if last > 0 && now_secs.saturating_sub(last) < 1 && cached > 0 {
+            return Some(cached);
+        }
+
         if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
             let mut parts = statm.split_whitespace();
             let _total_pages = parts.next();
             if let Some(rss_str) = parts.next() {
                 if let Ok(pages) = rss_str.parse::<u64>() {
-                    return Some(pages * 4096);
+                    let rss = pages * 4096;
+                    CACHED_RSS_BYTES.store(rss, Ordering::Relaxed);
+                    LAST_READ_SECS.store(now_secs, Ordering::Relaxed);
+                    return Some(rss);
                 }
             }
         }
     }
     None
+}
+
+fn is_sensitive_header(key_lower: &str) -> bool {
+    matches!(
+        key_lower,
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "x-api-key"
+            | "api-key"
+            | "x-auth-key"
+            | "x-signature"
+    ) || key_lower.contains("secret")
+        || key_lower.contains("token")
+        || key_lower.contains("key")
+        || key_lower.contains("password")
+        || key_lower.contains("credential")
 }
 
 /// Telescope middleware that captures request & response execution metrics.
@@ -182,22 +221,51 @@ pub async fn telescope_middleware(
     req: axum::extract::Request,
     next: Next,
 ) -> Response {
-    let uri = req.uri().path().to_string();
+    let path = req.uri().path();
 
     // Skip ignored paths
-    if telescope.config.ignore_paths.iter().any(|p| uri.starts_with(p)) {
+    if telescope
+        .config
+        .ignore_paths
+        .iter()
+        .any(|p| path.starts_with(p))
+    {
         return next.run(req).await;
     }
 
+    let uri = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str().to_string())
+        .unwrap_or_else(|| path.to_string());
+
     let method = req.method().to_string();
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = req
+        .extensions()
+        .get::<crate::RequestId>()
+        .map(|r| r.0.clone())
+        .or_else(|| {
+            req.headers()
+                .get(crate::REQUEST_ID_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim())
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 128
+                        && s.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')
+                        })
+                })
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let timestamp = chrono::Utc::now().to_rfc3339();
 
     // Sanitize headers
     let mut headers = HashMap::new();
     for (k, v) in req.headers() {
         let key = k.as_str().to_lowercase();
-        if key == "authorization" || key == "cookie" || key == "set-cookie" || key.contains("secret") || key.contains("token") {
+        if is_sensitive_header(&key) {
             headers.insert(k.to_string(), "[REDACTED]".to_string());
         } else if let Ok(val) = v.to_str() {
             headers.insert(k.to_string(), val.to_string());
@@ -696,7 +764,7 @@ pub async fn telescope_dashboard() -> impl IntoResponse {
       }
 
       tbody.innerHTML = entries.map((e, idx) => {
-        const methodClass = 'method-' + e.method.toLowerCase();
+        const methodClass = 'method-' + String(e.method || '').toLowerCase().replace(/[^a-z]/g, '');
         let statusClass = 'status-2xx';
         if (e.status >= 300 && e.status < 400) statusClass = 'status-3xx';
         else if (e.status >= 400 && e.status < 500) statusClass = 'status-4xx';
@@ -709,18 +777,18 @@ pub async fn telescope_dashboard() -> impl IntoResponse {
         const timeStr = new Date(e.timestamp).toLocaleTimeString();
 
         return `<tr>
-          <td><span class="method ${methodClass}">${e.method}</span></td>
-          <td><span class="status-badge ${statusClass}">${e.status}</span></td>
+          <td><span class="method ${methodClass}">${escapeHtml(e.method)}</span></td>
+          <td><span class="status-badge ${statusClass}">${escapeHtml(String(e.status))}</span></td>
           <td class="uri-cell">${escapeHtml(e.uri)}</td>
-          <td><span class="${durationClass}">${e.duration_ms} ms</span></td>
-          <td style="color:var(--text-muted);">${timeStr}</td>
+          <td><span class="${durationClass}">${escapeHtml(String(e.duration_ms))} ms</span></td>
+          <td style="color:var(--text-muted);">${escapeHtml(timeStr)}</td>
           <td><button onclick="showDetails(${idx})">Inspect</button></td>
         </tr>`;
       }).join('');
     }
 
     function escapeHtml(str) {
-      return (str || '').replace(/[&<>"']/g, m => ({
+      return String(str || '').replace(/[&<>"']/g, m => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
       }[m]));
     }
@@ -731,10 +799,10 @@ pub async fn telescope_dashboard() -> impl IntoResponse {
       document.getElementById('modal-title').textContent = `${e.method} ${e.uri} (${e.status})`;
       document.getElementById('modal-body').innerHTML = `
         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:0.5rem; margin-bottom:1rem; font-size:12px;">
-          <div><strong style="color:var(--text-muted)">Request ID:</strong> <span style="font-family:monospace">${e.id}</span></div>
-          <div><strong style="color:var(--text-muted)">Timestamp:</strong> ${e.timestamp}</div>
-          <div><strong style="color:var(--text-muted)">Client IP:</strong> ${e.ip || 'Unknown'}</div>
-          <div><strong style="color:var(--text-muted)">Duration:</strong> ${e.duration_ms} ms</div>
+          <div><strong style="color:var(--text-muted)">Request ID:</strong> <span style="font-family:monospace">${escapeHtml(e.id)}</span></div>
+          <div><strong style="color:var(--text-muted)">Timestamp:</strong> ${escapeHtml(e.timestamp)}</div>
+          <div><strong style="color:var(--text-muted)">Client IP:</strong> ${escapeHtml(e.ip || 'Unknown')}</div>
+          <div><strong style="color:var(--text-muted)">Duration:</strong> ${escapeHtml(String(e.duration_ms))} ms</div>
         </div>
         <h4 style="font-size:12px; text-transform:uppercase; color:var(--text-muted); margin-top:1rem;">Request Headers</h4>
         <pre>${escapeHtml(JSON.stringify(e.headers, null, 2))}</pre>
@@ -829,5 +897,41 @@ mod tests {
 
         telescope.clear().await;
         assert_eq!(telescope.len().await, 0);
+    }
+
+    #[tokio::test]
+    async fn test_telescope_zero_capacity_is_noop() {
+        let telescope = Telescope::new(TelescopeConfig {
+            capacity: 0,
+            ignore_paths: vec![],
+        });
+        telescope
+            .record(TelescopeEntry {
+                id: "req-1".to_string(),
+                timestamp: "2026-10-26T00:00:00Z".to_string(),
+                method: "GET".to_string(),
+                uri: "/test".to_string(),
+                status: 200,
+                duration_ms: 1.0,
+                ip: None,
+                memory_bytes: None,
+                headers: HashMap::new(),
+            })
+            .await;
+        assert_eq!(telescope.len().await, 0);
+    }
+
+    #[test]
+    fn test_sensitive_header_redaction() {
+        assert!(is_sensitive_header("authorization"));
+        assert!(is_sensitive_header("x-api-key"));
+        assert!(is_sensitive_header("api-key"));
+        assert!(is_sensitive_header("proxy-authorization"));
+        assert!(is_sensitive_header("x-auth-key"));
+        assert!(is_sensitive_header("x-signature"));
+        assert!(is_sensitive_header("x-user-password"));
+        assert!(is_sensitive_header("x-client-credential"));
+        assert!(!is_sensitive_header("content-type"));
+        assert!(!is_sensitive_header("accept"));
     }
 }

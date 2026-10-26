@@ -9,7 +9,7 @@ pub struct {{ ModelName }} {
 }
 
 impl Model for {{ ModelName }} {
-    type Key = i64;
+    type Key = {{ PkType }};
 
     fn key(&self) -> Self::Key {
         self.{{ PrimaryKeyField }}

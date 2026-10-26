@@ -81,7 +81,15 @@ impl SubdomainTenancyConfig {
 
     /// Extract the tenant slug from an HTTP host string (e.g. `"acme.example.com:443"` -> `Some("acme")`).
     pub fn extract_subdomain(&self, host: &str) -> Option<String> {
-        let host_clean = host.split(':').next()?.trim().to_lowercase();
+        let host_trimmed = host.trim();
+        let host_no_port = if let Some(rest) = host_trimmed.strip_prefix('[') {
+            // IPv6 literal host (e.g. "[::1]:8080") cannot carry a subdomain
+            let _ = rest.split(']').next()?;
+            return None;
+        } else {
+            host_trimmed.split(':').next()?.trim()
+        };
+        let host_clean = host_no_port.trim_end_matches('.').to_lowercase();
 
         let suffix = format!(".{}", self.base_domain);
         if !host_clean.ends_with(&suffix) {
@@ -89,17 +97,27 @@ impl SubdomainTenancyConfig {
         }
 
         let prefix = &host_clean[..host_clean.len() - suffix.len()];
-        // Subdomain is the segment immediately preceding the base domain (or the entire prefix)
-        let subdomain = prefix.split('.').next_back().unwrap_or(prefix).trim();
-        if subdomain.is_empty() {
+        if prefix.is_empty() {
             return None;
         }
 
-        if self
-            .reserved_subdomains
-            .iter()
-            .any(|r| r.eq_ignore_ascii_case(subdomain))
-        {
+        // Validate all labels in prefix: reject empty labels or any label in `reserved_subdomains`
+        for label in prefix.split('.') {
+            let label = label.trim();
+            if label.is_empty() {
+                return None;
+            }
+            if self
+                .reserved_subdomains
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(label))
+            {
+                return None;
+            }
+        }
+
+        let subdomain = prefix.split('.').next()?.trim();
+        if subdomain.is_empty() {
             return None;
         }
 
@@ -176,5 +194,21 @@ impl SubdomainScope {
     /// Injects `TenantScope` and `IsolationScopes` into the request based on subdomain.
     pub async fn inject(req: Request, next: Next, config: SubdomainTenancyConfig) -> Response {
         subdomain_scope_middleware(req, next, config).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_subdomain_edge_cases() {
+        let cfg = SubdomainTenancyConfig::new("example.com");
+        assert_eq!(cfg.extract_subdomain("acme.example.com:443").as_deref(), Some("acme"));
+        assert_eq!(cfg.extract_subdomain("www.example.com"), None);
+        assert_eq!(cfg.extract_subdomain("www.acme.example.com"), None);
+        assert_eq!(cfg.extract_subdomain("..example.com"), None);
+        assert_eq!(cfg.extract_subdomain("[::1]:8080"), None);
+        assert_eq!(cfg.extract_subdomain("example.com"), None);
     }
 }

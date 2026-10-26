@@ -72,24 +72,44 @@ impl Translator {
         Ok(())
     }
 
-    /// Translate a key for a given locale, with parameter replacements (`:param`).
-    pub async fn trans(&self, locale: &str, key: &str, params: &[(&str, &str)]) -> String {
+    async fn get_raw(&self, locale: &str, key: &str) -> Option<String> {
         let read = self.translations.read().await;
+        let lower_locale = locale.trim().to_lowercase();
+        let primary_subtag = lower_locale
+            .split(['-', '_'])
+            .next()
+            .unwrap_or(lower_locale.as_str());
 
-        let template = read
-            .get(&locale.to_lowercase())
+        read.get(&lower_locale)
             .and_then(|map| map.get(key))
+            .or_else(|| {
+                if primary_subtag != lower_locale {
+                    read.get(primary_subtag).and_then(|map| map.get(key))
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                read.get(&self.default_locale.to_lowercase())
+                    .and_then(|map| map.get(key))
+            })
             .or_else(|| {
                 read.get(&self.fallback_locale.to_lowercase())
                     .and_then(|map| map.get(key))
-            });
+            })
+            .cloned()
+    }
 
-        let Some(text) = template else {
+    /// Translate a key for a given locale, with parameter replacements (`:param`).
+    pub async fn trans(&self, locale: &str, key: &str, params: &[(&str, &str)]) -> String {
+        let Some(mut result) = self.get_raw(locale, key).await else {
             return key.to_string();
         };
 
-        let mut result = text.clone();
-        for (k, v) in params {
+        let mut sorted_params: Vec<(&str, &str)> = params.to_vec();
+        sorted_params.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+        for (k, v) in sorted_params {
             let placeholder = format!(":{k}");
             result = result.replace(&placeholder, v);
         }
@@ -106,17 +126,10 @@ impl Translator {
         count: usize,
         params: &[(&str, &str)],
     ) -> String {
-        let raw = {
-            let read = self.translations.read().await;
-            read.get(&locale.to_lowercase())
-                .and_then(|map| map.get(key))
-                .or_else(|| {
-                    read.get(&self.fallback_locale.to_lowercase())
-                        .and_then(|map| map.get(key))
-                })
-                .cloned()
-                .unwrap_or_else(|| key.to_string())
-        };
+        let raw = self
+            .get_raw(locale, key)
+            .await
+            .unwrap_or_else(|| key.to_string());
         let parts: Vec<&str> = raw.split('|').collect();
 
         let selected = if count == 1 || parts.len() <= 1 {
@@ -125,9 +138,16 @@ impl Translator {
             parts.get(1).copied().unwrap_or(parts[0])
         };
 
+        let count_str = count.to_string();
+        let mut sorted_params: Vec<(&str, &str)> = Vec::with_capacity(params.len() + 1);
+        sorted_params.extend_from_slice(params);
+        if !sorted_params.iter().any(|(k, _)| *k == "count") {
+            sorted_params.push(("count", count_str.as_str()));
+        }
+        sorted_params.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
         let mut out = selected.to_string();
-        out = out.replace(":count", &count.to_string());
-        for (k, v) in params {
+        for (k, v) in sorted_params {
             let placeholder = format!(":{k}");
             out = out.replace(&placeholder, v);
         }
@@ -179,5 +199,29 @@ mod tests {
             .choice("en", "items", 2, &[("label", "A|B")])
             .await;
         assert_eq!(s, "2 items (A|B)");
+    }
+
+    #[tokio::test]
+    async fn test_placeholder_prefix_ordering_and_subtag_fallback() {
+        let translator = Translator::new()
+            .with_default_locale("id")
+            .with_fallback_locale("en");
+        translator
+            .load_json(
+                "id",
+                r#"{"msg": "Halo :user dan :user_name", "count_msg": ":count dari :counter|:count dari :counter"}"#,
+            )
+            .await
+            .unwrap();
+
+        let res = translator
+            .trans("id-ID", "msg", &[("user", "Budi"), ("user_name", "BudiSantoso")])
+            .await;
+        assert_eq!(res, "Halo Budi dan BudiSantoso");
+
+        let choice_res = translator
+            .choice("id-ID", "count_msg", 3, &[("counter", "10")])
+            .await;
+        assert_eq!(choice_res, "3 dari 10");
     }
 }

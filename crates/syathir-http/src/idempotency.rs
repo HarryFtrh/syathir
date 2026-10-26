@@ -39,6 +39,9 @@ pub struct StoredRecord {
 pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 =
     syathir_core::config::DEFAULT_IDEMPOTENCY_TTL_SECS;
 
+/// Maximum number of entries retained in the in-memory idempotency store.
+pub const MAX_IDEMPOTENCY_ENTRIES: usize = 10_000;
+
 /// Thread-safe in-memory store for tracking request idempotency.
 #[derive(Clone)]
 pub struct IdempotencyStore {
@@ -88,17 +91,34 @@ impl IdempotencyStore {
         lock.retain(|_, v| v.created_at.elapsed() <= self.ttl);
 
         if lock.contains_key(key) {
-            false
-        } else {
-            lock.insert(
-                key.to_string(),
-                StoredRecord {
-                    record: IdempotencyRecord::Processing,
-                    created_at: now,
-                },
-            );
-            true
+            return false;
         }
+
+        if lock.len() >= MAX_IDEMPOTENCY_ENTRIES {
+            // Evict oldest completed entry first, or oldest entry overall if all are processing
+            let oldest_completed_key = lock
+                .iter()
+                .filter(|(_, v)| matches!(v.record, IdempotencyRecord::Completed { .. }))
+                .min_by_key(|(_, v)| v.created_at)
+                .map(|(k, _)| k.clone())
+                .or_else(|| {
+                    lock.iter()
+                        .min_by_key(|(_, v)| v.created_at)
+                        .map(|(k, _)| k.clone())
+                });
+            if let Some(evict_key) = oldest_completed_key {
+                lock.remove(&evict_key);
+            }
+        }
+
+        lock.insert(
+            key.to_string(),
+            StoredRecord {
+                record: IdempotencyRecord::Processing,
+                created_at: now,
+            },
+        );
+        true
     }
 
     /// Save the finished response for a key.
@@ -157,6 +177,17 @@ where
 /// Middleware that inspects `Idempotency-Key` or `X-Idempotency-Key` headers.
 /// Scopes keys per-tenant, per-location (branch), per-subject, and per-endpoint.
 pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
+    // Skip safe/read-only HTTP methods immediately without acquiring an idempotency slot
+    if matches!(
+        *req.method(),
+        axum::http::Method::GET
+            | axum::http::Method::HEAD
+            | axum::http::Method::OPTIONS
+            | axum::http::Method::TRACE
+    ) {
+        return next.run(req).await;
+    }
+
     let store = req
         .extensions()
         .get::<IdempotencyStore>()
@@ -186,8 +217,13 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
 
     let cookie_name = req
         .extensions()
-        .get::<std::sync::Arc<syathir_core::AppState>>()
-        .map(|s| s.app_config.auth.cookie_name.clone())
+        .get::<syathir_core::config::AuthConfig>()
+        .map(|c| c.cookie_name.clone())
+        .or_else(|| {
+            req.extensions()
+                .get::<std::sync::Arc<syathir_core::AppState>>()
+                .map(|s| s.app_config.auth.cookie_name.clone())
+        })
         .unwrap_or_else(|| {
             syathir_core::env_or(
                 "AUTH_COOKIE_NAME",
@@ -258,7 +294,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
                         HeaderName::from_bytes(name.as_bytes()),
                         HeaderValue::from_str(&val),
                     ) {
-                        resp.headers_mut().insert(hname, hval);
+                        resp.headers_mut().append(hname, hval);
                     }
                 }
                 resp.headers_mut()

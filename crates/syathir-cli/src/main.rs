@@ -7,6 +7,8 @@
 //!   syathir work                start a queue worker
 //!   syathir about               framework info
 
+#![forbid(unsafe_code)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -635,13 +637,14 @@ fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     if root.join("src/bin/schedule.rs").exists() {
         println!("syathir schedule — spawning cargo run --bin schedule");
-        let arg = match &action {
-            ScheduleCmd::List => "list",
-            ScheduleCmd::Run { force: true } => "run --force",
-            ScheduleCmd::Run { force: false } => "run",
+        let extra_args: &[&str] = match &action {
+            ScheduleCmd::List => &["list"],
+            ScheduleCmd::Run { force: true } => &["run", "--force"],
+            ScheduleCmd::Run { force: false } => &["run"],
         };
         let status = std::process::Command::new("cargo")
-            .args(["run", "--bin", "schedule", "--", arg])
+            .args(["run", "--bin", "schedule", "--"])
+            .args(extra_args)
             .current_dir(&root)
             .status()
             .context("spawn schedule binary")?;
@@ -1074,6 +1077,7 @@ body {
     )?;
 
     let is_svelte = frontend.eq_ignore_ascii_case("svelte");
+    let is_react = frontend.eq_ignore_ascii_case("react");
 
     if is_svelte {
         fs::write(
@@ -1131,6 +1135,74 @@ export default {
   content: [
     './views/**/*.html',
     './resources/**/*.{svelte,js,ts}',
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"#,
+        )?;
+    } else if is_react {
+        fs::write(
+            root.join("package.json"),
+            format!(
+                r#"{{
+  "name": "{name}",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "vite build"
+  }},
+  "devDependencies": {{
+    "@inertiajs/react": "^2.0.0",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "autoprefixer": "^10.4.19",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tailwindcss": "^3.4.4",
+    "typescript": "^5.5.0",
+    "vite": "^5.3.0"
+  }}
+}}
+"#
+            ),
+        )?;
+
+        fs::write(
+            root.join("vite.config.js"),
+            r#"import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './resources/js'),
+    },
+  },
+  build: {
+    outDir: 'public/build',
+    manifest: true,
+    rollupOptions: {
+      input: 'resources/js/app.tsx',
+    },
+  },
+});
+"#,
+        )?;
+
+        fs::write(
+            root.join("tailwind.config.js"),
+            r#"/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    './views/**/*.html',
+    './resources/**/*.{js,ts,jsx,tsx}',
   ],
   theme: {
     extend: {},
@@ -1445,6 +1517,124 @@ createInertiaApp({
     </div>
   </div>
 </div>
+"#,
+        )?;
+    } else if is_react {
+        let react_app_entry = r#"import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { createInertiaApp } from '@inertiajs/react';
+import '../css/app.css';
+
+createInertiaApp({
+  resolve: (name) => {
+    const pages = import.meta.glob('./Pages/**/*.tsx', { eager: true });
+    return pages[`./Pages/${name}.tsx`];
+  },
+  setup({ el, App, props }) {
+    createRoot(el).render(<App {...props} />);
+  },
+});
+"#;
+        fs::write(res_js.join("app.tsx"), react_app_entry)?;
+        fs::write(res_js.join("app.js"), react_app_entry)?;
+
+        fs::write(
+            res_pages.join("Welcome.tsx"),
+            r#"import React, { useState } from 'react';
+import { Head } from '@inertiajs/react';
+
+interface WelcomeProps {
+  title?: string;
+  message?: string;
+}
+
+export default function Welcome({
+  title = 'Syathir Enterprise Monolith',
+  message = 'Precision in Motion',
+}: WelcomeProps) {
+  const [count, setCount] = useState(0);
+
+  return (
+    <>
+      <Head title={title} />
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6">
+        <div className="max-w-2xl w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl space-y-6">
+          <h1 className="text-2xl font-bold tracking-tight text-white">{title}</h1>
+          <p className="text-slate-300 leading-relaxed">{message}</p>
+          <button
+            type="button"
+            onClick={() => setCount((c) => c + 1)}
+            className="px-5 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-sm"
+          >
+            Reactive State: Count is {count}
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+"#,
+        )?;
+
+        let res_auth = res_pages.join("Auth");
+        fs::create_dir_all(&res_auth)?;
+
+        fs::write(
+            res_pages.join("Dashboard.tsx"),
+            r#"import React from 'react';
+import { Head } from '@inertiajs/react';
+
+interface DashboardProps {
+  user?: { name: string; email: string };
+}
+
+export default function Dashboard({
+  user = { name: 'Developer', email: 'admin@example.com' },
+}: DashboardProps) {
+  return (
+    <>
+      <Head title="Dashboard — Syathir Application" />
+      <div className="min-h-screen bg-slate-950 text-slate-100 p-8">
+        <h1 className="text-xl font-bold text-white">Welcome back, {user.name}!</h1>
+      </div>
+    </>
+  );
+}
+"#,
+        )?;
+
+        fs::write(
+            res_auth.join("Login.tsx"),
+            r#"import React, { useState } from 'react';
+import { Head } from '@inertiajs/react';
+
+export default function Login() {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+
+  return (
+    <>
+      <Head title="Login — Syathir Auth" />
+      <div className="min-h-screen bg-slate-950 flex flex-col justify-center py-12 sm:px-6 lg:px-8 text-slate-100">
+        <form className="max-w-md mx-auto space-y-6 bg-slate-900 p-8 rounded-2xl border border-slate-800">
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="Email address"
+          />
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Password"
+          />
+          <button type="submit">Sign in</button>
+        </form>
+      </div>
+    </>
+  );
+}
 "#,
         )?;
     } else {
@@ -3059,10 +3249,10 @@ impl Job for {type_name} {{
 }
 
 fn add_event(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/events", root);
+    let type_name = to_pascal(&clean_name);
     let file_stem = to_snake(&type_name);
     let event_topic = file_stem.replace('_', ".");
-    let dir = root.join("src/events");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
@@ -3093,9 +3283,9 @@ impl syathir::event::Event for {type_name} {{
 }
 
 fn add_listener(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/listeners", root);
+    let type_name = to_pascal(&clean_name);
     let file_stem = to_snake(&type_name);
-    let dir = root.join("src/listeners");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
@@ -3126,9 +3316,9 @@ impl<E: syathir::event::Event> syathir::event::Listener<E> for {type_name} {{
 }
 
 fn add_mail(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/mail", root);
+    let type_name = to_pascal(&clean_name);
     let file_stem = to_snake(&type_name);
-    let dir = root.join("src/mail");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
@@ -3173,9 +3363,9 @@ impl Mailable for {type_name} {{
 }
 
 fn add_middleware(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/http/middleware", root);
+    let type_name = to_pascal(&clean_name);
     let file_stem = to_snake(&type_name);
-    let dir = root.join("src/http/middleware");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
@@ -3240,7 +3430,8 @@ impl FormRequest for {type_name} {{
 }
 
 fn add_policy(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/policies", root);
+    let type_name = to_pascal(&clean_name);
     let type_name = if type_name.ends_with("Policy") {
         type_name
     } else {
@@ -3248,7 +3439,6 @@ fn add_policy(name: &str, root: &Path) -> Result<()> {
     };
     let resource = type_name.trim_end_matches("Policy").to_string();
     let file_stem = to_snake(&type_name);
-    let dir = root.join("src/policies");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
@@ -3288,7 +3478,8 @@ impl {type_name} {{
 }
 
 fn add_resource(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/http/resources", root);
+    let type_name = to_pascal(&clean_name);
     let type_name = if type_name.ends_with("Resource") {
         type_name
     } else {
@@ -3296,7 +3487,6 @@ fn add_resource(name: &str, root: &Path) -> Result<()> {
     };
     let model = type_name.trim_end_matches("Resource").to_string();
     let file_stem = to_snake(&type_name);
-    let dir = root.join("src/http/resources");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
@@ -3328,7 +3518,8 @@ impl Resource for {type_name} {{
 }
 
 fn add_factory(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/factories", root);
+    let type_name = to_pascal(&clean_name);
     let type_name = if type_name.ends_with("Factory") {
         type_name
     } else {
@@ -3336,7 +3527,6 @@ fn add_factory(name: &str, root: &Path) -> Result<()> {
     };
     let model_name = type_name.trim_end_matches("Factory").to_string();
     let file_stem = to_snake(&type_name);
-    let dir = root.join("src/factories");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
@@ -3406,14 +3596,14 @@ impl {type_name} {{
 }
 
 fn add_seeder(name: &str, root: &Path) -> Result<()> {
-    let type_name = to_pascal(name);
+    let (dir, clean_name) = resolve_target_dir(name, "src/database/seeders", root);
+    let type_name = to_pascal(&clean_name);
     let type_name = if type_name.ends_with("Seeder") {
         type_name
     } else {
         format!("{type_name}Seeder")
     };
     let file_stem = to_snake(&type_name);
-    let dir = root.join("src/database/seeders");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
     if path.exists() {
@@ -3760,6 +3950,32 @@ fn seed_cmd(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn base64_encode(input: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(ALPHABET[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(ALPHABET[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 fn key_generate_cmd(path: &Path) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let env_path = root.join(".env");
@@ -3767,9 +3983,11 @@ fn key_generate_cmd(path: &Path) -> Result<()> {
         bail!(".env file not found in {}", root.display());
     }
 
-    let u1 = uuid::Uuid::new_v4().simple().to_string();
-    let u2 = uuid::Uuid::new_v4().simple().to_string();
-    let key_val = format!("base64:{u1}{u2}");
+    let mut raw_bytes = [0u8; 32];
+    raw_bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    raw_bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    let encoded = base64_encode(&raw_bytes);
+    let key_val = format!("base64:{encoded}");
 
     let content = fs::read_to_string(&env_path)?;
     let mut replaced = false;
@@ -3969,6 +4187,42 @@ mod tests {
         assert!(vue_dir.join("resources/js/Pages/Welcome.vue").exists());
         assert!(vue_dir.join("resources/js/Pages/Dashboard.vue").exists());
         assert!(vue_dir.join("resources/js/Pages/Auth/Login.vue").exists());
+
+        // Also test React scaffolding
+        let react_res = new_app("react-app", &temp_dir, "react", "pingora");
+        assert!(
+            react_res.is_ok(),
+            "new_app react failed: {:?}",
+            react_res.err()
+        );
+        let react_dir = temp_dir.join("react_app");
+        assert!(react_dir.join("resources/js/app.tsx").exists());
+        assert!(react_dir.join("resources/js/Pages/Welcome.tsx").exists());
+        assert!(react_dir.join("resources/js/Pages/Dashboard.tsx").exists());
+        assert!(react_dir.join("resources/js/Pages/Auth/Login.tsx").exists());
+
+        // Test key:generate produces 44-char standard Base64 (32 bytes)
+        key_generate_cmd(&react_dir).unwrap();
+        let env_after = fs::read_to_string(react_dir.join(".env")).unwrap();
+        let key_line = env_after
+            .lines()
+            .find(|l| l.starts_with("APP_KEY=base64:"))
+            .expect("APP_KEY should have base64: prefix");
+        let b64_part = key_line.trim_start_matches("APP_KEY=base64:");
+        assert_eq!(b64_part.len(), 44);
+        assert!(b64_part.ends_with('='));
+
+        // Test module-scoped add commands (Module/ItemName)
+        add_event("Billing/InvoicePaid", &react_dir).unwrap();
+        assert!(react_dir.join("src/modules/billing/invoice_paid.rs").exists());
+        let event_code =
+            fs::read_to_string(react_dir.join("src/modules/billing/invoice_paid.rs")).unwrap();
+        assert!(event_code.contains("pub struct InvoicePaid"));
+
+        add_policy("Billing/Invoice", &react_dir).unwrap();
+        assert!(react_dir
+            .join("src/modules/billing/invoice_policy.rs")
+            .exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

@@ -9,32 +9,65 @@ pub enum QueryIntent {
     Write,
 }
 
-/// Strip single-quoted string literals (`'...'`) from SQL before keyword inspection
-/// so that user search strings (e.g. `WHERE bio ILIKE '% into %'`) do not trigger
-/// false-positive write routing.
+/// Strip single-quoted string literals (`'...'`) and SQL comments (`/* ... */`, `-- ...`)
+/// from SQL before keyword inspection so that user search strings or comments
+/// (e.g. `WHERE bio ILIKE '% into %'`) do not trigger false-positive write routing.
 fn strip_sql_string_literals(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut chars = sql.chars().peekable();
     let mut in_single_quote = false;
 
     while let Some(c) = chars.next() {
-        if c == '\'' {
-            if in_single_quote {
+        if in_single_quote {
+            if c == '\'' {
                 if chars.peek() == Some(&'\'') {
                     let _ = chars.next(); // escaped '' inside string literal
                 } else {
                     in_single_quote = false;
                     out.push('\'');
                 }
-            } else {
-                in_single_quote = true;
-                out.push('\'');
             }
-        } else if !in_single_quote {
+            continue;
+        }
+
+        if c == '\'' {
+            in_single_quote = true;
+            out.push('\'');
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            let _ = chars.next();
+            while let Some(nc) = chars.next() {
+                if nc == '*' && chars.peek() == Some(&'/') {
+                    let _ = chars.next();
+                    break;
+                }
+            }
+            out.push(' ');
+        } else if c == '-' && chars.peek() == Some(&'-') {
+            let _ = chars.next();
+            for nc in chars.by_ref() {
+                if nc == '\n' {
+                    break;
+                }
+            }
+            out.push(' ');
+        } else {
             out.push(c);
         }
     }
     out
+}
+
+fn has_mutating_select_function(upper: &str) -> bool {
+    upper.contains("FOR UPDATE")
+        || upper.contains("FOR SHARE")
+        || upper.contains("FOR NO KEY UPDATE")
+        || upper.contains(" INTO ")
+        || upper.contains("SET_CONFIG(")
+        || upper.contains("NEXTVAL(")
+        || upper.contains("SETVAL(")
+        || upper.contains("PG_ADVISORY_LOCK")
+        || upper.contains("CURRVAL")
+        || upper.contains("LASTVAL")
 }
 
 /// Classify a SQL statement string into [`QueryIntent::Read`] or [`QueryIntent::Write`].
@@ -65,19 +98,32 @@ pub fn classify_statement(sql: &str) -> QueryIntent {
 
     match first_word.as_str() {
         "SELECT" => {
-            // Strip string literals first so e.g. WHERE bio ILIKE '% into %' stays Read
+            // Strip string literals and comments first so e.g. WHERE bio ILIKE '% into %' stays Read
             let upper = strip_sql_string_literals(trimmed).to_ascii_uppercase();
-            if upper.contains("FOR UPDATE")
-                || upper.contains("FOR SHARE")
-                || upper.contains("FOR NO KEY UPDATE")
-                || upper.contains(" INTO ")
-                || upper.contains("SET_CONFIG(")
-                || upper.contains("NEXTVAL(")
-                || upper.contains("SETVAL(")
-            {
+            if has_mutating_select_function(&upper) {
                 QueryIntent::Write
             } else {
                 QueryIntent::Read
+            }
+        }
+        "WITH" => {
+            let upper = strip_sql_string_literals(trimmed).to_ascii_uppercase();
+            if has_mutating_select_function(&upper) {
+                return QueryIntent::Write;
+            }
+            let mut has_select = false;
+            for token in upper.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                match token {
+                    "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "CREATE" | "ALTER" | "DROP"
+                    | "TRUNCATE" | "REPLACE" => return QueryIntent::Write,
+                    "SELECT" => has_select = true,
+                    _ => {}
+                }
+            }
+            if has_select {
+                QueryIntent::Read
+            } else {
+                QueryIntent::Write
             }
         }
         "EXPLAIN" => {
@@ -160,5 +206,29 @@ mod tests {
             QueryIntent::Write
         );
         assert_eq!(classify_statement("BEGIN"), QueryIntent::Write);
+        assert_eq!(
+            classify_statement(
+                "WITH recent_orders AS (SELECT * FROM orders WHERE total > 100) SELECT * FROM recent_orders"
+            ),
+            QueryIntent::Read
+        );
+        assert_eq!(
+            classify_statement(
+                "WITH purged AS (DELETE FROM sessions WHERE expired = true RETURNING id) SELECT * FROM purged"
+            ),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("SELECT pg_advisory_lock(42)"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("SELECT currval('users_id_seq')"),
+            QueryIntent::Write
+        );
+        assert_eq!(
+            classify_statement("SELECT lastval()"),
+            QueryIntent::Write
+        );
     }
 }

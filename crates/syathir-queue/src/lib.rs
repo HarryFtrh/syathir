@@ -441,6 +441,13 @@ impl Dispatcher {
     }
 }
 
+fn default_base_backoff_ms() -> u64 {
+    100
+}
+
+/// Default visibility timeout (in seconds) for leased jobs in distributed queues.
+pub const DEFAULT_QUEUE_VISIBILITY_TIMEOUT_SECS: u64 = 60;
+
 /// Serialized payload envelope for distributed queue systems.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobPayload {
@@ -451,6 +458,10 @@ pub struct JobPayload {
     pub attempts: u32,
     pub max_attempts: u32,
     pub available_at_ms: u64,
+    #[serde(default = "default_base_backoff_ms")]
+    pub base_backoff_ms: u64,
+    #[serde(default)]
+    pub leased_at_ms: Option<u64>,
 }
 
 pub type BoxFutureResult = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -517,6 +528,8 @@ pub struct DistributedJob {
     pub metadata: JobMetadata,
     pub name: String,
     pub payload: String,
+    pub base_backoff_ms: u64,
+    pub leased_at_ms: Option<u64>,
     pub registry: Arc<JobRegistry>,
 }
 
@@ -536,6 +549,10 @@ impl Job for DistributedJob {
 
     fn queue_name(&self) -> &str {
         &self.metadata.queue
+    }
+
+    fn base_backoff_ms(&self) -> u64 {
+        self.base_backoff_ms
     }
 
     fn serialize_payload(&self) -> Result<String> {
@@ -559,6 +576,7 @@ pub struct RedisQueue {
     queue_name: String,
     prefix: String,
     registry: Arc<JobRegistry>,
+    visibility_timeout_secs: u64,
 }
 
 #[cfg(feature = "redis-driver")]
@@ -567,6 +585,7 @@ impl std::fmt::Debug for RedisQueue {
         f.debug_struct("RedisQueue")
             .field("queue_name", &self.queue_name)
             .field("prefix", &self.prefix)
+            .field("visibility_timeout_secs", &self.visibility_timeout_secs)
             .finish()
     }
 }
@@ -582,6 +601,7 @@ impl RedisQueue {
             queue_name: syathir_core::config::DEFAULT_QUEUE_NAME.into(),
             prefix: syathir_core::config::DEFAULT_QUEUE_PREFIX.into(),
             registry: Arc::new(JobRegistry::new()),
+            visibility_timeout_secs: DEFAULT_QUEUE_VISIBILITY_TIMEOUT_SECS,
         })
     }
 
@@ -626,6 +646,16 @@ impl RedisQueue {
         self
     }
 
+    pub fn with_visibility_timeout_secs(mut self, secs: u64) -> Self {
+        self.visibility_timeout_secs = secs.max(1);
+        self
+    }
+
+    pub fn with_visibility_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.visibility_timeout_secs = timeout.as_secs().max(1);
+        self
+    }
+
     pub fn registry(&self) -> &Arc<JobRegistry> {
         &self.registry
     }
@@ -651,6 +681,17 @@ impl RedisQueue {
     }
 
     pub async fn push_payload(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
+        self.push_payload_with_backoff(name, payload, max_retries, default_base_backoff_ms())
+            .await
+    }
+
+    pub async fn push_payload_with_backoff(
+        &self,
+        name: &str,
+        payload: &str,
+        max_retries: u32,
+        base_backoff_ms: u64,
+    ) -> Result<String> {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
 
@@ -663,6 +704,8 @@ impl RedisQueue {
             attempts: 0,
             max_attempts: max_retries,
             available_at_ms: current_timestamp_ms(),
+            base_backoff_ms,
+            leased_at_ms: None,
         };
 
         let json = serde_json::to_string(&job)
@@ -678,28 +721,76 @@ impl RedisQueue {
     }
 
     pub async fn pop_payload(&self) -> Result<Option<JobPayload>> {
-        use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
 
-        let key = self.redis_key();
-        let val: Option<String> = conn
-            .lpop(&key, None)
+        let now_ms = current_timestamp_ms();
+        let timeout_ms = self.visibility_timeout_secs.saturating_mul(1000);
+        let lease_cutoff_ms = now_ms.saturating_sub(timeout_ms);
+
+        let script = redis::Script::new(
+            r#"
+            local queue_key = KEYS[1]
+            local inflight_key = KEYS[2]
+            local now_ms = tonumber(ARGV[1])
+            local lease_cutoff_ms = tonumber(ARGV[2])
+
+            local inflight = redis.call('HGETALL', inflight_key)
+            for i = 1, #inflight, 2 do
+                local job_id = inflight[i]
+                local raw_json = inflight[i + 1]
+                local ok, decoded = pcall(cjson.decode, raw_json)
+                if ok and type(decoded) == 'table' then
+                    local leased_at = tonumber(decoded.leased_at_ms) or 0
+                    if leased_at <= lease_cutoff_ms then
+                        redis.call('HDEL', inflight_key, job_id)
+                        decoded.leased_at_ms = cjson.null
+                        local re_ok, re_json = pcall(cjson.encode, decoded)
+                        if re_ok then
+                            redis.call('LPUSH', queue_key, re_json)
+                        else
+                            redis.call('LPUSH', queue_key, raw_json)
+                        end
+                    end
+                end
+            end
+
+            local items = redis.call('LRANGE', queue_key, 0, -1)
+            for idx = 1, #items do
+                local raw = items[idx]
+                local ok, job = pcall(cjson.decode, raw)
+                if ok and type(job) == 'table' then
+                    local avail = tonumber(job.available_at_ms) or 0
+                    local attempts = tonumber(job.attempts) or 0
+                    local max_attempts = tonumber(job.max_attempts) or 1
+                    if avail <= now_ms and attempts < max_attempts then
+                        redis.call('LREM', queue_key, 1, raw)
+                        job.attempts = attempts + 1
+                        job.leased_at_ms = now_ms
+                        local updated_json = cjson.encode(job)
+                        redis.call('HSET', inflight_key, job.id, updated_json)
+                        return updated_json
+                    end
+                end
+            end
+
+            return nil
+            "#,
+        );
+
+        let val: Option<String> = script
+            .key(self.redis_key())
+            .key(self.inflight_key())
+            .arg(now_ms)
+            .arg(lease_cutoff_ms)
+            .invoke_async(&mut conn)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis LPOP error: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis LPOP/Lua error: {e}")))?;
 
         match val {
             Some(json) => {
-                let mut job: JobPayload = serde_json::from_str(&json).map_err(|e| {
+                let job: JobPayload = serde_json::from_str(&json).map_err(|e| {
                     SyathirError::Internal(format!("Invalid job JSON from Redis: {e}"))
                 })?;
-                job.attempts += 1;
-                let updated_json = serde_json::to_string(&job).map_err(|e| {
-                    SyathirError::Internal(format!("Failed to serialize leased Redis job: {e}"))
-                })?;
-                let _: () = conn
-                    .hset(self.inflight_key(), &job.id, updated_json)
-                    .await
-                    .map_err(|e| SyathirError::Internal(format!("Redis HSET inflight error: {e}")))?;
                 Ok(Some(job))
             }
             None => Ok(None),
@@ -739,7 +830,10 @@ impl RedisQueue {
             .map_err(|e| SyathirError::Internal(format!("Invalid job JSON in inflight: {e}")))?;
 
         if job.attempts < job.max_attempts {
-            job.available_at_ms = current_timestamp_ms() + delay_ms.unwrap_or(1000);
+            let backoff = delay_ms
+                .unwrap_or_else(|| calculate_backoff_ms(job.attempts, job.base_backoff_ms));
+            job.available_at_ms = current_timestamp_ms() + backoff;
+            job.leased_at_ms = None;
             let retry_json = serde_json::to_string(&job)
                 .map_err(|e| SyathirError::Internal(format!("Failed to serialize retry job: {e}")))?;
             let _: () = conn
@@ -773,6 +867,89 @@ impl RedisQueue {
         Ok(())
     }
 
+    /// List all permanently failed jobs in the Redis DLQ (`{prefix}:{queue}:failed`).
+    pub async fn failed_jobs(&self) -> Result<Vec<FailedJob>> {
+        use redis::AsyncCommands;
+        let mut conn = self.get_conn().await?;
+        let raw_items: Vec<String> = conn
+            .lrange(self.failed_key(), 0, -1)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis LRANGE failed_jobs error: {e}")))?;
+        let mut jobs = Vec::with_capacity(raw_items.len());
+        for raw in raw_items {
+            let item: FailedJob = serde_json::from_str(&raw).map_err(|e| {
+                SyathirError::Internal(format!("Invalid FailedJob JSON in Redis DLQ: {e}"))
+            })?;
+            jobs.push(item);
+        }
+        Ok(jobs)
+    }
+
+    /// Re-enqueue a permanently failed job from the Redis DLQ back to the active queue with attempts reset.
+    pub async fn retry_failed(&self, id: &str) -> Result<bool> {
+        use redis::AsyncCommands;
+        let mut conn = self.get_conn().await?;
+        let failed_key = self.failed_key();
+        let raw_items: Vec<String> = conn
+            .lrange(&failed_key, 0, -1)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis LRANGE retry_failed error: {e}")))?;
+
+        for raw in raw_items {
+            if let Ok(failed) = serde_json::from_str::<FailedJob>(&raw) {
+                if failed.metadata.job_id == id {
+                    let removed: i64 = conn
+                        .lrem(&failed_key, 1, &raw)
+                        .await
+                        .map_err(|e| {
+                            SyathirError::Internal(format!("Redis LREM retry_failed error: {e}"))
+                        })?;
+                    if removed > 0 {
+                        let job = JobPayload {
+                            id: failed.metadata.job_id,
+                            name: failed.job_name,
+                            queue: failed.metadata.queue,
+                            payload: failed.payload.unwrap_or_default(),
+                            attempts: 0,
+                            max_attempts: failed.metadata.max_attempts,
+                            available_at_ms: current_timestamp_ms(),
+                            base_backoff_ms: default_base_backoff_ms(),
+                            leased_at_ms: None,
+                        };
+                        let json = serde_json::to_string(&job).map_err(|e| {
+                            SyathirError::Internal(format!(
+                                "Failed to serialize retried job: {e}"
+                            ))
+                        })?;
+                        let _: () = conn.rpush(self.redis_key(), json).await.map_err(|e| {
+                            SyathirError::Internal(format!("Redis RPUSH retry_failed error: {e}"))
+                        })?;
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Flush all permanently failed jobs from the Redis DLQ and return the number of removed jobs.
+    pub async fn flush_failed(&self) -> Result<u64> {
+        use redis::AsyncCommands;
+        let mut conn = self.get_conn().await?;
+        let failed_key = self.failed_key();
+        let len: u64 = conn
+            .llen(&failed_key)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis LLEN flush_failed error: {e}")))?;
+        if len > 0 {
+            let _: () = conn
+                .del(&failed_key)
+                .await
+                .map_err(|e| SyathirError::Internal(format!("Redis DEL flush_failed error: {e}")))?;
+        }
+        Ok(len)
+    }
+
     pub async fn count(&self) -> Result<usize> {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
@@ -793,7 +970,9 @@ impl Queue for RedisQueue {
         let name = job.job_name();
         let payload = job.serialize_payload()?;
         let retries = job.max_retries();
-        self.push_payload(name, &payload, retries).await?;
+        let backoff_ms = job.base_backoff_ms();
+        self.push_payload_with_backoff(name, &payload, retries, backoff_ms)
+            .await?;
         Ok(())
     }
 
@@ -814,6 +993,8 @@ impl Queue for RedisQueue {
                     },
                     name: payload.name,
                     payload: payload.payload,
+                    base_backoff_ms: payload.base_backoff_ms,
+                    leased_at_ms: payload.leased_at_ms,
                     registry: self.registry.clone(),
                 };
                 Ok(Some(Box::new(job)))
@@ -846,6 +1027,7 @@ pub struct DatabaseQueue {
     table_name: String,
     registry: Arc<JobRegistry>,
     visibility_timeout: std::time::Duration,
+    job_backoffs: Arc<RwLock<HashMap<String, u64>>>,
 }
 
 #[cfg(feature = "database-driver")]
@@ -857,6 +1039,7 @@ impl DatabaseQueue {
             table_name: syathir_core::config::DEFAULT_QUEUE_TABLE_NAME.into(),
             registry: Arc::new(JobRegistry::new()),
             visibility_timeout: std::time::Duration::from_secs(60),
+            job_backoffs: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -1058,7 +1241,21 @@ impl DatabaseQueue {
         let name = job.job_name();
         let payload = job.serialize_payload()?;
         let retries = job.max_retries();
-        self.push_payload_conn(tx, name, &payload, retries).await
+        let backoff = job.base_backoff_ms();
+        let id = self.push_payload_conn(tx, name, &payload, retries).await?;
+        if let Ok(mut map) = self.job_backoffs.write() {
+            map.insert(id.clone(), backoff);
+            map.insert(name.to_string(), backoff);
+        }
+        Ok(id)
+    }
+
+    fn resolve_backoff_ms(&self, id: &str, name: &str) -> u64 {
+        self.job_backoffs
+            .read()
+            .ok()
+            .and_then(|map| map.get(id).or_else(|| map.get(name)).copied())
+            .unwrap_or_else(default_base_backoff_ms)
     }
 
     pub async fn pop_payload(&self) -> Result<Option<JobPayload>> {
@@ -1116,6 +1313,7 @@ impl DatabaseQueue {
             .map_err(map_err)?;
             txn.commit().await.map_err(map_err)?;
 
+            let base_backoff_ms = self.resolve_backoff_ms(&id, &name);
             return Ok(Some(JobPayload {
                 id,
                 name,
@@ -1124,6 +1322,8 @@ impl DatabaseQueue {
                 attempts: (attempts + 1) as u32,
                 max_attempts: max_attempts as u32,
                 available_at_ms: available_at as u64,
+                base_backoff_ms,
+                leased_at_ms: Some(now as u64),
             }));
         }
 
@@ -1188,6 +1388,7 @@ impl DatabaseQueue {
                 .try_get("", "available_at")
                 .map_err(|e| SyathirError::Database(e.to_string()))?;
 
+            let base_backoff_ms = self.resolve_backoff_ms(&id, &name);
             Ok(Some(JobPayload {
                 id,
                 name,
@@ -1196,6 +1397,8 @@ impl DatabaseQueue {
                 attempts: attempts as u32,
                 max_attempts: max_attempts as u32,
                 available_at_ms: available_at as u64,
+                base_backoff_ms,
+                leased_at_ms: Some(now as u64),
             }))
         } else {
             Ok(None)
@@ -1241,15 +1444,27 @@ impl DatabaseQueue {
                 return match self.move_to_failed(id, error).await {
                     Ok(()) => Ok(()),
                     Err(e) => {
-                        // Dead-letter table missing (e.g. `ensure_table` not re-run after upgrade):
-                        // keep the previous behavior instead of re-delivering forever.
                         tracing::error!(
                             job_id = %id,
                             error = %error,
                             dlq_error = %e,
-                            "failed to move exhausted job to dead-letter table; dropping job"
+                            "failed to move exhausted job to dead-letter table; releasing reservation without dropping job"
                         );
-                        self.ack(id).await
+                        let unreserve_sql = match backend {
+                            sea_orm::DatabaseBackend::Postgres => {
+                                format!("UPDATE {table} SET reserved_at = NULL WHERE id = $1")
+                            }
+                            _ => format!("UPDATE {table} SET reserved_at = NULL WHERE id = ?"),
+                        };
+                        let _ = self
+                            .db
+                            .execute(Statement::from_sql_and_values(
+                                backend,
+                                &unreserve_sql,
+                                [id.into()],
+                            ))
+                            .await;
+                        Err(e)
                     }
                 };
             }
@@ -1456,7 +1671,12 @@ impl Queue for DatabaseQueue {
         let name = job.job_name();
         let payload = job.serialize_payload()?;
         let retries = job.max_retries();
-        self.push_payload(name, &payload, retries).await?;
+        let backoff = job.base_backoff_ms();
+        let id = self.push_payload(name, &payload, retries).await?;
+        if let Ok(mut map) = self.job_backoffs.write() {
+            map.insert(id, backoff);
+            map.insert(name.to_string(), backoff);
+        }
         Ok(())
     }
 
@@ -1477,6 +1697,8 @@ impl Queue for DatabaseQueue {
                     },
                     name: payload.name,
                     payload: payload.payload,
+                    base_backoff_ms: payload.base_backoff_ms,
+                    leased_at_ms: payload.leased_at_ms,
                     registry: self.registry.clone(),
                 };
                 Ok(Some(Box::new(job)))
@@ -1618,20 +1840,32 @@ impl Worker {
         }
 
         tracing::info!(concurrency, "Queue worker pool starting (press Ctrl+C to terminate)...");
+        let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shutdown_notify = Arc::new(tokio::sync::Notify::new());
         let mut set = tokio::task::JoinSet::new();
         for id in 0..concurrency {
             let queue = self.queue.clone();
             let sleep_interval = self.sleep_interval;
+            let stop_flag = shutdown.clone();
+            let notify = shutdown_notify.clone();
             set.spawn(async move {
                 let worker = Worker::new(queue).with_sleep_interval(sleep_interval);
                 tracing::debug!(worker_id = id, "Worker pool task started");
-                loop {
+                while !stop_flag.load(Ordering::Acquire) {
                     match worker.process_next().await {
                         Ok(true) => continue,
-                        Ok(false) => tokio::time::sleep(sleep_interval).await,
+                        Ok(false) => {
+                            tokio::select! {
+                                _ = tokio::time::sleep(sleep_interval) => {}
+                                _ = notify.notified() => break,
+                            }
+                        }
                         Err(err) => {
                             tracing::warn!(worker_id = id, error = %err, "Worker error, backing off");
-                            tokio::time::sleep(sleep_interval).await;
+                            tokio::select! {
+                                _ = tokio::time::sleep(sleep_interval) => {}
+                                _ = notify.notified() => break,
+                            }
                         }
                     }
                 }
@@ -1641,6 +1875,15 @@ impl Worker {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("Termination signal received. Shutting down queue worker pool...");
+                shutdown.store(true, Ordering::Release);
+                shutdown_notify.notify_waiters();
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    async {
+                        while set.join_next().await.is_some() {}
+                    },
+                )
+                .await;
             }
             _ = set.join_next() => {}
         }
@@ -1811,6 +2054,8 @@ mod tests {
             attempts: 1,
             max_attempts: 3,
             available_at_ms: 1700000000,
+            base_backoff_ms: 250,
+            leased_at_ms: Some(1700000100),
         };
 
         let json = serde_json::to_string(&payload).unwrap();
@@ -1823,6 +2068,8 @@ mod tests {
         assert_eq!(decoded.attempts, payload.attempts);
         assert_eq!(decoded.max_attempts, payload.max_attempts);
         assert_eq!(decoded.available_at_ms, payload.available_at_ms);
+        assert_eq!(decoded.base_backoff_ms, 250);
+        assert_eq!(decoded.leased_at_ms, Some(1700000100));
     }
 
     #[cfg(feature = "redis-driver")]
@@ -2064,6 +2311,43 @@ mod database_queue_tests {
         assert_eq!(retried.payload, r#"{"invoice_id":42}"#);
         queue.ack(&retried.id).await.unwrap();
         assert_eq!(queue.count().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn database_queue_preserves_backoff_and_does_not_drop_job_when_dlq_fails() {
+        struct CustomBackoffJob;
+        #[async_trait]
+        impl Job for CustomBackoffJob {
+            async fn handle(&self) -> Result<()> {
+                Ok(())
+            }
+            fn job_name(&self) -> &str {
+                "custom_backoff_job"
+            }
+            fn base_backoff_ms(&self) -> u64 {
+                750
+            }
+            fn max_retries(&self) -> u32 {
+                1
+            }
+        }
+
+        let queue = sqlite_queue().await;
+        queue.push(Box::new(CustomBackoffJob)).await.unwrap();
+        let popped = queue.pop().await.unwrap().unwrap();
+        assert_eq!(popped.base_backoff_ms(), 750);
+
+        // Drop the failed table to simulate a transient DLQ failure
+        queue
+            .db
+            .execute_unprepared(&format!("DROP TABLE {}_failed", queue.table_name()))
+            .await
+            .unwrap();
+
+        let job_id = popped.job_id().unwrap().to_string();
+        // Failing when DLQ table is unavailable must return Err AND keep the job in the active table unreserved
+        assert!(queue.fail(&job_id, "dlq down", Some(0)).await.is_err());
+        assert_eq!(queue.count().await.unwrap(), 1);
     }
 }
 

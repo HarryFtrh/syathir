@@ -45,6 +45,7 @@ impl ScheduleLockDriver for InMemoryScheduleLockDriver {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool> {
         let mut map = self.locks.lock().await;
         let now = Instant::now();
+        map.retain(|_, exp| *exp > now);
         if let Some(exp) = map.get(key) {
             if now < *exp {
                 return Ok(false);
@@ -168,16 +169,11 @@ impl Task {
 
     pub async fn fire(&self) -> Result<bool> {
         let current_minute = Local::now().timestamp() / 60;
-        {
-            let mut last_min = self.last_run_minute.write().await;
-            if let Trigger::Cron(_) = self.trigger {
-                if *last_min == Some(current_minute) {
-                    return Ok(false);
-                }
+        if let Trigger::Cron(_) = self.trigger {
+            if *self.last_run_minute.read().await == Some(current_minute) {
+                return Ok(false);
             }
-            *last_min = Some(current_minute);
         }
-        *self.last_run_instant.write().await = Some(Instant::now());
 
         if self.on_one_server {
             let driver: Arc<dyn ScheduleLockDriver> = match &self.lock_driver {
@@ -213,6 +209,10 @@ impl Task {
             };
 
             if !driver.acquire(&slot_key, slot_ttl).await? {
+                if let Trigger::Cron(_) = self.trigger {
+                    *self.last_run_minute.write().await = Some(current_minute);
+                }
+                *self.last_run_instant.write().await = Some(Instant::now());
                 tracing::info!(
                     task = %self.name,
                     "task execution skipped: time slot already claimed by another cluster node"
@@ -232,7 +232,7 @@ impl Task {
                 return Ok(false);
             }
 
-            let res = self.execute_job().await;
+            let res = self.execute_job(current_minute).await;
             let _ = driver.release(&exec_key).await;
             // Only release the slot lock if execution failed; on success, keep `slot_key` locked
             // for the remainder of the scheduled window so sequential nodes in the same minute do
@@ -243,18 +243,26 @@ impl Task {
             return res;
         }
 
-        self.execute_job().await
+        self.execute_job(current_minute).await
     }
 
-    async fn execute_job(&self) -> Result<bool> {
+    async fn execute_job(&self, current_minute: i64) -> Result<bool> {
         if self.without_overlapping {
             let Ok(_guard) = self.running.try_lock() else {
                 tracing::warn!(task = %self.name, "task execution skipped: previous run still active");
                 return Ok(false);
             };
+            if let Trigger::Cron(_) = self.trigger {
+                *self.last_run_minute.write().await = Some(current_minute);
+            }
+            *self.last_run_instant.write().await = Some(Instant::now());
             (self.job)().await?;
             Ok(true)
         } else {
+            if let Trigger::Cron(_) = self.trigger {
+                *self.last_run_minute.write().await = Some(current_minute);
+            }
+            *self.last_run_instant.write().await = Some(Instant::now());
             (self.job)().await?;
             Ok(true)
         }
@@ -368,16 +376,6 @@ impl Schedule {
 
             let mut min_wait = DEFAULT_MAX_SCHEDULE_INTERVAL;
             for task in &self.tasks {
-                match &task.trigger {
-                    Trigger::Every(d) => {
-                        min_wait = min_wait.min(*d);
-                    }
-                    Trigger::Cron(_) => {
-                        let now = chrono::Utc::now();
-                        let secs_left = 60u64.saturating_sub(now.second() as u64).max(1);
-                        min_wait = min_wait.min(Duration::from_secs(secs_left));
-                    }
-                }
                 match task.is_due().await {
                     Ok(true) => {
                         if let Err(err) = task.fire().await {
@@ -387,6 +385,20 @@ impl Schedule {
                     Ok(false) => {}
                     Err(err) => {
                         tracing::error!(task = %task.name, error = %err, "Failed to evaluate schedule due state");
+                    }
+                }
+                match &task.trigger {
+                    Trigger::Every(d) => {
+                        let remaining = match *task.last_run_instant.read().await {
+                            Some(last) => d.saturating_sub(last.elapsed()),
+                            None => Duration::ZERO,
+                        };
+                        min_wait = min_wait.min(remaining.max(Duration::from_millis(50)));
+                    }
+                    Trigger::Cron(_) => {
+                        let now = chrono::Utc::now();
+                        let secs_left = 60u64.saturating_sub(now.second() as u64).max(1);
+                        min_wait = min_wait.min(Duration::from_secs(secs_left));
                     }
                 }
             }

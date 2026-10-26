@@ -81,8 +81,12 @@ impl LocalDisk {
         Self { root: root.into() }
     }
 
+    pub fn validate_relative_path(path: &str) -> Result<&str> {
+        validate_relative_path(path)
+    }
+
     fn resolve(&self, path: &str) -> Result<PathBuf> {
-        let clean = validate_relative_path(path)?;
+        let clean = Self::validate_relative_path(path)?;
         Ok(self.root.join(clean))
     }
 }
@@ -389,11 +393,23 @@ impl Driver for S3Driver {
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
         let clean = validate_relative_path(path)?;
-        let response =
-            self.bucket.get_object(clean).await.map_err(|e| {
+        let response = self.bucket.get_object(clean).await.map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("404") || msg.contains("NoSuchKey") {
                 SyathirError::NotFound(format!("S3 object not found '{clean}': {e}"))
-            })?;
-        Ok(response.into_bytes().to_vec())
+            } else {
+                SyathirError::Internal(format!("S3 get_object error on '{clean}': {e}"))
+            }
+        })?;
+        match response.status_code() {
+            200..=299 => Ok(response.into_bytes().to_vec()),
+            404 => Err(SyathirError::NotFound(format!(
+                "S3 object not found '{clean}'"
+            ))),
+            status => Err(SyathirError::Internal(format!(
+                "S3 get_object unexpected status {status} on '{clean}'"
+            ))),
+        }
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
@@ -509,5 +525,29 @@ mod tests {
         assert_eq!(disk.get("avatars/user.png").await.unwrap(), b"img");
         assert!(disk.put("../evil.txt", b"x").await.is_err());
         assert!(disk.get("../evil.txt").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_uploaded_file_spooled_max_size_and_store_as_traversal_rejection() {
+        let temp = tempfile::tempdir().unwrap();
+        let spool_path = temp.path().join("oversized.tmp");
+        std::fs::write(&spool_path, vec![b'a'; 128]).unwrap();
+
+        // Even if caller passes 0 for declared size, spooled metadata is checked
+        let file = UploadedFile::spooled(
+            "upload".into(),
+            Some("payload.bin".into()),
+            None,
+            0,
+            spool_path,
+        );
+        assert!(file.validate_max_size(64).is_err());
+        assert!(file.validate_max_size(128).is_ok());
+
+        let disk = Disk::new(Arc::new(MemoryDisk::default()));
+        assert!(file.store_as_on_disk(&disk, "uploads", "../escape.bin").await.is_err());
+        assert!(file.store_as_on_disk(&disk, "../uploads", "ok.bin").await.is_err());
+        let saved = file.store_as_on_disk(&disk, "uploads", "safe.bin").await.unwrap();
+        assert_eq!(saved, "uploads/safe.bin");
     }
 }

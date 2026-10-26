@@ -173,3 +173,25 @@ fn test_sql_composite_primary_and_m2m_generation() {
     assert!(sql_rp.contains("uuid UUID NOT NULL DEFAULT gen_random_uuid()"));
     assert!(sql_rp.contains("counter BIGINT NOT NULL DEFAULT 0"));
 }
+
+#[test]
+fn test_sql_pivot_singular_fk_and_down_drop() {
+    let source = r#"
+        model Category {
+            id id @primary
+            name string
+            @manyToMany(Product)
+        }
+        model Product {
+            id id @primary
+            title string
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let sql = generate_migration_sql(&ir.models[0], &PostgresDialect);
+    assert!(sql.contains("category_id BIGINT NOT NULL"));
+    assert!(sql.contains("product_id BIGINT NOT NULL"));
+    assert!(!sql.contains("categorie_id"));
+    assert!(sql.contains("DROP TABLE IF EXISTS categories_products;"));
+}

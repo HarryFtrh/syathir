@@ -36,7 +36,7 @@ impl QueuedEventJob {
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 use syathir_core::Result;
@@ -44,7 +44,7 @@ use syathir_core::Result;
 pub type QueuedEventDispatcher =
     Arc<dyn Fn(&str, &str) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
 
-static EVENT_DISPATCHER: OnceLock<QueuedEventDispatcher> = OnceLock::new();
+static EVENT_DISPATCHER: RwLock<Option<QueuedEventDispatcher>> = RwLock::new(None);
 
 /// Set a global dispatcher hook for handling and re-dispatching queued event jobs to the EventBus.
 pub fn set_queued_event_dispatcher<F, Fut>(dispatcher: F)
@@ -56,13 +56,18 @@ where
         let fut = dispatcher(name, payload);
         Box::pin(fut)
     });
-    let _ = EVENT_DISPATCHER.set(wrapped);
+    let mut guard = EVENT_DISPATCHER.write().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(wrapped);
 }
 
 #[async_trait]
 impl Job for QueuedEventJob {
     async fn handle(&self) -> Result<()> {
-        if let Some(dispatcher) = EVENT_DISPATCHER.get() {
+        let dispatcher = EVENT_DISPATCHER
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(dispatcher) = dispatcher {
             dispatcher(&self.event_name, &self.payload).await
         } else {
             tracing::info!(

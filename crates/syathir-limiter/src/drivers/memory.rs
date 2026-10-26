@@ -76,7 +76,9 @@ impl LimiterDriver for MemoryLimiter {
         } else {
             timestamps.push(now);
             let remaining = limit.saturating_sub(timestamps.len() as u64);
-            let reset_after_secs = window.as_secs().max(1);
+            let oldest = timestamps.first().copied().unwrap_or(now);
+            let time_until_oldest_expires_ms = oldest.saturating_add(window_ms).saturating_sub(now);
+            let reset_after_secs = time_until_oldest_expires_ms.div_ceil(1000).max(1);
 
             Ok(RateLimitStatus {
                 allowed: true,

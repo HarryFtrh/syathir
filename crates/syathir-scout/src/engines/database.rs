@@ -146,17 +146,19 @@ impl SearchEngine for DatabaseEngine {
                 values.push(term_clean.to_string().into());
                 param_idx += 1;
             } else {
-                conditions.push(format!(
-                    "LOWER(search_text) LIKE {} ESCAPE '\\'",
-                    Self::placeholder(backend, param_idx)
-                ));
-                let escaped_term = term_clean
-                    .to_lowercase()
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_");
-                values.push(format!("%{escaped_term}%").into());
-                param_idx += 1;
+                for token in term_clean.split_whitespace() {
+                    conditions.push(format!(
+                        "LOWER(search_text) LIKE {} ESCAPE '\\'",
+                        Self::placeholder(backend, param_idx)
+                    ));
+                    let escaped_term = token
+                        .to_lowercase()
+                        .replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_");
+                    values.push(format!("%{escaped_term}%").into());
+                    param_idx += 1;
+                }
             }
         }
 
@@ -501,5 +503,10 @@ mod tests {
         let res_filter = engine.search(&q_filter).await.unwrap();
         assert_eq!(res_filter.total, 1);
         assert_eq!(res_filter.documents[0].id, "doc-3");
+
+        // 3. Multi-word tokenized search ("Rust systems") matches doc-1 and doc-3 across non-adjacent tokens
+        let q_multi = SearchQuery::new("books", "Rust systems").with_scope("tenant", "t1");
+        let res_multi = engine.search(&q_multi).await.unwrap();
+        assert_eq!(res_multi.total, 2);
     }
 }

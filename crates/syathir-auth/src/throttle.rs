@@ -96,35 +96,44 @@ impl LoginThrottler {
         let now = Instant::now();
         let mut records = self.records.write().await;
 
-        // Bounded memory protection: prune expired entries periodically when map exceeds threshold
-        if records.len() > MAX_THROTTLE_CACHE_SIZE {
-            let should_prune = {
-                let last = *self.last_pruned.read().await;
-                now.duration_since(last) >= Duration::from_secs(5)
-            };
-            if should_prune {
-                *self.last_pruned.write().await = now;
-                let window = self.config.window;
-                records.retain(|_, rec| {
-                    if let Some(locked) = rec.locked_until {
-                        now < locked
-                    } else {
-                        rec.attempts
-                            .iter()
-                            .any(|&t| now.duration_since(t) <= window)
-                    }
-                });
-                if records.len() > MAX_THROTTLE_CACHE_SIZE {
-                    records.retain(|_, rec| rec.locked_until.map(|l| now < l).unwrap_or(false));
-                    if records.len() > MAX_THROTTLE_CACHE_SIZE {
-                        let evict_count = (records.len() - MAX_THROTTLE_CACHE_SIZE)
-                            .max(1_000)
-                            .min(records.len());
-                        let keys_to_remove: Vec<String> =
-                            records.keys().take(evict_count).cloned().collect();
-                        for k in keys_to_remove {
-                            records.remove(&k);
-                        }
+        // Bounded memory protection: prune expired entries when map reaches capacity
+        if !records.contains_key(key) && records.len() >= MAX_THROTTLE_CACHE_SIZE {
+            *self.last_pruned.write().await = now;
+            let window = self.config.window;
+            records.retain(|_, rec| {
+                if let Some(locked) = rec.locked_until {
+                    now < locked
+                } else {
+                    rec.attempts
+                        .iter()
+                        .any(|&t| now.duration_since(t) <= window)
+                }
+            });
+            if records.len() >= MAX_THROTTLE_CACHE_SIZE {
+                // Prefer evicting unlocked records ordered by oldest window start first,
+                // so an attacker cannot evict locked-out victim accounts by flooding random keys.
+                let target_remove = (records.len() - MAX_THROTTLE_CACHE_SIZE + 1).max(256);
+                let mut unlocked_candidates: Vec<(String, Instant)> = records
+                    .iter()
+                    .filter(|(_, r)| r.locked_until.is_none_or(|u| now >= u))
+                    .map(|(k, r)| {
+                        let oldest = r.attempts.first().copied().unwrap_or(now);
+                        (k.clone(), oldest)
+                    })
+                    .collect();
+                unlocked_candidates.sort_by_key(|(_, t)| *t);
+                let mut removed = 0;
+                for (k, _) in unlocked_candidates.into_iter().take(target_remove) {
+                    records.remove(&k);
+                    removed += 1;
+                }
+                if removed == 0 && records.len() >= MAX_THROTTLE_CACHE_SIZE {
+                    if let Some(oldest_locked_key) = records
+                        .iter()
+                        .min_by_key(|(_, r)| r.locked_until.unwrap_or(now))
+                        .map(|(k, _)| k.clone())
+                    {
+                        records.remove(&oldest_locked_key);
                     }
                 }
             }
@@ -196,5 +205,29 @@ mod tests {
         // Clear resets the lockout
         throttler.clear(key).await;
         assert!(throttler.check(key).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn throttler_preserves_locked_accounts_under_cache_pressure() {
+        let throttler = LoginThrottler::new(ThrottleConfig {
+            max_attempts: 2,
+            window: Duration::from_secs(60),
+            lockout: Duration::from_secs(300),
+        });
+
+        // Lock out victim account
+        let victim = "victim@example.com";
+        assert!(!throttler.record_failure(victim).await);
+        assert!(throttler.record_failure(victim).await);
+        assert!(throttler.check(victim).await.is_err());
+
+        // Flood with MAX_THROTTLE_CACHE_SIZE + 50 single-attempt unlocked keys
+        for i in 0..(MAX_THROTTLE_CACHE_SIZE + 50) {
+            let random_key = format!("attacker-flood-{i}");
+            throttler.record_failure(&random_key).await;
+        }
+
+        // Victim must still be locked out!
+        assert!(throttler.check(victim).await.is_err());
     }
 }

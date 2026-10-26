@@ -30,7 +30,9 @@ impl Seeder for ProductSeeder {
                 price: Set(price),
                 stock: Set(stock),
             };
-            let _ = item.insert(db).await;
+            item.insert(db)
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
         }
 
         Ok(())

@@ -103,7 +103,7 @@ impl Cache {
                 let entry: CacheEntry<T> = serde_json::from_str(&json).map_err(|e| {
                     SyathirError::Internal(format!("Cache deserialize failed: {e}"))
                 })?;
-                if entry.is_expired() {
+                if !entry.is_fresh() {
                     Ok(None)
                 } else {
                     Ok(Some(entry.value))
@@ -224,17 +224,25 @@ impl Cache {
 
                     tokio::spawn(async move {
                         let fk_target = fk.clone();
+                        let swr_key = format!("swr:{fk}");
                         let _ = sf
-                            .execute(&fk, move || async move {
+                            .execute(&swr_key, move || async move {
                                 match fetcher().await {
                                     Ok(fresh) => {
-                                        let new_entry = CacheEntry::new(&fresh, fresh_ttl, stale_grace);
-                                        if let Ok(new_json) = serde_json::to_string(&new_entry) {
-                                            if let Err(err) = driver.set(&fk_target, &new_json, total_ttl).await {
-                                                warn!("SWR background cache write failed for '{fk_target}': {err}");
-                                            }
+                                        let new_entry =
+                                            CacheEntry::new(&fresh, fresh_ttl, stale_grace);
+                                        let new_json =
+                                            serde_json::to_string(&new_entry).map_err(|e| {
+                                                SyathirError::Internal(format!(
+                                                    "Cache serialize error: {e}"
+                                                ))
+                                            })?;
+                                        if let Err(err) =
+                                            driver.set(&fk_target, &new_json, total_ttl).await
+                                        {
+                                            warn!("SWR background cache write failed for '{fk_target}': {err}");
                                         }
-                                        Ok(String::new())
+                                        Ok(new_json)
                                     }
                                     Err(err) => {
                                         warn!("SWR background revalidation failed for '{fk_target}': {err}");
@@ -305,6 +313,57 @@ impl Cache {
             self.prefix.clone(),
             tags.iter().map(|s| s.to_string()).collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn get_only_returns_strictly_fresh_entries_and_swr_does_not_collide_with_remember() {
+        let cache = Cache::memory();
+
+        // Populate a flexible entry with 20ms fresh window and 5s stale grace
+        let v1: String = cache
+            .flexible(
+                "item",
+                [Duration::from_millis(20), Duration::from_secs(5)],
+                || async { Ok("v1".to_string()) },
+            )
+            .await
+            .unwrap();
+        assert_eq!(v1, "v1");
+
+        // Wait for fresh window to expire into stale grace window
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // `get()` must return None when entry is stale (not strictly fresh)
+        let strict_get: Option<String> = cache.get("item").await.unwrap();
+        assert_eq!(strict_get, None);
+
+        // Trigger stale hit via `flexible()` (spawns background SWR with slow fetcher)
+        let stale_hit: String = cache
+            .flexible(
+                "item",
+                [Duration::from_secs(5), Duration::from_secs(5)],
+                || async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Ok("v2".to_string())
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_hit, "v1");
+
+        // Concurrent `remember()` while SWR background task is in-flight must NOT crash with EOF
+        let remembered: String = cache
+            .remember("item", Duration::from_secs(5), || async {
+                Ok("v_remember".to_string())
+            })
+            .await
+            .unwrap();
+        assert!(!remembered.is_empty());
     }
 }
 

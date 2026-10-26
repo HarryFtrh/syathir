@@ -32,6 +32,14 @@ pub trait Notification: Send + Sync {
         let _ = notifiable;
         Ok(None)
     }
+
+    async fn to_custom(
+        &self,
+        _channel: &str,
+        notifiable: &dyn Notifiable,
+    ) -> Result<Option<Value>> {
+        self.to_database(notifiable).await
+    }
 }
 
 /// Delivery channels for notifications.

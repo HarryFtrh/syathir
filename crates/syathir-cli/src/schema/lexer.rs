@@ -23,6 +23,7 @@ pub enum TokenKind {
     Question,
     Colon,
     Eq,
+    Op(String),
     Number(i64),
     FloatNumber(f64),
     StringLit(String),
@@ -120,6 +121,10 @@ impl<'a> Lexer<'a> {
                 '"' | '\'' => self.lex_string(ch, start_pos)?,
                 c if c.is_ascii_digit() || (c == '-' && self.peek_next_digit()) => {
                     self.lex_number(start_pos)?
+                }
+                '>' | '<' | '!' | '+' | '-' | '*' | '&' | '|' => {
+                    self.bump();
+                    TokenKind::Op(ch.to_string())
                 }
                 c if is_ident_start(c) => self.lex_ident(),
                 unexpected => {

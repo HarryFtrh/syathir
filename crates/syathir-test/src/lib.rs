@@ -181,8 +181,11 @@ impl TestResponse {
         let got = self.json();
         let mut cur = &got;
         for part in path.split('.').filter(|p| !p.is_empty()) {
-            cur = cur
-                .get(part)
+            let next = match cur {
+                Value::Array(arr) => part.parse::<usize>().ok().and_then(|i| arr.get(i)),
+                _ => cur.get(part),
+            };
+            cur = next
                 .unwrap_or_else(|| panic!("missing json path `{path}` at `{part}` in {got}"));
         }
         assert_eq!(cur, expected, "path `{path}`");
@@ -304,5 +307,15 @@ mod tests {
             .await
             .assert_ok()
             .assert_json(json!({ "pong": true }));
+    }
+
+    #[tokio::test]
+    async fn assert_json_path_supports_array_indices() {
+        let router = Router::new().route("/echo", post(echo));
+        TestClient::new(router)
+            .post_json("/echo", &json!({ "items": [{ "name": "first" }, { "name": "second" }] }))
+            .await
+            .assert_ok()
+            .assert_json_path("items.1.name", &json!("second"));
     }
 }

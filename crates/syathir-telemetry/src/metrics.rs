@@ -35,6 +35,9 @@ impl HistogramData {
     }
 
     fn observe(&self, value_secs: f64) {
+        if !value_secs.is_finite() || value_secs < 0.0 {
+            return;
+        }
         for (i, upper_bound) in self.buckets.iter().enumerate() {
             if value_secs <= *upper_bound {
                 self.counts[i].fetch_add(1, Ordering::Relaxed);
@@ -96,7 +99,7 @@ impl MetricsRegistry {
             c.fetch_add(1, Ordering::Relaxed);
         } else {
             let mut write = self.request_counters.write().await;
-            if write.len() >= DEFAULT_MAX_METRICS_CARDINALITY {
+            if !write.contains_key(&label) && write.len() >= DEFAULT_MAX_METRICS_CARDINALITY {
                 let overflow_label =
                     "http_requests_total{method=\"overflow\",path=\"overflow\",status=\"0\"}"
                         .to_string();
@@ -115,6 +118,9 @@ impl MetricsRegistry {
 
     /// Record HTTP request duration in seconds.
     pub async fn observe_request_duration(&self, method: &str, path: &str, duration_secs: f64) {
+        if !duration_secs.is_finite() || duration_secs < 0.0 {
+            return;
+        }
         let clean_method = Self::escape_prometheus_label(method);
         let clean_path = Self::escape_prometheus_label(path);
         let label = format!("method=\"{}\",path=\"{}\"", clean_method, clean_path);
@@ -124,7 +130,7 @@ impl MetricsRegistry {
             h.observe(duration_secs);
         } else {
             let mut write = self.histograms.write().await;
-            if write.len() >= DEFAULT_MAX_METRICS_CARDINALITY {
+            if !write.contains_key(&label) && write.len() >= DEFAULT_MAX_METRICS_CARDINALITY {
                 let overflow_label = "method=\"overflow\",path=\"overflow\"".to_string();
                 let entry = write
                     .entry(overflow_label)
@@ -189,5 +195,22 @@ impl MetricsRegistry {
         }
 
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_metrics_ignores_nan_and_negative_durations() {
+        let reg = MetricsRegistry::new();
+        reg.observe_request_duration("GET", "/test", f64::NAN).await;
+        reg.observe_request_duration("GET", "/test", f64::INFINITY).await;
+        reg.observe_request_duration("GET", "/test", -1.0).await;
+        reg.observe_request_duration("GET", "/test", 0.05).await;
+
+        let prom = reg.render_prometheus().await;
+        assert!(prom.contains("http_request_duration_seconds_count{method=\"GET\",path=\"/test\"} 1"));
     }
 }

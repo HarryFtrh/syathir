@@ -550,9 +550,13 @@ impl Auth {
         // 6. Issue token
         let user = record.user;
         let ttl = if remember_me {
-            Some(std::time::Duration::from_secs(self.config.remember_me_max_age_secs))
+            Some(std::time::Duration::from_secs(
+                self.config.remember_me_max_age_secs,
+            ))
         } else {
-            None
+            Some(std::time::Duration::from_secs(
+                self.config.session_max_age_secs,
+            ))
         };
 
         let token = self.tokens.issue_with_ttl(&user.subject(), ttl).await?;
@@ -569,12 +573,20 @@ impl Auth {
     }
 
     /// Resolve token → subject → user via [`UserProvider`].
+    /// Automatically revokes the token and returns `Ok(None)` if the user account has been deactivated.
     pub async fn user_from_token(&self, token: &str) -> Result<Option<User>> {
         let Some(subject) = self.tokens.subject(token).await? else {
             return Ok(None);
         };
         let id: i64 = subject.parse().map_err(|_| SyathirError::Unauthorized)?;
-        self.users.find_by_id(id).await
+        let user = self.users.find_by_id(id).await?;
+        if let Some(ref u) = user {
+            if !u.is_active {
+                let _ = self.tokens.revoke(token).await;
+                return Ok(None);
+            }
+        }
+        Ok(user)
     }
 }
 
@@ -823,6 +835,39 @@ mod tests {
 
         assert!(gate.authorize("posts.edit", Some(&normal_user)).is_ok());
         assert!(gate.authorize("posts.edit", Some(&guest_user)).is_err());
+    }
+
+    #[tokio::test]
+    async fn deactivated_user_token_rejected_and_revoked() {
+        let provider = MemoryUserProvider::new();
+        let active_user = User::new(55, "user55@example.com", "User 55");
+        provider.insert(active_user.clone(), "password123").await;
+
+        let store = Arc::new(MemoryTokenStore::new());
+        let auth = Auth::with_all(
+            Arc::new(provider.clone()),
+            store.clone(),
+            Arc::new(LoginThrottler::default()),
+            "test-secret-key-32bytes-long-for-testing-purposes",
+        );
+
+        let (token, _) = auth
+            .attempt(&Credentials {
+                email: "user55@example.com".into(),
+                password: "password123".into(),
+            })
+            .await
+            .unwrap();
+        assert!(auth.user_from_token(&token).await.unwrap().is_some());
+
+        // Deactivate user after token was issued
+        provider
+            .insert(active_user.with_active(false), "password123")
+            .await;
+
+        assert!(auth.user_from_token(&token).await.unwrap().is_none());
+        // Token must also be revoked in the underlying store
+        assert!(store.subject(&token).await.unwrap().is_none());
     }
 }
 

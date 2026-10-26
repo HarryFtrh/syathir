@@ -14,7 +14,11 @@ pub fn generate_factory_rs(model: &Model, enums: &[Enum]) -> String {
     let mut inits = Vec::new();
 
     for f in &model.fields {
-        if f.is_primary
+        if (f.is_primary
+            && matches!(
+                f.field_type,
+                ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt
+            ))
             || f.name == "created_at"
             || f.name == "updated_at"
             || f.name == "deleted_at"
@@ -69,8 +73,8 @@ impl {factory_name} {{
     }}
 
     /// Scope-aware helper to assign a tenant, organization, branch, etc.
-    pub fn for_scope(mut self, scope: &str, id: i64) -> Self {{
-        self.attributes.insert(format!("{{scope}}_id"), json!(id));
+    pub fn for_scope(mut self, scope: &str, id: impl Into<Value>) -> Self {{
+        self.attributes.insert(format!("{{scope}}_id"), id.into());
         self
     }}
 
@@ -86,13 +90,52 @@ impl {factory_name} {{
 fn generate_field_default(field: &Field, enums: &[Enum], model: &Model) -> String {
     let f_name = field.name.to_ascii_lowercase();
 
+    if field.is_primary {
+        return match &field.field_type {
+            ResolvedType::Uuid => "json!(uuid::Uuid::new_v4().to_string())".to_string(),
+            ResolvedType::String(_) | ResolvedType::Text => "json!(\"sample-id\")".to_string(),
+            _ => "json!(1)".to_string(),
+        };
+    }
+
     // Any scoped field (tenant, organization, branch, etc.) defaults to id 1
     if field.scope.is_some() || f_name == "tenant_id" || f_name == "location_id" {
-        return "json!(1)".to_string();
+        return match &field.field_type {
+            ResolvedType::Uuid => "json!(\"00000000-0000-0000-0000-000000000000\")".to_string(),
+            ResolvedType::String(_) | ResolvedType::Text => "json!(\"tenant-1\")".to_string(),
+            _ => "json!(1)".to_string(),
+        };
     }
 
     if field.foreign_key.is_some() {
-        return "json!(1)".to_string();
+        return match &field.field_type {
+            ResolvedType::Uuid => "json!(\"00000000-0000-0000-0000-000000000000\")".to_string(),
+            ResolvedType::String(_) | ResolvedType::Text => "json!(\"ref-1\")".to_string(),
+            _ => "json!(1)".to_string(),
+        };
+    }
+
+    if let ResolvedType::Enum {
+        name: enum_name,
+        variants: resolved_variants,
+    } = &field.field_type
+    {
+        let first_var = enums
+            .iter()
+            .find(|e| &e.name == enum_name)
+            .and_then(|e| e.variants.first())
+            .or_else(|| resolved_variants.first());
+        return if field.optional {
+            match first_var {
+                Some(v) => format!("json!(Some(\"{v}\"))"),
+                None => "json!(None::<String>)".to_string(),
+            }
+        } else {
+            match first_var {
+                Some(v) => format!("json!(\"{v}\")"),
+                None => "json!(\"\")".to_string(),
+            }
+        };
     }
 
     if f_name.contains("email") {
@@ -124,16 +167,6 @@ fn generate_field_default(field: &Field, enums: &[Enum], model: &Model) -> Strin
         ResolvedType::Uuid => "json!(\"00000000-0000-0000-0000-000000000000\")".to_string(),
         ResolvedType::Json => "json!({})".to_string(),
         ResolvedType::Bytes => "json!([])".to_string(),
-        ResolvedType::Enum {
-            name: enum_name, ..
-        } => {
-            let variant = enums
-                .iter()
-                .find(|e| &e.name == enum_name)
-                .and_then(|e| e.variants.first())
-                .map(|v| format!("json!(\"{v}\")"))
-                .unwrap_or_else(|| "json!(\"\")".to_string());
-            variant
-        }
+        ResolvedType::Enum { .. } => unreachable!("handled above"),
     }
 }

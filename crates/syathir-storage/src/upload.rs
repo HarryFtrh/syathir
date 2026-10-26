@@ -68,12 +68,15 @@ impl UploadedFile {
         size: usize,
         path: PathBuf,
     ) -> Self {
+        let actual_size = std::fs::metadata(&path)
+            .map(|m| (m.len() as usize).max(size))
+            .unwrap_or(size);
         let guard = std::sync::Arc::new(SpooledFileGuard(path.clone()));
         Self {
             field_name,
             client_filename,
             content_type,
-            size,
+            size: actual_size,
             storage: FileStorage::Spooled(path),
             spool_guard: Some(guard),
         }
@@ -165,12 +168,18 @@ impl UploadedFile {
 
     /// Validate that file size does not exceed the allowed threshold.
     pub fn validate_max_size(&self, max_bytes: usize) -> Result<()> {
-        if self.size > max_bytes {
+        let mut effective_size = self.size;
+        if let FileStorage::Spooled(ref path) = self.storage {
+            if let Ok(meta) = std::fs::metadata(path) {
+                effective_size = effective_size.max(meta.len() as usize);
+            }
+        }
+        if effective_size > max_bytes {
             return Err(SyathirError::Validation(format!(
                 "File '{}' exceeds maximum allowed size of {} bytes (actual: {} bytes)",
                 self.original_name(),
                 max_bytes,
-                self.size
+                effective_size
             )));
         }
         Ok(())
@@ -310,12 +319,23 @@ impl UploadedFile {
     ) -> Result<String> {
         let clean_folder = folder.trim_matches(['/', '\\']);
         let clean_filename = filename.trim_matches(['/', '\\']);
+        if clean_filename.is_empty()
+            || clean_filename == "."
+            || clean_filename == ".."
+            || clean_filename.contains("..")
+            || clean_filename.contains(['/', '\\', '\0'])
+        {
+            return Err(SyathirError::Validation(format!(
+                "Invalid upload target filename '{filename}'"
+            )));
+        }
 
         let target_path = if clean_folder.is_empty() {
             clean_filename.to_string()
         } else {
             format!("{clean_folder}/{clean_filename}")
         };
+        let target_path = crate::LocalDisk::validate_relative_path(&target_path)?.to_string();
 
         match &self.storage {
             FileStorage::Memory(bytes) => {

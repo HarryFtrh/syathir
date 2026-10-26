@@ -150,6 +150,14 @@ impl PrometheusMetrics {
     }
 }
 
+struct InFlightGuard<'a>(&'a PrometheusMetrics);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Axum middleware measuring latency and request counts for Prometheus scraping.
 pub async fn prometheus_metrics_middleware(
     metrics: Arc<PrometheusMetrics>,
@@ -157,13 +165,14 @@ pub async fn prometheus_metrics_middleware(
     next: Next,
 ) -> Response {
     metrics.in_flight.fetch_add(1, Ordering::Relaxed);
+    let _in_flight_guard = InFlightGuard(&metrics);
     let start = Instant::now();
     let method = req.method().as_str().to_string();
 
     let response = next.run(req).await;
 
     let duration = start.elapsed().as_secs_f64();
-    metrics.in_flight.fetch_sub(1, Ordering::Relaxed);
+    drop(_in_flight_guard);
     let status = response.status().as_u16();
 
     metrics.record(&method, status, duration).await;

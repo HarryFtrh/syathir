@@ -95,8 +95,12 @@ impl Db {
     }
 
     /// Connect with explicit pool / timeout options.
-    pub async fn connect_with(url: &str, opts: DbOptions) -> Result<Self> {
+    pub async fn connect_with(url: &str, mut opts: DbOptions) -> Result<Self> {
         ensure_driver(url)?;
+        if url.starts_with("sqlite::memory:") || url.contains(":memory:") {
+            opts.max_connections = 1;
+            opts.min_connections = 1;
+        }
         let mut connect = ConnectOptions::new(url.to_owned());
         connect
             .max_connections(opts.max_connections)
@@ -117,10 +121,19 @@ impl Db {
         Ok(Self { conn })
     }
 
+    /// Connect with explicit pool / timeout options (alias for [`Db::connect_with`]).
+    pub async fn connect_with_options(url: &str, opts: DbOptions) -> Result<Self> {
+        Self::connect_with(url, opts).await
+    }
+
     /// In-memory SQLite — ideal for tests.
     #[cfg(feature = "sqlite")]
     pub async fn memory() -> Result<Self> {
-        Self::connect("sqlite::memory:").await
+        Self::connect_with(
+            "sqlite::memory:",
+            DbOptions::default().max_connections(1).min_connections(1),
+        )
+        .await
     }
 
     /// Convenience: SQLite file (creates parent dirs if needed via migrator helpers).
@@ -319,9 +332,12 @@ impl Db {
         let mut scopes = vec![("tenant", tenant_id)];
         if let Some(loc) = location_id {
             let loc_trimmed = loc.trim();
-            if !loc_trimmed.is_empty() {
-                scopes.push(("location", loc_trimmed));
+            if loc_trimmed.is_empty() {
+                return Err(SyathirError::Validation(
+                    "Empty location_id passed to with_tenant_location_transaction".into(),
+                ));
             }
+            scopes.push(("location", loc_trimmed));
         }
         self.with_scope_transaction(&scopes, f).await
     }
@@ -471,5 +487,27 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("simulated failure"));
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn tenant_location_transaction_fails_closed_on_empty_location() {
+        let db = Db::memory().await.unwrap();
+        let err = db
+            .with_tenant_location_transaction("tenant_1", Some("   "), |_txn| {
+                Box::pin(async { Ok(()) })
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Empty location_id passed to with_tenant_location_transaction")
+        );
+
+        let ok = db
+            .with_tenant_location_transaction("tenant_1", None, |_txn| Box::pin(async { Ok(7) }))
+            .await
+            .unwrap();
+        assert_eq!(ok, 7);
     }
 }

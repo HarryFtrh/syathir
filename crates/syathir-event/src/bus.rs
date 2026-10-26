@@ -14,12 +14,32 @@ type ListenerMap = HashMap<TypeId, ListenerList>;
 #[derive(Clone, Default)]
 pub struct EventBus {
     listeners: Arc<RwLock<ListenerMap>>,
+    queue: Option<Arc<dyn syathir_queue::Queue>>,
 }
 
 impl EventBus {
     /// Create a new empty Event Bus.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach a background queue for `ShouldQueue` events.
+    pub fn with_queue(mut self, queue: Arc<dyn syathir_queue::Queue>) -> Self {
+        self.queue = Some(queue);
+        self
+    }
+
+    /// Dispatch a `ShouldQueue` event to the attached background queue, falling back to synchronous dispatch if no queue is configured.
+    pub async fn dispatch_queued<E: Event + crate::ShouldQueue>(&self, event: E) -> Result<()> {
+        if let Some(ref queue) = self.queue {
+            let payload = serde_json::to_string(&event).map_err(|e| {
+                syathir_core::SyathirError::Internal(format!("Event serialization failed: {e}"))
+            })?;
+            let job = crate::QueuedEventJob::new(E::event_name(), payload);
+            queue.push(Box::new(job)).await
+        } else {
+            self.dispatch(event).await
+        }
     }
 
     /// Register a typed listener instance for an event type (synchronous).

@@ -85,6 +85,8 @@ pub struct Field {
     pub foreign_key: Option<ResolvedForeignKey>,
     #[serde(default)]
     pub check_expr: Option<String>,
+    #[serde(default)]
+    pub regex_pattern: Option<String>,
     pub span: Span,
 }
 

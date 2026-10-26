@@ -4,7 +4,6 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-#[cfg(feature = "socialite")]
 use syathir_core::{Result, SyathirError};
 
 /// Standardized social user profile returned after OAuth2 token exchange.
@@ -38,26 +37,81 @@ pub struct Socialite {
     client_secret: String,
     redirect_uri: String,
     scopes: Vec<String>,
+    #[cfg(feature = "socialite")]
+    client: reqwest::Client,
+}
+
+impl std::fmt::Debug for Socialite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Socialite")
+            .field("provider", &self.provider)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"[REDACTED]")
+            .field("redirect_uri", &self.redirect_uri)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
 }
 
 impl Socialite {
+    /// Construct a new `Socialite` instance for the given provider.
+    pub fn new(
+        provider: SocialProvider,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        redirect_uri: impl Into<String>,
+        scopes: Vec<String>,
+    ) -> Self {
+        #[cfg(feature = "socialite")]
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        Self {
+            provider,
+            client_id: client_id.into(),
+            client_secret: client_secret.into(),
+            redirect_uri: redirect_uri.into(),
+            scopes,
+            #[cfg(feature = "socialite")]
+            client,
+        }
+    }
+
+    /// Generate a cryptographically random CSRF `state` token for OAuth2 authorization redirects.
+    pub fn generate_state() -> String {
+        crate::token::generate_secure_token()
+    }
+
+    /// Verify the returned OAuth2 `state` parameter against the expected session state using constant-time comparison.
+    pub fn verify_state(expected: &str, actual: &str) -> Result<()> {
+        if expected.is_empty()
+            || actual.is_empty()
+            || !crate::provider::constant_time_compare(expected, actual)
+        {
+            return Err(SyathirError::Unauthorized);
+        }
+        Ok(())
+    }
+
     /// Create Google OAuth2 client.
     pub fn google(
         client_id: impl Into<String>,
         client_secret: impl Into<String>,
         redirect_uri: impl Into<String>,
     ) -> Self {
-        Self {
-            provider: SocialProvider::Google,
-            client_id: client_id.into(),
-            client_secret: client_secret.into(),
-            redirect_uri: redirect_uri.into(),
-            scopes: vec![
+        Self::new(
+            SocialProvider::Google,
+            client_id,
+            client_secret,
+            redirect_uri,
+            vec![
                 "openid".to_string(),
                 "email".to_string(),
                 "profile".to_string(),
             ],
-        }
+        )
     }
 
     /// Create GitHub OAuth2 client.
@@ -66,13 +120,13 @@ impl Socialite {
         client_secret: impl Into<String>,
         redirect_uri: impl Into<String>,
     ) -> Self {
-        Self {
-            provider: SocialProvider::GitHub,
-            client_id: client_id.into(),
-            client_secret: client_secret.into(),
-            redirect_uri: redirect_uri.into(),
-            scopes: vec!["read:user".to_string(), "user:email".to_string()],
-        }
+        Self::new(
+            SocialProvider::GitHub,
+            client_id,
+            client_secret,
+            redirect_uri,
+            vec!["read:user".to_string(), "user:email".to_string()],
+        )
     }
 
     /// Create a custom generic OAuth2 / OpenID Connect (OIDC) client.
@@ -84,17 +138,21 @@ impl Socialite {
         token_url: impl Into<String>,
         userinfo_url: impl Into<String>,
     ) -> Self {
-        Self {
-            provider: SocialProvider::Custom {
+        Self::new(
+            SocialProvider::Custom {
                 auth_url: auth_url.into(),
                 token_url: token_url.into(),
                 userinfo_url: userinfo_url.into(),
             },
-            client_id: client_id.into(),
-            client_secret: client_secret.into(),
-            redirect_uri: redirect_uri.into(),
-            scopes: vec!["openid".to_string(), "email".to_string(), "profile".to_string()],
-        }
+            client_id,
+            client_secret,
+            redirect_uri,
+            vec![
+                "openid".to_string(),
+                "email".to_string(),
+                "profile".to_string(),
+            ],
+        )
     }
 
     /// Override OAuth2 scopes.
@@ -156,19 +214,16 @@ impl Socialite {
     /// Exchange authorization `code` for an access token and fetch user profile.
     #[cfg(feature = "socialite")]
     pub async fn user_from_code(&self, code: &str) -> Result<SocialUser> {
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .map_err(|e| SyathirError::Internal(format!("HTTP client init failed: {e}")))?;
+        let http = &self.client;
 
         match self.provider {
-            SocialProvider::Google => self.fetch_google_user(&http, code).await,
-            SocialProvider::GitHub => self.fetch_github_user(&http, code).await,
+            SocialProvider::Google => self.fetch_google_user(http, code).await,
+            SocialProvider::GitHub => self.fetch_github_user(http, code).await,
             SocialProvider::Custom {
                 ref token_url,
                 ref userinfo_url,
                 ..
-            } => self.fetch_custom_user(&http, code, token_url, userinfo_url).await,
+            } => self.fetch_custom_user(http, code, token_url, userinfo_url).await,
         }
     }
 
@@ -213,11 +268,7 @@ impl Socialite {
             .await
             .map_err(|e| SyathirError::Internal(format!("Failed to parse userinfo JSON: {e}")))?;
 
-        let id = profile["sub"]
-            .as_str()
-            .or_else(|| profile["id"].as_str())
-            .unwrap_or_default()
-            .to_string();
+        let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
         let email = profile["email"].as_str().map(|s| s.to_string());
         let avatar_url = profile["picture"]
@@ -270,7 +321,7 @@ impl Socialite {
             .await
             .map_err(|e| SyathirError::Internal(format!("Failed to parse Google profile JSON: {e}")))?;
 
-        let id = profile["sub"].as_str().unwrap_or_default().to_string();
+        let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
         let email = profile["email"].as_str().map(|s| s.to_string());
         let avatar_url = profile["picture"].as_str().map(|s| s.to_string());
@@ -321,15 +372,41 @@ impl Socialite {
             .await
             .map_err(|e| SyathirError::Internal(format!("Failed to parse GitHub profile JSON: {e}")))?;
 
-        let id = if let Some(n) = profile["id"].as_i64() {
-            n.to_string()
-        } else if let Some(s) = profile["id"].as_str() {
-            s.to_string()
-        } else {
-            profile["id"].to_string()
-        };
+        let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
-        let email = profile["email"].as_str().map(|s| s.to_string());
+        let mut email = profile["email"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+
+        if email.is_none() {
+            if let Ok(resp) = http
+                .get("https://api.github.com/user/emails")
+                .header("User-Agent", "Syathir-Socialite")
+                .header("Accept", "application/json")
+                .bearer_auth(&access_token)
+                .send()
+                .await
+            {
+                if let Ok(emails) = resp.json::<Vec<Value>>().await {
+                    email = emails
+                        .iter()
+                        .find(|e| {
+                            e["primary"].as_bool().unwrap_or(false)
+                                && e["verified"].as_bool().unwrap_or(false)
+                        })
+                        .or_else(|| {
+                            emails
+                                .iter()
+                                .find(|e| e["verified"].as_bool().unwrap_or(false))
+                        })
+                        .and_then(|e| e["email"].as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string());
+                }
+            }
+        }
+
         let avatar_url = profile["avatar_url"].as_str().map(|s| s.to_string());
 
         Ok(SocialUser {
@@ -341,6 +418,28 @@ impl Socialite {
             raw: profile,
         })
     }
+}
+
+/// Extract and validate the provider user ID from a JSON profile payload.
+pub fn extract_profile_id(profile: &Value) -> Result<String> {
+    let raw_id = if let Some(s) = profile["sub"].as_str() {
+        s.trim().to_string()
+    } else if let Some(n) = profile["id"].as_i64() {
+        n.to_string()
+    } else if let Some(u) = profile["id"].as_u64() {
+        u.to_string()
+    } else if let Some(s) = profile["id"].as_str() {
+        s.trim().to_string()
+    } else {
+        String::new()
+    };
+
+    if raw_id.is_empty() || raw_id.eq_ignore_ascii_case("null") {
+        return Err(SyathirError::Validation(
+            "OAuth provider profile missing user id".into(),
+        ));
+    }
+    Ok(raw_id)
 }
 
 #[cfg(test)]
@@ -381,5 +480,35 @@ mod tests {
         assert!(url.starts_with("https://sso.corp.com/auth?"));
         assert!(url.contains("client_id=keycloak-client"));
         assert!(url.contains("state=custom-state"));
+    }
+
+    #[test]
+    fn test_socialite_debug_redacts_secret_and_state_verification() {
+        let social = Socialite::github("gh-id", "top-secret-client-secret", "https://app.com/cb");
+        let debug_str = format!("{social:?}");
+        assert!(debug_str.contains("[REDACTED]"));
+        assert!(!debug_str.contains("top-secret-client-secret"));
+
+        let state = Socialite::generate_state();
+        assert_eq!(state.len(), 64);
+        assert!(Socialite::verify_state(&state, &state).is_ok());
+        assert!(Socialite::verify_state(&state, "wrong").is_err());
+        assert!(Socialite::verify_state("", "").is_err());
+    }
+
+    #[test]
+    fn test_extract_profile_id_rejects_missing_or_null() {
+        assert!(extract_profile_id(&serde_json::json!({})).is_err());
+        assert!(extract_profile_id(&serde_json::json!({"id": null})).is_err());
+        assert!(extract_profile_id(&serde_json::json!({"id": "null"})).is_err());
+        assert!(extract_profile_id(&serde_json::json!({"id": ""})).is_err());
+        assert_eq!(
+            extract_profile_id(&serde_json::json!({"id": 12345})).unwrap(),
+            "12345"
+        );
+        assert_eq!(
+            extract_profile_id(&serde_json::json!({"sub": "google-sub-1"})).unwrap(),
+            "google-sub-1"
+        );
     }
 }

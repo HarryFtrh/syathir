@@ -108,7 +108,10 @@ pub async fn api_version_middleware(
             let path = req.uri().path();
             let mut segments = path.trim_start_matches('/').split('/');
             let first = segments.next().unwrap_or_default();
-            if first.starts_with('v') && first[1..].chars().all(|c| c.is_ascii_digit()) {
+            if first.starts_with('v')
+                && !first[1..].is_empty()
+                && first[1..].chars().all(|c| c.is_ascii_digit())
+            {
                 first.to_string()
             } else {
                 config.default_version.clone()
@@ -195,5 +198,35 @@ mod tests {
             .unwrap();
         let res3 = app.oneshot(req3).await.unwrap();
         assert_eq!(res3.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn test_url_prefix_versioning_ignores_bare_v_segment() {
+        let config = ApiVersionConfig::new("v1")
+            .with_supported(vec!["v1".to_string(), "v2".to_string()])
+            .with_strategy(ApiVersionStrategy::UrlPrefix);
+
+        let app = Router::new()
+            .route(
+                "/v/users",
+                get(|Extension(ver): Extension<ApiVersion>| async move { ver.0 }),
+            )
+            .route(
+                "/v2/users",
+                get(|Extension(ver): Extension<ApiVersion>| async move { ver.0 }),
+            )
+            .layer(from_fn_with_state(config, api_version_middleware));
+
+        // "/v/users" must fall back to default "v1" rather than misparsing as "v"
+        let req = Request::builder().uri("/v/users").body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers().get("X-API-Version").unwrap(), "v1");
+
+        // "/v2/users" resolves to "v2"
+        let req2 = Request::builder().uri("/v2/users").body(Body::empty()).unwrap();
+        let res2 = app.oneshot(req2).await.unwrap();
+        assert_eq!(res2.status(), StatusCode::OK);
+        assert_eq!(res2.headers().get("X-API-Version").unwrap(), "v2");
     }
 }

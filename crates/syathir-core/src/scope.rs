@@ -57,7 +57,13 @@ impl IsolationScopes {
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
         pairs
             .iter()
-            .map(|(k, v)| format!("{k}={v}"))
+            .map(|(k, v)| {
+                format!(
+                    "{}={}",
+                    escape_scope_key_part(k),
+                    escape_scope_key_part(v)
+                )
+            })
             .collect::<Vec<_>>()
             .join(":")
     }
@@ -99,6 +105,22 @@ impl IsolationScopes {
         }
         iso
     }
+}
+
+fn escape_scope_key_part(s: &str) -> String {
+    if !s.contains(['%', ':', '=']) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() + 4);
+    for ch in s.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            ':' => out.push_str("%3A"),
+            '=' => out.push_str("%3D"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 impl From<HashMap<String, String>> for IsolationScopes {

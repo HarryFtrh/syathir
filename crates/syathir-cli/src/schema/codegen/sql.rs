@@ -242,14 +242,16 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
         up_sql.push_str(&indexes.join("\n"));
     }
 
+    let mut down_stmts = Vec::new();
+
     for m2m in &model.many_to_many {
         let pivot_name = m2m.pivot_table.clone().unwrap_or_else(|| {
             let mut parts = vec![to_snake_plural(&model.name), to_snake_plural(&m2m.target_model)];
             parts.sort();
             parts.join("_")
         });
-        let source_col = format!("{}_id", to_snake_plural(&model.name).trim_end_matches('s'));
-        let target_col = format!("{}_id", to_snake_plural(&m2m.target_model).trim_end_matches('s'));
+        let source_col = format!("{}_id", super::rust::to_snake(&model.name));
+        let target_col = format!("{}_id", super::rust::to_snake(&m2m.target_model));
         let target_table = to_snake_plural(&m2m.target_model);
         let id_type = if dialect.name() == "postgres" { "BIGINT" } else { "INTEGER" };
         let pivot_ddl = format!(
@@ -263,28 +265,11 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
             );"
         );
         up_sql.push_str(&pivot_ddl);
+        down_stmts.push(format!("DROP TABLE IF EXISTS {pivot_name};"));
     }
 
     if model.is_scoped() && dialect.name() == "postgres" {
-        let scoped = model.scoped_fields();
-        let policy_expr = if !scoped.is_empty() {
-            scoped
-                .iter()
-                .map(|f| {
-                    format!(
-                        "{name} = NULLIF(current_setting('app.current_{name}', true), '')::bigint",
-                        name = f.name
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n                AND ")
-        } else if model.fields.iter().any(|f| f.name == "location_id") {
-            "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
-                AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint".to_string()
-        } else {
-            "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
-                .to_string()
-        };
+        let policy_expr = build_rls_policy_expr(model);
         up_sql.push_str(&format!(
             "\n\n-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\
             ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
@@ -295,12 +280,57 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
         ));
     }
 
-    let down_sql = format!("DROP TABLE IF EXISTS {table_name};");
+    down_stmts.push(format!("DROP TABLE IF EXISTS {table_name};"));
+    let down_sql = down_stmts.join("\n");
 
     format!(
         "-- migration: create_{table_name}_table\n-- dialect: {}\n-- migrate:up\n{up_sql}\n\n-- migrate:down\n{down_sql}\n",
         dialect.name()
     )
+}
+
+pub fn rls_cast_for_type(ty: &ResolvedType) -> &'static str {
+    match ty {
+        ResolvedType::Uuid => "::uuid",
+        ResolvedType::String(_) | ResolvedType::Text | ResolvedType::Enum { .. } => "::text",
+        ResolvedType::Int => "::integer",
+        ResolvedType::Id | ResolvedType::BigInt => "::bigint",
+        _ => "::bigint",
+    }
+}
+
+pub fn build_rls_policy_expr(model: &Model) -> String {
+    let scoped = model.scoped_fields();
+    if !scoped.is_empty() {
+        scoped
+            .iter()
+            .map(|f| {
+                let guc_key = if let Some(s) = f.scope.as_deref() {
+                    let s_snake = super::rust::to_snake(s);
+                    if s_snake.ends_with("_id") {
+                        format!("app.current_{s_snake}")
+                    } else {
+                        format!("app.current_{s_snake}_id")
+                    }
+                } else {
+                    format!("app.current_{}", f.name)
+                };
+                let cast = rls_cast_for_type(&f.field_type);
+                format!(
+                    "{name} = NULLIF(current_setting('{guc_key}', true), ''){cast}",
+                    name = f.name
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n                AND ")
+    } else if model.fields.iter().any(|f| f.name == "location_id") {
+        "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint\n\
+            AND location_id = NULLIF(current_setting('app.current_location_id', true), '')::bigint"
+            .to_string()
+    } else {
+        "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint"
+            .to_string()
+    }
 }
 
 pub fn generate_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {

@@ -43,14 +43,23 @@ impl UrlSigner {
             .checked_add(ttl_secs)
             .ok_or_else(|| SyathirError::Config("ttl overflow".into()))?;
 
-        let mut all = params;
+        let (base_path, mut all) = if let Some((base, inline_query)) = path.split_once('?') {
+            let mut merged = decode_query(inline_query)?;
+            merged.extend(params);
+            (base, merged)
+        } else {
+            (path, params)
+        };
+
+        all.remove(SIGNED_URL_EXPIRES_PARAM);
+        all.remove(SIGNED_URL_SIGNATURE_PARAM);
         all.insert(SIGNED_URL_EXPIRES_PARAM.into(), expires.to_string());
 
-        let payload = canonical(path, &all);
+        let payload = canonical(base_path, &all);
         let sig = hex::encode(self.mac(&payload)?);
         all.insert(SIGNED_URL_SIGNATURE_PARAM.into(), sig);
 
-        Ok(format!("{path}?{}", encode_query(&all)))
+        Ok(format!("{base_path}?{}", encode_query(&all)))
     }
 
     /// Validate a full path+query string previously produced by [`sign`].
@@ -171,5 +180,17 @@ mod tests {
         // Prepend user=1 before the signed query parameters (HTTP Parameter Pollution attempt)
         let polluted = signed.replacen("/download?", "/download?user=1&", 1);
         assert!(signer.validate(&polluted).is_err());
+    }
+
+    #[test]
+    fn sign_path_with_inline_query_and_reserved_params() {
+        let signer = UrlSigner::new("secret-key");
+        let mut params = BTreeMap::new();
+        params.insert("signature".into(), "stale_sig".into());
+        params.insert("expires".into(), "0".into());
+
+        let signed = signer.sign("/download?file=report.pdf&mode=inline", params, 60).unwrap();
+        assert_eq!(signed.matches('?').count(), 1);
+        assert!(signer.validate(&signed).unwrap());
     }
 }

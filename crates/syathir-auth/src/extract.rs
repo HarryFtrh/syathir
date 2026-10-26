@@ -62,6 +62,9 @@ fn unauthorized_response() -> Response {
 /// Requires `Extension<Auth>` on the router (outer layer).
 pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
     let auth_opt = req.extensions().get::<Auth>().cloned();
+    if let Some(ref auth) = auth_opt {
+        req.extensions_mut().insert(auth.config().clone());
+    }
     let token = req
         .headers()
         .get(header::AUTHORIZATION)

@@ -150,22 +150,56 @@ where
     }
 }
 
-/// Field-keyed `{ "field": ["message", ...] }` map from `validator` errors.
+fn collect_validation_errors(
+    errs: &ValidationErrors,
+    prefix: &str,
+    out: &mut std::collections::HashMap<String, Vec<String>>,
+) {
+    for (field, kind) in errs.errors() {
+        let full_key = if prefix.is_empty() {
+            field.to_string()
+        } else {
+            format!("{prefix}.{field}")
+        };
+        match kind {
+            validator::ValidationErrorsKind::Field(field_errs) => {
+                let messages = out.entry(full_key).or_default();
+                for e in field_errs {
+                    messages.push(
+                        e.message
+                            .as_ref()
+                            .map(|m| m.to_string())
+                            .unwrap_or_else(|| e.code.to_string()),
+                    );
+                }
+            }
+            validator::ValidationErrorsKind::Struct(nested) => {
+                collect_validation_errors(nested, &full_key, out);
+            }
+            validator::ValidationErrorsKind::List(list_map) => {
+                let mut indices: Vec<_> = list_map.keys().copied().collect();
+                indices.sort_unstable();
+                for idx in indices {
+                    if let Some(nested) = list_map.get(&idx) {
+                        let indexed_prefix = format!("{full_key}.{idx}");
+                        collect_validation_errors(nested, &indexed_prefix, out);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Field-keyed `{ "field": ["message", ...] }` map from `validator` errors (including nested structs and lists).
 pub fn field_errors(errs: ValidationErrors) -> Map<String, Value> {
+    let mut raw = std::collections::HashMap::new();
+    collect_validation_errors(&errs, "", &mut raw);
     let mut out = Map::new();
-    for (field, field_errs) in errs.field_errors() {
-        let messages: Vec<Value> = field_errs
-            .iter()
-            .map(|e| {
-                Value::String(
-                    e.message
-                        .as_ref()
-                        .map(|m| m.to_string())
-                        .unwrap_or_else(|| e.code.to_string()),
-                )
-            })
-            .collect();
-        out.insert(field.to_string(), Value::Array(messages));
+    for (field, messages) in raw {
+        out.insert(
+            field,
+            Value::Array(messages.into_iter().map(Value::String).collect()),
+        );
     }
     out
 }
@@ -286,5 +320,35 @@ mod tests {
         let res_allowed = FormReq::<AdminActionRequest>::from_request(req_allowed, &()).await;
         assert!(res_allowed.is_ok());
         assert_eq!(res_allowed.unwrap().target, "system");
+    }
+
+    #[derive(Deserialize, Validate, Debug)]
+    struct NestedItem {
+        #[validate(length(min = 2))]
+        sku: String,
+    }
+
+    #[derive(Deserialize, Validate, Debug)]
+    struct OrderPayload {
+        #[validate(nested)]
+        primary: NestedItem,
+        #[validate(nested)]
+        items: Vec<NestedItem>,
+    }
+
+    #[test]
+    fn test_nested_struct_and_list_field_errors() {
+        let payload = OrderPayload {
+            primary: NestedItem { sku: "a".into() },
+            items: vec![
+                NestedItem { sku: "ok".into() },
+                NestedItem { sku: "x".into() },
+            ],
+        };
+        let errs = payload.validate().unwrap_err();
+        let map = field_errors(errs);
+        assert!(map.contains_key("primary.sku"));
+        assert!(map.contains_key("items.1.sku"));
+        assert!(!map.contains_key("items.0.sku"));
     }
 }

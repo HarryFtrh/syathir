@@ -131,7 +131,17 @@ pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
         let peer_ip = req
             .extensions()
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-            .map(|ci| ci.0.ip());
+            .map(|ci| ci.0.ip())
+            .or_else(|| {
+                let trust_headers = std::env::var("TRUST_PROXY_HEADERS")
+                    .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                    .unwrap_or(false);
+                if trust_headers {
+                    Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+                } else {
+                    None
+                }
+            });
 
         let x_forwarded_for = req
             .headers()

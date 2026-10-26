@@ -80,7 +80,7 @@ fn test_error_code_e0303_multiple_primary_keys() {
 
 #[test]
 fn test_error_code_e0304_incompatible_constraint() {
-    let source = "model Item { id id @primary description text @min(10) }";
+    let source = "model Item { id id @primary active bool @min(10) }";
     let ast = parse_str(source).unwrap();
     let errs = validate_schema(&ast).unwrap_err();
     assert!(errs.iter().any(|e| e.code == "E0304"));

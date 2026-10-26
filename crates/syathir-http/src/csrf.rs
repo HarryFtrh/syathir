@@ -138,11 +138,10 @@ impl CsrfProtection {
     }
 
     fn build_set_cookie_header(&self, token: &str) -> Option<HeaderValue> {
-        let secure_suffix = if self.config.cookie_secure {
-            "; Secure"
-        } else {
-            ""
-        };
+        let secure = self.config.cookie_secure
+            || syathir_core::is_production()
+            || self.config.cookie_same_site.eq_ignore_ascii_case("none");
+        let secure_suffix = if secure { "; Secure" } else { "" };
         let domain_suffix = if let Some(ref d) = self.config.cookie_domain {
             format!("; Domain={d}")
         } else {
@@ -268,14 +267,8 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
 
 /// Constant-time byte slice comparison to mitigate timing side-channel attacks.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    use subtle::ConstantTimeEq;
+    bool::from(a.ct_eq(b))
 }
 
 #[cfg(test)]

@@ -48,6 +48,19 @@ impl ResourceObject {
         }
     }
 
+    /// Lazily compute and include `key` only when `cond` is true.
+    pub fn when_with<F, V>(self, cond: bool, key: impl Into<String>, f: F) -> Self
+    where
+        F: FnOnce() -> V,
+        V: Serialize,
+    {
+        if cond {
+            self.put(key, f())
+        } else {
+            self
+        }
+    }
+
     /// Merge another object’s fields.
     pub fn merge(mut self, other: ResourceObject) -> Self {
         for (k, v) in other.map {
@@ -188,10 +201,11 @@ pub struct PaginationMeta {
 
 impl PaginationMeta {
     pub fn new(page: u64, per_page: u64, total: u64) -> Self {
+        let safe_page = page.max(1);
         let per_page = if per_page == 0 { 1 } else { per_page };
         let total_pages = total.div_ceil(per_page);
         Self {
-            page,
+            page: safe_page,
             per_page,
             total,
             total_pages,
@@ -257,6 +271,16 @@ mod tests {
         assert_eq!(meta.total_pages, 3);
         assert_eq!(meta.page, 1);
         assert_eq!(meta.total, 45);
+
+        let zero_page = PaginationMeta::new(0, 20, 45);
+        assert_eq!(zero_page.page, 1);
+
+        let obj = ResourceObject::new()
+            .when_with(true, "computed", || 42)
+            .when_with(false, "skipped", || -> i32 { panic!("should not be called") })
+            .into_value();
+        assert_eq!(obj["computed"], 42);
+        assert!(obj.get("skipped").is_none());
     }
 
     #[test]

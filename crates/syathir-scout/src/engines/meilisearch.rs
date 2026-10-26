@@ -45,6 +45,21 @@ impl MeilisearchEngine {
 }
 
 #[cfg(feature = "meilisearch")]
+fn validate_index_name(index: &str) -> Result<&str> {
+    let trimmed = index.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(SyathirError::Validation(format!(
+            "Invalid Meilisearch index name '{index}': must be non-empty ASCII alphanumeric, '-', or '_'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[cfg(feature = "meilisearch")]
 #[async_trait]
 impl SearchEngine for MeilisearchEngine {
     fn name(&self) -> &'static str {
@@ -52,7 +67,8 @@ impl SearchEngine for MeilisearchEngine {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<RawSearchResult> {
-        let path = format!("/indexes/{}/search", query.index);
+        let index = validate_index_name(&query.index)?;
+        let path = format!("/indexes/{index}/search");
 
         let mut filter_parts = Vec::new();
         for (k, v) in &query.scopes {
@@ -62,11 +78,20 @@ impl SearchEngine for MeilisearchEngine {
         }
         for (k, v) in &query.filters {
             let clean_k: String = k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.').collect();
+            if clean_k.is_empty() {
+                return Err(SyathirError::Validation(format!(
+                    "Invalid Meilisearch filter field name '{k}'"
+                )));
+            }
             if let Some(s) = v.as_str() {
                 let escaped_s = s.replace('\\', "\\\\").replace('\'', "\\'");
                 filter_parts.push(format!("{} = '{}'", clean_k, escaped_s));
             } else if v.is_number() || v.is_boolean() {
                 filter_parts.push(format!("{} = {}", clean_k, v));
+            } else {
+                return Err(SyathirError::Validation(format!(
+                    "Unsupported Meilisearch filter value for '{k}': expected string, number, or boolean"
+                )));
             }
         }
 
@@ -142,7 +167,8 @@ impl SearchEngine for MeilisearchEngine {
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
-        let path = format!("/indexes/{}/documents", index);
+        let index = validate_index_name(index)?;
+        let path = format!("/indexes/{index}/documents");
 
         let mut payload = Vec::new();
         for doc in docs {
@@ -174,7 +200,8 @@ impl SearchEngine for MeilisearchEngine {
     }
 
     async fn delete_documents(&self, index: &str, ids: &[String]) -> Result<()> {
-        let path = format!("/indexes/{}/documents/delete-batch", index);
+        let index = validate_index_name(index)?;
+        let path = format!("/indexes/{index}/documents/delete-batch");
 
         let resp = self
             .request_builder(reqwest::Method::POST, &path)
@@ -198,7 +225,8 @@ impl SearchEngine for MeilisearchEngine {
     }
 
     async fn flush_index(&self, index: &str) -> Result<()> {
-        let path = format!("/indexes/{}/documents", index);
+        let index = validate_index_name(index)?;
+        let path = format!("/indexes/{index}/documents");
 
         let resp = self
             .request_builder(reqwest::Method::DELETE, &path)
