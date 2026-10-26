@@ -38,6 +38,7 @@ default = [
     "i18n",
     "database-queue",
     "database-notification",
+    "database-auth",
 ]
 full = ["default", "production-drivers", "socialite"]
 
@@ -50,6 +51,7 @@ event = ["dep:syathir-event"]
 seeder = ["dep:syathir-seeder"]
 i18n = ["dep:syathir-i18n"]
 auth = ["dep:syathir-auth", "http"]
+database-auth = ["auth", "syathir-auth/database", "orm"]
 socialite = ["auth", "syathir-auth/socialite"]
 orm = ["dep:syathir-orm"]
 sqlite = ["orm", "syathir-orm/sqlite"]

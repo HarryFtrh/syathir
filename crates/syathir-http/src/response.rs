@@ -108,6 +108,7 @@ impl From<SyathirError> for ApiError {
             SyathirError::Conflict(m) => Self::conflict(m),
             SyathirError::Unauthorized => Self::unauthorized(),
             SyathirError::Forbidden => Self::forbidden(),
+            SyathirError::Timeout(m) => Self::new(StatusCode::GATEWAY_TIMEOUT, m),
             SyathirError::TooManyRequests(secs) => Self::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 format!("Too many requests. Retry after {secs} seconds."),

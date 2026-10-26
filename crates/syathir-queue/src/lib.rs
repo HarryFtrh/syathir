@@ -98,6 +98,22 @@ pub trait Job: Send + Sync {
     fn attempts(&self) -> u32 {
         1
     }
+
+    /// Optional execution timeout in seconds for this job.
+    fn timeout_secs(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// Unified statistics across queue drivers for monitoring and autoscaling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QueueStats {
+    /// Number of jobs waiting to be processed.
+    pub pending: u64,
+    /// Number of jobs currently being executed / leased by workers.
+    pub in_flight: u64,
+    /// Number of permanently failed jobs in the dead-letter queue.
+    pub failed: u64,
 }
 
 /// Where jobs wait to be processed.
@@ -108,6 +124,23 @@ pub trait Queue: Send + Sync {
     async fn len(&self) -> usize;
     async fn is_empty(&self) -> bool {
         self.len().await == 0
+    }
+
+    /// Push a batch of jobs in a single call.
+    async fn push_batch(&self, jobs: Vec<Box<dyn Job>>) -> Result<()> {
+        for job in jobs {
+            self.push(job).await?;
+        }
+        Ok(())
+    }
+
+    /// Inspect the current queue statistics.
+    async fn stats(&self) -> Result<QueueStats> {
+        Ok(QueueStats {
+            pending: self.len().await as u64,
+            in_flight: 0,
+            failed: 0,
+        })
     }
 
     /// Acknowledge that a job was processed successfully and remove it from underlying storage.
@@ -164,6 +197,10 @@ impl Job for LeasedMemoryJob {
 
     fn attempts(&self) -> u32 {
         self.metadata.attempts
+    }
+
+    fn timeout_secs(&self) -> Option<u64> {
+        self.job.timeout_secs()
     }
 }
 
@@ -351,6 +388,49 @@ impl Queue for MemoryQueue {
             metadata,
         });
         Ok(())
+    }
+
+    async fn push_batch(&self, jobs: Vec<Box<dyn Job>>) -> Result<()> {
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        let now = current_timestamp_ms();
+        let mut envelopes = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            let job_id = format!("job-{}", JOB_COUNTER.fetch_add(1, Ordering::SeqCst));
+            let job_name = job.job_name().to_string();
+            let queue_name = job.queue_name().to_string();
+            let max_retries = job.max_retries();
+            envelopes.push(JobEnvelope {
+                job: Arc::new(job),
+                metadata: JobMetadata {
+                    job_id,
+                    queue: queue_name,
+                    job_name,
+                    attempts: 0,
+                    max_attempts: max_retries,
+                    available_at_ms: now,
+                    failed_at_ms: None,
+                    last_error: None,
+                },
+            });
+        }
+        let mut guard = self.inner.lock().await;
+        for env in envelopes {
+            guard.push_back(env);
+        }
+        Ok(())
+    }
+
+    async fn stats(&self) -> Result<QueueStats> {
+        let pending = self.inner.lock().await.len() as u64;
+        let in_flight = self.in_flight.lock().await.len() as u64;
+        let failed = self.dlq.lock().await.len() as u64;
+        Ok(QueueStats {
+            pending,
+            in_flight,
+            failed,
+        })
     }
 
     async fn pop(&self) -> Result<Option<Box<dyn Job>>> {
@@ -565,6 +645,10 @@ impl Job for DistributedJob {
 
     fn attempts(&self) -> u32 {
         self.metadata.attempts
+    }
+
+    fn timeout_secs(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -974,6 +1058,52 @@ impl Queue for RedisQueue {
         self.push_payload_with_backoff(name, &payload, retries, backoff_ms)
             .await?;
         Ok(())
+    }
+
+    async fn push_batch(&self, jobs: Vec<Box<dyn Job>>) -> Result<()> {
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.get_conn().await?;
+        let now = current_timestamp_ms();
+        let mut payloads = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            let id = uuid::Uuid::new_v4().to_string();
+            let payload_str = job.serialize_payload()?;
+            let job_payload = JobPayload {
+                id,
+                name: job.job_name().to_string(),
+                queue: self.queue_name.clone(),
+                payload: payload_str,
+                attempts: 0,
+                max_attempts: job.max_retries(),
+                available_at_ms: now,
+                base_backoff_ms: job.base_backoff_ms(),
+                leased_at_ms: None,
+            };
+            let json = serde_json::to_string(&job_payload)
+                .map_err(|e| SyathirError::Internal(format!("Failed to serialize job for Redis: {e}")))?;
+            payloads.push(json);
+        }
+        use redis::AsyncCommands;
+        let _: () = conn
+            .rpush(self.redis_key(), payloads)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis RPUSH batch error: {e}")))?;
+        Ok(())
+    }
+
+    async fn stats(&self) -> Result<QueueStats> {
+        use redis::AsyncCommands;
+        let mut conn = self.get_conn().await?;
+        let pending: u64 = conn.llen(self.redis_key()).await.unwrap_or(0);
+        let in_flight: u64 = conn.hlen(self.inflight_key()).await.unwrap_or(0);
+        let failed: u64 = conn.llen(self.failed_key()).await.unwrap_or(0);
+        Ok(QueueStats {
+            pending,
+            in_flight,
+            failed,
+        })
     }
 
     async fn pop(&self) -> Result<Option<Box<dyn Job>>> {
@@ -1680,6 +1810,108 @@ impl Queue for DatabaseQueue {
         Ok(())
     }
 
+    async fn push_batch(&self, jobs: Vec<Box<dyn Job>>) -> Result<()> {
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        use sea_orm::TransactionTrait;
+        let txn = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to begin tx for batch push: {e}")))?;
+        for job in jobs {
+            let name = job.job_name();
+            let payload = job.serialize_payload()?;
+            let retries = job.max_retries();
+            let backoff = job.base_backoff_ms();
+            let id = self
+                .push_payload_conn(&txn, name, &payload, retries)
+                .await?;
+            if let Ok(mut map) = self.job_backoffs.write() {
+                map.insert(id, backoff);
+                map.insert(name.to_string(), backoff);
+            }
+        }
+        txn.commit()
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to commit batch push tx: {e}")))?;
+        Ok(())
+    }
+
+    async fn stats(&self) -> Result<QueueStats> {
+        use sea_orm::Statement;
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let now = current_timestamp_ms() as i64;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let pending_sql = if pg {
+            format!("SELECT COUNT(*) AS c FROM {table} WHERE queue = $1 AND reserved_at IS NULL AND available_at <= $2")
+        } else {
+            format!("SELECT COUNT(*) AS c FROM {table} WHERE queue = ? AND reserved_at IS NULL AND available_at <= ?")
+        };
+        let in_flight_sql = if pg {
+            format!("SELECT COUNT(*) AS c FROM {table} WHERE queue = $1 AND reserved_at IS NOT NULL")
+        } else {
+            format!("SELECT COUNT(*) AS c FROM {table} WHERE queue = ? AND reserved_at IS NOT NULL")
+        };
+        let failed_sql = if pg {
+            format!("SELECT COUNT(*) AS c FROM {table}_failed WHERE queue = $1")
+        } else {
+            format!("SELECT COUNT(*) AS c FROM {table}_failed WHERE queue = ?")
+        };
+
+        let pending_row = self
+            .db
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &pending_sql,
+                [self.queue_name.clone().into(), now.into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+
+        let in_flight_row = self
+            .db
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &in_flight_sql,
+                [self.queue_name.clone().into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+
+        let failed_row = self
+            .db
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &failed_sql,
+                [self.queue_name.clone().into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+
+        let pending = pending_row
+            .and_then(|r| r.try_get::<i64>("", "c").ok())
+            .unwrap_or(0)
+            .max(0) as u64;
+        let in_flight = in_flight_row
+            .and_then(|r| r.try_get::<i64>("", "c").ok())
+            .unwrap_or(0)
+            .max(0) as u64;
+        let failed = failed_row
+            .and_then(|r| r.try_get::<i64>("", "c").ok())
+            .unwrap_or(0)
+            .max(0) as u64;
+
+        Ok(QueueStats {
+            pending,
+            in_flight,
+            failed,
+        })
+    }
+
     async fn pop(&self) -> Result<Option<Box<dyn Job>>> {
         let opt_payload = self.pop_payload().await?;
         match opt_payload {
@@ -1727,6 +1959,7 @@ pub const DEFAULT_WORKER_SLEEP_INTERVAL: std::time::Duration = std::time::Durati
 pub struct Worker {
     queue: Arc<dyn Queue>,
     sleep_interval: std::time::Duration,
+    job_timeout: Option<std::time::Duration>,
 }
 
 impl Worker {
@@ -1735,12 +1968,19 @@ impl Worker {
         Self {
             queue,
             sleep_interval: DEFAULT_WORKER_SLEEP_INTERVAL,
+            job_timeout: None,
         }
     }
 
     /// Set idle poll duration when no jobs are available in queue (default: 250ms).
     pub fn with_sleep_interval(mut self, interval: std::time::Duration) -> Self {
         self.sleep_interval = interval;
+        self
+    }
+
+    /// Set an execution timeout for individual jobs processed by this worker.
+    pub fn with_job_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.job_timeout = Some(timeout);
         self
     }
 
@@ -1754,9 +1994,24 @@ impl Worker {
                 let job_id = job.job_id().map(|s| s.to_string());
                 let attempts = job.attempts();
                 let backoff_ms = job.base_backoff_ms();
+                let effective_timeout = job
+                    .timeout_secs()
+                    .map(std::time::Duration::from_secs)
+                    .or(self.job_timeout);
 
                 tracing::info!(job = %name, attempt = attempts, "queue worker processing job");
-                match job.handle().await {
+                let handle_res = if let Some(timeout_dur) = effective_timeout {
+                    match tokio::time::timeout(timeout_dur, job.handle()).await {
+                        Ok(res) => res,
+                        Err(_) => Err(SyathirError::Timeout(format!(
+                            "Job '{name}' execution timed out after {timeout_dur:?}"
+                        ))),
+                    }
+                } else {
+                    job.handle().await
+                };
+
+                match handle_res {
                     Ok(()) => {
                         tracing::info!(job = %name, "queue worker job completed successfully");
                         if let Some(ref id) = job_id {
@@ -2348,6 +2603,75 @@ mod database_queue_tests {
         // Failing when DLQ table is unavailable must return Err AND keep the job in the active table unreserved
         assert!(queue.fail(&job_id, "dlq down", Some(0)).await.is_err());
         assert_eq!(queue.count().await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_worker_job_timeout() {
+        struct HangingJob;
+        #[async_trait]
+        impl Job for HangingJob {
+            async fn handle(&self) -> Result<()> {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                Ok(())
+            }
+            fn job_name(&self) -> &str {
+                "hanging_job"
+            }
+            fn max_retries(&self) -> u32 {
+                1
+            }
+        }
+
+        let queue = Arc::new(MemoryQueue::new());
+        queue.push(Box::new(HangingJob)).await.unwrap();
+
+        let worker = Worker::new(queue.clone())
+            .with_job_timeout(std::time::Duration::from_millis(50));
+
+        let res = worker.process_next().await;
+        assert!(res.is_err());
+        match res.unwrap_err() {
+            SyathirError::Timeout(msg) => {
+                assert!(msg.contains("hanging_job"));
+            }
+            other => panic!("Expected SyathirError::Timeout, got: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_push_batch_and_stats() {
+        struct SimpleBatchJob;
+        #[async_trait]
+        impl Job for SimpleBatchJob {
+            async fn handle(&self) -> Result<()> {
+                Ok(())
+            }
+            fn job_name(&self) -> &str {
+                "simple_batch_job"
+            }
+        }
+
+        let queue = Arc::new(MemoryQueue::new());
+        let jobs: Vec<Box<dyn Job>> = vec![
+            Box::new(SimpleBatchJob),
+            Box::new(SimpleBatchJob),
+            Box::new(SimpleBatchJob),
+        ];
+
+        queue.push_batch(jobs).await.unwrap();
+
+        let initial_stats = queue.stats().await.unwrap();
+        assert_eq!(initial_stats.pending, 3);
+        assert_eq!(initial_stats.in_flight, 0);
+        assert_eq!(initial_stats.failed, 0);
+
+        let worker = Worker::new(queue.clone());
+        let processed = worker.process_next().await.unwrap();
+        assert!(processed);
+
+        let after_stats = queue.stats().await.unwrap();
+        assert_eq!(after_stats.pending, 2);
+        assert_eq!(after_stats.in_flight, 0);
     }
 }
 

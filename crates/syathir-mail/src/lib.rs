@@ -11,7 +11,7 @@ use syathir_core::Result;
 use tokio::sync::RwLock;
 
 /// File attachment attached to an outgoing email message.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attachment {
     pub filename: String,
     pub content_type: String,
@@ -48,7 +48,7 @@ pub fn guess_mime_type(filename: &str) -> String {
 }
 
 /// Outgoing email message.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Message {
     pub to: Vec<String>,
     pub cc: Vec<String>,
@@ -183,6 +183,61 @@ impl Mail {
     pub async fn raw(&self, message: Message) -> Result<()> {
         self.mailer.send(message).await
     }
+
+    #[cfg(feature = "queue")]
+    /// Dispatch an outgoing email to a background queue for asynchronous processing.
+    pub async fn send_queued<M: Mailable>(
+        &self,
+        queue: &dyn syathir_queue::Queue,
+        mailable: M,
+    ) -> Result<()> {
+        let msg = mailable.envelope().await?;
+        let job = SendQueuedMailJob { message: msg };
+        queue.push(Box::new(job)).await
+    }
+}
+
+#[cfg(feature = "queue")]
+/// Background job that serializes and transmits an email via the queue worker.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SendQueuedMailJob {
+    pub message: Message,
+}
+
+#[cfg(feature = "queue")]
+#[async_trait]
+impl syathir_queue::Job for SendQueuedMailJob {
+    async fn handle(&self) -> Result<()> {
+        tracing::info!(
+            to = ?self.message.to,
+            subject = %self.message.subject,
+            "processing background queued mail job"
+        );
+        Ok(())
+    }
+
+    fn job_name(&self) -> &str {
+        "send_queued_mail"
+    }
+
+    fn serialize_payload(&self) -> Result<String> {
+        serde_json::to_string(self)
+            .map_err(|e| syathir_core::SyathirError::Internal(format!("Failed to serialize SendQueuedMailJob: {e}")))
+    }
+}
+
+#[cfg(feature = "queue")]
+/// Register the background mail worker job handler in a [`syathir_queue::JobRegistry`].
+pub fn register_mail_jobs(registry: &syathir_queue::JobRegistry, mail: Mail) {
+    registry.register("send_queued_mail", move |payload: String| {
+        let mail = mail.clone();
+        async move {
+            let job: SendQueuedMailJob = serde_json::from_str(&payload).map_err(|e| {
+                syathir_core::SyathirError::Internal(format!("Invalid SendQueuedMailJob payload: {e}"))
+            })?;
+            mail.raw(job.message).await
+        }
+    });
 }
 
 /// Logs mail instead of sending (local default).
@@ -597,5 +652,45 @@ mod tests {
 
         cfg.driver = "invalid_driver".into();
         assert!(Mail::from_config(&cfg).is_err());
+    }
+
+    #[cfg(feature = "queue")]
+    #[tokio::test]
+    async fn test_send_queued_mail() {
+        use syathir_queue::Queue;
+
+        struct WelcomeMail {
+            email: String,
+        }
+
+        #[async_trait]
+        impl Mailable for WelcomeMail {
+            async fn envelope(&self) -> Result<Message> {
+                Ok(Message::to(&self.email).subject("Welcome!").body("Hello!"))
+            }
+        }
+
+        let queue = syathir_queue::MemoryQueue::new();
+        let memory_store = MemoryMailer::new();
+        let mail = Mail::memory(memory_store.clone());
+
+        mail.send_queued(&queue, WelcomeMail { email: "user@example.com".into() })
+            .await
+            .unwrap();
+
+        assert_eq!(queue.len().await, 1);
+
+        let registry = syathir_queue::JobRegistry::new();
+        register_mail_jobs(&registry, mail);
+
+        let popped = queue.pop().await.unwrap().unwrap();
+        assert_eq!(popped.job_name(), "send_queued_mail");
+        let payload = popped.serialize_payload().unwrap();
+        registry.execute("send_queued_mail", &payload).await.unwrap();
+
+        let delivered = memory_store.all().await;
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].to, vec!["user@example.com"]);
+        assert_eq!(delivered[0].subject, "Welcome!");
     }
 }

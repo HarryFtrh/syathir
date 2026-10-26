@@ -192,6 +192,234 @@ impl TokenStore for MemoryTokenStore {
     }
 }
 
+#[cfg(feature = "database")]
+pub const DEFAULT_TOKEN_TABLE: &str = "_syathir_auth_tokens";
+
+#[cfg(feature = "database")]
+/// Persistent bearer token storage backed by a relational database via SeaORM.
+///
+/// Supports SQLite, PostgreSQL, and MySQL with hashed token storage at rest
+/// and multi-server session sharing across horizontally scaled nodes.
+#[derive(Clone)]
+pub struct DatabaseTokenStore {
+    db: Arc<sea_orm::DatabaseConnection>,
+    table_name: String,
+    ttl: Option<Duration>,
+}
+
+#[cfg(feature = "database")]
+impl DatabaseTokenStore {
+    pub fn new(db: Arc<sea_orm::DatabaseConnection>) -> Self {
+        Self {
+            db,
+            table_name: DEFAULT_TOKEN_TABLE.to_string(),
+            ttl: Some(DEFAULT_TOKEN_LIFETIME),
+        }
+    }
+
+    pub fn with_table(mut self, table: impl Into<String>) -> Self {
+        self.table_name = table.into();
+        self
+    }
+
+    pub fn with_ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = Some(ttl);
+        self
+    }
+
+    /// Automatically ensure the token store table and indexes exist.
+    pub async fn ensure_table(&self) -> Result<()> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+
+        if !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(syathir_core::SyathirError::Config(format!(
+                "Invalid auth token table name '{table}': only ASCII alphanumeric and underscore characters are permitted."
+            )));
+        }
+
+        let statements: Vec<String> = match backend {
+            sea_orm::DatabaseBackend::MySql => vec![
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {table} (
+                        token_hash VARCHAR(64) PRIMARY KEY,
+                        subject VARCHAR(255) NOT NULL,
+                        created_at BIGINT NOT NULL,
+                        expires_at BIGINT,
+                        INDEX idx_{table}_subject (subject),
+                        INDEX idx_{table}_expires (expires_at)
+                    )"
+                ),
+            ],
+            _ => vec![
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {table} (
+                        token_hash VARCHAR(64) PRIMARY KEY,
+                        subject VARCHAR(255) NOT NULL,
+                        created_at BIGINT NOT NULL,
+                        expires_at BIGINT
+                    )"
+                ),
+                format!("CREATE INDEX IF NOT EXISTS idx_{table}_subject ON {table} (subject)"),
+                format!("CREATE INDEX IF NOT EXISTS idx_{table}_expires ON {table} (expires_at)"),
+            ],
+        };
+
+        for ddl in statements {
+            self.db
+                .execute(Statement::from_string(backend, ddl))
+                .await
+                .map_err(|e| {
+                    syathir_core::SyathirError::Database(format!(
+                        "Failed to create auth token table '{table}': {e}"
+                    ))
+                })?;
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(feature = "database")]
+#[async_trait]
+impl TokenStore for DatabaseTokenStore {
+    async fn issue_with_ttl(&self, subject: &str, ttl: Option<Duration>) -> Result<String> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let token = generate_secure_token();
+        let hashed = hash_token(&token);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let effective_ttl = ttl.or(self.ttl);
+        let expires_at_ms = effective_ttl.map(|d| now_ms + d.as_millis() as i64);
+
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let sql = if pg {
+            format!(
+                "INSERT INTO {table} (token_hash, subject, created_at, expires_at) VALUES ($1, $2, $3, $4)"
+            )
+        } else {
+            format!(
+                "INSERT INTO {table} (token_hash, subject, created_at, expires_at) VALUES (?, ?, ?, ?)"
+            )
+        };
+
+        let values = [
+            hashed.into(),
+            subject.to_string().into(),
+            now_ms.into(),
+            expires_at_ms.into(),
+        ];
+
+        self.db
+            .execute(Statement::from_sql_and_values(backend, &sql, values))
+            .await
+            .map_err(|e| {
+                syathir_core::SyathirError::Database(format!("Failed to persist token in database: {e}"))
+            })?;
+
+        Ok(token)
+    }
+
+    async fn subject(&self, token: &str) -> Result<Option<String>> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let hashed = hash_token(token);
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let sql = if pg {
+            format!("SELECT subject, expires_at FROM {table} WHERE token_hash = $1")
+        } else {
+            format!("SELECT subject, expires_at FROM {table} WHERE token_hash = ?")
+        };
+
+        let row = self
+            .db
+            .query_one(Statement::from_sql_and_values(backend, &sql, [hashed.clone().into()]))
+            .await
+            .map_err(|e| {
+                syathir_core::SyathirError::Database(format!("Failed to lookup token in database: {e}"))
+            })?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+
+        let expires_at: Option<i64> = row
+            .try_get("", "expires_at")
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+
+        if let Some(exp) = expires_at {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            if exp <= now_ms {
+                let _ = self.revoke(token).await;
+                return Ok(None);
+            }
+        }
+
+        let subject: String = row
+            .try_get("", "subject")
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+
+        Ok(Some(subject))
+    }
+
+    async fn revoke(&self, token: &str) -> Result<()> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let hashed = hash_token(token);
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let sql = if pg {
+            format!("DELETE FROM {table} WHERE token_hash = $1")
+        } else {
+            format!("DELETE FROM {table} WHERE token_hash = ?")
+        };
+
+        self.db
+            .execute(Statement::from_sql_and_values(backend, &sql, [hashed.into()]))
+            .await
+            .map_err(|e| {
+                syathir_core::SyathirError::Database(format!("Failed to revoke token in database: {e}"))
+            })?;
+
+        Ok(())
+    }
+
+    async fn revoke_all_for_subject(&self, subject: &str) -> Result<usize> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let sql = if pg {
+            format!("DELETE FROM {table} WHERE subject = $1")
+        } else {
+            format!("DELETE FROM {table} WHERE subject = ?")
+        };
+
+        let res = self
+            .db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [subject.to_string().into()],
+            ))
+            .await
+            .map_err(|e| {
+                syathir_core::SyathirError::Database(format!(
+                    "Failed to revoke subject tokens in database: {e}"
+                ))
+            })?;
+
+        Ok(res.rows_affected() as usize)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +472,32 @@ mod tests {
             store.subject(&tok3).await.unwrap().as_deref(),
             Some("user-2")
         );
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn database_token_store_lifecycle() {
+        let db = Arc::new(syathir_orm::Db::memory().await.unwrap().conn);
+        let store = DatabaseTokenStore::new(db);
+        store.ensure_table().await.unwrap();
+
+        let tok1 = store.issue("user-100").await.unwrap();
+        let tok2 = store.issue("user-100").await.unwrap();
+        let tok3 = store.issue("user-200").await.unwrap();
+
+        assert_eq!(store.subject(&tok1).await.unwrap().as_deref(), Some("user-100"));
+        assert_eq!(store.subject(&tok2).await.unwrap().as_deref(), Some("user-100"));
+        assert_eq!(store.subject(&tok3).await.unwrap().as_deref(), Some("user-200"));
+
+        // Single revoke
+        store.revoke(&tok1).await.unwrap();
+        assert!(store.subject(&tok1).await.unwrap().is_none());
+        assert_eq!(store.subject(&tok2).await.unwrap().as_deref(), Some("user-100"));
+
+        // Revoke all for subject
+        let count = store.revoke_all_for_subject("user-100").await.unwrap();
+        assert_eq!(count, 1);
+        assert!(store.subject(&tok2).await.unwrap().is_none());
+        assert_eq!(store.subject(&tok3).await.unwrap().as_deref(), Some("user-200"));
     }
 }

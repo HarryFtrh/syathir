@@ -6,12 +6,16 @@ license.workspace = true
 description = "Mail DX for Syathir — Mailable + Log/Memory mailers"
 
 [features]
-default = []
+default = ["queue"]
 smtp = ["dep:lettre"]
+queue = ["dep:syathir-queue"]
 
 [dependencies]
 async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 syathir-core = { workspace = true }
+syathir-queue = { workspace = true, optional = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 lettre = { workspace = true, optional = true }

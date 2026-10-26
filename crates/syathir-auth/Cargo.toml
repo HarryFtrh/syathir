@@ -8,6 +8,7 @@ description = "Auth for Syathir — bearer tokens, extractors, Gate/Policy"
 [features]
 default = []
 socialite = ["dep:reqwest"]
+database = ["dep:sea-orm"]
 
 [dependencies]
 argon2 = { version = "0.6.0", features = ["password-hash", "rand_core"] }
@@ -18,6 +19,7 @@ getrandom = "0.2"
 hex = "0.4"
 hmac = "0.12"
 reqwest = { workspace = true, optional = true }
+sea-orm = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha1 = "0.10"
@@ -33,3 +35,4 @@ uuid = { workspace = true }
 tokio = { workspace = true }
 tower = { workspace = true }
 syathir-http = { workspace = true }
+syathir-orm = { workspace = true }

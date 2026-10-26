@@ -19,6 +19,10 @@ pub type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
 pub type JobFn = Arc<dyn Fn() -> BoxFuture + Send + Sync>;
 
+pub type HookFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub type HookFn = Arc<dyn Fn() -> HookFuture + Send + Sync>;
+pub type ErrorHookFn = Arc<dyn Fn(String) -> HookFuture + Send + Sync>;
+
 /// Pluggable driver for distributed scheduler mutual exclusion (e.g. multi-server / multi-container).
 #[async_trait]
 pub trait ScheduleLockDriver: Send + Sync {
@@ -81,6 +85,8 @@ pub struct Task {
     running: Arc<Mutex<()>>,
     last_run_instant: Arc<RwLock<Option<Instant>>>,
     last_run_minute: Arc<RwLock<Option<i64>>>,
+    on_success: Option<HookFn>,
+    on_failure: Option<ErrorHookFn>,
 }
 
 static DEFAULT_PROCESS_LOCK_DRIVER: std::sync::OnceLock<Arc<dyn ScheduleLockDriver>> =
@@ -105,6 +111,8 @@ impl Task {
             running: Arc::new(Mutex::new(())),
             last_run_instant: Arc::new(RwLock::new(None)),
             last_run_minute: Arc::new(RwLock::new(None)),
+            on_success: None,
+            on_failure: None,
         }
     }
 
@@ -120,6 +128,8 @@ impl Task {
             running: Arc::new(Mutex::new(())),
             last_run_instant: Arc::new(RwLock::new(None)),
             last_run_minute: Arc::new(RwLock::new(None)),
+            on_success: None,
+            on_failure: None,
         }
     }
 
@@ -143,6 +153,26 @@ impl Task {
     /// Set the lease/lock expiration TTL when running `on_one_server` (default: 300s).
     pub fn with_lock_ttl(mut self, ttl: Duration) -> Self {
         self.lock_ttl = ttl;
+        self
+    }
+
+    /// Register an async callback executed when the scheduled task finishes successfully.
+    pub fn on_success<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_success = Some(Arc::new(move || Box::pin(f())));
+        self
+    }
+
+    /// Register an async callback executed when the scheduled task fails, receiving the error message.
+    pub fn on_failure<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_failure = Some(Arc::new(move |err: String| Box::pin(f(err))));
         self
     }
 
@@ -247,6 +277,7 @@ impl Task {
     }
 
     async fn execute_job(&self, current_minute: i64) -> Result<bool> {
+        let (success_hook, failure_hook) = (self.on_success.clone(), self.on_failure.clone());
         if self.without_overlapping {
             let Ok(_guard) = self.running.try_lock() else {
                 tracing::warn!(task = %self.name, "task execution skipped: previous run still active");
@@ -256,15 +287,39 @@ impl Task {
                 *self.last_run_minute.write().await = Some(current_minute);
             }
             *self.last_run_instant.write().await = Some(Instant::now());
-            (self.job)().await?;
-            Ok(true)
+            match (self.job)().await {
+                Ok(()) => {
+                    if let Some(hook) = success_hook {
+                        hook().await;
+                    }
+                    Ok(true)
+                }
+                Err(e) => {
+                    if let Some(hook) = failure_hook {
+                        hook(e.to_string()).await;
+                    }
+                    Err(e)
+                }
+            }
         } else {
             if let Trigger::Cron(_) = self.trigger {
                 *self.last_run_minute.write().await = Some(current_minute);
             }
             *self.last_run_instant.write().await = Some(Instant::now());
-            (self.job)().await?;
-            Ok(true)
+            match (self.job)().await {
+                Ok(()) => {
+                    if let Some(hook) = success_hook {
+                        hook().await;
+                    }
+                    Ok(true)
+                }
+                Err(e) => {
+                    if let Some(hook) = failure_hook {
+                        hook(e.to_string()).await;
+                    }
+                    Err(e)
+                }
+            }
         }
     }
 }
@@ -696,5 +751,40 @@ mod tests {
         // Node B polls later in the exact same minute -> MUST be skipped!
         assert_eq!(sched_b.run_due().await.unwrap().len(), 0);
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn test_task_on_success_and_on_failure() {
+        use std::sync::atomic::AtomicBool;
+
+        let success_called = Arc::new(AtomicBool::new(false));
+        let sc = success_called.clone();
+        let ok_task = Task::every("ok_task", Duration::from_millis(10), job(|| async { Ok(()) }))
+            .on_success(move || {
+                let sc = sc.clone();
+                async move {
+                    sc.store(true, Ordering::SeqCst);
+                }
+            });
+
+        assert!(ok_task.fire().await.unwrap());
+        assert!(success_called.load(Ordering::SeqCst));
+
+        let failure_msg = Arc::new(std::sync::Mutex::new(String::new()));
+        let fm = failure_msg.clone();
+        let fail_task = Task::every(
+            "fail_task",
+            Duration::from_millis(10),
+            job(|| async { Err(SyathirError::Validation("bad input".into())) }),
+        )
+        .on_failure(move |err| {
+            let fm = fm.clone();
+            async move {
+                *fm.lock().unwrap() = err;
+            }
+        });
+
+        assert!(fail_task.fire().await.is_err());
+        assert!(failure_msg.lock().unwrap().contains("bad input"));
     }
 }

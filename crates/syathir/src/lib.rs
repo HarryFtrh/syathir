@@ -228,6 +228,8 @@ pub mod prelude {
         SocialUser, Socialite, ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord,
         SESSION_COOKIE_NAME,
     };
+    #[cfg(all(feature = "auth", feature = "database-auth"))]
+    pub use syathir_auth::DatabaseTokenStore;
     #[cfg(all(feature = "cache", feature = "http"))]
     pub use syathir_cache::swr_cache_control_middleware;
     #[cfg(all(feature = "cache", feature = "redis-cache"))]
@@ -359,6 +361,8 @@ pub mod prelude {
     pub use syathir_mail::SmtpMailer;
     #[cfg(feature = "mail")]
     pub use syathir_mail::{Mail, Mailable, Message, SmtpConfig};
+    #[cfg(all(feature = "mail", feature = "queue"))]
+    pub use syathir_mail::{register_mail_jobs, SendQueuedMailJob};
     #[cfg(all(feature = "notify", feature = "database-notification"))]
     pub use syathir_notify::SqlDatabaseChannel;
     #[cfg(feature = "notify")]
@@ -426,7 +430,8 @@ pub mod prelude {
     pub use syathir_queue::RedisQueue;
     #[cfg(feature = "queue")]
     pub use syathir_queue::{
-        FailedJob, Job, JobMetadata, JobPayload, JobRegistry, MemoryQueue, Queue, Worker,
+        FailedJob, Job, JobMetadata, JobPayload, JobRegistry, MemoryQueue, Queue, QueueStats,
+        Worker,
     };
 
     #[cfg(feature = "resource")]

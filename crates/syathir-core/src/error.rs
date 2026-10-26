@@ -27,6 +27,9 @@ pub enum SyathirError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    #[error("timeout: {0}")]
+    Timeout(String),
+
     #[error("database error: {0}")]
     Database(String),
 

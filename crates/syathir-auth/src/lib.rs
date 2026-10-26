@@ -33,6 +33,8 @@ pub use session::{
 pub use socialite::{SocialProvider, SocialUser, Socialite};
 pub use throttle::{LoginThrottler, ThrottleConfig};
 pub use token::{MemoryTokenStore, TokenStore};
+#[cfg(feature = "database")]
+pub use token::{DatabaseTokenStore, DEFAULT_TOKEN_TABLE};
 pub use totp::{Totp, DEFAULT_TOTP_DIGITS, DEFAULT_TOTP_STEP_SECS, DEFAULT_TOTP_TOLERANCE_STEPS};
 
 use std::collections::HashMap;
@@ -473,6 +475,20 @@ impl Auth {
             User::new(1, email, name),
             password,
         )]))
+    }
+
+    #[cfg(feature = "database")]
+    /// Create an auth service backed by a relational database token store.
+    pub fn database(
+        db: Arc<sea_orm::DatabaseConnection>,
+        users: Arc<dyn UserProvider>,
+    ) -> Self {
+        Self::with_all(
+            users,
+            Arc::new(DatabaseTokenStore::new(db)),
+            Arc::new(LoginThrottler::default()),
+            crate::token::generate_secure_token(),
+        )
     }
 
     pub fn tokens(&self) -> &dyn TokenStore {

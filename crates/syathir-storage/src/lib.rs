@@ -32,6 +32,16 @@ pub trait Driver: Send + Sync {
         tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut buf).await?;
         self.put(path, &buf).await
     }
+
+    /// Stream an AsyncRead source directly from storage.
+    /// Eliminates loading the entire file into RAM for large files.
+    async fn get_stream(
+        &self,
+        path: &str,
+    ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
+        let bytes = self.get(path).await?;
+        Ok(Box::new(std::io::Cursor::new(bytes)))
+    }
 }
 
 fn validate_relative_path(path: &str) -> Result<&str> {
@@ -104,7 +114,13 @@ impl Driver for LocalDisk {
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
         let full = self.resolve(path)?;
-        Ok(fs::read(full).await?)
+        match fs::read(full).await {
+            Ok(bytes) => Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(SyathirError::NotFound(format!("File not found: '{path}'")))
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
@@ -138,6 +154,20 @@ impl Driver for LocalDisk {
         tokio::io::copy(&mut reader, &mut file).await?;
         tokio::io::AsyncWriteExt::flush(&mut file).await?;
         Ok(())
+    }
+
+    async fn get_stream(
+        &self,
+        path: &str,
+    ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
+        let full = self.resolve(path)?;
+        match fs::File::open(full).await {
+            Ok(file) => Ok(Box::new(file)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(SyathirError::NotFound(format!("File not found: '{path}'")))
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 }
 
@@ -196,6 +226,14 @@ impl Disk {
 
     pub async fn get(&self, path: &str) -> Result<Vec<u8>> {
         self.driver.get(path).await
+    }
+
+    /// Stream an AsyncRead source directly from this storage disk.
+    pub async fn get_stream(
+        &self,
+        path: &str,
+    ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
+        self.driver.get_stream(path).await
     }
 
     pub async fn delete(&self, path: &str) -> Result<()> {
@@ -277,6 +315,14 @@ impl Storage {
 
     pub async fn get(&self, path: &str) -> Result<Vec<u8>> {
         self.default_disk()?.get(path).await
+    }
+
+    /// Stream an AsyncRead source directly from the default storage disk.
+    pub async fn get_stream(
+        &self,
+        path: &str,
+    ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
+        self.default_disk()?.get_stream(path).await
     }
 
     pub async fn delete(&self, path: &str) -> Result<()> {
@@ -549,5 +595,30 @@ mod tests {
         assert!(file.store_as_on_disk(&disk, "../uploads", "ok.bin").await.is_err());
         let saved = file.store_as_on_disk(&disk, "uploads", "safe.bin").await.unwrap();
         assert_eq!(saved, "uploads/safe.bin");
+    }
+
+    #[tokio::test]
+    async fn test_local_disk_not_found_and_streaming() {
+        let temp = tempfile::tempdir().unwrap();
+        let disk = LocalDisk::new(temp.path());
+
+        // Non-existent file must return SyathirError::NotFound
+        let err = disk.get("missing.txt").await.unwrap_err();
+        match err {
+            SyathirError::NotFound(msg) => assert!(msg.contains("missing.txt")),
+            other => panic!("Expected NotFound, got: {other:?}"),
+        }
+
+        // Put a file and test get_stream
+        disk.put("stream_test.txt", b"hello streaming world!").await.unwrap();
+
+        let mut stream = disk.get_stream("stream_test.txt").await.unwrap();
+        let mut buf = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut buf).await.unwrap();
+        assert_eq!(buf, b"hello streaming world!");
+
+        // Test stream on missing file
+        let stream_res = disk.get_stream("missing_stream.txt").await;
+        assert!(matches!(stream_res, Err(SyathirError::NotFound(_))));
     }
 }

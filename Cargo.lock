@@ -3028,6 +3028,7 @@ dependencies = [
  "hex",
  "hmac",
  "reqwest",
+ "sea-orm",
  "serde",
  "serde_json",
  "sha1",
@@ -3035,6 +3036,7 @@ dependencies = [
  "subtle",
  "syathir-core",
  "syathir-http",
+ "syathir-orm",
  "tokio",
  "tower",
  "tracing",
@@ -3189,7 +3191,10 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "lettre",
+ "serde",
+ "serde_json",
  "syathir-core",
+ "syathir-queue",
  "tokio",
  "tracing",
 ]
