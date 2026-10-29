@@ -319,6 +319,8 @@ impl DatabaseQueue {
                 available_at_ms: available_at as u64,
                 base_backoff_ms,
                 leased_at_ms: Some(now as u64),
+                traceparent: None,
+                baggage: None,
             }));
         }
 
@@ -394,6 +396,8 @@ impl DatabaseQueue {
                 available_at_ms: available_at as u64,
                 base_backoff_ms,
                 leased_at_ms: Some(now as u64),
+                traceparent: None,
+                baggage: None,
             }))
         } else {
             Ok(None)
@@ -575,6 +579,8 @@ impl DatabaseQueue {
                         available_at_ms: 0,
                         failed_at_ms: Some(failed_at_ms),
                         last_error: Some(error),
+                        traceparent: None,
+                        baggage: None,
                     },
                 })
             })
@@ -849,6 +855,8 @@ impl Queue for DatabaseQueue {
                         available_at_ms: payload.available_at_ms,
                         failed_at_ms: None,
                         last_error: None,
+                        traceparent: payload.traceparent.clone(),
+                        baggage: payload.baggage.clone(),
                     },
                     name: payload.name,
                     payload: payload.payload,

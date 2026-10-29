@@ -150,6 +150,8 @@ impl RedisQueue {
             available_at_ms: current_timestamp_ms(),
             base_backoff_ms,
             leased_at_ms: None,
+            traceparent: None,
+            baggage: None,
         };
 
         let json = serde_json::to_string(&job)
@@ -308,6 +310,8 @@ impl RedisQueue {
                     available_at_ms: job.available_at_ms,
                     failed_at_ms: Some(current_timestamp_ms()),
                     last_error: Some(error.to_string()),
+                    traceparent: job.traceparent,
+                    baggage: job.baggage,
                 },
             };
             let dlq_json = serde_json::to_string(&failed)
@@ -368,6 +372,8 @@ impl RedisQueue {
                             available_at_ms: current_timestamp_ms(),
                             base_backoff_ms: default_base_backoff_ms(),
                             leased_at_ms: None,
+                            traceparent: failed.metadata.traceparent,
+                            baggage: failed.metadata.baggage,
                         };
                         let json = serde_json::to_string(&job).map_err(|e| {
                             SyathirError::Internal(format!(
@@ -449,6 +455,8 @@ impl Queue for RedisQueue {
                 available_at_ms: now,
                 base_backoff_ms: job.base_backoff_ms(),
                 leased_at_ms: None,
+                traceparent: None,
+                baggage: None,
             };
             let json = serde_json::to_string(&job_payload)
                 .map_err(|e| SyathirError::Internal(format!("Failed to serialize job for Redis: {e}")))?;
@@ -489,6 +497,8 @@ impl Queue for RedisQueue {
                         available_at_ms: payload.available_at_ms,
                         failed_at_ms: None,
                         last_error: None,
+                        traceparent: payload.traceparent.clone(),
+                        baggage: payload.baggage.clone(),
                     },
                     name: payload.name,
                     payload: payload.payload,

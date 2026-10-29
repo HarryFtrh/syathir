@@ -113,7 +113,7 @@ pub use syathir_core::{
     current_timestamp_ms, env_bool, env_or, env_parse, env_required, AppConfig, AppState,
     AuthConfig, CacheConfig, Config, CorsConfig, DatabaseConfig, I18nConfig, IsolationScopes,
     LimiterConfig, MailConfig, QueueConfig, Result, ScoutConfig, ServerConfig, ServiceContainer,
-    StorageConfig, SyathirError,
+    StorageConfig, SyathirError, UuidV7,
 };
 #[cfg(feature = "http")]
 pub use syathir_http::axum;
@@ -121,10 +121,11 @@ pub use syathir_http::axum;
 pub use syathir_http::{
     any, delete, get, head, options, patch, post, put, serve_router, serve_router_on, trace,
     AcmeConfig, App, Body, Bytes, ConnectInfo, Extension, Form, FromRequest, FromRequestParts,
-    HeaderMap, HeaderName, HeaderValue, Html, HttpResult, IntoResponse, Json,
+    HeaderMap, HeaderName, HeaderValue, Html, HttpMessageSigner, HttpResult, IntoResponse, Json,
     MatchedPath, Method, MethodFilter, MethodRouter, MultipartForm, Next, OriginalUri,
     PaginationParams, Path, Query, RateLimiter, RateLimiterConfig, RawQuery, Redirect, Request,
     Response, Route, Router, SortDirection, State, StatusCode, UploadConfig, UploadedFile, Uri,
+    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
 };
 #[cfg(feature = "module")]
 pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
@@ -215,7 +216,7 @@ pub mod prelude {
     pub use crate::{
         env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, CacheConfig, Config,
         CorsConfig, DatabaseConfig, I18nConfig, LimiterConfig, MailConfig, QueueConfig, Result,
-        ScoutConfig, ServerConfig, ServiceContainer, StorageConfig, SyathirError,
+        ScoutConfig, ServerConfig, ServiceContainer, StorageConfig, SyathirError, UuidV7,
     };
     #[cfg(feature = "http")]
     pub use crate::{AppCoreExt, AppFramework};
@@ -299,9 +300,12 @@ pub mod prelude {
         HEADER_LAST_EVENT_ID,
         HEADER_PROXY_STATUS,
         HEADER_REPORTING_ENDPOINTS,
+        HEADER_SIGNATURE,
+        HEADER_SIGNATURE_INPUT,
         HEADER_WEBHOOK_ID,
         HEADER_WEBHOOK_TIMESTAMP,
         HEADER_WEBHOOK_SIGNATURE,
+        HttpMessageSigner,
         LastEventId,
         ProxyStatus,
         ProxyStatusError,

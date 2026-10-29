@@ -271,6 +271,8 @@ impl Queue for MemoryQueue {
             available_at_ms: current_timestamp_ms(),
             failed_at_ms: None,
             last_error: None,
+            traceparent: None,
+            baggage: None,
         };
 
         tracing::debug!(job_id = %metadata.job_id, job = %job_name, "queue push");
@@ -303,6 +305,8 @@ impl Queue for MemoryQueue {
                     available_at_ms: now,
                     failed_at_ms: None,
                     last_error: None,
+                    traceparent: None,
+                    baggage: None,
                 },
             });
         }

@@ -13,6 +13,7 @@ pub mod drain;
 pub mod early_data;
 pub mod etag;
 pub mod health;
+pub mod http_signatures;
 pub mod idempotency;
 pub mod limiter;
 pub mod maintenance;
@@ -50,6 +51,9 @@ pub use client_hints::{
 };
 pub use drain::{connection_drain_middleware, ConnectionDrainState};
 pub use early_data::{early_data_middleware, EarlyData, HEADER_EARLY_DATA};
+pub use http_signatures::{
+    HttpMessageSigner, DEFAULT_SIGNATURE_TOLERANCE_SECS, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
+};
 pub use proxy_status::{ProxyStatus, ProxyStatusError, WithProxyStatus, HEADER_PROXY_STATUS};
 pub use reporting::{
     browser_reports_handler, BrowserReport, HEADER_REPORTING_ENDPOINTS, REPORTS_JSON_MIME,

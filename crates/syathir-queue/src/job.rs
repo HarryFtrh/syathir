@@ -33,6 +33,10 @@ pub struct JobMetadata {
     pub available_at_ms: u64,
     pub failed_at_ms: Option<u64>,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traceparent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baggage: Option<String>,
 }
 
 /// Calculate exponential backoff duration in milliseconds with jitter.
@@ -89,6 +93,19 @@ pub struct JobPayload {
     pub base_backoff_ms: u64,
     #[serde(default)]
     pub leased_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traceparent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baggage: Option<String>,
+}
+
+impl JobPayload {
+    /// Attach W3C Trace Context and distributed baggage to the queued job payload.
+    pub fn with_w3c_trace(mut self, traceparent: Option<String>, baggage: Option<String>) -> Self {
+        self.traceparent = traceparent;
+        self.baggage = baggage;
+        self
+    }
 }
 
 pub type BoxFutureResult = Pin<Box<dyn Future<Output = Result<()>> + Send>>;

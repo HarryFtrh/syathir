@@ -10,6 +10,7 @@ pub mod pipeline;
 pub mod proxy;
 pub mod scope;
 pub mod tx;
+pub mod uuid_v7;
 pub mod w3c;
 
 pub use contract::{Contract, ContractRejection, DomainEvent, ServiceContract};
@@ -19,6 +20,7 @@ pub use proxy::{
     parse_rfc7239_forwarded, DEFAULT_TRUSTED_PROXIES,
 };
 pub use tx::{Propagation, TransactionContext, TransactionStatus};
+pub use uuid_v7::UuidV7;
 pub use w3c::{
     W3cBaggage, W3cTraceContext, HEADER_BAGGAGE, HEADER_REQUEST_ID, HEADER_TRACEPARENT,
     HEADER_TRACESTATE,

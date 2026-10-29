@@ -25,6 +25,7 @@ use crate::{Auth, AuthUser, Credentials, User};
 /// - `POST /auth/forgot-password`
 /// - `POST /auth/reset-password`
 /// - `POST /auth/introspect` (IETF RFC 7662)
+/// - `GET /.well-known/oauth-authorization-server` (IETF RFC 8414)
 pub fn router() -> Router {
     Router::new()
         .route("/login", post(login))
@@ -34,6 +35,51 @@ pub fn router() -> Router {
         .route("/forgot-password", post(forgot_password))
         .route("/reset-password", post(reset_password))
         .route("/introspect", post(introspect))
+        .route("/.well-known/oauth-authorization-server", get(oauth_metadata))
+        .route("/.well-known/openid-configuration", get(oauth_metadata))
+        .route("/oauth-authorization-server", get(oauth_metadata))
+}
+
+/// IETF RFC 8414 OAuth 2.0 Authorization Server Metadata response.
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+pub struct OAuthMetadata {
+    pub issuer: String,
+    pub token_endpoint: String,
+    pub introspection_endpoint: String,
+    pub revocation_endpoint: String,
+    pub userinfo_endpoint: String,
+    pub response_types_supported: Vec<String>,
+    pub grant_types_supported: Vec<String>,
+    pub token_endpoint_auth_methods_supported: Vec<String>,
+}
+
+/// `GET /.well-known/oauth-authorization-server` & `GET /.well-known/openid-configuration`.
+pub async fn oauth_metadata(headers: HeaderMap) -> Json<OAuthMetadata> {
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get("host"))
+        .and_then(|h| h.to_str().ok());
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|p| p.to_str().ok())
+        .unwrap_or("https");
+
+    let clean_base = match host {
+        Some(h) => format!("{proto}://{h}"),
+        None => "https://syathir.dev".to_string(),
+    };
+    let clean_base = clean_base.trim_end_matches('/');
+
+    Json(OAuthMetadata {
+        issuer: clean_base.to_string(),
+        token_endpoint: format!("{clean_base}/auth/login"),
+        introspection_endpoint: format!("{clean_base}/auth/introspect"),
+        revocation_endpoint: format!("{clean_base}/auth/logout"),
+        userinfo_endpoint: format!("{clean_base}/auth/me"),
+        response_types_supported: vec!["token".to_string()],
+        grant_types_supported: vec!["password".to_string(), "bearer".to_string()],
+        token_endpoint_auth_methods_supported: vec!["bearer".to_string(), "client_secret_post".to_string()],
+    })
 }
 
 #[derive(Debug, Deserialize)]

@@ -170,6 +170,8 @@ mod memory_queue_tests {
             available_at_ms: 1700000000,
             base_backoff_ms: 250,
             leased_at_ms: Some(1700000100),
+            traceparent: Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into()),
+            baggage: Some("userId=alice".into()),
         };
 
         let json = serde_json::to_string(&payload).unwrap();
@@ -184,6 +186,8 @@ mod memory_queue_tests {
         assert_eq!(decoded.available_at_ms, payload.available_at_ms);
         assert_eq!(decoded.base_backoff_ms, 250);
         assert_eq!(decoded.leased_at_ms, Some(1700000100));
+        assert_eq!(decoded.traceparent, Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into()));
+        assert_eq!(decoded.baggage, Some("userId=alice".into()));
     }
 
     #[cfg(feature = "redis-driver")]

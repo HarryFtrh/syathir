@@ -87,6 +87,14 @@ impl AppAuthExt for App {
     fn with_auth(self, auth: Auth) -> Self {
         self.set_service(auth.clone())
             .nest("/auth", auth_router())
+            .route(
+                "/.well-known/oauth-authorization-server",
+                axum::routing::get(syathir_auth::oauth_metadata),
+            )
+            .route(
+                "/.well-known/openid-configuration",
+                axum::routing::get(syathir_auth::oauth_metadata),
+            )
             .layer(axum::middleware::from_fn(bearer_auth))
             .layer(Extension(auth))
     }

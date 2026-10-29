@@ -925,4 +925,96 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .await
         .unwrap();
     assert_eq!(report_res.status(), StatusCode::NO_CONTENT);
+
+    // ── 29. Modern Standards Round 5: OAuth Discovery, UUIDv7, RFC 9421 Signatures, Queue Trace
+    // A. RFC 8414 OAuth 2.0 Authorization Server Metadata Discovery
+    let meta_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/oauth-authorization-server")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(meta_res.status(), StatusCode::OK);
+    let meta_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(meta_res.into_body(), 10000).await.unwrap(),
+    )
+    .unwrap();
+    assert!(meta_body["token_endpoint"].as_str().unwrap().contains("/auth/login"));
+    assert!(meta_body["introspection_endpoint"].as_str().unwrap().contains("/auth/introspect"));
+
+    // B. RFC 9562 UUIDv7 Time-Ordered Unique Identifier
+    let u7_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/uuid7-demo").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(u7_res.status(), StatusCode::OK);
+    let u7_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(u7_res.into_body(), 10000).await.unwrap(),
+    )
+    .unwrap();
+    let u7_str = u7_body["id"].as_str().unwrap();
+    assert_eq!(u7_str.len(), 36);
+    assert_eq!(&u7_str[14..15], "7"); // Version 7 check
+
+    // C. RFC 9421 HTTP Message Signatures (Signature-Input & Signature)
+    const SECRET: &[u8] = b"bank_shared_secret_key_2026";
+    let (sig_input, sig) = syathir::http::HttpMessageSigner::sign(
+        "bank-key-1",
+        SECRET,
+        "sig1",
+        "POST",
+        "/api/signed-transfer",
+        "api.syathir.dev",
+    )
+    .unwrap();
+
+    let sig_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/signed-transfer")
+                .header(syathir::http::HEADER_SIGNATURE_INPUT, sig_input)
+                .header(syathir::http::HEADER_SIGNATURE, sig)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sig_res.status(), StatusCode::OK);
+    let sig_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(sig_res.into_body(), 10000).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sig_body["signature_verified"], true);
+
+    // D. W3C Distributed Tracing across Queue JobPayload
+    let job_payload = syathir::queue::JobPayload {
+        id: "job_trace_test_01".into(),
+        name: "test_job".into(),
+        queue: "default".into(),
+        payload: "{}".into(),
+        attempts: 0,
+        max_attempts: 3,
+        available_at_ms: 1000,
+        base_backoff_ms: 100,
+        leased_at_ms: None,
+        traceparent: None,
+        baggage: None,
+    }
+    .with_w3c_trace(
+        Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into()),
+        Some("userId=alice".into()),
+    );
+
+    assert_eq!(
+        job_payload.traceparent.as_deref(),
+        Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+    );
+    assert_eq!(job_payload.baggage.as_deref(), Some("userId=alice"));
 }

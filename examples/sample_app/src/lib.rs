@@ -663,6 +663,38 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         )
         // ── W3C Reporting API Demo ────────────────────────────────────────────
         .route("/reports", post(browser_reports_handler))
+        // ── RFC 9562 UUIDv7 Demo ──────────────────────────────────────────────
+        .route(
+            "/api/uuid7-demo",
+            get(|| async {
+                let id = UuidV7::new();
+                let ts = UuidV7::extract_timestamp_ms(&id);
+                (StatusCode::OK, Json(serde_json::json!({ "id": id.to_string(), "timestamp_ms": ts })))
+            }),
+        )
+        // ── RFC 9421 HTTP Message Signatures Demo ─────────────────────────────
+        .route(
+            "/api/signed-transfer",
+            post(|headers: HeaderMap| async move {
+                const SECRET: &[u8] = b"bank_shared_secret_key_2026";
+                let sig_input = headers.get(HEADER_SIGNATURE_INPUT).and_then(|v| v.to_str().ok()).unwrap_or_default();
+                let sig = headers.get(HEADER_SIGNATURE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+
+                match HttpMessageSigner::verify(
+                    SECRET,
+                    "sig1",
+                    "POST",
+                    "/api/signed-transfer",
+                    "api.syathir.dev",
+                    sig_input,
+                    sig,
+                    300,
+                ) {
+                    Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "signature_verified": true }))).into_response(),
+                    _ => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "signature_verified": false }))).into_response(),
+                }
+            }),
+        )
         // ── Mount Catalog Bounded Context ─────────────────────────────────────
         // Zero-argument — CatalogModule resolves Db/Cache/EventBus from App
         .module(&CatalogModule::default());
