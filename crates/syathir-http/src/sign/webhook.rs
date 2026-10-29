@@ -13,6 +13,11 @@ type HmacSha256 = Hmac<Sha256>;
 /// Default timestamp tolerance (300 seconds / 5 minutes) to protect against replay attacks.
 pub const DEFAULT_WEBHOOK_TOLERANCE_SECS: u64 = 300;
 
+/// Standard Webhooks header names (standardwebhooks.com specification).
+pub const HEADER_WEBHOOK_ID: &str = "webhook-id";
+pub const HEADER_WEBHOOK_TIMESTAMP: &str = "webhook-timestamp";
+pub const HEADER_WEBHOOK_SIGNATURE: &str = "webhook-signature";
+
 /// Webhook signature verification utility.
 pub struct WebhookVerifier;
 
@@ -146,6 +151,87 @@ impl WebhookVerifier {
 
         bool::from(sig_bytes.as_slice().ct_eq(expected.as_slice()))
     }
+
+    /// Sign a message according to the Standard Webhooks specification (standardwebhooks.com).
+    ///
+    /// Signs `${msg_id}.${timestamp}.${payload}` using HMAC-SHA256 and formats as `v1,<base64>`.
+    pub fn sign_standard_webhook(
+        secret: &str,
+        msg_id: &str,
+        timestamp: u64,
+        payload: &[u8],
+    ) -> Result<String> {
+        let key_bytes = decode_webhook_secret(secret)?;
+        let mut mac = HmacSha256::new_from_slice(&key_bytes)
+            .map_err(|e| SyathirError::Validation(format!("Invalid HMAC key: {e}")))?;
+        mac.update(msg_id.as_bytes());
+        mac.update(b".");
+        mac.update(timestamp.to_string().as_bytes());
+        mac.update(b".");
+        mac.update(payload);
+        use base64::Engine;
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+        Ok(format!("v1,{sig_b64}"))
+    }
+
+    /// Verify a Standard Webhook according to the standardwebhooks.com specification.
+    ///
+    /// Validates `msg_id`, `timestamp` drift, and checks that `signature_header` contains
+    /// at least one matching `v1,<base64>` signature using constant-time comparison.
+    pub fn verify_standard_webhook(
+        secret: &str,
+        msg_id: &str,
+        timestamp: u64,
+        payload: &[u8],
+        signature_header: &str,
+        tolerance_secs: u64,
+    ) -> Result<bool> {
+        if msg_id.trim().is_empty() {
+            return Err(SyathirError::Validation("Missing or empty webhook-id".to_string()));
+        }
+
+        let now = now_secs();
+        if now.abs_diff(timestamp) > tolerance_secs {
+            return Err(SyathirError::Validation(format!(
+                "Standard Webhook timestamp drift too large (timestamp: {timestamp}, now: {now}, tolerance: {tolerance_secs}s)"
+            )));
+        }
+
+        let key_bytes = decode_webhook_secret(secret)?;
+        let mut mac = HmacSha256::new_from_slice(&key_bytes)
+            .map_err(|e| SyathirError::Validation(format!("Invalid HMAC key: {e}")))?;
+        mac.update(msg_id.as_bytes());
+        mac.update(b".");
+        mac.update(timestamp.to_string().as_bytes());
+        mac.update(b".");
+        mac.update(payload);
+        let expected_bytes = mac.finalize().into_bytes();
+
+        use base64::Engine;
+        use subtle::ConstantTimeEq;
+        for part in signature_header.split_whitespace() {
+            if let Some(candidate_b64) = part.strip_prefix("v1,") {
+                if let Ok(candidate_bytes) = base64::engine::general_purpose::STANDARD.decode(candidate_b64.trim()) {
+                    if bool::from(candidate_bytes.as_slice().ct_eq(expected_bytes.as_slice())) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+
+        Ok(false)
+    }
+}
+
+fn decode_webhook_secret(secret: &str) -> Result<Vec<u8>> {
+    let raw = secret.trim();
+    if let Some(rest) = raw.strip_prefix("whsec_") {
+        use base64::Engine;
+        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(rest) {
+            return Ok(decoded);
+        }
+    }
+    Ok(raw.as_bytes().to_vec())
 }
 
 fn now_secs() -> u64 {
@@ -242,5 +328,33 @@ mod tests {
             "999999.00",
             &valid_sig
         ));
+    }
+
+    #[test]
+    fn test_standard_webhook_verification() {
+        let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+        let msg_id = "msg_2DqU7A8y9b01";
+        let payload = br#"{"event":"user.created","id":"usr_100"}"#;
+        let now = now_secs();
+
+        let sig = WebhookVerifier::sign_standard_webhook(secret, msg_id, now, payload).unwrap();
+        assert!(sig.starts_with("v1,"));
+
+        // Valid single signature
+        let ok = WebhookVerifier::verify_standard_webhook(secret, msg_id, now, payload, &sig, 300).unwrap();
+        assert!(ok);
+
+        // Valid multiple signatures (e.g. key rotation)
+        let multi_sig = format!("v1,invalidSigBase64== {sig}");
+        let ok_multi = WebhookVerifier::verify_standard_webhook(secret, msg_id, now, payload, &multi_sig, 300).unwrap();
+        assert!(ok_multi);
+
+        // Altered payload rejected
+        let altered = WebhookVerifier::verify_standard_webhook(secret, msg_id, now, b"tampered", &sig, 300).unwrap();
+        assert!(!altered);
+
+        // Expired timestamp rejected with Err
+        let old_ts = now - 400;
+        assert!(WebhookVerifier::verify_standard_webhook(secret, msg_id, old_ts, payload, &sig, 300).is_err());
     }
 }

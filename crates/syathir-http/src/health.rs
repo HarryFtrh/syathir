@@ -10,20 +10,37 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
+/// Standard MIME media type for IETF Health Check response format (draft-inadarei-api-health-check).
+pub const HEALTH_JSON_MIME: &str = "application/health+json";
+
 /// Status of an individual system dependency or service.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthStatus {
+    #[serde(alias = "pass")]
     Up,
+    #[serde(alias = "fail")]
     Down,
+    #[serde(alias = "warn")]
     Degraded,
+}
+
+impl HealthStatus {
+    /// Return the standardized IETF RFC draft status name ("pass", "fail", "warn").
+    pub fn as_ietf_status(&self) -> &'static str {
+        match self {
+            Self::Up => "pass",
+            Self::Down => "fail",
+            Self::Degraded => "warn",
+        }
+    }
 }
 
 /// Detailed health check diagnostic result for a single component.
@@ -211,6 +228,7 @@ impl HealthCheckRegistry {
 
         HealthReport {
             status: overall_status,
+            ietf_status: overall_status.as_ietf_status().to_string(),
             uptime_secs: self.boot_time.elapsed().as_secs(),
             checks: components,
         }
@@ -221,8 +239,15 @@ impl HealthCheckRegistry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HealthReport {
     pub status: HealthStatus,
+    /// IETF draft RFC health check status string ("pass", "fail", "warn").
+    #[serde(default = "default_pass_status")]
+    pub ietf_status: String,
     pub uptime_secs: u64,
     pub checks: HashMap<String, ComponentHealth>,
+}
+
+fn default_pass_status() -> String {
+    "pass".to_string()
 }
 
 impl IntoResponse for HealthReport {
@@ -233,7 +258,16 @@ impl IntoResponse for HealthReport {
             StatusCode::SERVICE_UNAVAILABLE
         };
 
-        (status_code, Json(json!(self))).into_response()
+        let body = serde_json::to_vec(&self).unwrap_or_default();
+        Response::builder()
+            .status(status_code)
+            .header(
+                header::CONTENT_TYPE,
+                format!("{HEALTH_JSON_MIME}; charset=utf-8"),
+            )
+            .header(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")
+            .body(axum::body::Body::from(body))
+            .unwrap_or_else(|_| (status_code, Json(json!(self))).into_response())
     }
 }
 
@@ -249,13 +283,31 @@ pub async fn comprehensive_health_handler(
 /// Verifies that the application process is running and responsive.
 /// Does not evaluate external dependencies to avoid pod restart loops.
 pub async fn liveness_probe_handler() -> impl IntoResponse {
-    (
-        StatusCode::OK,
-        Json(json!({
-            "status": "up",
-            "alive": true
-        })),
-    )
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            format!("{HEALTH_JSON_MIME}; charset=utf-8"),
+        )
+        .header(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")
+        .body(axum::body::Body::from(
+            json!({
+                "status": "pass",
+                "legacy_status": "up",
+                "alive": true,
+            })
+            .to_string(),
+        ))
+        .unwrap_or_else(|_| {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "pass",
+                    "alive": true
+                })),
+            )
+                .into_response()
+        })
 }
 
 /// Kubernetes Readiness Probe handler (`/health/ready`).

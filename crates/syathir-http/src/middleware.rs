@@ -76,6 +76,42 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
         );
     }
 
+    if let Some(ref coop) = sec_config.coop {
+        if let Ok(val) = axum::http::HeaderValue::from_str(coop) {
+            headers.insert(
+                axum::http::header::HeaderName::from_static("cross-origin-opener-policy"),
+                val,
+            );
+        }
+    }
+
+    if let Some(ref coep) = sec_config.coep {
+        if let Ok(val) = axum::http::HeaderValue::from_str(coep) {
+            headers.insert(
+                axum::http::header::HeaderName::from_static("cross-origin-embedder-policy"),
+                val,
+            );
+        }
+    }
+
+    if let Some(ref corp) = sec_config.corp {
+        if let Ok(val) = axum::http::HeaderValue::from_str(corp) {
+            headers.insert(
+                axum::http::header::HeaderName::from_static("cross-origin-resource-policy"),
+                val,
+            );
+        }
+    }
+
+    if let Some(ref alt_svc) = sec_config.alt_svc {
+        if let Ok(val) = axum::http::HeaderValue::from_str(alt_svc) {
+            headers.insert(
+                axum::http::header::HeaderName::from_static("alt-svc"),
+                val,
+            );
+        }
+    }
+
     response
 }
 

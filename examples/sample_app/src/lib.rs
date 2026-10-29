@@ -160,6 +160,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .with_w3c_trace()
         .with_server_timing()
         .with_etag()
+        .with_security_headers()
         // ── Wire framework services (must come BEFORE module mounts) ──────────
         .with_database(db.clone())
         .with_cache(cache.clone())
@@ -563,6 +564,47 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 ProblemDetails::new(StatusCode::UNPROCESSABLE_ENTITY, "Unprocessable Content")
                     .detail("Simulated validation error for testing RFC 9457")
                     .with_invalid_param("email", "must be a valid email format")
+            }),
+        )
+        // ── RFC 9111 HTTP Caching & SWR Demo ──────────────────────────────────
+        .route(
+            "/api/cached",
+            get(|| async {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .body(Body::from(r#"{"cached":true}"#))
+                    .unwrap()
+                    .with_cache_control(
+                        CacheControl::public()
+                            .max_age(std::time::Duration::from_secs(3600))
+                            .stale_while_revalidate(std::time::Duration::from_secs(60)),
+                    )
+                    .with_vary(&["Accept-Encoding", "Origin"])
+            }),
+        )
+        // ── Standard Webhooks Demo (standardwebhooks.com) ─────────────────────
+        .route(
+            "/api/webhooks/standard",
+            post(|headers: HeaderMap, body: Bytes| async move {
+                let msg_id = headers
+                    .get(HEADER_WEBHOOK_ID)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default();
+                let timestamp = headers
+                    .get(HEADER_WEBHOOK_TIMESTAMP)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or_default();
+                let sig = headers
+                    .get(HEADER_WEBHOOK_SIGNATURE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default();
+
+                let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+                match WebhookVerifier::verify_standard_webhook(secret, msg_id, timestamp, &body, sig, 300) {
+                    Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "verified": true }))).into_response(),
+                    _ => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "verified": false }))).into_response(),
+                }
             }),
         )
         // ── Mount Catalog Bounded Context ─────────────────────────────────────

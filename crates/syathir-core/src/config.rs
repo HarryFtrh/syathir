@@ -72,6 +72,12 @@ pub const DEFAULT_BODY_LIMIT_BYTES: usize = 10 * 1024 * 1024;
 pub const DEFAULT_HSTS_MAX_AGE_SECS: u64 = 31_536_000;
 /// Default Permissions-Policy directive.
 pub const DEFAULT_PERMISSIONS_POLICY: &str = "geolocation=(), camera=(), microphone=()";
+/// Default Cross-Origin-Opener-Policy directive.
+pub const DEFAULT_COOP: &str = "same-origin";
+/// Default Cross-Origin-Resource-Policy directive.
+pub const DEFAULT_CORP: &str = "same-origin";
+/// Default HTTP/3 Alt-Svc directive.
+pub const DEFAULT_ALT_SVC: &str = "h3=\":443\"; ma=86400";
 /// Default Referrer-Policy directive.
 pub const DEFAULT_REFERRER_POLICY: &str = "strict-origin-when-cross-origin";
 /// Default X-Frame-Options directive.
@@ -646,6 +652,10 @@ pub struct SecurityConfig {
     pub frame_options: String,
     pub referrer_policy: String,
     pub permissions_policy: String,
+    pub coop: Option<String>,
+    pub coep: Option<String>,
+    pub corp: Option<String>,
+    pub alt_svc: Option<String>,
 }
 
 impl Default for SecurityConfig {
@@ -659,6 +669,10 @@ impl Default for SecurityConfig {
             frame_options: env_or("SECURITY_FRAME_OPTIONS", DEFAULT_FRAME_OPTIONS),
             referrer_policy: env_or("SECURITY_REFERRER_POLICY", DEFAULT_REFERRER_POLICY),
             permissions_policy: env_or("SECURITY_PERMISSIONS_POLICY", DEFAULT_PERMISSIONS_POLICY),
+            coop: std::env::var("SECURITY_COOP").ok().or_else(|| Some(DEFAULT_COOP.to_string())),
+            coep: std::env::var("SECURITY_COEP").ok(),
+            corp: std::env::var("SECURITY_CORP").ok().or_else(|| Some(DEFAULT_CORP.to_string())),
+            alt_svc: std::env::var("SECURITY_ALT_SVC").ok().or_else(|| Some(DEFAULT_ALT_SVC.to_string())),
         }
     }
 }

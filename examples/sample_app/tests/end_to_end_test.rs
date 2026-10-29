@@ -714,4 +714,72 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         logout_res.headers().get("clear-site-data").unwrap(),
         "\"cache\", \"cookies\", \"storage\""
     );
+
+    // ── 26. Modern Standards Round 2: Caching, Standard Webhooks, Health & Security ─
+    // A. RFC 9111 HTTP Caching & SWR
+    let cache_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/cached").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(cache_res.status(), StatusCode::OK);
+    let cc_hdr = cache_res.headers().get("cache-control").unwrap().to_str().unwrap();
+    assert!(cc_hdr.contains("public"));
+    assert!(cc_hdr.contains("max-age=3600"));
+    assert!(cc_hdr.contains("stale-while-revalidate=60"));
+    let vary_hdr = cache_res.headers().get("vary").unwrap().to_str().unwrap();
+    assert_eq!(vary_hdr, "Accept-Encoding, Origin");
+
+    // B. Standard Webhooks (standardwebhooks.com) verification
+    let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+    let msg_id = "msg_test_round2_999";
+    let payload = br#"{"order_id":"ORD-999","paid":true}"#;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let sig = syathir::http::WebhookVerifier::sign_standard_webhook(secret, msg_id, now, payload).unwrap();
+
+    let wh_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/standard")
+                .header(syathir::http::HEADER_WEBHOOK_ID, msg_id)
+                .header(syathir::http::HEADER_WEBHOOK_TIMESTAMP, now.to_string())
+                .header(syathir::http::HEADER_WEBHOOK_SIGNATURE, sig)
+                .body(Body::from(payload.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wh_res.status(), StatusCode::OK);
+
+    // C. Modern Browser Security Headers & Alt-Svc
+    let sec_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let hdrs = sec_res.headers();
+    assert_eq!(hdrs.get("cross-origin-opener-policy").unwrap(), "same-origin");
+    assert_eq!(hdrs.get("cross-origin-resource-policy").unwrap(), "same-origin");
+    assert_eq!(hdrs.get("alt-svc").unwrap(), "h3=\":443\"; ma=86400");
+    assert!(hdrs.get("permissions-policy").unwrap().to_str().unwrap().contains("camera=()"));
+
+    // D. IETF application/health+json probe
+    let health_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/health/live").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(health_res.status(), StatusCode::OK);
+    assert!(health_res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("application/health+json"));
 }

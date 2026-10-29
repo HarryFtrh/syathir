@@ -561,6 +561,7 @@ async fn test_security_headers_dynamic_config() {
             frame_options: "DENY".to_string(),
             referrer_policy: "no-referrer".to_string(),
             permissions_policy: "geolocation=()".to_string(),
+            ..Default::default()
         },
         ..Default::default()
     };

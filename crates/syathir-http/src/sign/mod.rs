@@ -1,7 +1,10 @@
 //! Signed URLs — temporary HMAC links.
 
 pub mod webhook;
-pub use webhook::{WebhookVerifier, DEFAULT_WEBHOOK_TOLERANCE_SECS};
+pub use webhook::{
+    WebhookVerifier, DEFAULT_WEBHOOK_TOLERANCE_SECS, HEADER_WEBHOOK_ID, HEADER_WEBHOOK_SIGNATURE,
+    HEADER_WEBHOOK_TIMESTAMP,
+};
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};

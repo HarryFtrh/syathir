@@ -4,8 +4,10 @@
 
 pub mod acme;
 pub mod broadcast;
+pub mod cache_control;
 pub mod client;
 pub mod csrf;
+pub mod drain;
 pub mod etag;
 pub mod health;
 pub mod idempotency;
@@ -33,7 +35,9 @@ pub use acme::AcmeConfig;
 pub use broadcast::{
     BroadcastClusterDriver, BroadcastHub, BroadcastMessage, RedisBroadcastClusterDriver,
 };
+pub use cache_control::{CacheControl, WithCacheControl};
 pub use client::{Http, HttpClient, HttpClientError, HttpFake, HttpResponse, RecordedRequest};
+pub use drain::{connection_drain_middleware, ConnectionDrainState};
 pub use sse::{sse, SseEvent, SseStream};
 pub use versioning::{
     api_version_middleware, ApiVersion, ApiVersionConfig, ApiVersionStrategy,
@@ -45,7 +49,7 @@ pub use ws::{
 };
 pub use health::{
     comprehensive_health_handler, liveness_probe_handler, readiness_probe_handler,
-    ComponentHealth, HealthCheckRegistry, HealthReport, HealthStatus,
+    ComponentHealth, HealthCheckRegistry, HealthReport, HealthStatus, HEALTH_JSON_MIME,
 };
 pub use maintenance::{maintenance_middleware, MaintenanceConfig, MaintenancePayload};
 pub use metrics::{
@@ -56,7 +60,10 @@ pub use openapi_ui::{render_scalar_html, render_swagger_html};
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
 pub use queue_ui::{queue_dashboard_routes, render_queue_dashboard_html, QueueDashboardState};
 pub use resource::{Resource, ResourceObject};
-pub use sign::{UrlSigner, WebhookVerifier};
+pub use sign::{
+    UrlSigner, WebhookVerifier, HEADER_WEBHOOK_ID, HEADER_WEBHOOK_SIGNATURE,
+    HEADER_WEBHOOK_TIMESTAMP,
+};
 pub use etag::{compute_etag, etag_middleware, matches_if_none_match};
 pub use problem::{InvalidParam, ProblemDetails, PROBLEM_JSON_MIME};
 pub use server_timing::{
@@ -495,14 +502,8 @@ impl App {
     /// - `/healthz` & `/health/live`: Pure in-memory process check, always returns HTTP 200 OK.
     /// - `/readyz` & `/health/ready`: Default returns HTTP 200 OK, or executes dependency check configured by [`App::with_readiness_probe`].
     pub fn with_health_checks(self) -> Self {
-        let live_handler = || async {
-            crate::Json(serde_json::json!({
-                "status": "up",
-                "live": true
-            }))
-        };
-        self.route("/healthz", crate::routing::get(live_handler))
-            .route("/health/live", crate::routing::get(live_handler))
+        self.route("/healthz", crate::routing::get(crate::health::liveness_probe_handler))
+            .route("/health/live", crate::routing::get(crate::health::liveness_probe_handler))
             .route("/readyz", crate::routing::get(readyz_handler))
             .route("/health/ready", crate::routing::get(readyz_handler))
     }
@@ -522,12 +523,7 @@ impl App {
             }
         };
         self.route("/healthz", crate::routing::get(eval_fn.clone()))
-            .route("/health/live", crate::routing::get(|| async {
-                crate::Json(serde_json::json!({
-                    "status": "up",
-                    "live": true
-                }))
-            }))
+            .route("/health/live", crate::routing::get(crate::health::liveness_probe_handler))
             .route("/readyz", crate::routing::get(eval_fn.clone()))
             .route("/health/ready", crate::routing::get(eval_fn))
     }
