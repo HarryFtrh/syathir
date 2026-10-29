@@ -190,6 +190,9 @@ pub trait AppQueueExt {
     #[cfg(feature = "database-queue")]
     /// Wire database queue: registers [`DatabaseQueue`] in container & extensions.
     fn with_database_queue(self, queue: DatabaseQueue) -> Self;
+
+    /// Mount Syathir Queue Monitor Dashboard at the given path prefix (e.g. `"/queue"` or `"/admin/jobs"`).
+    fn with_queue_dashboard(self, prefix: &str, queue: Arc<dyn syathir_queue::Queue>, app_name: &str) -> Self;
 }
 
 #[cfg(feature = "queue")]
@@ -218,6 +221,11 @@ impl AppQueueExt for App {
             .with_extension(queue)
             .set_service(dyn_queue.clone())
             .with_extension(dyn_queue)
+    }
+
+    fn with_queue_dashboard(self, prefix: &str, queue: Arc<dyn syathir_queue::Queue>, app_name: &str) -> Self {
+        let state = syathir_http::QueueDashboardState::new(queue, app_name);
+        self.nest(prefix, syathir_http::queue_dashboard_routes(state))
     }
 }
 
@@ -280,7 +288,12 @@ pub trait AppLimiterExt {
 #[cfg(feature = "limiter")]
 impl AppLimiterExt for App {
     fn with_limiter(self, limiter: Limiter) -> Self {
-        self.set_service(limiter.clone()).with_extension(limiter)
+        self.set_service(limiter.clone())
+            .with_extension(limiter.clone())
+            .layer(axum::middleware::from_fn_with_state(
+                limiter,
+                syathir_limiter::rate_limit_middleware,
+            ))
     }
 
     fn with_tiered_limiter(self, limiter: TieredLimiter) -> Self {
@@ -429,16 +442,53 @@ impl AppBootExt for App {
             #[cfg(feature = "storage")]
             {
                 let mut storage = syathir_storage::Storage::with_local(&config.storage.local_root);
-                if !config.storage.default_disk.trim().is_empty()
-                    && config.storage.default_disk != "local"
-                {
-                    let disk = syathir_storage::Disk::new(std::sync::Arc::new(
-                        syathir_storage::LocalDisk::new(&config.storage.local_root),
-                    ));
-                    storage.register(config.storage.default_disk.clone(), disk);
+                let default_disk = config.storage.default_disk.trim();
+                if !default_disk.is_empty() && default_disk != "local" {
+                    match default_disk {
+                        "memory" => {
+                            let disk = syathir_storage::Disk::new(std::sync::Arc::new(
+                                syathir_storage::MemoryDisk::default(),
+                            ));
+                            storage.register("memory", disk);
+                        }
+                        #[cfg(feature = "s3")]
+                        "s3" => {
+                            let s3_bucket = std::env::var("AWS_BUCKET").or_else(|_| std::env::var("S3_BUCKET"));
+                            let s3_region = std::env::var("AWS_DEFAULT_REGION")
+                                .or_else(|_| std::env::var("S3_REGION"))
+                                .unwrap_or_else(|_| "us-east-1".to_string());
+                            let s3_key = std::env::var("AWS_ACCESS_KEY_ID").or_else(|_| std::env::var("S3_ACCESS_KEY_ID"));
+                            let s3_secret = std::env::var("AWS_SECRET_ACCESS_KEY").or_else(|_| std::env::var("S3_SECRET_ACCESS_KEY"));
+                            let s3_endpoint = std::env::var("AWS_ENDPOINT").or_else(|_| std::env::var("S3_ENDPOINT")).ok();
+
+                            if let (Ok(bucket), Ok(key), Ok(secret)) = (s3_bucket, s3_key, s3_secret) {
+                                let mut s3_conf = syathir_storage::S3Config::new(bucket, s3_region, key, secret);
+                                if let Some(endpoint) = s3_endpoint {
+                                    s3_conf = s3_conf.endpoint(endpoint);
+                                }
+                                let s3_driver = syathir_storage::S3Driver::new(s3_conf)?;
+                                storage.register("s3", syathir_storage::Disk::new(std::sync::Arc::new(s3_driver)));
+                            } else {
+                                return Err(syathir_core::SyathirError::Config(
+                                    "STORAGE_DISK=s3 requires AWS_BUCKET, AWS_ACCESS_KEY_ID, and AWS_SECRET_ACCESS_KEY environment variables".into(),
+                                ));
+                            }
+                        }
+                        #[cfg(not(feature = "s3"))]
+                        "s3" => {
+                            return Err(syathir_core::SyathirError::Config(
+                                "STORAGE_DISK is set to 's3', but the 's3' Cargo feature is not enabled on syathir / syathir-storage".into(),
+                            ));
+                        }
+                        other => {
+                            return Err(syathir_core::SyathirError::Config(format!(
+                                "Unsupported storage default disk '{other}'"
+                            )));
+                        }
+                    }
                 }
-                if !config.storage.default_disk.trim().is_empty() {
-                    storage.set_default(&config.storage.default_disk);
+                if !default_disk.is_empty() {
+                    storage.set_default(default_disk);
                 }
                 app = app.with_storage(storage);
             }
@@ -475,11 +525,12 @@ impl AppBootExt for App {
 
             // 4. Job Queue (explicit driver selection via `config.queue.driver`)
             #[cfg(feature = "queue")]
+            let job_registry = syathir_queue::JobRegistry::new();
+            #[cfg(feature = "queue")]
             {
-                let job_registry = syathir_queue::JobRegistry::new();
                 #[cfg(feature = "event")]
                 syathir_event::register_event_jobs(&job_registry);
-                app = app.with_extension(job_registry);
+                app = app.with_extension(job_registry.clone());
 
                 let driver = config.queue.driver.trim().to_ascii_lowercase();
                 match driver.as_str() {
@@ -552,52 +603,60 @@ impl AppBootExt for App {
                 app = app.with_inertia(syathir_inertia::InertiaConfig::default());
             }
 
-            // 6. View Engine & default welcome landing page
+            // 6. View Engine & optional default welcome landing page
             #[cfg(feature = "view")]
             {
-                use axum::response::IntoResponse;
                 let engine = syathir_view::ViewEngine::default();
-                let engine_clone = engine.clone();
-                let app_name = config.server.name.clone();
+                app = app.with_view_engine(engine.clone());
 
-                app = app.with_view_engine(engine).route(
-                    "/",
-                    axum::routing::get(move |headers: axum::http::HeaderMap| {
-                        let ve = engine_clone.clone();
-                        let app_name = app_name.clone();
-                        async move {
-                            let accepts_json = headers
-                                .get(axum::http::header::ACCEPT)
-                                .and_then(|v| v.to_str().ok())
-                                .map(|s| s.contains("application/json") && !s.contains("text/html"))
-                                .unwrap_or(false);
+                let show_welcome = std::env::var("APP_WELCOME_PAGE")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
 
-                            if accepts_json {
-                                return (
-                                    [(axum::http::header::CONTENT_TYPE, "application/json")],
-                                    serde_json::json!({
-                                        "framework": "Syathir",
-                                        "app": app_name,
-                                        "status": "healthy"
-                                    })
-                                    .to_string(),
-                                )
-                                    .into_response();
+                if show_welcome {
+                    use axum::response::IntoResponse;
+                    let engine_clone = engine;
+                    let app_name = config.server.name.clone();
+
+                    app = app.route(
+                        "/",
+                        axum::routing::get(move |headers: axum::http::HeaderMap| {
+                            let ve = engine_clone.clone();
+                            let app_name = app_name.clone();
+                            async move {
+                                let accepts_json = headers
+                                    .get(axum::http::header::ACCEPT)
+                                    .and_then(|v| v.to_str().ok())
+                                    .map(|s| s.contains("application/json") && !s.contains("text/html"))
+                                    .unwrap_or(false);
+
+                                if accepts_json {
+                                    return (
+                                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                                        serde_json::json!({
+                                            "framework": "Syathir",
+                                            "app": app_name,
+                                            "status": "healthy"
+                                        })
+                                        .to_string(),
+                                    )
+                                        .into_response();
+                                }
+
+                                let html = ve
+                                    .render(
+                                        "welcome",
+                                        &serde_json::json!({
+                                            "app_name": app_name,
+                                            "status": "Healthy & Operational"
+                                        }),
+                                    )
+                                    .unwrap_or_else(|e| format!("<h1>Error rendering template: {e}</h1>"));
+                                axum::response::Html(html).into_response()
                             }
-
-                            let html = ve
-                                .render(
-                                    "welcome",
-                                    &serde_json::json!({
-                                        "app_name": app_name,
-                                        "status": "Healthy & Operational"
-                                    }),
-                                )
-                                .unwrap_or_else(|e| format!("<h1>Error rendering template: {e}</h1>"));
-                            axum::response::Html(html).into_response()
-                        }
-                    }),
-                );
+                        }),
+                    );
+                }
             }
 
             // 7. i18n
@@ -625,6 +684,8 @@ impl AppBootExt for App {
             #[cfg(feature = "mail")]
             {
                 let mail = syathir_mail::Mail::from_config(&config.mail)?;
+                #[cfg(feature = "queue")]
+                syathir_mail::register_mail_jobs(&job_registry, mail.clone());
                 app = app.with_mail(mail);
             }
 
@@ -676,8 +737,8 @@ impl AppBootExt for App {
                 app = app.with_scout(scout);
             }
 
-            // 14. Standard Security Headers
-            app = app.with_security_headers();
+            // 14. Standard Defaults: Security Headers + CORS + HTTP tracing + Body Limit
+            app = app.with_defaults();
 
             // 15. Public static assets auto-serving (public/ mounted to /public and root assets fallback)
             app = app.with_public_dir();

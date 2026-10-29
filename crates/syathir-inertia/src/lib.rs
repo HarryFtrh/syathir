@@ -1,4 +1,4 @@
-//! Syathir Inertia — Production-Grade Inertia.js protocol adapter for Rust on Axum.
+//! Syathir Inertia — Inertia.js v2 protocol adapter for Rust on Axum.
 //!
 //! Conforms strictly to the modern Inertia.js protocol specification:
 //! - Full initial browser requests return HTML bootstraps with `<div id="app" data-page="...">`.
@@ -17,6 +17,7 @@ pub mod headers;
 pub mod page;
 pub mod redirect;
 pub mod response;
+pub mod view;
 
 pub use config::InertiaConfig;
 pub use error::InertiaError;
@@ -24,6 +25,7 @@ pub use extractor::Inertia;
 pub use headers::*;
 pub use page::InertiaPage;
 pub use response::InertiaResponse;
+pub use view::{escape_html, render, render_template, view, ViewEngine};
 
 #[cfg(test)]
 mod tests {

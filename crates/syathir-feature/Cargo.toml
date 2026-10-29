@@ -1,0 +1,18 @@
+[package]
+name = "syathir-feature"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Feature flags and gradual rollout engine for Syathir (Pennant-style)"
+
+[dependencies]
+syathir-core = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

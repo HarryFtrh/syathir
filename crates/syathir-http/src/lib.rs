@@ -4,44 +4,76 @@
 
 pub mod acme;
 pub mod broadcast;
+pub mod client;
 pub mod csrf;
+pub mod etag;
 pub mod health;
 pub mod idempotency;
+pub mod limiter;
+pub mod maintenance;
 pub mod metrics;
 pub mod middleware;
 pub mod openapi_ui;
 pub mod pagination;
+pub mod problem;
+pub mod queue_ui;
 pub mod rate_limit;
+pub mod resource;
 pub mod response;
 pub mod routing;
 pub mod scope;
+pub mod server_timing;
+pub mod sign;
+pub mod sse;
 pub mod upload;
 pub mod versioning;
 pub mod ws;
 
 pub use acme::AcmeConfig;
-pub use broadcast::{BroadcastHub, BroadcastMessage};
+pub use broadcast::{
+    BroadcastClusterDriver, BroadcastHub, BroadcastMessage, RedisBroadcastClusterDriver,
+};
+pub use client::{Http, HttpClient, HttpClientError, HttpFake, HttpResponse, RecordedRequest};
+pub use sse::{sse, SseEvent, SseStream};
 pub use versioning::{
     api_version_middleware, ApiVersion, ApiVersionConfig, ApiVersionStrategy,
 };
 pub use ws::{
-    compute_accept_key, decode_frame, encode_frame, read_frame, validate_handshake, write_frame,
-    Message as WsMessage, WebSocketHub, WsError,
+    compute_accept_key, decode_client_frame, decode_frame, encode_frame, read_frame, validate_handshake,
+    validate_handshake_with_origins, write_frame, Message as WsMessage, MessageAssembler,
+    WebSocketHub, WsError,
 };
 pub use health::{
-    comprehensive_health_handler, ComponentHealth, HealthCheckRegistry, HealthReport, HealthStatus,
+    comprehensive_health_handler, liveness_probe_handler, readiness_probe_handler,
+    ComponentHealth, HealthCheckRegistry, HealthReport, HealthStatus,
 };
+pub use maintenance::{maintenance_middleware, MaintenanceConfig, MaintenancePayload};
 pub use metrics::{
     prometheus_metrics_handler, prometheus_metrics_middleware, PrometheusMetrics,
     DEFAULT_LATENCY_BUCKETS,
 };
 pub use openapi_ui::{render_scalar_html, render_swagger_html};
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
+pub use queue_ui::{queue_dashboard_routes, render_queue_dashboard_html, QueueDashboardState};
+pub use resource::{Resource, ResourceObject};
+pub use sign::{UrlSigner, WebhookVerifier};
+pub use etag::{compute_etag, etag_middleware, matches_if_none_match};
+pub use problem::{InvalidParam, ProblemDetails, PROBLEM_JSON_MIME};
+pub use server_timing::{
+    server_timing_middleware, ServerTiming, ServerTimingMetric, HEADER_SERVER_TIMING,
+};
+pub use limiter::{Limiter, LimiterDriver, MemoryLimiter, TieredLimiter};
+pub use middleware::{
+    log_request, request_id_middleware, security_headers_middleware, w3c_trace_context_middleware,
+    RequestId, W3cBaggage, W3cTraceContext, HEADER_BAGGAGE, HEADER_REQUEST_ID, HEADER_TRACEPARENT,
+    HEADER_TRACESTATE,
+};
 
 pub use upload::{MultipartForm, UploadConfig, UploadedFile};
 
 // Full Axum and HTTP crate re-exports for batteries-included developer experience
 pub use axum;
+pub use futures_util;
 pub use axum::body::{Body, Bytes};
 pub use axum::extract::{
     ConnectInfo, Extension, Form, FromRequest, FromRequestParts, MatchedPath, OriginalUri, Path,
@@ -79,8 +111,6 @@ use tower::Service;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::info;
-
-use crate::middleware::log_request;
 
 /// Fluent application builder — bootstrap config and register routes.
 ///
@@ -289,6 +319,26 @@ impl App {
         self.layer(from_fn(log_request))
     }
 
+    /// Enforce end-to-end `X-Request-ID` tracing across logs and response headers.
+    pub fn with_request_id(self) -> Self {
+        self.layer(from_fn(request_id_middleware))
+    }
+
+    /// Enforce W3C Trace Context (`traceparent` / `tracestate`) distributed tracing standard.
+    pub fn with_w3c_trace(self) -> Self {
+        self.layer(from_fn(w3c_trace_context_middleware))
+    }
+
+    /// Enforce RFC 9110 HTTP Caching (`ETag` & `If-None-Match` -> `304 Not Modified`).
+    pub fn with_etag(self) -> Self {
+        self.layer(from_fn(etag_middleware))
+    }
+
+    /// Enforce W3C Server-Timing header performance breakdown.
+    pub fn with_server_timing(self) -> Self {
+        self.layer(from_fn(server_timing_middleware))
+    }
+
     /// Apply in-memory sliding-window rate limiting with standard defaults.
     pub fn with_rate_limit(self, max_requests: u32, window: std::time::Duration) -> Self {
         let limiter = RateLimiter::new(max_requests, window);
@@ -310,7 +360,7 @@ impl App {
             .layer(axum::Extension(csrf))
     }
 
-    /// Configure automatic Let's Encrypt ACME SSL certificate provisioning.
+    /// Store ACME configuration descriptor in application extensions for companion webroot runners.
     pub fn with_acme(self, config: AcmeConfig) -> Self {
         self.layer(axum::Extension(config))
     }
@@ -427,41 +477,59 @@ impl App {
             .layer(axum::Extension(store))
     }
 
-    /// Register liveness probe (`/healthz`) and default readiness probe (`/readyz`).
-    ///
-    /// - `/healthz` (Liveness): Pure in-memory process check, always returns HTTP 200 OK.
-    /// - `/readyz` (Readiness): Default returns HTTP 200 OK, or executes dependency check configured by [`App::with_readiness_probe`].
-    pub fn with_health_checks(self) -> Self {
-        self.route(
-            "/healthz",
-            crate::routing::get(|| async {
-                crate::Json(serde_json::json!({
-                    "status": "ok",
-                    "live": true
-                }))
-            }),
-        )
-        .route("/readyz", crate::routing::get(readyz_handler))
+    /// Enable application maintenance mode checking `storage/down.json`.
+    pub fn with_default_maintenance(self) -> Self {
+        self.with_maintenance(MaintenanceConfig::default())
     }
 
-    /// Register a comprehensive multi-component health registry at `/healthz`.
+    /// Enable application maintenance mode with custom configuration.
+    pub fn with_maintenance(self, config: MaintenanceConfig) -> Self {
+        self.layer(axum::middleware::from_fn(move |req, next| {
+            let cfg = config.clone();
+            async move { maintenance_middleware(cfg, req, next).await }
+        }))
+    }
+
+    /// Register Kubernetes liveness (`/healthz`, `/health/live`) and readiness (`/readyz`, `/health/ready`) probes.
+    ///
+    /// - `/healthz` & `/health/live`: Pure in-memory process check, always returns HTTP 200 OK.
+    /// - `/readyz` & `/health/ready`: Default returns HTTP 200 OK, or executes dependency check configured by [`App::with_readiness_probe`].
+    pub fn with_health_checks(self) -> Self {
+        let live_handler = || async {
+            crate::Json(serde_json::json!({
+                "status": "up",
+                "live": true
+            }))
+        };
+        self.route("/healthz", crate::routing::get(live_handler))
+            .route("/health/live", crate::routing::get(live_handler))
+            .route("/readyz", crate::routing::get(readyz_handler))
+            .route("/health/ready", crate::routing::get(readyz_handler))
+    }
+
+    /// Register a comprehensive multi-component health registry at `/healthz` and `/health/ready`.
     ///
     /// Evaluates all registered dependency checks and returns a detailed JSON diagnostic
     /// report with HTTP 200 OK or HTTP 503 Service Unavailable.
     pub fn with_health_registry(self, registry: Arc<HealthCheckRegistry>) -> Self {
-        self.route(
-            "/healthz",
-            crate::routing::get({
-                let reg = registry.clone();
-                move || {
-                    let reg = reg.clone();
-                    async move {
-                        reg.evaluate().await
-                    }
+        let eval_fn = {
+            let reg = registry.clone();
+            move || {
+                let reg = reg.clone();
+                async move {
+                    reg.evaluate().await
                 }
-            }),
-        )
-        .route("/readyz", crate::routing::get(readyz_handler))
+            }
+        };
+        self.route("/healthz", crate::routing::get(eval_fn.clone()))
+            .route("/health/live", crate::routing::get(|| async {
+                crate::Json(serde_json::json!({
+                    "status": "up",
+                    "live": true
+                }))
+            }))
+            .route("/readyz", crate::routing::get(eval_fn.clone()))
+            .route("/health/ready", crate::routing::get(eval_fn))
     }
 
     /// Attach a custom dependency readiness probe (e.g. database ping) to `/readyz`.
@@ -535,10 +603,11 @@ impl App {
     /// Attach a multi-channel real-time broadcast engine (`BroadcastHub`) and mount SSE route.
     ///
     /// Exposes a stream endpoint at `route_path` (e.g. `"/events/{channel}"`).
+    /// Channel authorizations (public vs private/presence channels) are verified automatically.
     pub fn with_broadcast(mut self, hub: std::sync::Arc<broadcast::BroadcastHub>, route_path: &str) -> Self {
         self.router = self.router.route(
             route_path,
-            crate::routing::get(broadcast::sse_channel_handler).with_state(hub),
+            crate::routing::get(broadcast::authorized_sse_channel_handler).with_state(hub),
         );
         self
     }

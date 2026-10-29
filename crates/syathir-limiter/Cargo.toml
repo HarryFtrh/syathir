@@ -8,9 +8,10 @@ repository.workspace = true
 
 [features]
 default = []
-redis-driver = ["dep:redis"]
+redis-driver = ["dep:redis", "syathir-http/redis"]
 
 [dependencies]
+syathir-http = { workspace = true }
 syathir-core = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }

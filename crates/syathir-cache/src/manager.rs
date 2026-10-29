@@ -237,9 +237,8 @@ impl Cache {
 
                     tokio::spawn(async move {
                         let fk_target = fk.clone();
-                        let swr_key = format!("swr:{fk}");
                         let _ = sf
-                            .execute(&swr_key, move || async move {
+                            .execute(&fk, move || async move {
                                 match fetcher().await {
                                     Ok(fresh) => {
                                         let new_entry =

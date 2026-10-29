@@ -464,9 +464,11 @@ impl HttpWebhookChannel {
         serde_json::json!({ "text": text.into() })
     }
 
-    /// Build a standard Discord webhook JSON payload.
+    /// Build a standard Discord webhook JSON payload (clamped to Discord's 2000-character ceiling).
     pub fn discord(content: impl Into<String>) -> Value {
-        serde_json::json!({ "content": content.into() })
+        let text = content.into();
+        let clamped: String = text.chars().take(2000).collect();
+        serde_json::json!({ "content": clamped })
     }
 }
 

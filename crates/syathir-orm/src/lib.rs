@@ -7,13 +7,15 @@ pub mod clickhouse;
 mod db;
 mod migrate;
 pub mod replicated;
+pub mod seeder;
 pub mod soft_delete;
 
 pub use audit::{AuditLog, AuditLogger, Auditable};
+pub use seeder::{DatabaseSeeder, Faker, FixtureLoader, FixtureReport, FixtureTable, Seeder};
 pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
 
 pub use clickhouse::{ClickHouseClient, ClickHouseConfig, ClickHouseDdl};
-pub use db::{Backend, Db, DbOptions};
+pub use db::{is_retryable_tx_error, Backend, Db, DbOptions};
 pub use migrate::{
     boot_database, boot_database_url, boot_sqlite, resolve_database_url, MigrationFile,
     MigrationStatus, Migrator,

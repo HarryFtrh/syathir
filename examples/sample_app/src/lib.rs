@@ -5,6 +5,11 @@ use std::sync::Arc;
 
 use syathir::module::AppModules;
 use syathir::prelude::*;
+use syathir::http::sse::{sse, SseEvent};
+use syathir::http::problem::ProblemDetails;
+use syathir::event::CloudEvent;
+use syathir::http::pagination::{PaginatedResponse, PaginationParams};
+use syathir::http::futures_util;
 
 use crate::modules::catalog::CatalogModule;
 
@@ -152,6 +157,9 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .with_health_checks()
         .with_telemetry(Arc::new(MetricsRegistry::new()))
         .with_telescope(Arc::new(Telescope::default()))
+        .with_w3c_trace()
+        .with_server_timing()
+        .with_etag()
         // ── Wire framework services (must come BEFORE module mounts) ──────────
         .with_database(db.clone())
         .with_cache(cache.clone())
@@ -322,7 +330,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // Streaming Storage Download (zero-copy AsyncRead streaming)
+        // Streaming Storage Download (chunked AsyncRead streaming)
         .route(
             "/storage/stream/{filename}",
             get({
@@ -512,6 +520,49 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                     StatusCode::OK,
                     Json(serde_json::json!({ "status": "processed", "verified": true })),
                 )
+            }),
+        )
+        // ── W3C Server-Sent Events (SSE) AI Streaming Demo ────────────────────
+        .route(
+            "/api/stream",
+            get(|| async {
+                let chunks = vec![
+                    SseEvent::new("Halo ").event("token"),
+                    SseEvent::new("dari ").event("token"),
+                    SseEvent::new("Syathir!").event("token"),
+                ];
+                sse(futures_util::stream::iter(chunks))
+            }),
+        )
+        // ── CNCF CloudEvents 1.0 Demo ─────────────────────────────────────────
+        .route(
+            "/api/cloudevents",
+            get(|| async {
+                let event = CloudEvent::new(
+                    "/services/catalog",
+                    "com.syathir.catalog.product.viewed",
+                    serde_json::json!({ "product_id": 42, "viewer": "anonymous" }),
+                )
+                .with_subject("product_42");
+                (StatusCode::OK, Json(event))
+            }),
+        )
+        // ── RFC 8288 Link Pagination Demo ─────────────────────────────────────
+        .route(
+            "/api/items",
+            get(|q: PaginationParams| async move {
+                let items = vec!["item1", "item2", "item3"];
+                let paged = PaginatedResponse::new(items, q.page, q.per_page, 50);
+                paged.into_response_with_link("https://syathir.dev/api/items")
+            }),
+        )
+        // ── RFC 9457 Problem Details Demo ─────────────────────────────────────
+        .route(
+            "/api/problem-demo",
+            get(|| async {
+                ProblemDetails::new(StatusCode::UNPROCESSABLE_ENTITY, "Unprocessable Content")
+                    .detail("Simulated validation error for testing RFC 9457")
+                    .with_invalid_param("email", "must be a valid email format")
             }),
         )
         // ── Mount Catalog Bounded Context ─────────────────────────────────────

@@ -190,6 +190,30 @@ impl Parser {
                         target_model,
                         pivot_table,
                     });
+                } else if dir_name.eq_ignore_ascii_case("morph")
+                    || dir_name.eq_ignore_ascii_case("morphs")
+                    || dir_name.eq_ignore_ascii_case("polymorphic")
+                {
+                    self.expect_token(TokenKind::LParen)?;
+                    let morph_name = self.expect_ident()?;
+                    self.expect_token(TokenKind::RParen)?;
+                    let type_col = format!("{morph_name}_type");
+                    let id_col = format!("{morph_name}_id");
+                    fields.push(FieldDef {
+                        name: id_col.clone(),
+                        field_type: FieldType::Id,
+                        optional: false,
+                        attributes: Vec::new(),
+                        span: dir_span,
+                    });
+                    fields.push(FieldDef {
+                        name: type_col.clone(),
+                        field_type: FieldType::String(None),
+                        optional: false,
+                        attributes: Vec::new(),
+                        span: dir_span,
+                    });
+                    composite_indexes.push(vec![type_col, id_col]);
                 } else {
                     self.expect_token(TokenKind::LParen)?;
                     let mut cols = Vec::new();
@@ -654,6 +678,9 @@ impl Parser {
                         || name.eq_ignore_ascii_case("id")
                         || name.eq_ignore_ascii_case("manytomany")
                         || name.eq_ignore_ascii_case("many_to_many")
+                        || name.eq_ignore_ascii_case("morph")
+                        || name.eq_ignore_ascii_case("morphs")
+                        || name.eq_ignore_ascii_case("polymorphic")
                     {
                         if let Some(tok2) = self.tokens.get(self.cursor + 2) {
                             return tok2.kind == TokenKind::LParen;
@@ -707,6 +734,14 @@ impl Parser {
                     let val = s.clone();
                     self.advance();
                     Ok(val)
+                }
+                TokenKind::Model => {
+                    self.advance();
+                    Ok("model".to_string())
+                }
+                TokenKind::Enum => {
+                    self.advance();
+                    Ok("enum".to_string())
                 }
                 TokenKind::Scope => {
                     self.advance();

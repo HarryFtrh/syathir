@@ -1,0 +1,302 @@
+//! Static database fixtures loader from JSON and CSV files.
+//!
+//! Automatically populates database tables from static reference files
+//! (e.g. `database/fixtures/countries.json` or `database/fixtures/roles.csv`)
+//! without requiring manual seeder code.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value};
+use serde_json::Value as JsonValue;
+use syathir_core::{Result, SyathirError};
+
+/// Summary report of loaded fixtures.
+#[derive(Clone, Debug, Default)]
+pub struct FixtureReport {
+    /// Number of tables populated
+    pub tables_count: usize,
+    /// Total number of rows inserted across all tables
+    pub total_rows: usize,
+    /// Per-table row counts: table_name -> row_count
+    pub details: HashMap<String, usize>,
+}
+
+/// A parsed fixture table containing rows of key-value pairs.
+#[derive(Clone, Debug)]
+pub struct FixtureTable {
+    pub table_name: String,
+    pub rows: Vec<HashMap<String, JsonValue>>,
+}
+
+impl FixtureTable {
+    /// Parse a JSON file containing an array of objects.
+    pub fn from_json_file(path: &Path) -> Result<Self> {
+        let content = fs::read_to_string(path)
+            .map_err(|e| SyathirError::Config(format!("Failed to read fixture file {:?}: {e}", path)))?;
+        let table_name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("fixture")
+            .to_string();
+
+        let val: JsonValue = serde_json::from_str(&content)
+            .map_err(|e| SyathirError::Config(format!("Invalid JSON in {:?}: {e}", path)))?;
+
+        let array = match val {
+            JsonValue::Array(arr) => arr,
+            JsonValue::Object(obj) => vec![JsonValue::Object(obj)],
+            _ => {
+                return Err(SyathirError::Config(format!(
+                    "Fixture JSON in {:?} must be an array of objects",
+                    path
+                )))
+            }
+        };
+
+        let mut rows = Vec::with_capacity(array.len());
+        for item in array {
+            if let JsonValue::Object(map) = item {
+                rows.push(map.into_iter().collect());
+            }
+        }
+
+        Ok(Self { table_name, rows })
+    }
+
+    /// Parse a CSV file (first row is headers).
+    pub fn from_csv_file(path: &Path) -> Result<Self> {
+        let content = fs::read_to_string(path)
+            .map_err(|e| SyathirError::Config(format!("Failed to read CSV {:?}: {e}", path)))?;
+        let table_name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("fixture")
+            .to_string();
+
+        let mut lines = content.lines().filter(|l| !l.trim().is_empty());
+        let header_line = match lines.next() {
+            Some(h) => h,
+            None => return Ok(Self { table_name, rows: Vec::new() }),
+        };
+
+        let headers: Vec<String> = parse_csv_line(header_line);
+        let mut rows = Vec::new();
+
+        for line in lines {
+            let fields = parse_csv_line(line);
+            let mut row = HashMap::new();
+            for (i, h) in headers.iter().enumerate() {
+                if let Some(field_val) = fields.get(i) {
+                    row.insert(h.clone(), parse_inferred_value(field_val));
+                }
+            }
+            if !row.is_empty() {
+                rows.push(row);
+            }
+        }
+
+        Ok(Self { table_name, rows })
+    }
+}
+
+/// Helper to parse a single line of CSV supporting double quotes.
+fn parse_csv_line(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if in_quotes => {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    current.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            }
+            '"' => {
+                in_quotes = true;
+            }
+            ',' if !in_quotes => {
+                fields.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => {
+                current.push(c);
+            }
+        }
+    }
+    fields.push(current.trim().to_string());
+    fields
+}
+
+/// Infer primitive JSON types from CSV string values.
+fn parse_inferred_value(s: &str) -> JsonValue {
+    let trimmed = s.trim();
+    if trimmed.eq_ignore_ascii_case("true") {
+        return JsonValue::Bool(true);
+    }
+    if trimmed.eq_ignore_ascii_case("false") {
+        return JsonValue::Bool(false);
+    }
+    if trimmed.eq_ignore_ascii_case("null") {
+        return JsonValue::Null;
+    }
+    if let Ok(int_val) = trimmed.parse::<i64>() {
+        return JsonValue::Number(int_val.into());
+    }
+    if let Ok(float_val) = trimmed.parse::<f64>() {
+        if let Some(num) = serde_json::Number::from_f64(float_val) {
+            return JsonValue::Number(num);
+        }
+    }
+    JsonValue::String(trimmed.to_string())
+}
+
+/// Loader engine for reading and inserting fixtures into a database connection.
+pub struct FixtureLoader;
+
+impl FixtureLoader {
+    /// Load all `.json` and `.csv` fixtures from a directory.
+    pub async fn load_directory(
+        db: &DatabaseConnection,
+        dir_path: &Path,
+    ) -> Result<FixtureReport> {
+        if !dir_path.exists() {
+            return Ok(FixtureReport::default());
+        }
+
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir_path)
+            .map_err(|e| SyathirError::Config(format!("Failed to read fixture directory {:?}: {e}", dir_path)))?
+            .filter_map(|e| e.ok().map(|ent| ent.path()))
+            .filter(|p| {
+                if let Some(ext) = p.extension().and_then(|x| x.to_str()) {
+                    ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("csv")
+                } else {
+                    false
+                }
+            })
+            .collect();
+
+        // Sort alphabetically so fixtures load in deterministic order
+        entries.sort();
+
+        let mut report = FixtureReport::default();
+
+        for file_path in entries {
+            let ext = file_path
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            let table = if ext == "json" {
+                FixtureTable::from_json_file(&file_path)?
+            } else if ext == "csv" {
+                FixtureTable::from_csv_file(&file_path)?
+            } else {
+                continue;
+            };
+
+            let inserted_count = Self::insert_table(db, &table).await?;
+            report.tables_count += 1;
+            report.total_rows += inserted_count;
+            report.details.insert(table.table_name, inserted_count);
+        }
+
+        Ok(report)
+    }
+
+    /// Insert rows of a single fixture table into database.
+    pub async fn insert_table(
+        db: &DatabaseConnection,
+        table: &FixtureTable,
+    ) -> Result<usize> {
+        if table.rows.is_empty() {
+            return Ok(0);
+        }
+
+        let backend = db.get_database_backend();
+        let mut count = 0;
+
+        for row in &table.rows {
+            if row.is_empty() {
+                continue;
+            }
+
+            let mut cols = Vec::new();
+            let mut placeholders = Vec::new();
+            let mut values = Vec::new();
+
+            for (idx, (col_name, json_val)) in row.iter().enumerate() {
+                cols.push(col_name.clone());
+
+                let param_placeholder = match backend {
+                    DatabaseBackend::Postgres => format!("${}", idx + 1),
+                    DatabaseBackend::Sqlite | DatabaseBackend::MySql => "?".to_string(),
+                };
+                placeholders.push(param_placeholder);
+
+                let sea_val = match json_val {
+                    JsonValue::Null => Value::String(None),
+                    JsonValue::Bool(b) => Value::Bool(Some(*b)),
+                    JsonValue::Number(n) => {
+                        if let Some(i) = n.as_i64() {
+                            Value::BigInt(Some(i))
+                        } else if let Some(f) = n.as_f64() {
+                            Value::Double(Some(f))
+                        } else {
+                            Value::String(Some(Box::new(n.to_string())))
+                        }
+                    }
+                    JsonValue::String(s) => Value::String(Some(Box::new(s.clone()))),
+                    other => Value::String(Some(Box::new(other.to_string()))),
+                };
+                values.push(sea_val);
+            }
+
+            let sql = format!(
+                "INSERT INTO \"{}\" ({}) VALUES ({})",
+                table.table_name,
+                cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", "),
+                placeholders.join(", ")
+            );
+
+            let stmt = Statement::from_sql_and_values(backend, sql, values);
+            db.execute(stmt)
+                .await
+                .map_err(|e| SyathirError::Database(format!("Failed to insert fixture into '{}': {e}", table.table_name)))?;
+
+            count += 1;
+        }
+
+        Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_csv_lines() {
+        let line = r#"1, "Jakarta, Special Capital Region", true, 42.5"#;
+        let fields = parse_csv_line(line);
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields[0], "1");
+        assert_eq!(fields[1], "Jakarta, Special Capital Region");
+        assert_eq!(fields[2], "true");
+        assert_eq!(fields[3], "42.5");
+    }
+
+    #[test]
+    fn test_parse_inferred_values() {
+        assert_eq!(parse_inferred_value("true"), JsonValue::Bool(true));
+        assert_eq!(parse_inferred_value("1024"), JsonValue::Number(1024.into()));
+        assert_eq!(parse_inferred_value("hello world"), JsonValue::String("hello world".into()));
+    }
+}

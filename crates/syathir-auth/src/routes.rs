@@ -74,6 +74,9 @@ pub async fn login(
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
+    let forwarded = headers
+        .get("forwarded")
+        .and_then(|v| v.to_str().ok());
     let xff = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok());
@@ -86,8 +89,9 @@ pub async fn login(
         .as_ref()
         .map(|Extension(state)| state.config.trusted_proxies.clone())
         .unwrap_or_else(syathir_core::default_trusted_proxies);
-    let client_ip = syathir_core::extract_client_ip(
+    let client_ip = syathir_core::extract_client_ip_from_headers(
         peer_ip,
+        forwarded,
         xff,
         x_real,
         &trusted_proxies,
@@ -218,6 +222,11 @@ pub async fn logout(Extension(auth): Extension<Auth>, req: axum::extract::Reques
     {
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }
+    // W3C Clear-Site-Data Recommendation (purges cache, cookies, and storage on logout)
+    res.headers_mut().insert(
+        axum::http::header::HeaderName::from_static("clear-site-data"),
+        HeaderValue::from_static("\"cache\", \"cookies\", \"storage\""),
+    );
     res
 }
 
@@ -250,6 +259,11 @@ pub async fn logout_all(AuthUser(user): AuthUser, Extension(auth): Extension<Aut
     {
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }
+    // W3C Clear-Site-Data Recommendation (purges cache, cookies, and storage on logout)
+    res.headers_mut().insert(
+        axum::http::header::HeaderName::from_static("clear-site-data"),
+        HeaderValue::from_static("\"cache\", \"cookies\", \"storage\""),
+    );
     res
 }
 
@@ -262,6 +276,9 @@ pub async fn forgot_password(
     headers: HeaderMap,
     Json(body): Json<ForgotPasswordRequest>,
 ) -> Response {
+    let forwarded = headers
+        .get("forwarded")
+        .and_then(|v| v.to_str().ok());
     let xff = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok());
@@ -274,8 +291,9 @@ pub async fn forgot_password(
         .as_ref()
         .map(|Extension(state)| state.config.trusted_proxies.clone())
         .unwrap_or_else(syathir_core::default_trusted_proxies);
-    let client_ip = syathir_core::extract_client_ip(
+    let client_ip = syathir_core::extract_client_ip_from_headers(
         peer_ip,
+        forwarded,
         xff,
         x_real,
         &trusted_proxies,
@@ -364,6 +382,9 @@ pub async fn reset_password(
     headers: HeaderMap,
     Json(body): Json<ResetPasswordRequest>,
 ) -> Response {
+    let forwarded = headers
+        .get("forwarded")
+        .and_then(|v| v.to_str().ok());
     let xff = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok());
@@ -376,8 +397,9 @@ pub async fn reset_password(
         .as_ref()
         .map(|Extension(state)| state.config.trusted_proxies.clone())
         .unwrap_or_else(syathir_core::default_trusted_proxies);
-    let client_ip = syathir_core::extract_client_ip(
+    let client_ip = syathir_core::extract_client_ip_from_headers(
         peer_ip,
+        forwarded,
         xff,
         x_real,
         &trusted_proxies,
@@ -449,6 +471,18 @@ pub async fn reset_password(
                 "success": false,
                 "code": ERR_CODE_INVALID_RESET_TOKEN,
                 "error": "Invalid or expired password reset token"
+            })),
+        )
+            .into_response();
+    }
+
+    if body.password.trim().len() < 8 {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "success": false,
+                "code": "PASSWORD_TOO_SHORT",
+                "error": "Password must be at least 8 characters long"
             })),
         )
             .into_response();

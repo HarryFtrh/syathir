@@ -191,6 +191,81 @@ impl TestResponse {
         assert_eq!(cur, expected, "path `{path}`");
         self
     }
+
+    /// Assert that the response JSON path does NOT exist.
+    pub fn assert_json_missing(&self, path: &str) -> &Self {
+        let got = self.json();
+        let mut cur = Some(&got);
+        for part in path.split('.').filter(|p| !p.is_empty()) {
+            cur = cur.and_then(|c| match c {
+                Value::Array(arr) => part.parse::<usize>().ok().and_then(|i| arr.get(i)),
+                _ => c.get(part),
+            });
+        }
+        assert!(
+            cur.is_none(),
+            "expected json path `{path}` to be missing, but found: {:?}",
+            cur.unwrap()
+        );
+        self
+    }
+
+    /// Assert that response header matches expected string value.
+    pub fn assert_header(&self, key: &str, expected: &str) -> &Self {
+        let val = self
+            .headers
+            .get(key)
+            .unwrap_or_else(|| panic!("missing header `{key}` in response"));
+        assert_eq!(
+            val.to_str().unwrap_or(""),
+            expected,
+            "header `{key}` mismatch"
+        );
+        self
+    }
+
+    /// Assert that response is a redirect (3xx) to the expected location.
+    pub fn assert_redirect(&self, expected_location: &str) -> &Self {
+        assert!(
+            self.status.is_redirection(),
+            "expected redirection status, got {}",
+            self.status
+        );
+        self.assert_header("location", expected_location)
+    }
+
+    /// Assert that the response body text contains `needle`.
+    pub fn assert_see(&self, needle: &str) -> &Self {
+        let text = self.text();
+        assert!(
+            text.contains(needle),
+            "expected response to contain `{needle}`, but body was:\n{text}"
+        );
+        self
+    }
+
+    /// Assert that the response body text does NOT contain `needle`.
+    pub fn assert_dont_see(&self, needle: &str) -> &Self {
+        let text = self.text();
+        assert!(
+            !text.contains(needle),
+            "expected response NOT to contain `{needle}`, but it was found in:\n{text}"
+        );
+        self
+    }
+
+    /// Dump response status, headers, and body to stdout for debugging (matches Laravel `$response->dump()`).
+    pub fn dump(&self) -> &Self {
+        println!("=== Response Dump ===");
+        println!("Status: {}", self.status);
+        println!("Headers:");
+        for (k, v) in &self.headers {
+            println!("  {k}: {}", v.to_str().unwrap_or("<binary>"));
+        }
+        println!("Body:\n{}", self.text());
+        println!("=====================");
+        self
+    }
 }
 
 /// Helper providing automatic transaction isolation and rollback per test case,
@@ -317,5 +392,47 @@ mod tests {
             .await
             .assert_ok()
             .assert_json_path("items.1.name", &json!("second"));
+    }
+
+    #[tokio::test]
+    async fn test_laravel_style_assertions_and_dump() {
+        let router = Router::new()
+            .route("/redirect", get(|| async {
+                axum::response::Redirect::to("/dashboard")
+            }))
+            .route("/html", get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    "<h1>Welcome to Syathir</h1>",
+                )
+            }));
+
+        let client = TestClient::new(router);
+
+        // Test redirect assertion
+        client
+            .get("/redirect")
+            .await
+            .dump()
+            .assert_redirect("/dashboard");
+
+        // Test see / dont_see assertions and headers
+        client
+            .get("/html")
+            .await
+            .assert_ok()
+            .assert_header("content-type", "text/html; charset=utf-8")
+            .assert_see("Welcome to Syathir")
+            .assert_dont_see("Laravel");
+    }
+
+    #[tokio::test]
+    async fn test_assert_json_missing() {
+        let router = Router::new().route("/ping", get(ping));
+        TestClient::new(router)
+            .get("/ping")
+            .await
+            .assert_ok()
+            .assert_json_missing("non_existent_field");
     }
 }

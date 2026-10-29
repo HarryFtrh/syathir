@@ -30,6 +30,13 @@ impl Notifier {
         }
     }
 
+    /// Create an isolated testing fake with in-memory persistence.
+    pub fn fake() -> (Self, crate::fake::NotifierFake) {
+        let fake = crate::fake::NotifierFake::new();
+        let notifier = fake.notifier();
+        (notifier, fake)
+    }
+
     pub fn with_mail(mut self, mail: Mail) -> Self {
         self.mail = Some(mail);
         self

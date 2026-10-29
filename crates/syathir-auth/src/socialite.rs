@@ -323,7 +323,12 @@ impl Socialite {
 
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
-        let email = profile["email"].as_str().map(|s| s.to_string());
+        // Only trust verified emails to prevent account takeover from unverified provider claims
+        let email = if profile["email_verified"].as_bool() == Some(true) {
+            profile["email"].as_str().map(|s| s.to_string())
+        } else {
+            None
+        };
         let avatar_url = profile["picture"].as_str().map(|s| s.to_string());
 
         Ok(SocialUser {

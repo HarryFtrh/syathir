@@ -28,6 +28,7 @@ members = [
     "crates/syathir-event",
     "crates/syathir-seeder",
     "crates/syathir-i18n",
+    "crates/syathir-feature",
     "examples/sample_app",
 ]
 default-members = [
@@ -107,10 +108,12 @@ syathir-limiter = { path = "crates/syathir-limiter" }
 syathir-event = { path = "crates/syathir-event" }
 syathir-seeder = { path = "crates/syathir-seeder" }
 syathir-i18n = { path = "crates/syathir-i18n" }
+syathir-feature = { path = "crates/syathir-feature" }
 
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"

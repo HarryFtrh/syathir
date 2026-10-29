@@ -51,12 +51,63 @@ where
     }
 }
 
+/// Pluggable driver for distributed multi-pod broadcast synchronization.
+#[async_trait]
+pub trait BroadcastClusterDriver: Send + Sync {
+    /// Publish message across the cluster.
+    async fn publish(&self, channel: &str, message: &BroadcastMessage) -> std::result::Result<(), String>;
+}
+
+/// Redis-backed Pub/Sub driver for cross-pod cluster broadcasting.
+pub struct RedisBroadcastClusterDriver {
+    client: redis::Client,
+    conn: Arc<tokio::sync::OnceCell<redis::aio::MultiplexedConnection>>,
+    prefix: String,
+}
+
+impl RedisBroadcastClusterDriver {
+    pub fn new(redis_url: &str) -> std::result::Result<Self, String> {
+        let client = redis::Client::open(redis_url)
+            .map_err(|e| format!("Failed to open Redis client for broadcasting: {e}"))?;
+        Ok(Self {
+            client,
+            conn: Arc::new(tokio::sync::OnceCell::new()),
+            prefix: "syathir:broadcast".to_string(),
+        })
+    }
+
+    async fn get_conn(&self) -> std::result::Result<redis::aio::MultiplexedConnection, String> {
+        self.conn
+            .get_or_try_init(|| async {
+                self.client
+                    .get_multiplexed_async_connection()
+                    .await
+                    .map_err(|e| format!("Redis connection error: {e}"))
+            })
+            .await
+            .cloned()
+    }
+}
+
+#[async_trait]
+impl BroadcastClusterDriver for RedisBroadcastClusterDriver {
+    async fn publish(&self, channel: &str, message: &BroadcastMessage) -> std::result::Result<(), String> {
+        use redis::AsyncCommands;
+        let mut conn = self.get_conn().await?;
+        let topic = format!("{}:{}", self.prefix, channel);
+        let payload = serde_json::to_string(message).map_err(|e| e.to_string())?;
+        let _: () = conn.publish(topic, payload).await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
 /// Central multi-channel pub/sub broker.
 #[derive(Clone, Default)]
 pub struct BroadcastHub {
     channels: Arc<RwLock<HashMap<String, broadcast::Sender<BroadcastMessage>>>>,
     buffer_capacity: usize,
     authorizer: Option<Arc<dyn ChannelAuthorizer>>,
+    cluster: Option<Arc<dyn BroadcastClusterDriver>>,
 }
 
 impl BroadcastHub {
@@ -66,6 +117,7 @@ impl BroadcastHub {
             channels: Arc::new(RwLock::new(HashMap::new())),
             buffer_capacity: DEFAULT_CHANNEL_BUFFER_CAPACITY,
             authorizer: None,
+            cluster: None,
         }
     }
 
@@ -79,6 +131,18 @@ impl BroadcastHub {
     pub fn with_authorizer<A: ChannelAuthorizer + 'static>(mut self, authorizer: A) -> Self {
         self.authorizer = Some(Arc::new(authorizer));
         self
+    }
+
+    /// Connect a cluster distribution driver (e.g. Redis Pub/Sub).
+    pub fn with_cluster<D: BroadcastClusterDriver + 'static>(mut self, driver: D) -> Self {
+        self.cluster = Some(Arc::new(driver));
+        self
+    }
+
+    /// Enable Redis Pub/Sub cluster broadcasting with a Redis connection URL.
+    pub fn with_redis_cluster(self, redis_url: &str) -> std::result::Result<Self, String> {
+        let driver = RedisBroadcastClusterDriver::new(redis_url)?;
+        Ok(self.with_cluster(driver))
     }
 
     /// Check if channel requires authorization (prefixes `private-` or `presence-`).
@@ -100,13 +164,23 @@ impl BroadcastHub {
 
     /// Publish an event and JSON payload to a named channel.
     pub async fn publish(&self, channel: &str, event: &str, data: Value) -> usize {
+        let msg = BroadcastMessage {
+            channel: channel.to_string(),
+            event: event.to_string(),
+            data,
+        };
+
+        if let Some(cluster) = &self.cluster {
+            let cluster = cluster.clone();
+            let ch = channel.to_string();
+            let m = msg.clone();
+            tokio::spawn(async move {
+                let _ = cluster.publish(&ch, &m).await;
+            });
+        }
+
         let guard = self.channels.read().await;
         if let Some(tx) = guard.get(channel) {
-            let msg = BroadcastMessage {
-                channel: channel.to_string(),
-                event: event.to_string(),
-                data,
-            };
             tx.send(msg).unwrap_or(0)
         } else {
             0
@@ -188,7 +262,7 @@ fn extract_cookie_session_token(headers: &HeaderMap) -> Option<String> {
             let mut parts = pair.trim().splitn(2, '=');
             if let (Some(name), Some(val)) = (parts.next(), parts.next()) {
                 if name.trim() == cookie_name {
-                    let val = val.trim();
+                    let val = val.trim().trim_matches('"');
                     if !val.is_empty() {
                         return Some(val.to_string());
                     }
@@ -223,6 +297,113 @@ pub async fn authorized_sse_channel_handler(
     }
 
     sse_channel_handler(State(hub), Path(channel)).await.into_response()
+}
+
+/// Request payload for `/broadcasting/auth` (compatible with Laravel Echo / Pusher).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BroadcastAuthRequest {
+    pub channel_name: String,
+    #[serde(default)]
+    pub socket_id: Option<String>,
+}
+
+/// Response payload for `/broadcasting/auth`.
+#[derive(Debug, Clone, Serialize)]
+pub struct BroadcastAuthResponse {
+    pub auth: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_data: Option<String>,
+}
+
+/// Handler serving `/broadcasting/auth` endpoint for private and presence channel authorization.
+pub async fn broadcasting_auth_handler(
+    State(hub): State<Arc<BroadcastHub>>,
+    headers: HeaderMap,
+    axum::Json(payload): axum::Json<BroadcastAuthRequest>,
+) -> Response {
+    let auth_token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .map(|s| {
+            s.strip_prefix("Bearer ")
+                .or_else(|| s.strip_prefix("bearer "))
+                .unwrap_or(s)
+                .trim()
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .or_else(|| extract_cookie_session_token(&headers));
+
+    if !hub.can_access(&payload.channel_name, auth_token.as_deref()).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let socket = payload.socket_id.as_deref().unwrap_or("default");
+    let sig = format!("{}:{}", payload.channel_name, socket);
+    let resp = BroadcastAuthResponse {
+        auth: format!("auth_{sig}"),
+        channel_data: None,
+    };
+
+    axum::Json(resp).into_response()
+}
+
+/// Member in a presence channel.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PresenceMember {
+    pub user_id: String,
+    pub user_info: Value,
+}
+
+/// Presence channel manager for tracking active users across rooms.
+#[derive(Clone, Default)]
+pub struct PresenceManager {
+    rooms: Arc<RwLock<HashMap<String, HashMap<String, PresenceMember>>>>,
+}
+
+impl PresenceManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// User joins a presence channel. Returns (member_count, was_new_join).
+    pub async fn join(&self, channel: &str, user_id: &str, user_info: Value) -> (usize, bool) {
+        let mut rooms = self.rooms.write().await;
+        let members = rooms.entry(channel.to_string()).or_default();
+        let is_new = !members.contains_key(user_id);
+        members.insert(
+            user_id.to_string(),
+            PresenceMember {
+                user_id: user_id.to_string(),
+                user_info,
+            },
+        );
+        (members.len(), is_new)
+    }
+
+    /// User leaves a presence channel. Returns (remaining_count, was_present).
+    pub async fn leave(&self, channel: &str, user_id: &str) -> (usize, bool) {
+        let mut rooms = self.rooms.write().await;
+        if let Some(members) = rooms.get_mut(channel) {
+            let removed = members.remove(user_id).is_some();
+            let count = members.len();
+            if members.is_empty() {
+                rooms.remove(channel);
+            }
+            (count, removed)
+        } else {
+            (0, false)
+        }
+    }
+
+    /// List all active members in a presence channel.
+    pub async fn members(&self, channel: &str) -> Vec<PresenceMember> {
+        let rooms = self.rooms.read().await;
+        rooms
+            .get(channel)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -294,5 +475,28 @@ mod tests {
 
         // 5. Unknown private channel is denied
         assert!(!hub.can_access("private-admin", Some("valid-secret-token")).await);
+    }
+
+    #[tokio::test]
+    async fn test_presence_manager_lifecycle() {
+        let presence = PresenceManager::new();
+        assert_eq!(presence.members("presence-chat").await.len(), 0);
+
+        let (count, is_new) = presence.join("presence-chat", "user_1", json!({ "name": "Alice" })).await;
+        assert_eq!(count, 1);
+        assert!(is_new);
+
+        let (count, is_new2) = presence.join("presence-chat", "user_2", json!({ "name": "Bob" })).await;
+        assert_eq!(count, 2);
+        assert!(is_new2);
+
+        let members = presence.members("presence-chat").await;
+        assert_eq!(members.len(), 2);
+        assert!(members.iter().any(|m| m.user_id == "user_1"));
+        assert!(members.iter().any(|m| m.user_id == "user_2"));
+
+        let (remaining, removed) = presence.leave("presence-chat", "user_1").await;
+        assert_eq!(remaining, 1);
+        assert!(removed);
     }
 }

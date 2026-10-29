@@ -15,8 +15,12 @@ pub mod telescope;
 
 pub use handler::{metrics_handler, metrics_middleware};
 pub use metrics::MetricsRegistry;
-pub use request_id::{request_id_middleware, RequestId, REQUEST_ID_HEADER};
+pub use request_id::{
+    request_id_middleware, RequestId, REQUEST_ID_HEADER, W3C_BAGGAGE_HEADER,
+    W3C_TRACEPARENT_HEADER, W3C_TRACESTATE_HEADER,
+};
 pub use subscriber::{init_subscriber, LogFormat, TelemetryConfig};
+pub use syathir_core::{W3cBaggage, W3cTraceContext};
 pub use telescope::{
     telescope_dashboard, telescope_middleware, telescope_routes, Telescope, TelescopeConfig,
     TelescopeEntry, TelescopeSummary,

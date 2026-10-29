@@ -143,6 +143,11 @@ pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
                 }
             });
 
+        let forwarded = req
+            .headers()
+            .get("forwarded")
+            .and_then(|val| val.to_str().ok());
+
         let x_forwarded_for = req
             .headers()
             .get("x-forwarded-for")
@@ -153,8 +158,9 @@ pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
             .get("x-real-ip")
             .and_then(|val| val.to_str().ok());
 
-        syathir_core::extract_client_ip(
+        syathir_core::extract_client_ip_from_headers(
             peer_ip,
+            forwarded,
             x_forwarded_for,
             x_real_ip,
             &trusted_proxies,

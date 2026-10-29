@@ -128,10 +128,12 @@ impl CsrfProtection {
                 return Some(s.trim().to_string());
             }
         }
-        // Fallback check for x-xsrf-token standard
-        if let Some(val) = headers.get("x-xsrf-token") {
-            if let Ok(s) = val.to_str() {
-                return Some(s.trim().to_string());
+        // Fallback checks for modern standards and common header conventions
+        for candidate in &["csrf-token", "xsrf-token", "x-xsrf-token", "x-csrf-token"] {
+            if let Some(val) = headers.get(*candidate) {
+                if let Ok(s) = val.to_str() {
+                    return Some(s.trim().to_string());
+                }
             }
         }
         None

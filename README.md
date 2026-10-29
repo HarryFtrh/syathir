@@ -23,14 +23,14 @@
 ## English
 
 ### Overview
-**Syathir** is an enterprise-ready, opinionated **Rust web framework** built on top of **Axum** and **Tokio**. It enables engineering teams to build maintainable, high-concurrency backend services following the **Modular Monolith First** architecture.
+**Syathir** is a modular **Rust web framework** built on top of **Axum** and **Tokio**. It provides structured conventions for building maintainable, high-concurrency backend applications following a **Modular Monolith First** architecture.
 
 With Syathir, you get a unified developer experience:
-- **Rust Web Framework on Axum**: Native asynchronous performance with zero-cost abstractions.
-- **Modular Monolith by Default**: Single binary deployment, strict in-memory domain boundaries, and painless extraction to microservices (`syathir split`).
-- **Enterprise Security & Compliance**: PostgreSQL Fail-Closed Row Level Security (RLS), multi-tenant isolation, RFC 6238 TOTP 2FA, immutable `AuditLogger` compliance trails, sliding-window rate limiting, distributed `DatabaseTokenStore` session management, and tamper-resistant signed URLs.
-- **Integrated Tooling & Runtime REPL**: Declarative Schema DSL compiler (`.syathir`), interactive console (`syathir tinker`), reversible SQL migrations, Transactional Outbox queues, multi-worker concurrency pool (`syathir work -c N`), Dead-Letter Queue operational suite (`syathir queue:stats/failed/retry/flush`), deterministic lock-free `Faker` database seeder, split FormRequest DTOs, and full-stack Svelte 5 (default), Vue 3, & React (TypeScript TSX) Inertia.js protocol adapters.
-- **Modern Web APIs & Observability**: Built-in interactive **Scalar** & **Swagger UI** (`/docs`), Telescope request inspection dashboard (`/telescope`), zero-copy streaming downloads (`get_stream`), multi-channel Real-time Broadcast (SSE & WebSocket Hub), Prometheus OpenMetrics (`/metrics`), Cloudflare Pingora Edge Gateway profile, Socialite OAuth2 (Google & GitHub), and anti-replay Webhook Verifier (Stripe, GitHub, Midtrans).
+- **Built on Axum & Tokio**: Asynchronous HTTP handling with compile-time type safety.
+- **Modular Monolith by Default**: Single binary deployment with modular domain contexts and optional service extraction tooling (`syathir split`).
+- **Security & Multi-Tenancy**: PostgreSQL Row Level Security (RLS) integration, multi-tenant scoped transactions, TOTP two-factor authentication, audit trails, sliding-window rate limiting, token & session management, and signed URLs.
+- **Integrated Tooling & Runtime REPL**: Declarative Schema DSL compiler (`.syathir`), interactive console (`syathir tinker`), reversible SQL migrations, persistent queues with unique job deduplication, worker lifecycle limits (`max-jobs`, `max-time`, `memory`), backlog monitoring and pruning (`syathir work`, `syathir queue:restart`, `syathir queue:pause`, `syathir queue:resume`, `syathir queue:monitor`, `syathir queue:prune`, `syathir queue:retry`), maintenance mode (`syathir down` / `syathir up`), environment envelope encryption (`syathir env:encrypt`), database fixtures & seeders with `Faker`, FormRequest DTO validation, and Svelte 5 / Vue 3 / React (TypeScript) Inertia.js adapters.
+- **Web APIs & Observability**: Interactive OpenAPI documentation (`/docs`), request inspection dashboard (`/telescope`), end-to-end `X-Request-ID` distributed tracing middleware, chunked streaming downloads (`get_stream`), Real-time Broadcast (SSE & WebSocket Hub), Prometheus metrics (`/metrics`), Socialite OAuth2, and webhook signature verification (Stripe, GitHub, Midtrans).
 
 ### Documentation Map
 
@@ -107,14 +107,14 @@ async fn main() -> Result<()> {
 ## Bahasa Indonesia
 
 ### Gambaran Umum
-**Syathir** adalah **framework web modular berbasis Rust** siap produksi yang dibangun di atas **Axum** dan **Tokio**. Syathir dirancang untuk tim rekayasa perangkat lunak yang ingin membangun layanan backend berskala enterprise dengan performa tinggi menggunakan arsitektur **Modular Monolith First**.
+**Syathir** adalah **framework web modular berbasis Rust** yang dibangun di atas **Axum** dan **Tokio**. Syathir menyediakan konvensi terstruktur untuk membangun aplikasi backend dengan performa tinggi menggunakan pendekatan **Modular Monolith First**.
 
 Keunggulan utama Syathir:
-- **Rust Web Framework di atas Axum**: Kecepatan asynchronous native dengan *zero-cost abstractions*.
-- **Monolit Modular Default**: Satu file binary deployment, batasan domain in-process yang terisolasi ketat, serta kemudahan ekstraksi microservice saat dibutuhkan (`syathir split`).
-- **Keamanan & Kepatuhan Enterprise**: PostgreSQL Fail-Closed Row Level Security (RLS), isolasi multi-tenant/multi-branch, TOTP 2FA (RFC 6238), jejak audit kepatuhan `AuditLogger`, rate limiting anti-IP spoofing, manajemen sesi terdistribusi `DatabaseTokenStore`, dan URL bertanda tangan (signed URLs).
-- **Tooling Terpadu & Runtime REPL**: Kompilator deklaratif Schema DSL (`.syathir`), konsol interaktif (`syathir tinker`), migrasi SQL yang dapat di-rollback, antrean Transactional Outbox, concurrency pool worker (`syathir work -c N`), suite manajemen Dead-Letter Queue (`syathir queue:stats/failed/retry/flush`), database seeder dengan mock data generator lock-free `Faker`, DTO FormRequest terpisah (Create & Update), dan adapter protokol full-stack Svelte 5 (default), Vue 3, & React (TypeScript TSX) Inertia.js.
-- **Ekosistem API Modern & Observabilitas**: Dokumentasi interaktif bawaan **Scalar** & **Swagger UI** (`/docs`), dashboard inspeksi request Telescope (`/telescope`), download streaming zero-copy (`get_stream`), Real-Time Multi-Channel Broadcast (SSE & WebSocket Hub), metrik OpenMetrics Prometheus (`/metrics`), Cloudflare Pingora Edge Gateway (100% Rust), Socialite OAuth2 (Google & GitHub), serta verifikasi Webhook anti-replay (Stripe, GitHub, Midtrans).
+- **Dibangun di atas Axum & Tokio**: Penanganan HTTP asynchronous dengan keamanan tipe pada saat kompilasi (*compile-time type safety*).
+- **Monolit Modular Default**: Deployment satu file binary dengan batasan domain yang modular dan utilitas ekstraksi service (`syathir split`).
+- **Keamanan & Multi-Tenancy**: Integrasi PostgreSQL Row Level Security (RLS), transaksi dengan scope tenant, autentikasi 2FA TOTP, pencatatan jejak audit, rate limiting sliding-window, manajemen sesi & token, dan signed URLs.
+- **Tooling Terpadu & Runtime REPL**: Kompilator deklaratif Schema DSL (`.syathir`), konsol interaktif (`syathir tinker`), migrasi SQL yang dapat di-rollback, antrean dengan sinyal operasional & Dead-Letter Queue (`syathir work`, `syathir queue:restart`, `syathir queue:pause`, `syathir queue:resume`, `syathir queue:retry`), mode pemeliharaan (`syathir down` / `syathir up`), enkripsi amplop env (`syathir env:encrypt`), seeder & fixtures database dengan `Faker`, validasi FormRequest DTO, serta adapter protokol Inertia.js untuk Svelte 5, Vue 3, dan React (TypeScript).
+- **Ekosistem API & Observabilitas**: Dokumentasi interaktif bawaan (`/docs`), dashboard inspeksi request Telescope (`/telescope`), download streaming chunked (`get_stream`), Broadcast Real-Time (SSE & WebSocket Hub), metrik Prometheus (`/metrics`), Socialite OAuth2, serta verifikasi webhook signature (Stripe, GitHub, Midtrans).
 
 ### Peta Dokumentasi
 

@@ -241,6 +241,10 @@ async fn test_logout_and_logout_all() {
         .unwrap();
     let logout_res = app.clone().oneshot(logout_req).await.unwrap();
     assert_eq!(logout_res.status(), StatusCode::OK);
+    assert_eq!(
+        logout_res.headers().get("clear-site-data").unwrap().to_str().unwrap(),
+        "\"cache\", \"cookies\", \"storage\""
+    );
     assert!(auth.user_from_token(&token1).await.unwrap().is_none());
     assert!(auth.user_from_token(&token2).await.unwrap().is_some());
 
@@ -262,6 +266,10 @@ async fn test_logout_and_logout_all() {
         .unwrap();
     let logout_all_res = app.clone().oneshot(logout_all_req).await.unwrap();
     assert_eq!(logout_all_res.status(), StatusCode::OK);
+    assert_eq!(
+        logout_all_res.headers().get("clear-site-data").unwrap().to_str().unwrap(),
+        "\"cache\", \"cookies\", \"storage\""
+    );
 
     assert!(auth.user_from_token(&token2).await.unwrap().is_none());
     assert!(auth.user_from_token(&token3).await.unwrap().is_none());

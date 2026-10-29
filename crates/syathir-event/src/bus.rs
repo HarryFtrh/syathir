@@ -9,18 +9,83 @@ use syathir_core::Result;
 
 type ListenerList = Vec<Arc<dyn AnyListener>>;
 type ListenerMap = HashMap<TypeId, ListenerList>;
+type DispatchedRecord = (TypeId, &'static str, Arc<dyn Any + Send + Sync>);
 
 /// Central Domain Event Bus.
 #[derive(Clone, Default)]
 pub struct EventBus {
     listeners: Arc<RwLock<ListenerMap>>,
     queue: Option<Arc<dyn syathir_queue::Queue>>,
+    recorded: Arc<RwLock<Vec<DispatchedRecord>>>,
+    fake_enabled: Arc<RwLock<bool>>,
 }
 
 impl EventBus {
     /// Create a new empty Event Bus.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Enable testing fake mode (records all dispatched events and intercepts live handlers).
+    pub fn fake(&self) {
+        *self.fake_enabled.write().unwrap_or_else(|e| e.into_inner()) = true;
+    }
+
+    /// Check if testing fake mode is currently active.
+    pub fn is_fake(&self) -> bool {
+        *self.fake_enabled.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Assert that an event of type E was dispatched.
+    pub fn assert_dispatched<E: Event>(&self) {
+        let type_id = TypeId::of::<E>();
+        let recorded = self.recorded.read().unwrap_or_else(|e| e.into_inner());
+        let count = recorded.iter().filter(|(t, _, _)| *t == type_id).count();
+        assert!(
+            count > 0,
+            "Expected event '{}' to be dispatched, but it was not.",
+            E::event_name()
+        );
+    }
+
+    /// Assert that an event of type E was NOT dispatched.
+    pub fn assert_not_dispatched<E: Event>(&self) {
+        let type_id = TypeId::of::<E>();
+        let recorded = self.recorded.read().unwrap_or_else(|e| e.into_inner());
+        let count = recorded.iter().filter(|(t, _, _)| *t == type_id).count();
+        assert_eq!(
+            count,
+            0,
+            "Expected event '{}' NOT to be dispatched, but it was dispatched {} time(s).",
+            E::event_name(),
+            count
+        );
+    }
+
+    /// Assert that an event of type E was dispatched exactly `expected_times` times.
+    pub fn assert_dispatched_times<E: Event>(&self, expected_times: usize) {
+        let type_id = TypeId::of::<E>();
+        let recorded = self.recorded.read().unwrap_or_else(|e| e.into_inner());
+        let count = recorded.iter().filter(|(t, _, _)| *t == type_id).count();
+        assert_eq!(
+            count,
+            expected_times,
+            "Expected event '{}' to be dispatched {} time(s), but was dispatched {} time(s).",
+            E::event_name(),
+            expected_times,
+            count
+        );
+    }
+
+    /// Return all dispatched events of type E recorded during fake mode.
+    pub fn dispatched_events<E: Event>(&self) -> Vec<Arc<E>> {
+        let type_id = TypeId::of::<E>();
+        let recorded = self.recorded.read().unwrap_or_else(|e| e.into_inner());
+        recorded
+            .iter()
+            .filter(|(t, _, _)| *t == type_id)
+            .filter_map(|(_, _, any)| any.clone().downcast::<E>().ok())
+            .collect()
     }
 
     /// Attach a background queue for `ShouldQueue` events.
@@ -100,6 +165,16 @@ impl EventBus {
     /// Dispatch an event to all registered listeners.
     pub async fn dispatch<E: Event>(&self, event: E) -> Result<()> {
         let type_id = TypeId::of::<E>();
+        let arc_event: Arc<dyn Any + Send + Sync> = Arc::new(event);
+
+        if self.is_fake() {
+            self.recorded
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((type_id, E::event_name(), arc_event));
+            return Ok(());
+        }
+
         let listeners = {
             let map = self.listeners.read().unwrap_or_else(|e| e.into_inner());
             map.get(&type_id).cloned().unwrap_or_default()
@@ -113,7 +188,6 @@ impl EventBus {
             return Ok(());
         }
 
-        let arc_event: Arc<dyn Any + Send + Sync> = Arc::new(event);
         let mut join_set = tokio::task::JoinSet::new();
         for listener in listeners {
             let ev = arc_event.clone();
@@ -155,5 +229,66 @@ impl EventBus {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    struct OrderPlaced {
+        order_id: String,
+        amount: f64,
+    }
+
+    impl Event for OrderPlaced {
+        fn event_name() -> &'static str {
+            "order.placed"
+        }
+    }
+
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    struct OrderCancelled {
+        order_id: String,
+    }
+
+    impl Event for OrderCancelled {
+        fn event_name() -> &'static str {
+            "order.cancelled"
+        }
+    }
+
+    #[tokio::test]
+    async fn test_event_bus_fake_assertions() {
+        let bus = EventBus::new();
+        bus.fake();
+        assert!(bus.is_fake());
+
+        bus.assert_not_dispatched::<OrderPlaced>();
+        bus.assert_not_dispatched::<OrderCancelled>();
+
+        bus.dispatch(OrderPlaced {
+            order_id: "ORD-1".into(),
+            amount: 99.5,
+        })
+        .await
+        .unwrap();
+
+        bus.dispatch(OrderPlaced {
+            order_id: "ORD-2".into(),
+            amount: 149.0,
+        })
+        .await
+        .unwrap();
+
+        bus.assert_dispatched::<OrderPlaced>();
+        bus.assert_dispatched_times::<OrderPlaced>(2);
+        bus.assert_not_dispatched::<OrderCancelled>();
+
+        let dispatched = bus.dispatched_events::<OrderPlaced>();
+        assert_eq!(dispatched.len(), 2);
+        assert_eq!(dispatched[0].order_id, "ORD-1");
+        assert_eq!(dispatched[1].order_id, "ORD-2");
     }
 }

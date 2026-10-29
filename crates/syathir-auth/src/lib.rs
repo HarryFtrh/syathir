@@ -4,6 +4,7 @@
 
 pub mod extract;
 pub mod hasher;
+pub mod passkey;
 pub mod provider;
 pub mod reset;
 pub mod routes;
@@ -16,6 +17,10 @@ pub mod totp;
 pub use extract::{bearer_auth, AuthUser, CurrentUser, MaybeUser};
 pub use syathir_core::IsolationScopes;
 pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
+pub use passkey::{
+    AllowedCredential, AuthenticatorSelection, CredParam, PasskeyAuthenticationChallenge,
+    PasskeyRegistrationChallenge, PasskeyUser, RelyingParty, StoredPasskeyCredential,
+};
 pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
 pub use reset::{
     extract_token_email, generate_reset_token, generate_reset_token_bound, verify_reset_token,
@@ -52,7 +57,7 @@ fn default_true() -> bool {
     true
 }
 
-/// Enterprise authenticatable principal for Syathir applications.
+/// Authenticatable principal for Syathir applications.
 ///
 /// Apps map this from their own database models; the token layer stores [`User::id`]
 /// as a subject string via [`TokenStore`].

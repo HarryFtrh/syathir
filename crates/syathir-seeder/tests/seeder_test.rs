@@ -47,3 +47,23 @@ async fn test_database_seeder_registry() {
     let result = db_seeder.run(&db).await;
     assert!(result.is_ok());
 }
+
+#[derive(Default)]
+struct RootSeeder;
+
+#[async_trait]
+impl Seeder for RootSeeder {
+    async fn run(&self, db: &DatabaseConnection) -> Result<()> {
+        self.call_seeder::<RoleSeeder>(db).await?;
+        self.call_seeder::<AdminUserSeeder>(db).await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn test_nested_seeder_call() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let root = RootSeeder;
+    let res = root.run(&db).await;
+    assert!(res.is_ok());
+}

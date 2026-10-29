@@ -16,9 +16,14 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 
 mod check;
+mod docker;
+mod docs_server;
+mod env_crypto;
+mod lsp;
 mod routes;
 mod schema;
 mod tinker;
+mod wizard;
 
 #[derive(Parser)]
 #[command(name = "syathir")]
@@ -32,6 +37,51 @@ struct Cli {
 enum Commands {
     /// Show framework identity and CLI map
     About,
+
+    /// Start Language Server Protocol (LSP) stdio daemon for .syathir editor integration
+    Lsp,
+
+    /// Start local documentation server for offline browsing
+    #[command(name = "docs", alias = "docs:serve")]
+    Docs {
+        /// Port to bind the documentation server (default: 3333)
+        #[arg(short, long, default_value_t = 3333)]
+        port: u16,
+        /// Host address to bind (default: 127.0.0.1)
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Project app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Scaffold production Dockerfile (cargo-chef multi-stage), compose.yml, and .dockerignore
+    #[command(name = "docker", alias = "docker:init")]
+    Docker {
+        /// Application name (defaults to current directory name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Target project root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Overwrite existing files
+        #[arg(long, short)]
+        force: bool,
+    },
+
+    /// Scaffold Linux systemd service unit files for web and background worker
+    #[command(name = "deploy:systemd", alias = "systemd")]
+    DeploySystemd {
+        /// Application name (defaults to current directory name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Linux service user (default: www-data)
+        #[arg(long, default_value = "www-data")]
+        user: String,
+        /// Target project root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
 
     /// Run static pre-flight diagnostics on application schema, RLS, and module boundaries
     Check {
@@ -53,8 +103,8 @@ enum Commands {
 
     /// Create a new Syathir application
     New {
-        /// Application crate / folder name
-        name: String,
+        /// Application crate / folder name (omit to launch interactive wizard)
+        name: Option<String>,
         /// Parent directory (default: current dir)
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -64,6 +114,9 @@ enum Commands {
         /// Reverse proxy profile: pingora (default), caddy, traefik, haproxy, or nginx
         #[arg(long, default_value = "pingora")]
         proxy: String,
+        /// Launch interactive CLI setup wizard
+        #[arg(short, long)]
+        interactive: bool,
     },
 
     /// Scaffold a project piece (Syathir verb — not `make:`)
@@ -118,6 +171,66 @@ enum Commands {
     /// Generate a secure 32-byte cryptographic application key and set it in .env
     #[command(name = "key:generate")]
     KeyGenerate {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Encrypt an environment file using AES-256-GCM
+    #[command(name = "env:encrypt")]
+    EnvEncrypt {
+        /// Cryptographic encryption key (uses APP_KEY or auto-generates if not specified)
+        #[arg(long)]
+        key: Option<String>,
+        /// Input environment file (default: .env)
+        #[arg(long, default_value = ".env")]
+        env_file: PathBuf,
+        /// Output encrypted file (default: .env.encrypted)
+        #[arg(long, default_value = ".env.encrypted")]
+        output: PathBuf,
+        /// Project root directory (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Decrypt an encrypted environment file using AES-256-GCM
+    #[command(name = "env:decrypt")]
+    EnvDecrypt {
+        /// Cryptographic encryption key (uses APP_KEY env variable if not specified)
+        #[arg(long)]
+        key: Option<String>,
+        /// Input encrypted environment file (default: .env.encrypted)
+        #[arg(long, default_value = ".env.encrypted")]
+        env_file: PathBuf,
+        /// Output decrypted file (default: .env)
+        #[arg(long, default_value = ".env")]
+        output: PathBuf,
+        /// Overwrite existing destination file without asking
+        #[arg(long, short)]
+        force: bool,
+        /// Project root directory (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Put the application into maintenance mode (HTTP 503)
+    Down {
+        /// Secret bypass token (bypasses 503 when visited at /<secret> or via X-Syathir-Bypass header)
+        #[arg(long)]
+        secret: Option<String>,
+        /// Retry-After duration in seconds sent to clients (default: 60)
+        #[arg(long, default_value_t = 60)]
+        retry: u64,
+        /// Custom maintenance message displayed to visitors
+        #[arg(long)]
+        message: Option<String>,
+        /// Project root directory (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Bring the application out of maintenance mode
+    Up {
+        /// Project root directory (default: .)
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -190,6 +303,9 @@ enum Commands {
         /// Generate domain-driven modular layout (src/modules/<domain>/)
         #[arg(long)]
         modular: bool,
+        /// Generate Flutter / Dart models, services, and screens
+        #[arg(long)]
+        flutter: bool,
         /// Custom stubs directory (default: <project_root>/stubs)
         #[arg(long)]
         stubs: Option<PathBuf>,
@@ -216,7 +332,7 @@ enum Commands {
         #[arg(short, long, default_value = "openapi.json")]
         output: PathBuf,
         /// API Title
-        #[arg(long, default_value = "Syathir Enterprise Application API")]
+        #[arg(long, default_value = "Syathir Application API")]
         title: String,
         /// API Version
         #[arg(long, default_value = "1.0.0")]
@@ -331,6 +447,61 @@ enum Commands {
         path: PathBuf,
     },
 
+    /// Gracefully restart all queue workers after they finish their current job (use after deploys)
+    #[command(name = "queue:restart")]
+    QueueRestart {
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Pause all queue workers (workers finish their current job, then idle without taking new jobs)
+    #[command(name = "queue:pause")]
+    QueuePause {
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Resume all paused queue workers (workers immediately continue processing jobs)
+    #[command(name = "queue:resume")]
+    QueueResume {
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Monitor queue backlogs and trigger alerts when pending/failed counts exceed thresholds
+    #[command(name = "queue:monitor")]
+    QueueMonitor {
+        /// Names of queues to monitor (default: default)
+        #[arg(long, default_values_t = vec!["default".to_string()])]
+        queues: Vec<String>,
+        /// Alert threshold for pending jobs (default: 100)
+        #[arg(long, default_value_t = 100)]
+        max: u64,
+        /// Alert threshold for failed jobs in DLQ (default: 50)
+        #[arg(long, default_value_t = 50)]
+        max_failed: u64,
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Prune old failed jobs and completed batches older than a given number of days
+    #[command(name = "queue:prune")]
+    QueuePrune {
+        /// Number of days of history to retain (default: 7)
+        #[arg(long, default_value_t = 7)]
+        days: u64,
+        /// Queue name (default: default)
+        #[arg(long, default_value = "default")]
+        queue: String,
+        /// App root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
     /// Task scheduler (list / run due jobs)
     Schedule {
         #[command(subcommand)]
@@ -342,6 +513,17 @@ enum Commands {
     /// Run database seeders
     #[command(name = "db:seed", alias = "seed")]
     Seed {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Load static database fixtures from JSON and CSV files (e.g. database/fixtures)
+    #[command(name = "db:fixtures", alias = "fixtures")]
+    DbFixtures {
+        /// Fixtures directory relative to project root (default: database/fixtures)
+        #[arg(long, default_value = "database/fixtures")]
+        dir: PathBuf,
+        /// Project app root (default: .)
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -458,6 +640,9 @@ enum SchemaCmd {
         /// Generate domain-driven modular layout (src/modules/<domain>/)
         #[arg(long)]
         modular: bool,
+        /// Generate Flutter / Dart models, services, and screens
+        #[arg(long)]
+        flutter: bool,
         /// Custom stubs directory (default: <project_root>/stubs)
         #[arg(long)]
         stubs: Option<PathBuf>,
@@ -472,7 +657,7 @@ enum SchemaCmd {
         #[arg(short, long, default_value = "openapi.json")]
         output: PathBuf,
         /// API Title
-        #[arg(long, default_value = "Syathir Enterprise Application API")]
+        #[arg(long, default_value = "Syathir Application API")]
         title: String,
         /// API Version
         #[arg(long, default_value = "1.0.0")]
@@ -538,6 +723,29 @@ pub fn main() -> Result<()> {
     let cli = Cli::parse_from(args);
     match cli.command {
         Commands::About => about(),
+        Commands::Lsp => lsp::run_lsp_server()?,
+        Commands::Docs { port, host, path } => {
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(docs_server::start_docs_server(&host, port, &path))?;
+        }
+        Commands::Docker { name, path, force } => {
+            let app_name = name.unwrap_or_else(|| {
+                path.canonicalize()
+                    .ok()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                    .unwrap_or_else(|| "app".to_string())
+            });
+            docker::init_docker(&path, &app_name, force)?;
+        }
+        Commands::DeploySystemd { name, user, path } => {
+            let app_name = name.unwrap_or_else(|| {
+                path.canonicalize()
+                    .ok()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                    .unwrap_or_else(|| "app".to_string())
+            });
+            docker::init_systemd(&path, &app_name, &user)?;
+        }
         Commands::Check { path, schema } => {
             let schema_path = if schema.is_absolute() {
                 schema
@@ -555,7 +763,35 @@ pub fn main() -> Result<()> {
             path,
             frontend,
             proxy,
-        } => new_app(&name, &path, &frontend, &proxy)?,
+            interactive,
+        } => {
+            match (interactive, name) {
+                (false, Some(app_name)) => {
+                    new_app(&app_name, &path, &frontend, &proxy)?;
+                }
+                (_, maybe_name) => {
+                    let conf = wizard::prompt_wizard(maybe_name.as_deref(), &path)?;
+                    new_app(&conf.name, &conf.path, &conf.frontend, &conf.proxy)?;
+                    if conf.flutter {
+                        println!("\x1b[1;32m✓ Scaffolding Flutter client for `{}`...\x1b[0m", conf.name);
+                        let project_dir = conf.path.join(to_snake(&conf.name));
+                        let schema_file = project_dir.join("schema.syathir");
+                        if schema_file.exists() {
+                            let opts = schema::GeneratorOptions {
+                                dialect: "postgres".to_string(),
+                                inertia: false,
+                                factories: false,
+                                api_only: true,
+                                modular: false,
+                                flutter: true,
+                                stubs_dir: None,
+                            };
+                            let _ = schema::generate_from_schema(&schema_file, &project_dir, &opts);
+                        }
+                    }
+                }
+            }
+        }
         Commands::Add { kind, name, path } => add(kind, &name, &path)?,
         Commands::Make { kind, name, path } => add(kind, &name, &path)?,
         Commands::MakeController { name, path } => add(AddKind::Controller, &name, &path)?,
@@ -572,6 +808,26 @@ pub fn main() -> Result<()> {
         Commands::MakeFactory { name, path } => add(AddKind::Factory, &name, &path)?,
         Commands::MakeSeeder { name, path } => add(AddKind::Seeder, &name, &path)?,
         Commands::KeyGenerate { path } => key_generate_cmd(&path)?,
+        Commands::EnvEncrypt {
+            key,
+            env_file,
+            output,
+            path,
+        } => env_encrypt_cmd(&path, &env_file, &output, key)?,
+        Commands::EnvDecrypt {
+            key,
+            env_file,
+            output,
+            force,
+            path,
+        } => env_decrypt_cmd(&path, &env_file, &output, key, force)?,
+        Commands::Down {
+            secret,
+            retry,
+            message,
+            path,
+        } => down_cmd(&path, secret, retry, message)?,
+        Commands::Up { path } => up_cmd(&path)?,
         Commands::MigrateFresh { seed, path } => pollster_run(migrate_fresh_cmd(path, seed))?,
         Commands::DbWipe { force, path } => pollster_run(db_wipe_cmd(path, force))?,
         Commands::StorageLink { path } => storage_link_cmd(&path)?,
@@ -585,8 +841,9 @@ pub fn main() -> Result<()> {
             inertia,
             api,
             modular,
+            flutter,
             stubs,
-        } => generate_cmd(&schema, &path, &dialect, inertia, api, modular, stubs)?,
+        } => generate_cmd(&schema, &path, &dialect, inertia, api, modular, flutter, stubs)?,
         Commands::StubPublish { path, force } => stub_publish_cmd(&path, force)?,
         Commands::OpenApiExport {
             schema,
@@ -604,8 +861,9 @@ pub fn main() -> Result<()> {
                 inertia,
                 api,
                 modular,
+                flutter,
                 stubs,
-            } => generate_cmd(&schema, &path, &dialect, inertia, api, modular, stubs)?,
+            } => generate_cmd(&schema, &path, &dialect, inertia, api, modular, flutter, stubs)?,
             SchemaCmd::ExportOpenApi {
                 schema,
                 output,
@@ -646,11 +904,26 @@ pub fn main() -> Result<()> {
         Commands::QueueStats { queue, path } => {
             pollster_run(queue_stats_cmd(path, queue))?
         }
+        Commands::QueueRestart { path } => queue_restart_cmd(&path)?,
+        Commands::QueuePause { path } => queue_pause_cmd(&path)?,
+        Commands::QueueResume { path } => queue_resume_cmd(&path)?,
+        Commands::QueueMonitor {
+            queues,
+            max,
+            max_failed,
+            path,
+        } => {
+            pollster_run(queue_monitor_cmd(path, queues, max, max_failed))?
+        }
+        Commands::QueuePrune { days, queue, path } => {
+            pollster_run(queue_prune_cmd(path, queue, days))?
+        }
         Commands::Schedule { action, path } => schedule_cmd(action, &path)?,
         Commands::Split { kind, name, path } => match kind {
             SplitKind::Module => split_module(&name, &path)?,
         },
         Commands::Seed { path } => seed_cmd(&path)?,
+        Commands::DbFixtures { dir, path } => pollster_run(fixtures_cmd(path, dir))?,
         Commands::ClickHouse {
             database,
             pg_host,
@@ -797,18 +1070,84 @@ async fn queue_stats_cmd(path: PathBuf, queue: String) -> Result<()> {
     Ok(())
 }
 
+async fn queue_monitor_cmd(
+    path: PathBuf,
+    queues: Vec<String>,
+    max_pending: u64,
+    max_failed: u64,
+) -> Result<()> {
+    use syathir_queue::Queue;
+    let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let _ = dotenvy::from_path(root.join(".env"));
+    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    println!("\x1b[1;37mSyathir Queue Backlog Monitor\x1b[0m (threshold: pending <= {max_pending}, failed <= {max_failed})");
+    let mut has_alert = false;
+    for queue_name in &queues {
+        let db_queue = syathir_queue::DatabaseQueue::new(db.conn.clone()).with_queue(queue_name.clone());
+        let stats = db_queue.stats().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let pending_alert = stats.pending > max_pending;
+        let failed_alert = stats.failed > max_failed;
+
+        if pending_alert || failed_alert {
+            has_alert = true;
+            println!(
+                "  \x1b[1;31m[ALERT]\x1b[0m Queue '{queue_name}': pending={}, in_flight={}, failed={}",
+                stats.pending, stats.in_flight, stats.failed
+            );
+        } else {
+            println!(
+                "  \x1b[1;32m[OK]\x1b[0m    Queue '{queue_name}': pending={}, in_flight={}, failed={}",
+                stats.pending, stats.in_flight, stats.failed
+            );
+        }
+    }
+
+    if has_alert {
+        eprintln!("\x1b[1;31mWarning: One or more queues have backlogs exceeding operational thresholds!\x1b[0m");
+    } else {
+        println!("✓ All monitored queues are operating within safe backlog limits.");
+    }
+    Ok(())
+}
+
+async fn queue_prune_cmd(path: PathBuf, queue: String, days: u64) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let _ = dotenvy::from_path(root.join(".env"));
+    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db_queue = syathir_queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let cutoff_ms = now_ms.saturating_sub(days * 24 * 60 * 60 * 1000);
+
+    let pruned = db_queue.prune_failed(cutoff_ms).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("✓ Successfully pruned {pruned} old failed jobs older than {days} days from queue '{queue}'.");
+    Ok(())
+}
+
 fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     if root.join("src/bin/schedule.rs").exists() {
         println!("syathir schedule — spawning cargo run --bin schedule");
-        let extra_args: &[&str] = match &action {
-            ScheduleCmd::List => &["list"],
-            ScheduleCmd::Run { force: true } => &["run", "--force"],
-            ScheduleCmd::Run { force: false } => &["run"],
-        };
-        let status = std::process::Command::new("cargo")
-            .args(["run", "--bin", "schedule", "--"])
-            .args(extra_args)
+        let mut cmd = std::process::Command::new("cargo");
+        cmd.args(["run", "--bin", "schedule", "--"]);
+        match &action {
+            ScheduleCmd::List => {
+                cmd.arg("list");
+            }
+            ScheduleCmd::Run { force: true } => {
+                cmd.args(["run", "--force"]);
+            }
+            ScheduleCmd::Run { force: false } => {
+                cmd.arg("run");
+            }
+        }
+        let status = cmd
             .current_dir(&root)
             .status()
             .context("spawn schedule binary")?;
@@ -938,10 +1277,11 @@ fn clickhouse_ddl_cmd(db: &str, host: &str, port: u16, pg_db: &str, user: &str, 
         ("event", "String"),
         ("payload", "String"),
     ];
+    let order_by = ["tenant_id", "location_id", "id"];
     let mt_ddl = ClickHouseDdl::create_analytics_mergetree_table(
         &format!("{db}.audit_logs"),
-        &cols,
-        &["tenant_id", "location_id", "id"],
+        cols.as_slice(),
+        order_by.as_slice(),
         Some("toYYYYMM(created_at)"),
     );
     println!("{mt_ddl}\n");
@@ -976,1982 +1316,8 @@ fn about() {
 "#
     );
 }
-fn new_app(name: &str, parent: &Path, frontend: &str, proxy: &str) -> Result<()> {
-    let slug = to_snake(name);
-    let root = parent.join(&slug);
-    if root.exists() {
-        bail!("path already exists: {}", root.display());
-    }
-
-    let src = root.join("src");
-    fs::create_dir_all(&src).with_context(|| format!("create {}", src.display()))?;
-
-    let syathir_dep = {
-        let mut cur = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let mut found = None;
-        for _ in 0..5 {
-            let candidate = cur.join("crates/syathir");
-            if candidate.join("Cargo.toml").exists() {
-                found = Some(candidate);
-                break;
-            }
-            if !cur.pop() {
-                break;
-            }
-        }
-        if let Some(path) = found {
-            let abs = path.canonicalize().unwrap_or(path);
-            let s = abs.to_string_lossy();
-            let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
-            format!(
-                r#"syathir = {{ path = "{clean}" }}
-# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, Socialite) when needed:
-# syathir = {{ path = "{clean}", features = ["full"] }}"#
-            )
-        } else {
-            r#"syathir = "0.1"
-# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, Socialite) when needed:
-# syathir = { version = "0.1", features = ["full"] }"#
-                .to_string()
-        }
-    };
-
-    let crate_name = slug.replace('-', "_");
-    fs::write(
-        root.join("Cargo.toml"),
-        format!(
-            r#"[package]
-name = "{crate_name}"
-version = "0.1.0"
-edition = "2021"
-default-run = "{crate_name}"
-
-[dependencies]
-{syathir_dep}
-async-trait = "0.1"
-serde = {{ version = "1", features = ["derive"] }}
-serde_json = "1"
-tokio = {{ version = "1", features = ["full"] }}
-validator = {{ version = "0.19", features = ["derive"] }}
-
-# Keep target/ directory small and link times fast
-[profile.dev]
-debug = "line-tables-only"
-
-[profile.dev.package."*"]
-debug = false
-
-[profile.test]
-debug = "line-tables-only"
-
-[profile.test.package."*"]
-debug = false
-
-[profile.release]
-strip = "symbols"
-lto = "thin"
-codegen-units = 1
-"#
-        ),
-    )?;
-
-    let env_content = format!(
-        r#"# Application & Runtime
-APP_NAME={slug}
-APP_ENV=local
-APP_DEBUG=true
-# REQUIRED: Generate with `openssl rand -base64 32` and set before deploying.
-APP_KEY=
-APP_HOST=127.0.0.1
-APP_PORT=8000
-LOG_LEVEL=info,syathir=debug
-
-# Security & CORS
-# TODO: Replace with your actual frontend origins before deploying to production.
-CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
-CSRF_COOKIE_NAME=_csrf_token
-CSRF_HEADER_NAME=X-CSRF-Token
-TRUST_PROXY_HEADERS=false
-RATE_LIMIT_MAX=60
-RATE_LIMIT_WINDOW_SECS=60
-
-# Database
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/{crate_name}
-# DATABASE_READ_URL=
-DB_MAX_CONNECTIONS=10
-DB_MIN_CONNECTIONS=1
-DB_CONNECT_TIMEOUT=8
-DB_LOGGING=false
-
-# ClickHouse Analytics (optional — only needed if using syathir-orm ClickHouse driver)
-# TODO: Replace with your actual ClickHouse URL before enabling.
-# CLICKHOUSE_URL=http://localhost:8123
-# CLICKHOUSE_DB=default
-# CLICKHOUSE_USER=default
-# CLICKHOUSE_PASSWORD=
-
-# Authentication & Throttle
-AUTH_TOKEN_TTL_SECS=2592000
-AUTH_THROTTLE_MAX_ATTEMPTS=5
-AUTH_THROTTLE_WINDOW_SECS=60
-AUTH_THROTTLE_LOCKOUT_SECS=900
-
-# Queue & Cache
-QUEUE_NAME=default
-QUEUE_MAX_RETRIES=3
-QUEUE_BACKOFF_MS=100
-CACHE_DRIVER=memory
-CACHE_PREFIX={slug}_cache
-# REDIS_URL=redis://127.0.0.1:6379
-
-# Storage
-STORAGE_DISK=local
-STORAGE_ROOT=storage/app
-# AWS_ACCESS_KEY_ID=
-# AWS_SECRET_ACCESS_KEY=
-# AWS_REGION=us-east-1
-# AWS_BUCKET=
-
-# Mail
-MAIL_DRIVER=log
-# TODO: Set to a real address from your domain before enabling SMTP.
-MAIL_FROM_ADDRESS=no-reply@example.localhost
-MAIL_FROM_NAME="{slug}"
-"#
-    );
-
-    fs::write(root.join(".env"), &env_content)?;
-    fs::write(root.join(".env.example"), &env_content)?;
-
-    fs::write(
-        src.join("config.rs"),
-        r#"//! Schema-validated application configuration.
-//!
-//! Strongly typed, fail-fast at boot, fully extensible with custom app-specific fields.
-
-use serde::{Deserialize, Serialize};
-use syathir::prelude::*;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Config {
-    #[serde(flatten)]
-    pub app: AppConfig,
-
-    // Define project-specific configuration variables below:
-    // pub external_api_key: Option<String>,
-}
-
-impl Config {
-    pub fn load() -> Result<Self> {
-        // Automatically reads and validates standard environment variables (.env)
-        let app = AppConfig::from_env()?;
-
-        Ok(Self {
-            app,
-            // external_api_key: env_or("EXTERNAL_API_KEY", None),
-        })
-    }
-}
-"#,
-    )?;
-
-    fs::write(
-        src.join("main.rs"),
-        r#"mod config;
-mod modules;
-
-use syathir::prelude::*;
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    // 1-liner framework boot: auto-wires .env, database, cache, queue, events, views & health checks
-    let app = syathir::boot().await?;
-
-    // Mount additional custom routes or bounded contexts:
-    // let app = app.module(&modules::orders::OrdersModule);
-
-    app.serve().await
-}
-"#,
-    )?;
-
-    // Views Directory & Welcome Landing Page
-    let views_dir = root.join("views");
-    fs::create_dir_all(&views_dir)?;
-    fs::write(
-        views_dir.join("welcome.html"),
-        include_str!("../../syathir-view/src/templates/welcome.html"),
-    )?;
-
-    // Public Assets Directory (auto-served at /public and root assets fallback)
-    let public_dir = root.join("public");
-    fs::create_dir_all(public_dir.join("css"))?;
-    fs::create_dir_all(public_dir.join("js"))?;
-    fs::write(
-        public_dir.join("favicon.svg"),
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <defs>
-    <linearGradient id="syathir-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8" />
-      <stop offset="100%" stop-color="#818cf8" />
-    </linearGradient>
-  </defs>
-  <rect width="32" height="32" rx="8" fill="#090d16"/>
-  <path d="M8 22L16 6L24 22L16 18L8 22Z" fill="url(#syathir-grad)"/>
-  <circle cx="16" cy="14" r="2.5" fill="#ffffff" />
-</svg>
-"##,
-    )?;
-    fs::write(
-        public_dir.join("robots.txt"),
-        "User-agent: *\nAllow: /\n",
-    )?;
-    fs::write(
-        public_dir.join("css/app.css"),
-        r#"/* Syathir Framework Global App Styles */
-:root {
-  --bg: #090d16;
-  --card-bg: rgba(17, 24, 39, 0.7);
-  --card-border: rgba(255, 255, 255, 0.08);
-  --accent-primary: #38bdf8;
-  --accent-glow: rgba(56, 189, 248, 0.25);
-  --accent-secondary: #818cf8;
-  --success: #34d399;
-  --warning: #fbbf24;
-  --danger: #f87171;
-  --text: #f1f5f9;
-  --text-muted: #94a3b8;
-  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', monospace;
-}
-
-body {
-  margin: 0;
-  padding: 0;
-  font-family: var(--font-sans);
-  background-color: var(--bg);
-  color: var(--text);
-  -webkit-font-smoothing: antialiased;
-}
-"#,
-    )?;
-    fs::write(
-        public_dir.join("js/app.js"),
-        "// Syathir Framework Frontend Runtime Helper\nconsole.log(\"[Syathir] Assets loaded.\");\n",
-    )?;
-
-    let is_svelte = frontend.eq_ignore_ascii_case("svelte");
-    let is_react = frontend.eq_ignore_ascii_case("react");
-
-    if is_svelte {
-        fs::write(
-            root.join("package.json"),
-            format!(
-                r#"{{
-  "name": "{name}",
-  "private": true,
-  "type": "module",
-  "scripts": {{
-    "dev": "vite",
-    "build": "vite build"
-  }},
-  "devDependencies": {{
-    "@inertiajs/svelte": "^2.0.0",
-    "@sveltejs/vite-plugin-svelte": "^4.0.0",
-    "autoprefixer": "^10.4.19",
-    "svelte": "^5.0.0",
-    "tailwindcss": "^3.4.4",
-    "vite": "^5.3.0"
-  }}
-}}
-"#
-            ),
-        )?;
-
-        fs::write(
-            root.join("vite.config.js"),
-            r#"import { defineConfig } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
-import path from 'path';
-
-export default defineConfig({
-  plugins: [svelte()],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './resources/js'),
-    },
-  },
-  build: {
-    outDir: 'public/build',
-    manifest: true,
-    rollupOptions: {
-      input: 'resources/js/app.js',
-    },
-  },
-});
-"#,
-        )?;
-
-        fs::write(
-            root.join("tailwind.config.js"),
-            r#"/** @type {import('tailwindcss').Config} */
-export default {
-  content: [
-    './views/**/*.html',
-    './resources/**/*.{svelte,js,ts}',
-  ],
-  theme: {
-    extend: {},
-  },
-  plugins: [],
-};
-"#,
-        )?;
-    } else if is_react {
-        fs::write(
-            root.join("package.json"),
-            format!(
-                r#"{{
-  "name": "{name}",
-  "private": true,
-  "type": "module",
-  "scripts": {{
-    "dev": "vite",
-    "build": "vite build"
-  }},
-  "devDependencies": {{
-    "@inertiajs/react": "^2.0.0",
-    "@types/react": "^18.3.3",
-    "@types/react-dom": "^18.3.0",
-    "@vitejs/plugin-react": "^4.3.1",
-    "autoprefixer": "^10.4.19",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "tailwindcss": "^3.4.4",
-    "typescript": "^5.5.0",
-    "vite": "^5.3.0"
-  }}
-}}
-"#
-            ),
-        )?;
-
-        fs::write(
-            root.join("vite.config.js"),
-            r#"import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-import path from 'path';
-
-export default defineConfig({
-  plugins: [react()],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './resources/js'),
-    },
-  },
-  build: {
-    outDir: 'public/build',
-    manifest: true,
-    rollupOptions: {
-      input: 'resources/js/app.tsx',
-    },
-  },
-});
-"#,
-        )?;
-
-        fs::write(
-            root.join("tailwind.config.js"),
-            r#"/** @type {import('tailwindcss').Config} */
-export default {
-  content: [
-    './views/**/*.html',
-    './resources/**/*.{js,ts,jsx,tsx}',
-  ],
-  theme: {
-    extend: {},
-  },
-  plugins: [],
-};
-"#,
-        )?;
-    } else {
-        fs::write(
-            root.join("package.json"),
-            format!(
-                r#"{{
-  "name": "{name}",
-  "private": true,
-  "type": "module",
-  "scripts": {{
-    "dev": "vite",
-    "build": "vite build"
-  }},
-  "devDependencies": {{
-    "@inertiajs/vue3": "^2.0.0",
-    "@vitejs/plugin-vue": "^5.0.0",
-    "autoprefixer": "^10.4.19",
-    "tailwindcss": "^3.4.4",
-    "vite": "^5.3.0",
-    "vue": "^3.4.30"
-  }}
-}}
-"#
-            ),
-        )?;
-
-        fs::write(
-            root.join("vite.config.js"),
-            r#"import { defineConfig } from 'vite';
-import vue from '@vitejs/plugin-vue';
-import path from 'path';
-
-export default defineConfig({
-  plugins: [vue()],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './resources/js'),
-    },
-  },
-  build: {
-    outDir: 'public/build',
-    manifest: true,
-    rollupOptions: {
-      input: 'resources/js/app.js',
-    },
-  },
-});
-"#,
-        )?;
-
-        fs::write(
-            root.join("tailwind.config.js"),
-            r#"/** @type {import('tailwindcss').Config} */
-export default {
-  content: [
-    './views/**/*.html',
-    './resources/**/*.{vue,js,ts,jsx,tsx}',
-  ],
-  theme: {
-    extend: {},
-  },
-  plugins: [],
-};
-"#,
-        )?;
-    }
-
-    fs::write(
-        root.join("postcss.config.js"),
-        r#"export default {
-  plugins: {
-    tailwindcss: {},
-    autoprefixer: {},
-  },
-};
-"#,
-    )?;
-
-    let res_js = root.join("resources/js");
-    let res_pages = res_js.join("Pages");
-    let res_css = root.join("resources/css");
-    fs::create_dir_all(&res_js)?;
-    fs::create_dir_all(&res_pages)?;
-    fs::create_dir_all(&res_css)?;
-
-    fs::write(
-        res_css.join("app.css"),
-        "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n",
-    )?;
-
-    if is_svelte {
-        fs::write(
-            res_js.join("app.js"),
-            r#"import { createInertiaApp } from '@inertiajs/svelte';
-import { mount } from 'svelte';
-import '../css/app.css';
-
-createInertiaApp({
-  resolve: name => {
-    const pages = import.meta.glob('./Pages/**/*.svelte', { eager: true });
-    return pages[`./Pages/${name}.svelte`];
-  },
-  setup({ el, App, props }) {
-    mount(App, { target: el, props });
-  },
-});
-"#,
-        )?;
-
-        fs::write(
-            res_pages.join("Welcome.svelte"),
-            r#"<script>
-  let { title = "Syathir Enterprise Monolith", message = "Precision in Motion" } = $props();
-  let count = $state(0);
-</script>
-
-<svelte:head>
-  <title>{title}</title>
-</svelte:head>
-
-<div class="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6 selection:bg-rose-500 selection:text-white">
-  <div class="max-w-2xl w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl space-y-6">
-    <div class="flex items-center space-x-3">
-      <div class="h-10 w-10 rounded-xl bg-gradient-to-tr from-rose-500 to-orange-400 flex items-center justify-center font-black text-xl text-white shadow-lg shadow-rose-500/20">
-        S
-      </div>
-      <div>
-        <h1 class="text-2xl font-bold tracking-tight text-white">{title}</h1>
-        <p class="text-xs uppercase tracking-widest text-slate-400 font-semibold">Svelte 5 Runes + Inertia 2.0</p>
-      </div>
-    </div>
-
-    <p class="text-slate-300 leading-relaxed">
-      {message}. High-performance compiled Rust core with zero-cost Svelte client-side reactivity.
-    </p>
-
-    <div class="pt-4 border-t border-slate-800 flex items-center justify-between">
-      <button
-        onclick={() => count++}
-        class="px-5 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white font-medium text-sm transition-all duration-150 shadow-lg shadow-rose-600/30"
-      >
-        Reactive State: Count is {count}
-      </button>
-
-      <span class="text-xs text-slate-500 font-mono">
-        Zero Virtual DOM Overhead
-      </span>
-    </div>
-  </div>
-</div>
-"#,
-        )?;
-
-        let res_auth = res_pages.join("Auth");
-        fs::create_dir_all(&res_auth)?;
-
-        fs::write(
-            res_pages.join("Dashboard.svelte"),
-            r#"<script>
-  let { user = { name: "Developer", email: "admin@example.com" } } = $props();
-
-  async function logout() {
-    await fetch('/auth/logout', { method: 'POST' });
-    window.location.href = '/login';
-  }
-</script>
-
-<svelte:head>
-  <title>Dashboard — Syathir Application</title>
-</svelte:head>
-
-<div class="min-h-screen bg-slate-950 text-slate-100">
-  <header class="bg-slate-900 border-b border-slate-800">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      <div class="flex justify-between h-16">
-        <div class="flex items-center space-x-3">
-          <div class="h-9 w-9 rounded-lg bg-gradient-to-tr from-rose-500 to-orange-400 flex items-center justify-center font-black text-lg text-white shadow-md shadow-rose-500/20">
-            S
-          </div>
-          <span class="font-bold text-lg text-white">Syathir</span>
-          <span class="text-xs px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 font-mono">
-            Svelte 5 Runes
-          </span>
-        </div>
-        <div class="flex items-center space-x-4">
-          <div class="text-right hidden sm:block">
-            <p class="text-sm font-medium text-slate-200">{user.name}</p>
-            <p class="text-xs text-slate-500">{user.email}</p>
-          </div>
-          <button
-            onclick={logout}
-            class="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 font-medium transition-colors"
-          >
-            Log out
-          </button>
-        </div>
-      </div>
-    </div>
-  </header>
-
-  <main class="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8 space-y-6">
-    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-      <h1 class="text-xl font-bold text-white mb-2">Welcome back, {user.name}!</h1>
-      <p class="text-sm text-slate-400">
-        You are authenticated inside your Syathir full-stack enterprise monolithic application.
-      </p>
-    </div>
-
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
-        <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider">HTTP Engine</p>
-        <p class="text-2xl font-bold text-white mt-2">Axum 0.7 + Tokio</p>
-        <p class="text-xs text-emerald-400 mt-1">Multi-threaded async runtime</p>
-      </div>
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
-        <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Frontend Engine</p>
-        <p class="text-2xl font-bold text-white mt-2">Svelte 5 Runes</p>
-        <p class="text-xs text-rose-400 mt-1">Fine-grained reactivity, 0 VDOM</p>
-      </div>
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
-        <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Reverse Proxy & TLS</p>
-        <p class="text-2xl font-bold text-white mt-2">Cloudflare Pingora</p>
-        <p class="text-xs text-amber-400 mt-1">Shared Webroot ACME zero-downtime</p>
-      </div>
-    </div>
-  </main>
-</div>
-"#,
-        )?;
-
-        fs::write(
-            res_auth.join("Login.svelte"),
-            r#"<script>
-  let { errors = {}, canResetPassword = true, status = null } = $props();
-
-  let email = $state('');
-  let password = $state('');
-  let remember = $state(false);
-  let submitting = $state(false);
-
-  async function submit(e) {
-    e.preventDefault();
-    submitting = true;
-    try {
-      const response = await fetch('/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, remember_me: remember }),
-      });
-      if (response.ok) {
-        window.location.href = '/dashboard';
-      } else {
-        const data = await response.json().catch(() => ({}));
-        alert(data.message || 'Login failed.');
-      }
-    } finally {
-      submitting = false;
-    }
-  }
-</script>
-
-<svelte:head>
-  <title>Login — Syathir Auth</title>
-</svelte:head>
-
-<div class="min-h-screen bg-slate-950 flex flex-col justify-center py-12 sm:px-6 lg:px-8 text-slate-100">
-  <div class="sm:mx-auto sm:w-full sm:max-w-md">
-    <div class="mx-auto h-12 w-12 rounded-xl bg-gradient-to-tr from-rose-500 to-orange-400 flex items-center justify-center font-black text-2xl text-white shadow-xl shadow-rose-500/20">
-      S
-    </div>
-    <h2 class="mt-6 text-center text-3xl font-extrabold text-white tracking-tight">
-      Sign in to your account
-    </h2>
-  </div>
-
-  <div class="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-    <div class="bg-slate-900 py-8 px-4 shadow-2xl sm:rounded-2xl sm:px-10 border border-slate-800">
-      {#if status}
-        <div class="mb-4 text-sm font-medium text-emerald-400 bg-emerald-950/50 p-3 rounded-lg border border-emerald-800">
-          {status}
-        </div>
-      {/if}
-
-      <form class="space-y-6" onsubmit={submit}>
-        <div>
-          <label for="email" class="block text-sm font-medium text-slate-300">Email address</label>
-          <div class="mt-1">
-            <input id="email" type="email" required bind:value={email} class="appearance-none block w-full px-3 py-2 border border-slate-700 rounded-lg bg-slate-950 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500 sm:text-sm" />
-          </div>
-        </div>
-
-        <div>
-          <label for="password" class="block text-sm font-medium text-slate-300">Password</label>
-          <div class="mt-1">
-            <input id="password" type="password" required bind:value={password} class="appearance-none block w-full px-3 py-2 border border-slate-700 rounded-lg bg-slate-950 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500 sm:text-sm" />
-          </div>
-        </div>
-
-        <div>
-          <button type="submit" disabled={submitting} class="w-full flex justify-center py-2.5 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-rose-600 hover:bg-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500 transition-colors disabled:opacity-50">
-            {submitting ? 'Signing in...' : 'Sign in'}
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-</div>
-"#,
-        )?;
-    } else if is_react {
-        let react_app_entry = r#"import React from 'react';
-import { createRoot } from 'react-dom/client';
-import { createInertiaApp } from '@inertiajs/react';
-import '../css/app.css';
-
-createInertiaApp({
-  resolve: (name) => {
-    const pages = import.meta.glob('./Pages/**/*.tsx', { eager: true });
-    return pages[`./Pages/${name}.tsx`];
-  },
-  setup({ el, App, props }) {
-    createRoot(el).render(<App {...props} />);
-  },
-});
-"#;
-        fs::write(res_js.join("app.tsx"), react_app_entry)?;
-        fs::write(res_js.join("app.js"), react_app_entry)?;
-
-        fs::write(
-            res_pages.join("Welcome.tsx"),
-            r#"import React, { useState } from 'react';
-import { Head } from '@inertiajs/react';
-
-interface WelcomeProps {
-  title?: string;
-  message?: string;
-}
-
-export default function Welcome({
-  title = 'Syathir Enterprise Monolith',
-  message = 'Precision in Motion',
-}: WelcomeProps) {
-  const [count, setCount] = useState(0);
-
-  return (
-    <>
-      <Head title={title} />
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6">
-        <div className="max-w-2xl w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl space-y-6">
-          <h1 className="text-2xl font-bold tracking-tight text-white">{title}</h1>
-          <p className="text-slate-300 leading-relaxed">{message}</p>
-          <button
-            type="button"
-            onClick={() => setCount((c) => c + 1)}
-            className="px-5 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-sm"
-          >
-            Reactive State: Count is {count}
-          </button>
-        </div>
-      </div>
-    </>
-  );
-}
-"#,
-        )?;
-
-        let res_auth = res_pages.join("Auth");
-        fs::create_dir_all(&res_auth)?;
-
-        fs::write(
-            res_pages.join("Dashboard.tsx"),
-            r#"import React from 'react';
-import { Head } from '@inertiajs/react';
-
-interface DashboardProps {
-  user?: { name: string; email: string };
-}
-
-export default function Dashboard({
-  user = { name: 'Developer', email: 'admin@example.com' },
-}: DashboardProps) {
-  return (
-    <>
-      <Head title="Dashboard — Syathir Application" />
-      <div className="min-h-screen bg-slate-950 text-slate-100 p-8">
-        <h1 className="text-xl font-bold text-white">Welcome back, {user.name}!</h1>
-      </div>
-    </>
-  );
-}
-"#,
-        )?;
-
-        fs::write(
-            res_auth.join("Login.tsx"),
-            r#"import React, { useState } from 'react';
-import { Head } from '@inertiajs/react';
-
-export default function Login() {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-
-  return (
-    <>
-      <Head title="Login — Syathir Auth" />
-      <div className="min-h-screen bg-slate-950 flex flex-col justify-center py-12 sm:px-6 lg:px-8 text-slate-100">
-        <form className="max-w-md mx-auto space-y-6 bg-slate-900 p-8 rounded-2xl border border-slate-800">
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="Email address"
-          />
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Password"
-          />
-          <button type="submit">Sign in</button>
-        </form>
-      </div>
-    </>
-  );
-}
-"#,
-        )?;
-    } else {
-        fs::write(
-            res_js.join("app.js"),
-            r#"import { createApp, h } from 'vue';
-import { createInertiaApp } from '@inertiajs/vue3';
-import '../css/app.css';
-
-createInertiaApp({
-  resolve: name => {
-    const pages = import.meta.glob('./Pages/**/*.vue', { eager: true });
-    return pages[`./Pages/${name}.vue`];
-  },
-  setup({ el, App, props, plugin }) {
-    createApp({ render: () => h(App, props) })
-      .use(plugin)
-      .mount(el);
-  },
-});
-"#,
-        )?;
-
-        fs::write(
-            res_pages.join("Welcome.vue"),
-            r#"<script setup>
-import { ref } from 'vue';
-import { Head } from '@inertiajs/vue3';
-
-defineProps({
-  title: {
-    type: String,
-    default: 'Syathir Enterprise Monolith',
-  },
-  message: {
-    type: String,
-    default: 'Precision in Motion',
-  },
-});
-
-const count = ref(0);
-</script>
-
-<template>
-  <Head :title="title" />
-
-  <div class="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6 selection:bg-rose-500 selection:text-white">
-    <div class="max-w-2xl w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl space-y-6">
-      <div class="flex items-center space-x-3">
-        <div class="h-10 w-10 rounded-xl bg-gradient-to-tr from-rose-500 to-orange-400 flex items-center justify-center font-black text-xl text-white shadow-lg shadow-rose-500/20">
-          S
-        </div>
-        <div>
-          <h1 class="text-2xl font-bold tracking-tight text-white">{{ title }}</h1>
-          <p class="text-xs uppercase tracking-widest text-slate-400 font-semibold">Vue 3 SFC + Inertia 2.0</p>
-        </div>
-      </div>
-
-      <p class="text-slate-300 leading-relaxed">
-        {{ message }}. Running on high-performance Tokio + Axum + SeaORM with Inertia 2.0 protocol.
-      </p>
-
-      <div class="pt-4 border-t border-slate-800 flex items-center justify-between">
-        <button
-          @click="count++"
-          class="px-5 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white font-medium text-sm transition-all duration-150 shadow-lg shadow-rose-600/30"
-        >
-          Reactive State: Count is {{ count }}
-        </button>
-
-        <span class="text-xs text-slate-500 font-mono">
-          Single-File Component
-        </span>
-      </div>
-    </div>
-  </div>
-</template>
-"#,
-        )?;
-
-        let res_auth = res_pages.join("Auth");
-        fs::create_dir_all(&res_auth)?;
-
-        fs::write(
-            res_pages.join("Dashboard.vue"),
-            r#"<script setup>
-defineProps({
-  user: {
-    type: Object,
-    default: () => ({ name: "Developer", email: "admin@example.com" })
-  }
-});
-
-async function logout() {
-  await fetch('/auth/logout', { method: 'POST' });
-  window.location.href = '/login';
-}
-</script>
-
-<template>
-  <div class="min-h-screen bg-slate-950 text-slate-100">
-    <header class="bg-slate-900 border-b border-slate-800">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div class="flex justify-between h-16">
-          <div class="flex items-center space-x-3">
-            <div class="h-9 w-9 rounded-lg bg-gradient-to-tr from-rose-500 to-orange-400 flex items-center justify-center font-black text-lg text-white shadow-md shadow-rose-500/20">
-              S
-            </div>
-            <span class="font-bold text-lg text-white">Syathir</span>
-            <span class="text-xs px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono">
-              Vue 3 SFC
-            </span>
-          </div>
-          <div class="flex items-center space-x-4">
-            <div class="text-right hidden sm:block">
-              <p class="text-sm font-medium text-slate-200">{{ user.name }}</p>
-              <p class="text-xs text-slate-500">{{ user.email }}</p>
-            </div>
-            <button
-              class="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 font-medium transition-colors"
-              @click="logout"
-            >
-              Log out
-            </button>
-          </div>
-        </div>
-      </div>
-    </header>
-
-    <main class="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8 space-y-6">
-      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        <h1 class="text-xl font-bold text-white mb-2">Welcome back, {{ user.name }}!</h1>
-        <p class="text-sm text-slate-400">
-          You are authenticated inside your Syathir full-stack enterprise monolithic application.
-        </p>
-      </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
-          <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider">HTTP Engine</p>
-          <p class="text-2xl font-bold text-white mt-2">Axum 0.7 + Tokio</p>
-          <p class="text-xs text-emerald-400 mt-1">Multi-threaded async runtime</p>
-        </div>
-        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
-          <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Frontend Engine</p>
-          <p class="text-2xl font-bold text-white mt-2">Vue 3 SFC</p>
-          <p class="text-xs text-emerald-400 mt-1">Composition API + Script Setup</p>
-        </div>
-        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
-          <p class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Reverse Proxy & TLS</p>
-          <p class="text-2xl font-bold text-white mt-2">Cloudflare Pingora</p>
-          <p class="text-xs text-amber-400 mt-1">Shared Webroot ACME zero-downtime</p>
-        </div>
-      </div>
-    </main>
-  </div>
-</template>
-"#,
-        )?;
-
-        fs::write(
-            res_auth.join("Login.vue"),
-            r#"<script setup>
-import { ref } from 'vue';
-
-defineProps({
-  errors: { type: Object, default: () => ({}) },
-  canResetPassword: { type: Boolean, default: true },
-  status: { type: String, default: null }
-});
-
-const email = ref('');
-const password = ref('');
-const remember = ref(false);
-const submitting = ref(false);
-
-async function submit() {
-  submitting.value = true;
-  try {
-    const response = await fetch('/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email.value, password: password.value, remember_me: remember.value }),
-    });
-    if (response.ok) {
-      window.location.href = '/dashboard';
-    } else {
-      const data = await response.json().catch(() => ({}));
-      alert(data.message || 'Login failed.');
-    }
-  } finally {
-    submitting.value = false;
-  }
-}
-</script>
-
-<template>
-  <div class="min-h-screen bg-slate-950 flex flex-col justify-center py-12 sm:px-6 lg:px-8 text-slate-100">
-    <div class="sm:mx-auto sm:w-full sm:max-w-md">
-      <div class="mx-auto h-12 w-12 rounded-xl bg-gradient-to-tr from-rose-500 to-orange-400 flex items-center justify-center font-black text-2xl text-white shadow-xl shadow-rose-500/20">
-        S
-      </div>
-      <h2 class="mt-6 text-center text-3xl font-extrabold text-white tracking-tight">
-        Sign in to your account
-      </h2>
-    </div>
-
-    <div class="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-      <div class="bg-slate-900 py-8 px-4 shadow-2xl sm:rounded-2xl sm:px-10 border border-slate-800">
-        <div v-if="status" class="mb-4 text-sm font-medium text-emerald-400 bg-emerald-950/50 p-3 rounded-lg border border-emerald-800">
-          {{ status }}
-        </div>
-
-        <form class="space-y-6" @submit.prevent="submit">
-          <div>
-            <label for="email" class="block text-sm font-medium text-slate-300">Email address</label>
-            <div class="mt-1">
-              <input id="email" v-model="email" type="email" required class="appearance-none block w-full px-3 py-2 border border-slate-700 rounded-lg bg-slate-950 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500 sm:text-sm" />
-            </div>
-          </div>
-
-          <div>
-            <label for="password" class="block text-sm font-medium text-slate-300">Password</label>
-            <div class="mt-1">
-              <input id="password" v-model="password" type="password" required class="appearance-none block w-full px-3 py-2 border border-slate-700 rounded-lg bg-slate-950 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500 sm:text-sm" />
-            </div>
-          </div>
-
-          <div>
-            <button type="submit" :disabled="submitting" class="w-full flex justify-center py-2.5 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-rose-600 hover:bg-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500 transition-colors disabled:opacity-50">
-              {{ submitting ? 'Signing in...' : 'Sign in' }}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  </div>
-</template>
-"#,
-        )?;
-    }
-
-    let bin = src.join("bin");
-    fs::create_dir_all(&bin)?;
-
-    fs::write(
-        bin.join("worker.rs"),
-        r#"use std::env;
-use std::sync::Arc;
-use syathir::prelude::*;
-use syathir::queue::{MemoryQueue, Worker};
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let _ = AppConfig::from_env()?;
-
-    let args: Vec<String> = env::args().collect();
-    let concurrency = args
-        .windows(2)
-        .find(|w| w[0] == "--concurrency" || w[0] == "-c")
-        .and_then(|w| w[1].parse::<usize>().ok())
-        .unwrap_or(1);
-
-    println!("Starting Syathir Queue Worker daemon (concurrency: {concurrency})...");
-    let queue = Arc::new(MemoryQueue::new());
-    let worker = Worker::new(queue).with_sleep_interval(std::time::Duration::from_millis(250));
-
-    worker.run_pool(concurrency).await
-}
-"#,
-    )?;
-
-    fs::write(
-        bin.join("schedule.rs"),
-        r#"use std::env;
-use syathir::prelude::*;
-use syathir::schedule::{every_minute, job, Schedule, Task};
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let args: Vec<String> = env::args().collect();
-    let action = args.get(1).map(|s| s.as_str()).unwrap_or("run");
-
-    let schedule = Schedule::new().task(Task::cron(
-        "heartbeat",
-        every_minute(),
-        job(|| async {
-            println!("Scheduled heartbeat executed.");
-            Ok(())
-        }),
-    ));
-
-    match action {
-        "list" => {
-            println!("Registered Scheduled Tasks:");
-            for (name, trigger) in schedule.describe() {
-                println!("  - {name}: {trigger}");
-            }
-        }
-        "run" => {
-            let force = args.iter().any(|a| a == "--force");
-            let executed = if force {
-                schedule.run_all().await?
-            } else {
-                schedule.run_due().await?
-            };
-            if executed.is_empty() {
-                println!("No tasks were due.");
-            } else {
-                for task in executed {
-                    println!("Executed: {task}");
-                }
-            }
-        }
-        "daemon" | "work" => {
-            println!("Starting schedule daemon...");
-            schedule.spin_intervals().await?;
-        }
-        other => {
-            eprintln!("Unknown action '{other}'. Use 'list', 'run', or 'daemon'.");
-        }
-    }
-    Ok(())
-}
-"#,
-    )?;
-
-    fs::write(
-        bin.join("seed.rs"),
-        r#"use syathir::orm::Db;
-use syathir::prelude::*;
-use syathir::seeder::DatabaseSeeder;
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let config = AppConfig::from_env()?;
-    if let Some(ref url) = config.database.url {
-        let db = Db::connect(url).await?;
-        let seeder = DatabaseSeeder::new();
-        // Register application seeders:
-        // seeder.call::<UsersTableSeeder>();
-        seeder.run(&db.conn).await?;
-        println!("Database seeding completed successfully.");
-    } else {
-        println!("No DATABASE_URL configured in environment. Skipping database seeding.");
-    }
-    Ok(())
-}
-"#,
-    )?;
-
-    fs::create_dir_all(src.join("modules"))?;
-    fs::write(
-        src.join("modules/mod.rs"),
-        "// Bounded contexts — `syathir add module <name>`\n// Cross-module imports: only `crate::modules::<name>::api`.\n",
-    )?;
-
-
-    for dir in [
-        "migrations",
-        "services",
-        "storage/app",
-        "database",
-        "public",
-        "deploy/k8s",
-    ] {
-        fs::create_dir_all(root.join(dir))?;
-        fs::write(root.join(dir).join(".gitkeep"), "")?;
-    }
-
-    // Starter schema.syathir showcasing ergonomic DSL features
-    fs::write(
-        root.join("schema.syathir"),
-        r#"// Syathir Schema DSL — Single Source of Truth
-// Run `syathir schema generate` or `syathir migrate:diff` to compile.
-
-enum Role {
-    Admin,
-    User,
-    Auditor
-}
-
-model User {
-    id
-    @tenant
-    email string @unique @email
-    name  string(100)
-    role  Role   @default("User")
-
-    @timestamps
-    @soft_deletes
-}
-"#,
-    )?;
-
-    // Production Deployment & Anti-Downtime Scaffolding
-    fs::write(
-        root.join(".dockerignore"),
-        r#"target/
-**/target/
-.git/
-.env
-*.sqlite
-*.sqlite-shm
-*.sqlite-wal
-"#,
-    )?;
-
-    fs::write(
-        root.join("Dockerfile"),
-        format!(
-            r#"# Multi-stage minimal Dockerfile for Syathir (~30MB runtime)
-# Stage 1: Build binary
-FROM rust:1.85-bookworm AS builder
-WORKDIR /app
-COPY . .
-RUN cargo build --release
-
-# Stage 2: Minimal runtime image
-FROM debian:bookworm-slim AS runner
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 wget && rm -rf /var/lib/apt/lists/*
-RUN useradd -m -u 1001 -s /bin/sh syathir
-WORKDIR /app
-
-COPY --from=builder --chown=syathir:syathir /app/target/release/{crate_name} /app/server
-COPY --chown=syathir:syathir .env /app/.env
-COPY --chown=syathir:syathir migrations /app/migrations
-
-USER syathir
-# APP_PORT defaults to 8000 — override in docker-compose.yml or .env
-ARG APP_PORT=8000
-ENV APP_PORT=${{APP_PORT}}
-EXPOSE ${{APP_PORT}}
-HEALTHCHECK --interval=5s --timeout=3s --retries=3 CMD wget -qO- http://127.0.0.1:${{APP_PORT}}/readyz || exit 1
-
-CMD ["/app/server"]
-"#
-        ),
-    )?;
-
-    // Scaffold all proxy configurations under deploy/proxies/
-    let proxy_dir = root.join("deploy/proxies");
-    fs::create_dir_all(proxy_dir.join("caddy"))?;
-    fs::create_dir_all(proxy_dir.join("traefik"))?;
-    fs::create_dir_all(proxy_dir.join("haproxy"))?;
-    fs::create_dir_all(proxy_dir.join("nginx"))?;
-    fs::create_dir_all(proxy_dir.join("pingora/src"))?;
-
-    // Pingora (Cloudflare 100% Rust Proxy Gateway)
-    fs::write(
-        proxy_dir.join("pingora/Cargo.toml"),
-        r#"[package]
-name = "syathir-pingora-gateway"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-async-trait = "0.1"
-pingora-core = "0.4"
-pingora-proxy = "0.4"
-pingora-load-balancing = "0.4"
-http = "1.0"
-log = "0.4"
-env_logger = "0.11"
-"#,
-    )?;
-
-    fs::write(
-        proxy_dir.join("pingora/pingora.toml"),
-        r#"# Syathir Pingora Declarative Edge Gateway Configuration
-# Semudah Caddyfile, Secepat Rust Pingora!
-
-[gateway]
-name = "syathir-gateway"
-listen = "0.0.0.0:80"
-
-[upstream]
-target = "app:8000"
-health_check_path = "/readyz"
-health_check_interval_secs = 3
-
-[tls]
-enabled = false
-cert_path = "/etc/pingora/certs/fullchain.pem"
-key_path = "/etc/pingora/certs/privkey.pem"
-"#,
-    )?;
-
-    fs::write(
-        proxy_dir.join("pingora/src/main.rs"),
-        r#"use async_trait::async_trait;
-use pingora_core::server::Server;
-use pingora_core::upstreams::peer::HttpPeer;
-use pingora_core::Result;
-use pingora_load_balancing::{health_check, selection::RoundRobin, LoadBalancer};
-use pingora_proxy::{ProxyHttp, Session};
-use std::env;
-use std::sync::Arc;
-
-pub struct SyathirLoadBalancer {
-    pub lb: Arc<LoadBalancer<RoundRobin>>,
-    pub upstream_addr: String,
-}
-
-#[async_trait]
-impl ProxyHttp for SyathirLoadBalancer {
-    type CTX = ();
-    fn new_ctx(&self) -> Self::CTX {}
-
-    async fn request_filter(&self, session: &mut Session, _ctx: &mut Self::CTX) -> Result<bool> {
-        let path = session.req_header().uri.path();
-        if let Some(token) = path.strip_prefix("/.well-known/acme-challenge/") {
-            // Validate ACME token format to prevent path traversal (must be non-empty base64url characters)
-            if !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-                let challenge_file = format!("/var/www/acme-challenges/.well-known/acme-challenge/{token}");
-                if let Ok(content) = std::fs::read(&challenge_file) {
-                    if let Ok(mut header) = pingora_core::http::ResponseHeader::build(200, None) {
-                        let _ = header.insert_header("Content-Type", "text/plain");
-                        let _ = header.insert_header("Content-Length", content.len().to_string());
-                        session.write_response_header(Box::new(header)).await?;
-                        session.write_response_body(Some(content.into()), true).await?;
-                        return Ok(true);
-                    }
-                }
-            }
-        }
-        Ok(false)
-    }
-
-    async fn upstream_peer(
-        &self,
-        _session: &mut Session,
-        _ctx: &mut Self::CTX,
-    ) -> Result<Box<HttpPeer>> {
-        let upstream = self
-            .lb
-            .select(b"", 256)
-            .ok_or_else(|| pingora_core::Error::new(pingora_core::ErrorType::HTTPStatus(503)))?;
-        Ok(Box::new(HttpPeer::new(upstream, false, String::new())))
-    }
-
-    async fn response_filter(
-        &self,
-        _session: &mut Session,
-        upstream_response: &mut pingora_core::http::ResponseHeader,
-        _ctx: &mut Self::CTX,
-    ) -> Result<()> {
-        upstream_response.insert_header("Server", "Syathir-Pingora-Gateway")?;
-        Ok(())
-    }
-}
-
-fn main() {
-    env_logger::init();
-    let upstream_addr = env::var("PINGORA_UPSTREAM").unwrap_or_else(|_| "app:8000".to_string());
-    let listen_addr = env::var("PINGORA_LISTEN").unwrap_or_else(|_| "0.0.0.0:80".to_string());
-    let health_path = env::var("PINGORA_HEALTH_PATH").unwrap_or_else(|_| "/readyz".to_string());
-    let health_interval_secs: u64 = env::var("PINGORA_HEALTH_INTERVAL")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(3);
-
-    let mut server = Server::new(None).expect("Failed to initialize Pingora server");
-    server.bootstrap();
-
-    let mut upstreams = LoadBalancer::try_from_iter([upstream_addr.as_str()])
-        .expect("Failed to initialize upstream cluster");
-    let mut hc = health_check::HttpHealthCheck::new("app", false);
-    if let Ok(uri) = health_path.parse::<http::Uri>() {
-        hc.req.set_uri(uri);
-    }
-    upstreams.set_health_check(hc);
-    upstreams.health_check_frequency = Some(std::time::Duration::from_secs(health_interval_secs));
-
-    let background = health_check::health_check_service(upstreams);
-    let lb = background.task();
-
-    let mut proxy_service = pingora_proxy::http_proxy_service(
-        &server.configuration,
-        SyathirLoadBalancer {
-            lb,
-            upstream_addr,
-        },
-    );
-    proxy_service.add_tcp(&listen_addr);
-
-    server.add_service(proxy_service);
-    server.add_service(background);
-    server.run_forever();
-}
-"#,
-    )?;
-
-    fs::write(
-        proxy_dir.join("pingora/Dockerfile"),
-        r#"FROM rust:1.85-alpine AS builder
-RUN apk add --no-cache musl-dev perl make cmake clang llvm-dev gcc g++
-WORKDIR /build
-COPY Cargo.toml ./
-COPY src/ ./src/
-RUN cargo build --release
-
-FROM alpine:3.21
-RUN apk add --no-cache ca-certificates libgcc
-WORKDIR /app
-COPY --from=builder /build/target/release/syathir-pingora-gateway /app/gateway
-EXPOSE 80 443
-CMD ["/app/gateway"]
-"#,
-    )?;
-
-    let caddyfile_content = r#":80, :443 {
-    # Modern Zstandard & Gzip compression
-    encode zstd gzip
-
-    # Offload static assets directly from disk
-    root * /var/www/public
-    file_server
-
-    # Anti-downtime reverse proxy with active health check
-    try_files {path} @backend
-    @backend {
-        reverse_proxy app:8000 {
-            # Active probe checking Syathir /readyz
-            health_uri /readyz
-            health_interval 3s
-            health_timeout 2s
-            health_status 200
-            fail_duration 5s
-        }
-    }
-}
-"#;
-    fs::write(root.join("Caddyfile"), caddyfile_content)?;
-    fs::write(proxy_dir.join("caddy/Caddyfile"), caddyfile_content)?;
-
-    // Traefik configs
-    fs::write(
-        proxy_dir.join("traefik/traefik.yml"),
-        r#"entryPoints:
-  web:
-    address: ":80"
-  websecure:
-    address: ":443"
-
-providers:
-  docker:
-    exposedByDefault: false
-    endpoint: "unix:///var/run/docker.sock"
-"#,
-    )?;
-
-    // HAProxy configs
-    fs::write(
-        proxy_dir.join("haproxy/haproxy.cfg"),
-        r#"global
-    log stdout format raw local0
-    maxconn 50000
-
-defaults
-    log     global
-    mode    http
-    timeout connect 5s
-    timeout client  50s
-    timeout server  50s
-
-frontend http_front
-    bind *:80
-    default_backend syathir_backend
-
-backend syathir_backend
-    balance roundrobin
-    option httpchk GET /readyz
-    http-check expect status 200
-    default-server check inter 3s fall 2 rise 2
-    server app1 app:8000 check
-"#,
-    )?;
-
-    // Nginx configs
-    fs::write(
-        proxy_dir.join("nginx/nginx.conf"),
-        r#"events {
-    worker_connections 10240;
-}
-
-http {
-    include       /etc/nginx/mime.types;
-    default_type  application/octet-stream;
-    sendfile        on;
-    gzip            on;
-
-    upstream backend_app {
-        server app:8000 max_fails=2 fail_timeout=3s;
-    }
-
-    server {
-        listen 80;
-        server_name localhost;
-
-        location / {
-            proxy_pass http://backend_app;
-            proxy_http_version 1.1;
-            proxy_set_header Upgrade $http_upgrade;
-            proxy_set_header Connection "upgrade";
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
-        }
-
-        location /public/ {
-            alias /var/www/public/;
-            expires 30d;
-        }
-    }
-}
-"#,
-    )?;
-
-    let compose_traefik = format!(
-        r#"# Production Stack — Traefik Zero-Downtime Deployment
-services:
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    environment:
-      - APP_ENV=production
-      - DATABASE_URL=postgres://syathir:secret@db:5432/{crate_name}
-    depends_on:
-      db:
-        condition: service_healthy
-    deploy:
-      replicas: 2
-      update_config:
-        order: start-first
-        failure_action: rollback
-        delay: 5s
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.app.rule=PathPrefix(`/`)"
-      - "traefik.http.routers.app.entrypoints=web"
-      - "traefik.http.services.app.loadbalancer.server.port=8000"
-      - "traefik.http.services.app.loadbalancer.healthcheck.path=/readyz"
-      - "traefik.http.services.app.loadbalancer.healthcheck.interval=3s"
-
-  traefik:
-    image: traefik:v3.1
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - ./deploy/proxies/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
-    depends_on:
-      - app
-
-  db:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: {crate_name}
-      POSTGRES_USER: syathir
-      POSTGRES_PASSWORD: secret
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U syathir -d {crate_name}"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-volumes:
-  pgdata:
-"#
-    );
-
-    let compose_haproxy = format!(
-        r#"# Production Stack — HAProxy High-Performance Deployment
-services:
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    environment:
-      - APP_ENV=production
-      - DATABASE_URL=postgres://syathir:secret@db:5432/{crate_name}
-    depends_on:
-      db:
-        condition: service_healthy
-    deploy:
-      replicas: 2
-
-  haproxy:
-    image: haproxy:2.9-alpine
-    restart: unless-stopped
-    ports:
-      - "80:80"
-    volumes:
-      - ./deploy/proxies/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
-    depends_on:
-      - app
-
-  db:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: {crate_name}
-      POSTGRES_USER: syathir
-      POSTGRES_PASSWORD: secret
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U syathir -d {crate_name}"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-volumes:
-  pgdata:
-"#
-    );
-
-    let compose_nginx = format!(
-        r#"# Production Stack — Nginx Battle-Tested Deployment
-services:
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    environment:
-      - APP_ENV=production
-      - DATABASE_URL=postgres://syathir:secret@db:5432/{crate_name}
-    depends_on:
-      db:
-        condition: service_healthy
-    deploy:
-      replicas: 2
-
-  nginx:
-    image: nginx:alpine
-    restart: unless-stopped
-    ports:
-      - "80:80"
-    volumes:
-      - ./deploy/proxies/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./public:/var/www/public:ro
-    depends_on:
-      - app
-
-  db:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: {crate_name}
-      POSTGRES_USER: syathir
-      POSTGRES_PASSWORD: secret
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U syathir -d {crate_name}"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-volumes:
-  pgdata:
-"#
-    );
-
-    let compose_caddy = format!(
-        r#"# Production Stack — Caddy Zero-Downtime Deployment
-services:
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    environment:
-      - APP_ENV=production
-      - DATABASE_URL=postgres://syathir:secret@db:5432/{crate_name}
-    depends_on:
-      db:
-        condition: service_healthy
-    deploy:
-      replicas: 2
-      update_config:
-        order: start-first
-        failure_action: rollback
-        delay: 5s
-
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./public:/var/www/public:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      - app
-
-  db:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: {crate_name}
-      POSTGRES_USER: syathir
-      POSTGRES_PASSWORD: secret
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U syathir -d {crate_name}"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-volumes:
-  pgdata:
-  caddy_data:
-  caddy_config:
-"#
-    );
-
-    let compose_pingora = format!(
-        r#"# Production Stack — Cloudflare Pingora (100% Rust) Deployment
-services:
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    environment:
-      - APP_ENV=production
-      - DATABASE_URL=postgres://syathir:secret@db:5432/{crate_name}
-    depends_on:
-      db:
-        condition: service_healthy
-    deploy:
-      replicas: 2
-      update_config:
-        order: start-first
-        failure_action: rollback
-        delay: 5s
-
-  pingora:
-    build:
-      context: ./deploy/proxies/pingora
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    environment:
-      - PINGORA_UPSTREAM=app:8000
-      - APP_DOMAIN=${{APP_DOMAIN:-localhost}}
-      - PINGORA_HEALTH_PATH=/readyz
-    volumes:
-      - certs_data:/etc/pingora/certs:ro
-      - acme_challenges:/var/www/acme-challenges:ro
-    depends_on:
-      - app
-
-  # ACME Zero-Touch Webroot Companion: Otomatis meminta & memperbarui sertifikat Let's Encrypt
-  acme:
-    image: go-acme/lego:v4.19
-    restart: unless-stopped
-    entrypoint: /bin/sh
-    command: >
-      -c 'if [ -z "$$APP_DOMAIN" ] || [ "$$APP_DOMAIN" = "localhost" ]; then
-            echo "[ACME] Mode lokal/HTTP aktif. Let'\''s Encrypt tidak dijalankan.";
-            sleep infinity;
-          else
-            echo "[ACME] Mengambil sertifikat SSL via webroot untuk $$APP_DOMAIN...";
-            lego --email="$$ACME_EMAIL" --domains="$$APP_DOMAIN" --http.webroot="/var/www/acme-challenges" --accept-tos run;
-            while true; do
-              sleep 86400;
-              lego --email="$$ACME_EMAIL" --domains="$$APP_DOMAIN" --http.webroot="/var/www/acme-challenges" --accept-tos renew;
-            done
-          fi'
-    environment:
-      - APP_DOMAIN=${{APP_DOMAIN:-localhost}}
-      - ACME_EMAIL=${{ACME_EMAIL:-admin@localhost}}
-    volumes:
-      - certs_data:/.lego/certificates
-      - acme_challenges:/var/www/acme-challenges
-
-  db:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: {crate_name}
-      POSTGRES_USER: syathir
-      POSTGRES_PASSWORD: secret
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U syathir -d {crate_name}"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-volumes:
-  pgdata:
-  certs_data:
-  acme_challenges:
-"#
-    );
-
-    // Save standalone compose profiles in deploy/proxies/
-    fs::write(proxy_dir.join("traefik/docker-compose.traefik.yml"), &compose_traefik)?;
-    fs::write(proxy_dir.join("haproxy/docker-compose.haproxy.yml"), &compose_haproxy)?;
-    fs::write(proxy_dir.join("nginx/docker-compose.nginx.yml"), &compose_nginx)?;
-    fs::write(proxy_dir.join("caddy/docker-compose.caddy.yml"), &compose_caddy)?;
-    fs::write(proxy_dir.join("pingora/docker-compose.pingora.yml"), &compose_pingora)?;
-
-    let docker_compose_content = if proxy.eq_ignore_ascii_case("traefik") {
-        compose_traefik
-    } else if proxy.eq_ignore_ascii_case("haproxy") {
-        compose_haproxy
-    } else if proxy.eq_ignore_ascii_case("nginx") {
-        compose_nginx
-    } else if proxy.eq_ignore_ascii_case("pingora") {
-        compose_pingora
-    } else {
-        compose_caddy
-    };
-
-    fs::write(root.join("docker-compose.yml"), docker_compose_content)?;
-
-    fs::write(
-        root.join("deploy/k8s/app.yaml"),
-        format!(
-            r#"# Kubernetes Zero-Downtime Rolling Update Architecture
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: {slug}-app
-  labels:
-    app: {slug}
-spec:
-  replicas: 2
-  strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
-  selector:
-    matchLabels:
-      app: {slug}
-  template:
-    metadata:
-      labels:
-        app: {slug}
-    spec:
-      containers:
-        - name: app
-          image: {crate_name}:latest
-          imagePullPolicy: IfNotPresent
-          ports:
-            - containerPort: 8000
-          lifecycle:
-            preStop:
-              exec:
-                command: ["/bin/sh", "-c", "sleep 5"]
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8000
-            initialDelaySeconds: 5
-            periodSeconds: 10
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8000
-            initialDelaySeconds: 2
-            periodSeconds: 3
-          resources:
-            requests:
-              cpu: 50m
-              memory: 32Mi
-            limits:
-              cpu: 500m
-              memory: 128Mi
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: {slug}-service
-spec:
-  selector:
-    app: {slug}
-  ports:
-    - protocol: TCP
-      port: 80
-      targetPort: 8000
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: {slug}-ingress
-spec:
-  rules:
-    - http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: {slug}-service
-                port:
-                  number: 80
-"#
-        ),
-    )?;
-
-    println!(
-        r#"
-  ███████╗██╗   ██╗ █████╗ ████████╗██╗  ██╗██╗██████╗ 
-  ██╔════╝╚██╗ ██╔╝██╔══██╗╚══██╔══╝██║  ██║██║██╔══██╗
-  ███████╗ ╚████╔╝ ███████║   ██║   ███████║██║██████╔╝
-  ╚════██║  ╚██╔╝  ██╔══██║   ██║   ██╔══██║██║██╔══██╗
-  ███████║   ██║   ██║  ██║   ██║   ██║  ██║██║██║  ██║
-  ╚══════╝   ╚═╝   ╚═╝  ╚═╝   ╚═╝   ╚═╝  ╚═╝╚═╝╚═╝  ╚═╝
-  Precision in Motion — Enterprise Modular Monolith
-"#
-    );
-    println!(
-        " [✓] Created Syathir application `{}` at {}",
-        slug,
-        root.display()
-    );
-    println!(" [✓] Initialized `src/config.rs` with fail-fast typed configuration");
-    println!(" [✓] Initialized `schema.syathir` with `@tenant` Fail-Closed RLS & `@timestamps`");
-    println!(" [✓] Initialized Cloudflare Pingora Edge Gateway (100% Rust), Dockerfile, docker-compose.yml & Kubernetes manifests");
-    println!(" [✓] Scaffolded modular architecture skeleton\n");
-    println!("Next steps:");
-    println!("  1. cd {}", slug);
-    println!("  2. syathir schema generate   # Compile schema into models, DTOs & migrations");
-    println!("  3. cargo run                 # Launch HTTP server");
-    println!(
-        "  4. docker compose up -d      # Launch anti-downtime stack (App + Pingora + PostgreSQL)\n"
-    );
-    Ok(())
-}
+mod scaffold;
+use scaffold::new_app;
 
 fn add(kind: AddKind, name: &str, root: &Path) -> Result<()> {
     match kind {
@@ -3207,6 +1573,7 @@ fn schema_check_cmd(schema_path: &Path, project_root: &Path) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn generate_cmd(
     schema_path: &Path,
     project_root: &Path,
@@ -3214,6 +1581,7 @@ fn generate_cmd(
     inertia: bool,
     api_only: bool,
     modular: bool,
+    flutter: bool,
     stubs: Option<PathBuf>,
 ) -> Result<()> {
     let root = project_root
@@ -3237,6 +1605,7 @@ fn generate_cmd(
         factories: true,
         api_only,
         modular,
+        flutter,
         stubs_dir: stubs,
     };
     let files = schema::generate_from_schema(&schema_file, &root, &opts)?;
@@ -3255,6 +1624,9 @@ fn generate_cmd(
         println!("  ✓ Generated Inertia frontend pages in resources/js/Pages/ and TypeScript types in resources/js/types/");
     } else if api_only {
         println!("  ✓ Headless API mode: generated backend models, migrations, DTOs, resources, and controllers.");
+    }
+    if opts.flutter || schema::is_flutter_project(&root) {
+        println!("  ✓ Generated Flutter / Dart models, services, and screens in lib/ or mobile/lib/");
     }
     Ok(())
 }
@@ -3558,12 +1930,10 @@ pub async fn {file_stem}(req: Request, next: Next) -> Response {{
 
 fn add_request(name: &str, root: &Path) -> Result<()> {
     let (dir, clean_name) = resolve_target_dir(name, "src/http/requests", root);
-    let type_name = to_pascal(&clean_name);
-    let type_name = if type_name.ends_with("Request") {
-        type_name
-    } else {
-        format!("{type_name}Request")
-    };
+    let mut type_name: String = to_pascal(&clean_name);
+    if !type_name.ends_with("Request") {
+        type_name.push_str("Request");
+    }
     let file_stem = to_snake(&type_name);
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
@@ -3598,12 +1968,10 @@ impl FormRequest for {type_name} {{
 
 fn add_policy(name: &str, root: &Path) -> Result<()> {
     let (dir, clean_name) = resolve_target_dir(name, "src/policies", root);
-    let type_name = to_pascal(&clean_name);
-    let type_name = if type_name.ends_with("Policy") {
-        type_name
-    } else {
-        format!("{type_name}Policy")
-    };
+    let mut type_name: String = to_pascal(&clean_name);
+    if !type_name.ends_with("Policy") {
+        type_name.push_str("Policy");
+    }
     let resource = type_name.trim_end_matches("Policy").to_string();
     let file_stem = to_snake(&type_name);
     fs::create_dir_all(&dir)?;
@@ -3646,12 +2014,10 @@ impl {type_name} {{
 
 fn add_resource(name: &str, root: &Path) -> Result<()> {
     let (dir, clean_name) = resolve_target_dir(name, "src/http/resources", root);
-    let type_name = to_pascal(&clean_name);
-    let type_name = if type_name.ends_with("Resource") {
-        type_name
-    } else {
-        format!("{type_name}Resource")
-    };
+    let mut type_name: String = to_pascal(&clean_name);
+    if !type_name.ends_with("Resource") {
+        type_name.push_str("Resource");
+    }
     let model = type_name.trim_end_matches("Resource").to_string();
     let file_stem = to_snake(&type_name);
     fs::create_dir_all(&dir)?;
@@ -3686,12 +2052,10 @@ impl Resource for {type_name} {{
 
 fn add_factory(name: &str, root: &Path) -> Result<()> {
     let (dir, clean_name) = resolve_target_dir(name, "src/factories", root);
-    let type_name = to_pascal(&clean_name);
-    let type_name = if type_name.ends_with("Factory") {
-        type_name
-    } else {
-        format!("{type_name}Factory")
-    };
+    let mut type_name: String = to_pascal(&clean_name);
+    if !type_name.ends_with("Factory") {
+        type_name.push_str("Factory");
+    }
     let model_name = type_name.trim_end_matches("Factory").to_string();
     let file_stem = to_snake(&type_name);
     fs::create_dir_all(&dir)?;
@@ -3764,12 +2128,10 @@ impl {type_name} {{
 
 fn add_seeder(name: &str, root: &Path) -> Result<()> {
     let (dir, clean_name) = resolve_target_dir(name, "src/database/seeders", root);
-    let type_name = to_pascal(&clean_name);
-    let type_name = if type_name.ends_with("Seeder") {
-        type_name
-    } else {
-        format!("{type_name}Seeder")
-    };
+    let mut type_name: String = to_pascal(&clean_name);
+    if !type_name.ends_with("Seeder") {
+        type_name.push_str("Seeder");
+    }
     let file_stem = to_snake(&type_name);
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{file_stem}.rs"));
@@ -4117,6 +2479,44 @@ fn seed_cmd(path: &Path) -> Result<()> {
     Ok(())
 }
 
+async fn fixtures_cmd(path: PathBuf, dir: PathBuf) -> Result<()> {
+    use syathir_orm::{boot_database_url, resolve_database_url, FixtureLoader};
+
+    let root = path.canonicalize().unwrap_or(path);
+    let fixtures_dir = if dir.is_absolute() {
+        dir
+    } else {
+        root.join(dir)
+    };
+
+    if !fixtures_dir.exists() {
+        println!("Fixtures directory [{}] does not exist.", fixtures_dir.display());
+        println!("Hint: Create '{}' and place your .json or .csv fixture files there.", fixtures_dir.display());
+        return Ok(());
+    }
+
+    let db_url = resolve_database_url(&root)?;
+    println!("Connecting to database for fixture loading...");
+    let db = boot_database_url(&root, &db_url)
+        .await
+        .with_context(|| format!("Failed to connect to database at {db_url}"))?;
+
+    println!("Loading fixtures from [{}]...", fixtures_dir.display());
+    let report = FixtureLoader::load_directory(&db.conn, &fixtures_dir)
+        .await
+        .context("Fixture loading failed")?;
+
+    if report.tables_count == 0 {
+        println!("No .json or .csv files found in {}", fixtures_dir.display());
+    } else {
+        println!("✓ Loaded {} table(s) with {} total row(s):", report.tables_count, report.total_rows);
+        for (tbl, rows) in &report.details {
+            println!("  • {tbl}: {rows} rows inserted");
+        }
+    }
+    Ok(())
+}
+
 fn base64_encode(input: &[u8]) -> String {
     const ALPHABET: &[u8; 64] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -4151,9 +2551,9 @@ fn key_generate_cmd(path: &Path) -> Result<()> {
     }
 
     let mut raw_bytes = [0u8; 32];
-    raw_bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    raw_bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    let encoded = base64_encode(&raw_bytes);
+    raw_bytes.as_mut_slice()[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    raw_bytes.as_mut_slice()[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    let encoded = base64_encode(raw_bytes.as_slice());
     let key_val = format!("base64:{encoded}");
 
     let content = fs::read_to_string(&env_path)?;
@@ -4181,8 +2581,192 @@ fn key_generate_cmd(path: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn db_wipe_cmd(path: PathBuf, _force: bool) -> Result<()> {
+fn env_encrypt_cmd(path: &Path, env_file: &Path, output: &Path, key: Option<String>) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let in_path = if env_file.is_absolute() {
+        env_file.to_path_buf()
+    } else {
+        root.join(env_file)
+    };
+    let out_path = if output.is_absolute() {
+        output.to_path_buf()
+    } else {
+        root.join(output)
+    };
+
+    if !in_path.exists() {
+        bail!("Environment file not found: {}", in_path.display());
+    }
+
+    let resolved_key = match key {
+        Some(k) if !k.trim().is_empty() => k,
+        _ => match std::env::var("APP_KEY") {
+            Ok(k) if !k.trim().is_empty() => k,
+            _ => {
+                let mut raw_bytes = [0u8; 32];
+                raw_bytes.as_mut_slice()[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+                raw_bytes.as_mut_slice()[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+                let encoded = base64_encode(raw_bytes.as_slice());
+                format!("base64:{encoded}")
+            }
+        },
+    };
+
+    env_crypto::encrypt_env_file(&in_path, &out_path, &resolved_key)?;
+    println!("✓ Encrypted [{}] -> [{}]", in_path.display(), out_path.display());
+    println!("  Encryption Key: {}", resolved_key);
+    println!("  IMPORTANT: Save this key securely or set APP_KEY in your deployment environment!");
+    Ok(())
+}
+
+fn env_decrypt_cmd(
+    path: &Path,
+    env_file: &Path,
+    output: &Path,
+    key: Option<String>,
+    force: bool,
+) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let in_path = if env_file.is_absolute() {
+        env_file.to_path_buf()
+    } else {
+        root.join(env_file)
+    };
+    let out_path = if output.is_absolute() {
+        output.to_path_buf()
+    } else {
+        root.join(output)
+    };
+
+    if !in_path.exists() {
+        bail!("Encrypted environment file not found: {}", in_path.display());
+    }
+
+    if out_path.exists() && !force {
+        bail!(
+            "Target environment file [{}] already exists. Use --force to overwrite.",
+            out_path.display()
+        );
+    }
+
+    let resolved_key = match key {
+        Some(k) if !k.trim().is_empty() => k,
+        _ => std::env::var("APP_KEY")
+            .context("APP_KEY environment variable is not set. Provide --key <KEY>.")?,
+    };
+
+    env_crypto::decrypt_env_file(&in_path, &out_path, &resolved_key)?;
+    println!(
+        "✓ Decrypted [{}] -> [{}] successfully.",
+        in_path.display(),
+        out_path.display()
+    );
+    Ok(())
+}
+
+fn down_cmd(
+    path: &Path,
+    secret: Option<String>,
+    retry: u64,
+    message: Option<String>,
+) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let storage_dir = root.join("storage");
+    if !storage_dir.exists() {
+        fs::create_dir_all(&storage_dir)?;
+    }
+    let down_path = storage_dir.join("down.json");
+
+    let payload = serde_json::json!({
+        "time": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        "message": message.unwrap_or_else(|| "Application is under maintenance. Please check back shortly.".to_string()),
+        "retry": retry,
+        "secret": secret,
+    });
+
+    fs::write(&down_path, serde_json::to_string_pretty(&payload)?)?;
+    println!("✓ Application is now in maintenance mode.");
+    if let Some(sec) = payload["secret"].as_str() {
+        println!("  Secret bypass URL: /{}", sec);
+        println!("  Secret bypass header: X-Syathir-Bypass: {}", sec);
+    }
+    println!("  Retry-After: {} seconds", retry);
+    Ok(())
+}
+
+fn queue_restart_cmd(path: &Path) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let marker = root.join(syathir_queue::DEFAULT_RESTART_SIGNAL_FILE);
+    syathir_queue::signal_queue_restart(&marker)
+        .with_context(|| format!("Failed to write restart marker {}", marker.display()))?;
+    println!("✓ Broadcasting queue restart signal.");
+    println!("  Workers will finish their current job, exit gracefully, and be restarted by your supervisor.");
+    println!("  Marker: {}", marker.display());
+    Ok(())
+}
+
+fn queue_pause_cmd(path: &Path) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let marker = root.join(syathir_queue::DEFAULT_PAUSE_SIGNAL_FILE);
+    syathir_queue::signal_queue_pause(&marker)
+        .with_context(|| format!("Failed to write pause marker {}", marker.display()))?;
+    println!("⏸ Queue processing paused.");
+    println!("  Workers will finish their in-flight jobs and idle without popping new jobs.");
+    println!("  Run `syathir queue:resume` to resume processing.");
+    println!("  Marker: {}", marker.display());
+    Ok(())
+}
+
+fn queue_resume_cmd(path: &Path) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let marker = root.join(syathir_queue::DEFAULT_PAUSE_SIGNAL_FILE);
+    let resumed = syathir_queue::signal_queue_resume(&marker)
+        .with_context(|| format!("Failed to remove pause marker {}", marker.display()))?;
+    if resumed {
+        println!("▶ Queue processing resumed.");
+        println!("  Workers will immediately resume popping and executing queued jobs.");
+    } else {
+        println!("Queue was not paused.");
+    }
+    Ok(())
+}
+
+fn up_cmd(path: &Path) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let down_path = root.join("storage").join("down.json");
+    let framework_down_path = root.join("storage").join("framework").join("down");
+
+    let mut removed = false;
+    if down_path.exists() {
+        fs::remove_file(&down_path)?;
+        removed = true;
+    }
+    if framework_down_path.exists() {
+        fs::remove_file(&framework_down_path)?;
+        removed = true;
+    }
+
+    if removed {
+        println!("✓ Application is now live.");
+    } else {
+        println!("Application was not in maintenance mode.");
+    }
+    Ok(())
+}
+
+async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
     use syathir_orm::{ConnectionTrait, DatabaseBackend, Db, Statement, resolve_database_url};
+
+    let env_is_prod = std::env::var("APP_ENV")
+        .map(|v| v.eq_ignore_ascii_case("production") || v.eq_ignore_ascii_case("prod"))
+        .unwrap_or(false);
+
+    if env_is_prod && !force {
+        anyhow::bail!("Refusing to wipe database in production without the `--force` flag!");
+    }
 
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -4374,9 +2958,10 @@ fn to_pascal(s: &str) -> String {
         .filter(|p| !p.is_empty())
         .map(|p| {
             let mut c = p.chars();
-            match c.next() {
-                None => String::new(),
-                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+            if let Some(f) = c.next() {
+                f.to_uppercase().collect::<String>() + c.as_str()
+            } else {
+                String::new()
             }
         })
         .collect()
@@ -4515,6 +3100,94 @@ mod tests {
             Commands::DbWipe { force, .. } => assert!(force),
             _ => panic!("Expected DbWipe command"),
         }
+
+        let cli = Cli::try_parse_from(["syathir", "db:fixtures", "--dir", "custom/fixtures"]).unwrap();
+        match cli.command {
+            Commands::DbFixtures { dir, .. } => assert_eq!(dir, PathBuf::from("custom/fixtures")),
+            _ => panic!("Expected DbFixtures command"),
+        }
+
+        let cli = Cli::try_parse_from(["syathir", "queue:pause"]).unwrap();
+        match cli.command {
+            Commands::QueuePause { .. } => {}
+            _ => panic!("Expected QueuePause command"),
+        }
+
+        let cli = Cli::try_parse_from(["syathir", "queue:resume"]).unwrap();
+        match cli.command {
+            Commands::QueueResume { .. } => {}
+            _ => panic!("Expected QueueResume command"),
+        }
+
+        let cli = Cli::try_parse_from(["syathir", "queue:monitor", "--max", "250", "--max-failed", "25"]).unwrap();
+        match cli.command {
+            Commands::QueueMonitor { max, max_failed, .. } => {
+                assert_eq!(max, 250);
+                assert_eq!(max_failed, 25);
+            }
+            _ => panic!("Expected QueueMonitor command"),
+        }
+
+        let cli = Cli::try_parse_from(["syathir", "queue:prune", "--days", "14", "--queue", "emails"]).unwrap();
+        match cli.command {
+            Commands::QueuePrune { days, queue, .. } => {
+                assert_eq!(days, 14);
+                assert_eq!(queue, "emails");
+            }
+            _ => panic!("Expected QueuePrune command"),
+        }
+    }
+
+    #[test]
+    fn test_maintenance_and_env_crypto_cli() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path();
+
+        // 1. Test down command creates storage/down.json
+        down_cmd(root, Some("bypass-token-123".into()), 45, Some("Server upgrade in progress".into())).unwrap();
+        let down_file = root.join("storage/down.json");
+        assert!(down_file.exists());
+        let content = fs::read_to_string(&down_file).unwrap();
+        assert!(content.contains("bypass-token-123"));
+        assert!(content.contains("Server upgrade in progress"));
+        assert!(content.contains("45"));
+
+        // 2. Test up command removes storage/down.json
+        up_cmd(root).unwrap();
+        assert!(!down_file.exists());
+
+        // 2b. queue:restart writes a timestamp marker workers can detect
+        queue_restart_cmd(root).unwrap();
+        let marker = root.join(syathir_queue::DEFAULT_RESTART_SIGNAL_FILE);
+        assert!(marker.exists());
+        assert!(syathir_queue::restart_requested_since(&marker, 0));
+
+        // 2c. queue:pause and queue:resume lifecycle
+        queue_pause_cmd(root).unwrap();
+        let pause_marker = root.join(syathir_queue::DEFAULT_PAUSE_SIGNAL_FILE);
+        assert!(pause_marker.exists());
+        assert!(syathir_queue::is_queue_paused(&pause_marker));
+
+        queue_resume_cmd(root).unwrap();
+        assert!(!pause_marker.exists());
+        assert!(!syathir_queue::is_queue_paused(&pause_marker));
+
+        // 3. Test env:encrypt and env:decrypt
+        let env_file = root.join(".env");
+        fs::write(&env_file, "DATABASE_URL=postgres://user:pass@localhost:5432/mydb\nSECRET_KEY=mysecret\n").unwrap();
+        let encrypted_file = root.join(".env.encrypted");
+        let restored_file = root.join(".env.restored");
+
+        let key = "base64:7z8k9m0n1p2q3r4s5t6u7v8w9x0y1z2a3b4c5d6e7f8=";
+        env_encrypt_cmd(root, &PathBuf::from(".env"), &PathBuf::from(".env.encrypted"), Some(key.to_string())).unwrap();
+        assert!(encrypted_file.exists());
+        let encrypted_content = fs::read_to_string(&encrypted_file).unwrap();
+        assert!(!encrypted_content.contains("postgres://"));
+
+        env_decrypt_cmd(root, &PathBuf::from(".env.encrypted"), &PathBuf::from(".env.restored"), Some(key.to_string()), true).unwrap();
+        assert!(restored_file.exists());
+        let restored_content = fs::read_to_string(&restored_file).unwrap();
+        assert_eq!(restored_content, "DATABASE_URL=postgres://user:pass@localhost:5432/mydb\nSECRET_KEY=mysecret\n");
     }
 }
 

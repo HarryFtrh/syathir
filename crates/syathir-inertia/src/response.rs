@@ -110,19 +110,21 @@ impl InertiaResponse {
 
     /// Mark a prop as deferred in a specific group bundle (Inertia v2).
     pub fn with_deferred_group(mut self, group: &str, prop: &str) -> Self {
-        if !self.is_partial {
+        if self.is_partial {
+            if let serde_json::Value::Object(ref mut map) = self.page.props {
+                if !self.partial_data.is_empty() && !self.partial_data.iter().any(|d| d == prop) {
+                    map.remove(prop);
+                }
+                if !self.partial_except.is_empty() && self.partial_except.iter().any(|e| e == prop) {
+                    map.remove(prop);
+                }
+            }
+        } else {
             let prop_name = prop.to_string();
             if let serde_json::Value::Object(ref mut map) = self.page.props {
                 map.remove(&prop_name);
             }
             self.page = self.page.with_deferred_prop(group, prop_name);
-        } else if let serde_json::Value::Object(ref mut map) = self.page.props {
-            if !self.partial_data.is_empty() && !self.partial_data.iter().any(|d| d == prop) {
-                map.remove(prop);
-            }
-            if !self.partial_except.is_empty() && self.partial_except.iter().any(|e| e == prop) {
-                map.remove(prop);
-            }
         }
         self
     }
@@ -168,9 +170,8 @@ impl Inertia {
                 // 1. Partial reload "only"
                 if !self.partial_data.is_empty() {
                     map.retain(|k, _| self.partial_data.iter().any(|d| d == k));
-                }
-                // 2. Partial reload "except" (Inertia v2)
-                if !self.partial_except.is_empty() {
+                } else if !self.partial_except.is_empty() {
+                    // 2. Partial reload "except" (Inertia v2)
                     map.retain(|k, _| !self.partial_except.iter().any(|e| e == k));
                 }
             }
@@ -222,28 +223,22 @@ impl Inertia {
                                 }
                                 Err(err) => {
                                     tracing::warn!(
-                                        component = %component,
-                                        ssr_url = %self.config.ssr_url,
-                                        error = %err,
-                                        "Failed to deserialize Inertia SSR response; falling back to client-side rendering"
+                                        "Failed to deserialize Inertia SSR response for component '{}' from '{}': {}",
+                                        component, self.config.ssr_url, err
                                     );
                                 }
                             }
                         } else {
                             tracing::warn!(
-                                component = %component,
-                                ssr_url = %self.config.ssr_url,
-                                status = %resp.status(),
-                                "Inertia SSR server returned non-success status; falling back to client-side rendering"
+                                "Inertia SSR server returned status {} for component '{}' at '{}'; falling back to client-side rendering",
+                                resp.status(), component, self.config.ssr_url
                             );
                         }
                     }
                     Err(err) => {
                         tracing::warn!(
-                            component = %component,
-                            ssr_url = %self.config.ssr_url,
-                            error = %err,
-                            "Inertia SSR server request failed; falling back to client-side rendering"
+                            "Inertia SSR server request failed for component '{}' at '{}': {}",
+                            component, self.config.ssr_url, err
                         );
                     }
                 }

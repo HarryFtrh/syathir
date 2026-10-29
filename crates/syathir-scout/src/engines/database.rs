@@ -232,9 +232,10 @@ impl SearchEngine for DatabaseEngine {
         }
 
         // When custom scopes, exact field filters, or custom sort fields are specified,
-        // fetch candidate rows and apply strict fail-closed filtering & sorting.
+        // fetch candidate rows with a safe upper limit to prevent volumetric memory exhaustion.
+        let candidate_limit = ((query.page + 5) * query.per_page).clamp(1000, 5000);
         let query_sql = format!(
-            "SELECT document_id, scopes_json, fields_json FROM scout_documents WHERE {where_clause} ORDER BY document_id ASC"
+            "SELECT document_id, scopes_json, fields_json FROM scout_documents WHERE {where_clause} ORDER BY document_id ASC LIMIT {candidate_limit}"
         );
         let select_stmt = Statement::from_sql_and_values(backend, &query_sql, values);
         let rows = self
@@ -403,14 +404,44 @@ impl SearchEngine for DatabaseEngine {
     }
 
     async fn delete_documents(&self, index: &str, ids: &[String]) -> Result<()> {
+        self.delete_documents_scoped(index, ids, None).await
+    }
+
+    async fn delete_documents_scoped(
+        &self,
+        index: &str,
+        ids: &[String],
+        tenant_id: Option<&str>,
+    ) -> Result<()> {
         let backend = self.db.get_database_backend();
-        let sql = format!(
-            "DELETE FROM scout_documents WHERE index_name = {} AND document_id = {}",
-            Self::placeholder(backend, 1),
-            Self::placeholder(backend, 2)
-        );
+        let sql = match tenant_id {
+            Some(_) => format!(
+                "DELETE FROM scout_documents WHERE index_name = {} AND document_id = {} AND tenant_id = {}",
+                Self::placeholder(backend, 1),
+                Self::placeholder(backend, 2),
+                Self::placeholder(backend, 3)
+            ),
+            None => format!(
+                "DELETE FROM scout_documents WHERE index_name = {} AND document_id = {}",
+                Self::placeholder(backend, 1),
+                Self::placeholder(backend, 2)
+            ),
+        };
+
         for id in ids {
-            let stmt = Statement::from_sql_and_values(backend, &sql, [index.into(), id.clone().into()]);
+            let stmt = if let Some(tid) = tenant_id {
+                Statement::from_sql_and_values(
+                    backend,
+                    &sql,
+                    [
+                        index.into(),
+                        id.clone().into(),
+                        tid.into(),
+                    ],
+                )
+            } else {
+                Statement::from_sql_and_values(backend, &sql, [index.into(), id.clone().into()])
+            };
             self.db
                 .execute(stmt)
                 .await

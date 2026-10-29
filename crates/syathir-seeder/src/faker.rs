@@ -126,8 +126,9 @@ impl Faker {
         if min >= max {
             return min;
         }
-        let range = (max - min + 1) as u64;
-        min + (self.next_u64() % range) as i64
+        let range = (max as i128 - min as i128 + 1) as u128;
+        let offset = ((self.next_u64() as u128) | ((self.next_u64() as u128) << 64)) % range;
+        (min as i128 + offset as i128) as i64
     }
 
     /// Generate a float within the range `[min, max]`.

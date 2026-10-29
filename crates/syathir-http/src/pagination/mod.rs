@@ -45,4 +45,22 @@ mod tests {
         assert_eq!(resp.meta.from, Some(1));
         assert_eq!(resp.meta.to, Some(3));
     }
+
+    #[test]
+    fn test_rfc8288_link_header_generation() {
+        let meta = PaginationMeta {
+            current_page: 2,
+            per_page: 10,
+            total: 50,
+            last_page: 5,
+            from: Some(11),
+            to: Some(20),
+        };
+
+        let link = meta.to_rfc8288_link_header("https://api.example.com/items");
+        assert!(link.contains("<https://api.example.com/items?page=1>; rel=\"first\""));
+        assert!(link.contains("<https://api.example.com/items?page=1>; rel=\"prev\""));
+        assert!(link.contains("<https://api.example.com/items?page=3>; rel=\"next\""));
+        assert!(link.contains("<https://api.example.com/items?page=5>; rel=\"last\""));
+    }
 }

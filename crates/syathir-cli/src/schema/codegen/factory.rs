@@ -82,6 +82,16 @@ impl {factory_name} {{
     pub fn make(&self) -> Value {{
         Value::Object(self.attributes.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
     }}
+
+    /// Generate multiple JSON mock records in bulk.
+    pub fn make_many(&self, count: usize) -> Vec<Value> {{
+        (0..count).map(|_| self.make()).collect()
+    }}
+
+    /// Alias for `.make_many(count)`.
+    pub fn count(&self, count: usize) -> Vec<Value> {{
+        self.make_many(count)
+    }}
 }}
 "#
     )

@@ -35,8 +35,10 @@ pub trait Module: Send + Sync {
         ""
     }
 
-    /// HTTP routes owned by this module.
-    fn routes(&self) -> Router;
+    /// HTTP routes owned by this module. Defaults to an empty router.
+    fn routes(&self) -> Router {
+        Router::new()
+    }
 
     /// Phase 1 — before routes mount. Provide services, nest extra routers, etc.
     fn register(&self, _app: &mut App) {}
@@ -62,30 +64,45 @@ pub trait Module: Send + Sync {
     }
 }
 
+/// Helper to mount a module's router with normalized prefix.
+fn mount_module_router(app: &mut App, module: &dyn Module) {
+    let name = module.name();
+    let raw_prefix = module.prefix().trim();
+    let routes = module.routes();
+
+    if raw_prefix.is_empty() || raw_prefix == "/" {
+        tracing::info!(module = name, prefix = "/", "mounting root module routes");
+        app.merge_router(routes);
+    } else {
+        let clean_prefix = format!("/{}", raw_prefix.trim_matches('/'));
+        tracing::info!(module = name, prefix = %clean_prefix, "mounting nested module routes");
+        app.nest_router(&clean_prefix, routes);
+    }
+}
+
 /// Mount a [`Module`] onto an [`App`] (try_register → nest/merge routes → try_boot), propagating any startup error.
 pub fn try_mount(mut app: App, module: &dyn Module) -> syathir_core::Result<App> {
     module.try_register(&mut app)?;
-
-    let name = module.name();
-    let prefix = module.prefix();
-    let routes = module.routes();
-    tracing::info!(module = name, prefix, "mounting module");
-
-    if prefix.is_empty() {
-        app.merge_router(routes);
-    } else {
-        app.nest_router(prefix, routes);
-    }
-
+    mount_module_router(&mut app, module);
     module.try_boot(&app)?;
     Ok(app)
 }
 
-/// Mount many modules in order, short-circuiting on the first startup error.
+/// Mount many modules using a robust two-phase lifecycle:
+/// - Phase 1: Register all modules and mount their routes so all contracts and DI services are bound.
+/// - Phase 2: Boot all modules, allowing cross-module dependency resolution without circular boot failures.
 pub fn try_mount_all(mut app: App, modules: &[&dyn Module]) -> syathir_core::Result<App> {
+    // Phase 1: Register and mount routes for all modules
     for m in modules {
-        app = try_mount(app, *m)?;
+        m.try_register(&mut app)?;
+        mount_module_router(&mut app, *m);
     }
+
+    // Phase 2: Boot all modules now that all services/contracts are registered
+    for m in modules {
+        m.try_boot(&app)?;
+    }
+
     Ok(app)
 }
 
@@ -96,12 +113,11 @@ pub fn mount(app: App, module: &dyn Module) -> App {
     })
 }
 
-/// Mount many modules in order.
-pub fn mount_all(mut app: App, modules: &[&dyn Module]) -> App {
-    for m in modules {
-        app = mount(app, *m);
-    }
-    app
+/// Mount many modules using two-phase mounting.
+pub fn mount_all(app: App, modules: &[&dyn Module]) -> App {
+    try_mount_all(app, modules).unwrap_or_else(|e| {
+        panic!("Failed to mount modules: {e}")
+    })
 }
 
 /// Extension helpers on [`App`].
@@ -295,5 +311,27 @@ mod tests {
 
         let resp = app.into_router().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    struct BootConsumerModule;
+
+    impl Module for BootConsumerModule {
+        fn name(&self) -> &'static str {
+            "boot_consumer"
+        }
+        fn boot(&self, app: &App) {
+            let _inv = app
+                .require_contract::<dyn InventoryContract>()
+                .expect("Two-phase mount must ensure contracts are bound before boot");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_two_phase_mounting_allows_forward_contract_resolution_in_boot() {
+        // BootConsumerModule is mounted BEFORE InventoryModule in the array.
+        // In single-pass mount, BootConsumerModule's boot() would fail because InventoryModule hasn't registered yet.
+        // In two-phase mount, all modules register first, then all boot.
+        let _app = App::with_config(Default::default())
+            .modules(&[&BootConsumerModule, &InventoryModule { stock: 77 }]);
     }
 }

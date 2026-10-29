@@ -78,18 +78,53 @@ pub fn is_trusted_proxy(ip: &IpAddr, trusted_list: &[String]) -> bool {
     false
 }
 
-/// Securely extract the real client IP address from network metadata and HTTP headers.
+/// Parse RFC 7239 `Forwarded` header (`for=192.0.2.60;proto=http, for="[2001:db8::1]:443"`).
+pub fn parse_rfc7239_forwarded(forwarded: &str) -> Vec<IpAddr> {
+    let mut ips = Vec::new();
+    for element in forwarded.split(',') {
+        for param in element.split(';') {
+            let param = param.trim();
+            if let Some(val) = param.strip_prefix("for=") {
+                let unquoted = val.trim().trim_matches('"');
+                let ip_str = if let Some(bracket_end) = unquoted.find(']') {
+                    if unquoted.starts_with('[') {
+                        &unquoted[1..bracket_end]
+                    } else {
+                        unquoted
+                    }
+                } else if let Some(colon) = unquoted.rfind(':') {
+                    if unquoted.matches(':').count() == 1 {
+                        &unquoted[..colon]
+                    } else {
+                        unquoted
+                    }
+                } else {
+                    unquoted
+                };
+                if let Ok(ip) = ip_str.parse::<IpAddr>() {
+                    ips.push(ip);
+                }
+            }
+        }
+    }
+    ips
+}
+
+/// Securely extract the real client IP address from network metadata and HTTP headers,
+/// prioritizing official RFC 7239 `Forwarded` header before legacy `X-Forwarded-For` and `X-Real-IP`.
 ///
 /// # Security Rules
 /// 1. If `peer_ip` is missing, returns the fallback client key.
-/// 2. If `peer_ip` is **not** a trusted proxy, headers like `X-Forwarded-For` and `X-Real-IP`
+/// 2. If `peer_ip` is **not** a trusted proxy, headers like `Forwarded`, `X-Forwarded-For` and `X-Real-IP`
 ///    are strictly **ignored** to prevent spoofing.
 /// 3. If `peer_ip` **is** a trusted proxy:
-///    - Checks `X-Forwarded-For` from right to left, returning the rightmost non-trusted IP.
+///    - Checks RFC 7239 `Forwarded` from right to left, returning rightmost non-trusted IP.
+///    - Falls back to `X-Forwarded-For` from right to left.
 ///    - Falls back to `X-Real-IP` if valid.
 ///    - Falls back to `peer_ip`.
-pub fn extract_client_ip(
+pub fn extract_client_ip_from_headers(
     peer_ip: Option<IpAddr>,
+    forwarded: Option<&str>,
     x_forwarded_for: Option<&str>,
     x_real_ip: Option<&str>,
     trusted_proxies: &[String],
@@ -116,9 +151,24 @@ pub fn extract_client_ip(
         return peer.to_string();
     }
 
-    // Peer is a trusted proxy: inspect forwarding headers
-    if let Some(forwarded) = x_forwarded_for {
-        let ips: Vec<&str> = forwarded.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    // 1. Peer is a trusted proxy: inspect RFC 7239 Forwarded header
+    if let Some(fwd) = forwarded {
+        let ips = parse_rfc7239_forwarded(fwd);
+        if !ips.is_empty() {
+            for parsed in ips.iter().rev() {
+                if !is_trusted_proxy(parsed, trusted_proxies) {
+                    return parsed.to_string();
+                }
+            }
+            if let Some(first) = ips.first() {
+                return first.to_string();
+            }
+        }
+    }
+
+    // 2. Peer is a trusted proxy: inspect legacy X-Forwarded-For
+    if let Some(xff) = x_forwarded_for {
+        let ips: Vec<&str> = xff.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
         // Traverse backwards from nearest hop to client
         for raw_ip in ips.iter().rev() {
             match raw_ip.parse::<IpAddr>() {
@@ -141,6 +191,7 @@ pub fn extract_client_ip(
         }
     }
 
+    // 3. Fall back to X-Real-IP
     if let Some(real_ip) = x_real_ip {
         let trimmed = real_ip.trim();
         if let Ok(parsed) = trimmed.parse::<IpAddr>() {
@@ -149,6 +200,24 @@ pub fn extract_client_ip(
     }
 
     peer.to_string()
+}
+
+/// Securely extract the real client IP address from network metadata and HTTP headers.
+pub fn extract_client_ip(
+    peer_ip: Option<IpAddr>,
+    x_forwarded_for: Option<&str>,
+    x_real_ip: Option<&str>,
+    trusted_proxies: &[String],
+    fallback: &str,
+) -> String {
+    extract_client_ip_from_headers(
+        peer_ip,
+        None,
+        x_forwarded_for,
+        x_real_ip,
+        trusted_proxies,
+        fallback,
+    )
 }
 
 #[cfg(test)]
@@ -253,5 +322,36 @@ mod tests {
             "unknown_client",
         );
         assert_eq!(resolved_untrusted, "203.0.113.5");
+    }
+
+    #[test]
+    fn test_rfc7239_forwarded_support() {
+        let trusted: Vec<String> = vec!["10.0.0.1".into(), "127.0.0.1".into()];
+        let peer: IpAddr = "10.0.0.1".parse().unwrap();
+
+        // Standard RFC 7239 Forwarded header
+        let fwd = "for=192.0.2.60;proto=http;by=203.0.113.43, for=198.51.100.17";
+        let resolved = extract_client_ip_from_headers(
+            Some(peer),
+            Some(fwd),
+            Some("192.0.2.99"), // XFF should be bypassed in favor of Forwarded
+            None,
+            &trusted,
+            "fallback",
+        );
+        // Rightmost non-trusted IP in Forwarded is 198.51.100.17
+        assert_eq!(resolved, "198.51.100.17");
+
+        // IPv6 and quoted with port in Forwarded
+        let fwd_v6 = "for=\"[2001:db8:cafe::17]:4711\"";
+        let resolved_v6 = extract_client_ip_from_headers(
+            Some(peer),
+            Some(fwd_v6),
+            None,
+            None,
+            &trusted,
+            "fallback",
+        );
+        assert_eq!(resolved_v6, "2001:db8:cafe::17");
     }
 }

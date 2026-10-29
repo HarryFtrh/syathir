@@ -181,6 +181,22 @@ pub fn current_memory_rss() -> Option<u64> {
             return Some(cached);
         }
 
+        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+            for line in status.lines() {
+                if let Some(rest) = line.strip_prefix("VmRSS:") {
+                    let mut parts = rest.split_whitespace();
+                    if let Some(kb_str) = parts.next() {
+                        if let Ok(kb) = kb_str.parse::<u64>() {
+                            let rss = kb * 1024;
+                            CACHED_RSS_BYTES.store(rss, Ordering::Relaxed);
+                            LAST_READ_SECS.store(now_secs, Ordering::Relaxed);
+                            return Some(rss);
+                        }
+                    }
+                }
+            }
+        }
+
         if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
             let mut parts = statm.split_whitespace();
             let _total_pages = parts.next();
@@ -215,6 +231,31 @@ fn is_sensitive_header(key_lower: &str) -> bool {
         || key_lower.contains("credential")
 }
 
+fn sanitize_uri(uri_str: &str) -> String {
+    if let Some((path, query)) = uri_str.split_once('?') {
+        let sanitized_query: Vec<String> = query
+            .split('&')
+            .map(|param| {
+                if let Some((k, _)) = param.split_once('=') {
+                    let k_lower = k.to_ascii_lowercase();
+                    if k_lower.contains("token")
+                        || k_lower.contains("secret")
+                        || k_lower.contains("password")
+                        || k_lower.contains("key")
+                        || k_lower.contains("sig")
+                    {
+                        return format!("{k}=******");
+                    }
+                }
+                param.to_string()
+            })
+            .collect();
+        format!("{path}?{}", sanitized_query.join("&"))
+    } else {
+        uri_str.to_string()
+    }
+}
+
 /// Telescope middleware that captures request & response execution metrics.
 pub async fn telescope_middleware(
     State(telescope): State<Arc<Telescope>>,
@@ -233,11 +274,12 @@ pub async fn telescope_middleware(
         return next.run(req).await;
     }
 
-    let uri = req
+    let raw_uri = req
         .uri()
         .path_and_query()
         .map(|pq| pq.as_str().to_string())
         .unwrap_or_else(|| path.to_string());
+    let uri = sanitize_uri(&raw_uri);
 
     let method = req.method().to_string();
     let id = req
@@ -273,9 +315,14 @@ pub async fn telescope_middleware(
     }
 
     let ip = headers
-        .get("x-forwarded-for")
-        .or_else(|| headers.get("x-real-ip"))
-        .cloned();
+        .get("forwarded")
+        .and_then(|fwd| {
+            syathir_core::parse_rfc7239_forwarded(fwd)
+                .last()
+                .map(|ip| ip.to_string())
+        })
+        .or_else(|| headers.get("x-forwarded-for").cloned())
+        .or_else(|| headers.get("x-real-ip").cloned());
 
     let start = std::time::Instant::now();
     let response = next.run(req).await;

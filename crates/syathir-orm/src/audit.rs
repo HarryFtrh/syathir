@@ -1,4 +1,4 @@
-//! Enterprise Audit Trail & Activity Logging.
+//! Audit Trail & Activity Logging.
 //!
 //! Provides compliance-ready change tracking (who changed what, old vs new values,
 //! actor IP, action, timestamp) satisfying ISO 27001, GDPR, and financial regulations.
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syathir_core::{Result, SyathirError};
 
-/// Standard enterprise audit log record.
+/// Standard audit log record.
 #[derive(Clone, Debug, Serialize, Deserialize, FromQueryResult)]
 pub struct AuditLog {
     pub id: i64,

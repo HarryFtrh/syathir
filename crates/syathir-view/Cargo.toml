@@ -3,7 +3,7 @@ name = "syathir-view"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "View / template layer for syathir (Blade-inspired — scaffold)"
+description = "Lightweight HTML view renderer & Inertia.js shell layer for Syathir"
 
 [dependencies]
 syathir-core = { workspace = true }

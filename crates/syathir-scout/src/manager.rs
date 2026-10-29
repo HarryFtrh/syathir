@@ -90,6 +90,16 @@ impl Scout {
         self.engine.delete_documents(T::index_name(), ids).await
     }
 
+    /// Delete document IDs from a [`Searchable`]'s index scoped to a tenant.
+    pub async fn delete_scoped<T: Searchable>(&self, ids: &[String], tenant_id: Option<&str>) -> Result<()> {
+        self.engine.delete_documents_scoped(T::index_name(), ids, tenant_id).await
+    }
+
+    /// Delete document IDs from an index by name scoped to a tenant.
+    pub async fn delete_documents_scoped(&self, index: &str, ids: &[String], tenant_id: Option<&str>) -> Result<()> {
+        self.engine.delete_documents_scoped(index, ids, tenant_id).await
+    }
+
     /// Flush all documents from a [`Searchable`]'s index.
     pub async fn flush<T: Searchable>(&self) -> Result<()> {
         self.engine.flush_index(T::index_name()).await

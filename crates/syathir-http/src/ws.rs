@@ -61,6 +61,33 @@ pub fn compute_accept_key(sec_websocket_key: &str) -> String {
 
 /// Validate HTTP upgrade request headers for WebSocket compatibility.
 pub fn validate_handshake(headers: &HeaderMap) -> Result<String, StatusCode> {
+    validate_handshake_with_origins(headers, &[])
+}
+
+/// Validate HTTP upgrade request headers for WebSocket compatibility and origin whitelist.
+/// If `allowed_origins` is non-empty, the `Origin` header must match one of the allowed origins
+/// or wildcard (`"*"`) to prevent Cross-Site WebSocket Hijacking (CSWSH, RFC 6455 §1.3).
+pub fn validate_handshake_with_origins(
+    headers: &HeaderMap,
+    allowed_origins: &[String],
+) -> Result<String, StatusCode> {
+    if !allowed_origins.is_empty() && !allowed_origins.iter().any(|allowed| allowed == "*") {
+        let origin = headers
+            .get("origin")
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| {
+                tracing::warn!("Rejected WebSocket handshake: missing Origin header");
+                StatusCode::FORBIDDEN
+            })?;
+        let matched = allowed_origins
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(origin.trim()));
+        if !matched {
+            tracing::warn!(origin = %origin, "Rejected WebSocket handshake: origin not in allowed list");
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+
     let connection = headers
         .get("connection")
         .and_then(|v| v.to_str().ok())
@@ -139,6 +166,13 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
     let b0 = buf[0];
     let b1 = buf[1];
 
+    // RFC 6455 §5.2: RSV1, RSV2, and RSV3 bits MUST be 0 unless an extension is negotiated
+    if (b0 & 0x70) != 0 {
+        return Err(WsError::Protocol(
+            "RFC 6455 protocol error: RSV bits must be 0 when no extension is negotiated",
+        ));
+    }
+
     let fin = (b0 & 0x80) != 0;
     let opcode = b0 & 0x0F;
     let masked = (b1 & 0x80) != 0;
@@ -201,6 +235,7 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
     }
 
     let message = match opcode {
+        0x0 => Message::Binary(payload),
         0x1 => Message::Text(String::from_utf8(payload)?),
         0x2 => Message::Binary(payload),
         0x8 => Message::Close,
@@ -212,6 +247,20 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
     Ok(Some((message, total_size)))
 }
 
+/// Decode a frame specifically received from a WebSocket client, enforcing RFC 6455 §5.1 masking.
+pub fn decode_client_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
+    if buf.len() < 2 {
+        return Ok(None);
+    }
+    let masked = (buf[1] & 0x80) != 0;
+    if !masked {
+        return Err(WsError::Protocol(
+            "RFC 6455 §5.1 protocol error: client frames must be masked",
+        ));
+    }
+    decode_frame(buf)
+}
+
 /// Read a single RFC 6455 frame asynchronously from any AsyncRead stream.
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<Message>, WsError> {
     let mut header = [0u8; 2];
@@ -219,6 +268,13 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(WsError::Io(e)),
+    }
+
+    // RFC 6455 §5.2: RSV1, RSV2, and RSV3 bits MUST be 0 unless an extension is negotiated
+    if (header[0] & 0x70) != 0 {
+        return Err(WsError::Protocol(
+            "RFC 6455 protocol error: RSV bits must be 0 when no extension is negotiated",
+        ));
     }
 
     let fin = (header[0] & 0x80) != 0;
@@ -277,6 +333,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
     }
 
     let message = match opcode {
+        0x0 => Message::Binary(payload),
         0x1 => Message::Text(String::from_utf8(payload)?),
         0x2 => Message::Binary(payload),
         0x8 => Message::Close,
@@ -286,6 +343,70 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
     };
 
     Ok(Some(message))
+}
+
+/// Helper for accumulating fragmented WebSocket frames into complete messages (RFC 6455 §5.4).
+#[derive(Debug, Default)]
+pub struct MessageAssembler {
+    initial_opcode: Option<u8>,
+    buffer: Vec<u8>,
+}
+
+impl MessageAssembler {
+    /// Create a fresh empty message assembler.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed a frame into the assembler. Returns `Ok(Some(Message))` when a message is complete,
+    /// `Ok(None)` if more fragments are expected, or `Err(WsError)` on protocol error.
+    pub fn feed(&mut self, fin: bool, opcode: u8, payload: Vec<u8>) -> Result<Option<Message>, WsError> {
+        match opcode {
+            // Control frames can interleave during fragmented message transmission (RFC 6455 §5.5)
+            0x8 => Ok(Some(Message::Close)),
+            0x9 => Ok(Some(Message::Ping(payload))),
+            0xA => Ok(Some(Message::Pong(payload))),
+            0x1 | 0x2 => {
+                if self.initial_opcode.is_some() {
+                    return Err(WsError::Protocol(
+                        "Received new data frame before previous fragmented message completed",
+                    ));
+                }
+                if fin {
+                    if opcode == 0x1 {
+                        Ok(Some(Message::Text(String::from_utf8(payload)?)))
+                    } else {
+                        Ok(Some(Message::Binary(payload)))
+                    }
+                } else {
+                    self.initial_opcode = Some(opcode);
+                    self.buffer = payload;
+                    Ok(None)
+                }
+            }
+            0x0 => {
+                let initial_op = self.initial_opcode.ok_or(WsError::Protocol(
+                    "Unexpected continuation frame without initial fragment",
+                ))?;
+                self.buffer.extend_from_slice(&payload);
+                if self.buffer.len() > DEFAULT_MAX_WS_FRAME_BYTES {
+                    return Err(WsError::PayloadTooLarge(self.buffer.len()));
+                }
+                if fin {
+                    let full = std::mem::take(&mut self.buffer);
+                    self.initial_opcode = None;
+                    if initial_op == 0x1 {
+                        Ok(Some(Message::Text(String::from_utf8(full)?)))
+                    } else {
+                        Ok(Some(Message::Binary(full)))
+                    }
+                } else {
+                    Ok(None)
+                }
+            }
+            other => Err(WsError::UnsupportedOpcode(other)),
+        }
+    }
 }
 
 /// Write a single RFC 6455 unmasked frame asynchronously to an AsyncWrite stream.

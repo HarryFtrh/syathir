@@ -1,6 +1,6 @@
 //! Multi-Factor Authentication (MFA / 2FA) via RFC 6238 TOTP (Time-based One-Time Password).
 //!
-//! Provides enterprise two-factor authentication compatible with Google Authenticator,
+//! RFC 6238 Time-based One-Time Password (TOTP) two-factor authentication compatible with Google Authenticator,
 //! Microsoft Authenticator, Authy, 1Password, and Bitwarden.
 //!
 //! # Standard Compliance

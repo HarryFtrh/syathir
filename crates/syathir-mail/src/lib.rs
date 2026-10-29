@@ -18,11 +18,19 @@ pub struct Attachment {
     pub data: Vec<u8>,
 }
 
+fn sanitize_attachment_param(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c != '\r' && *c != '\n' && *c != '"' && *c != ';' && *c != '\0' && !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 impl Attachment {
     pub fn new(filename: impl Into<String>, content_type: impl Into<String>, data: Vec<u8>) -> Self {
         Self {
-            filename: sanitize_header(&filename.into()),
-            content_type: sanitize_header(&content_type.into()),
+            filename: sanitize_attachment_param(&filename.into()),
+            content_type: sanitize_attachment_param(&content_type.into()),
             data,
         }
     }
@@ -163,6 +171,9 @@ pub trait Mailer: Send + Sync {
     async fn send(&self, message: Message) -> Result<()>;
 }
 
+pub mod fake;
+pub use fake::MailFake;
+
 /// Facade — `Mail::send(mailable)`.
 #[derive(Clone)]
 pub struct Mail {
@@ -172,6 +183,12 @@ pub struct Mail {
 impl Mail {
     pub fn new(mailer: Arc<dyn Mailer>) -> Self {
         Self { mailer }
+    }
+
+    pub fn fake() -> (Self, MailFake) {
+        let fake = MailFake::new();
+        let mail = Self::new(fake.mailer());
+        (mail, fake)
     }
 
     pub fn log() -> Self {
@@ -209,6 +226,9 @@ impl Mail {
 }
 
 #[cfg(feature = "queue")]
+static QUEUED_MAILER: std::sync::RwLock<Option<Mail>> = std::sync::RwLock::new(None);
+
+#[cfg(feature = "queue")]
 /// Background job that serializes and transmits an email via the queue worker.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SendQueuedMailJob {
@@ -224,6 +244,19 @@ impl syathir_queue::Job for SendQueuedMailJob {
             subject = %self.message.subject,
             "processing background queued mail job"
         );
+        let mailer = {
+            let guard = QUEUED_MAILER.read().unwrap_or_else(|e| e.into_inner());
+            guard.clone()
+        };
+        if let Some(mailer) = mailer {
+            mailer.raw(self.message.clone()).await?;
+        } else {
+            tracing::warn!(
+                to = ?self.message.to,
+                subject = %self.message.subject,
+                "SendQueuedMailJob executed directly but no global Mailer instance registered"
+            );
+        }
         Ok(())
     }
 
@@ -240,6 +273,10 @@ impl syathir_queue::Job for SendQueuedMailJob {
 #[cfg(feature = "queue")]
 /// Register the background mail worker job handler in a [`syathir_queue::JobRegistry`].
 pub fn register_mail_jobs(registry: &syathir_queue::JobRegistry, mail: Mail) {
+    {
+        let mut guard = QUEUED_MAILER.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(mail.clone());
+    }
     registry.register("send_queued_mail", move |payload: String| {
         let mail = mail.clone();
         async move {
@@ -657,8 +694,10 @@ mod tests {
         assert_eq!(att.filename, "report.pdf");
         assert_eq!(att.content_type, "application/pdfX-Evil: 1");
 
-        let mut cfg = syathir_core::config::MailConfig::default();
-        cfg.driver = "memory".into();
+        let mut cfg = syathir_core::config::MailConfig {
+            driver: "memory".into(),
+            ..Default::default()
+        };
         assert!(Mail::from_config(&cfg).is_ok());
 
         cfg.driver = "invalid_driver".into();

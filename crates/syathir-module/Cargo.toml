@@ -10,7 +10,7 @@ async-trait = { workspace = true }
 axum = { workspace = true }
 serde_json = { workspace = true }
 syathir-contracts = { workspace = true, features = ["http"] }
-syathir-core = { workspace = true }
+syathir-core = { workspace = true, features = ["http"] }
 syathir-http = { workspace = true }
 tracing = { workspace = true }
 

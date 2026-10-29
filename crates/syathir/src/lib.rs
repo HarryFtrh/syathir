@@ -14,8 +14,14 @@ pub use tracing;
 #[cfg(feature = "auth")]
 pub use syathir_auth as auth;
 pub use syathir_core as core;
+#[cfg(feature = "feature")]
+pub use syathir_feature as feature;
+#[cfg(feature = "feature")]
+pub use syathir_feature::{Feature, FeatureManager, FeatureFake};
 #[cfg(feature = "http")]
 pub use syathir_http as http;
+#[cfg(feature = "http")]
+pub use syathir_http::{Http, HttpClient, HttpFake};
 #[cfg(feature = "inertia")]
 pub use syathir_inertia as inertia;
 #[cfg(feature = "mail")]

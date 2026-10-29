@@ -238,3 +238,104 @@ async fn test_tiered_rate_limit_middleware() {
     );
 }
 
+#[tokio::test]
+async fn test_limiter_by_header() {
+    let limiter = Limiter::new(2, Duration::from_secs(10)).by_header("x-api-key");
+    let app = Router::new()
+        .route("/api/data", get(|| async { "data" }))
+        .layer(from_fn_with_state(limiter, rate_limit_middleware));
+
+    // Client with api-key-A (request 1: OK)
+    let req1 = Request::builder()
+        .uri("/api/data")
+        .header("x-api-key", "key-A")
+        .body(Body::empty())
+        .unwrap();
+    let res1 = app.clone().oneshot(req1).await.unwrap();
+    assert_eq!(res1.status(), StatusCode::OK);
+
+    // Client with api-key-A (request 2: OK)
+    let req2 = Request::builder()
+        .uri("/api/data")
+        .header("x-api-key", "key-A")
+        .body(Body::empty())
+        .unwrap();
+    let res2 = app.clone().oneshot(req2).await.unwrap();
+    assert_eq!(res2.status(), StatusCode::OK);
+
+    // Client with api-key-A (request 3: 429)
+    let req3 = Request::builder()
+        .uri("/api/data")
+        .header("x-api-key", "key-A")
+        .body(Body::empty())
+        .unwrap();
+    let res3 = app.clone().oneshot(req3).await.unwrap();
+    assert_eq!(res3.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // Client with different api-key-B: OK!
+    let req_b = Request::builder()
+        .uri("/api/data")
+        .header("x-api-key", "key-B")
+        .body(Body::empty())
+        .unwrap();
+    let res_b = app.clone().oneshot(req_b).await.unwrap();
+    assert_eq!(res_b.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_limiter_by_key_closure() {
+    let limiter = Limiter::new(1, Duration::from_secs(5))
+        .by_key(|req| {
+            req.headers()
+                .get("x-tenant")
+                .and_then(|h| h.to_str().ok())
+                .unwrap_or("public")
+                .to_string()
+        });
+
+    let app = Router::new()
+        .route("/tenant-data", get(|| async { "tenant data" }))
+        .layer(from_fn_with_state(limiter, rate_limit_middleware));
+
+    let req1 = Request::builder()
+        .uri("/tenant-data")
+        .header("x-tenant", "corp-1")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req1).await.unwrap().status(), StatusCode::OK);
+
+    let req2 = Request::builder()
+        .uri("/tenant-data")
+        .header("x-tenant", "corp-1")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req2).await.unwrap().status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // Different tenant is unaffected
+    let req_corp2 = Request::builder()
+        .uri("/tenant-data")
+        .header("x-tenant", "corp-2")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req_corp2).await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_limiter_rate_limit_headers_format() {
+    let limiter = Limiter::new(10, Duration::from_secs(60)).by_ip();
+    let app = Router::new()
+        .route("/ping", get(|| async { "pong" }))
+        .layer(from_fn_with_state(limiter, rate_limit_middleware));
+
+    let req = Request::builder()
+        .uri("/ping")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get("x-ratelimit-limit").unwrap(), "10");
+    assert_eq!(res.headers().get("x-ratelimit-remaining").unwrap(), "9");
+    assert!(res.headers().get("x-ratelimit-reset").is_some());
+}
+
+

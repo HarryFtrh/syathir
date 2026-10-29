@@ -243,7 +243,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
                     for cookie in cookie_str.split(';') {
                         let cookie = cookie.trim();
                         if let Some(val) = cookie.strip_prefix(&cookie_prefix) {
-                            let val = val.trim();
+                            let val = val.trim().trim_matches('"');
                             if !val.is_empty() {
                                 return Some(format!("session:{val}"));
                             }
@@ -256,24 +256,59 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "anon".to_string());
 
-    let method = req.method().as_str();
-    let path = req.uri().path();
-    let scoped_key = format!("{isolation_prefix}:{auth_scope}:{method}:{path}:{idempotency_key}");
+    let hashed_auth_scope = if auth_scope == "anon" {
+        "anon".to_string()
+    } else {
+        use sha1::Digest;
+        let mut hasher = sha1::Sha1::new();
+        hasher.update(auth_scope.as_bytes());
+        format!("hash:{:x}", hasher.finalize())
+    };
+
+    let (req_parts, req_body) = req.into_parts();
+    let max_req_bytes = std::env::var("IDEMPOTENCY_MAX_REQUEST_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(2 * 1024 * 1024);
+    let req_body_bytes = match axum::body::to_bytes(req_body, max_req_bytes).await {
+        Ok(b) => b,
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Request body exceeds maximum allowed size for idempotency caching",
+            )
+                .into_response();
+        }
+    };
+
+    use sha1::Digest;
+    let mut req_hasher = sha1::Sha1::new();
+    req_hasher.update(&req_body_bytes);
+    let body_hash: String = req_hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let method = req_parts.method.as_str();
+    let path = req_parts.uri.path();
+    let query = req_parts.uri.query().unwrap_or("");
+    let scoped_key = format!("{isolation_prefix}:{hashed_auth_scope}:{method}:{path}:{query}:{body_hash}:{idempotency_key}");
+
+    let req = axum::extract::Request::from_parts(req_parts, axum::body::Body::from(req_body_bytes));
 
     // Check existing state
     if let Some(existing) = store.get(&scoped_key).await {
         match existing {
             IdempotencyRecord::Processing => {
-                // In flight: return 409 Conflict to prevent concurrent duplicate execution
-                let mut resp = (
-                    StatusCode::CONFLICT,
-                    axum::Json(serde_json::json!({
-                        "success": false,
-                        "error": "Conflict",
-                        "message": "A request with this Idempotency-Key is currently being processed."
-                    })),
-                )
+                // In flight: return 409 Conflict with RFC 9457 Problem Details
+                let mut resp = crate::problem::ProblemDetails::new(StatusCode::CONFLICT, "Conflict")
+                    .detail("A request with this Idempotency-Key is currently being processed.")
                     .into_response();
+                resp.headers_mut().insert(
+                    "idempotency-status",
+                    HeaderValue::from_static("processing"),
+                );
                 resp.headers_mut().insert(
                     "X-Idempotency-Status",
                     HeaderValue::from_static("processing"),
@@ -298,6 +333,8 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
                     }
                 }
                 resp.headers_mut()
+                    .insert("idempotency-status", HeaderValue::from_static("cached"));
+                resp.headers_mut()
                     .insert("X-Idempotency-Status", HeaderValue::from_static("cached"));
                 return resp;
             }
@@ -306,15 +343,18 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
 
     // Try to acquire the processing lock
     if !store.acquire(&scoped_key).await {
-        return (
-            StatusCode::CONFLICT,
-            axum::Json(serde_json::json!({
-                "success": false,
-                "error": "Conflict",
-                "message": "A request with this Idempotency-Key is already in progress."
-            })),
-        )
+        let mut resp = crate::problem::ProblemDetails::new(StatusCode::CONFLICT, "Conflict")
+            .detail("A request with this Idempotency-Key is already in progress.")
             .into_response();
+        resp.headers_mut().insert(
+            "idempotency-status",
+            HeaderValue::from_static("processing"),
+        );
+        resp.headers_mut().insert(
+            "X-Idempotency-Status",
+            HeaderValue::from_static("processing"),
+        );
+        return resp;
     }
 
     let mut lock_guard = IdempotencyProcessingGuard {
@@ -327,9 +367,18 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     let response = next.run(req).await;
     let status_code = response.status().as_u16();
 
-    // Collect response headers to cache
+    // Collect response headers to cache (excluding security-sensitive or hop-by-hop headers)
     let mut cached_headers = Vec::new();
     for (k, v) in response.headers() {
+        let name_lower = k.as_str().to_ascii_lowercase();
+        if name_lower == "set-cookie"
+            || name_lower == "date"
+            || name_lower == "x-request-id"
+            || name_lower == "connection"
+            || name_lower == "transfer-encoding"
+        {
+            continue;
+        }
         if let Ok(val_str) = v.to_str() {
             cached_headers.push((k.as_str().to_string(), val_str.to_string()));
         }
@@ -361,6 +410,9 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
         final_resp
             .headers_mut()
+            .insert("idempotency-status", HeaderValue::from_static("bypassed"));
+        final_resp
+            .headers_mut()
             .insert("X-Idempotency-Status", HeaderValue::from_static("bypassed"));
         return final_resp;
     }
@@ -373,6 +425,9 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
 
     // Reconstruct response for caller
     let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
+    final_resp
+        .headers_mut()
+        .insert("idempotency-status", HeaderValue::from_static("saved"));
     final_resp
         .headers_mut()
         .insert("X-Idempotency-Status", HeaderValue::from_static("saved"));

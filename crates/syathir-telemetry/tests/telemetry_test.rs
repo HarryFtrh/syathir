@@ -33,7 +33,7 @@ async fn test_request_id_generation_and_propagation() {
         .body(Body::empty())
         .unwrap();
 
-    let res2 = app.oneshot(req2).await.unwrap();
+    let res2 = app.clone().oneshot(req2).await.unwrap();
     assert_eq!(res2.status(), StatusCode::OK);
     assert_eq!(
         res2.headers()
@@ -43,6 +43,50 @@ async fn test_request_id_generation_and_propagation() {
             .unwrap(),
         "custom-trace-12345"
     );
+
+    // Case 3: With incoming W3C Trace Context (traceparent) and Baggage
+    let req3 = Request::builder()
+        .uri("/ping")
+        .header(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .header("tracestate", "congo=t61rcWkgMzE,rojo=00f067aa0ba902b7")
+        .header("baggage", "userId=alice,role=admin")
+        .body(Body::empty())
+        .unwrap();
+
+    let res3 = app.oneshot(req3).await.unwrap();
+    assert_eq!(res3.status(), StatusCode::OK);
+
+    // W3C Trace Context must preserve trace_id and generate a fresh hop span_id
+    let res_tp = res3
+        .headers()
+        .get("traceparent")
+        .expect("traceparent header must be emitted")
+        .to_str()
+        .unwrap();
+    assert!(res_tp.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-"));
+    assert!(res_tp.ends_with("-01"));
+
+    // Baggage must be propagated
+    let res_baggage = res3
+        .headers()
+        .get("baggage")
+        .expect("baggage header must be emitted")
+        .to_str()
+        .unwrap();
+    assert!(res_baggage.contains("userId=alice"));
+    assert!(res_baggage.contains("role=admin"));
+
+    // Legacy x-request-id reflects trace_id
+    let res_xreq = res3
+        .headers()
+        .get(REQUEST_ID_HEADER)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(res_xreq, "4bf92f3577b34da6a3ce929d0e0e4736");
 }
 
 #[tokio::test]

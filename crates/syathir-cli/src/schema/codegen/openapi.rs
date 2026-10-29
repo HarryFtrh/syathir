@@ -313,7 +313,7 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
         "info": {
             "title": title,
             "version": version,
-            "description": "Syathir Enterprise Application API — precision in motion."
+            "description": "Syathir Application API — precision in motion."
         },
         "paths": paths_map,
         "components": {

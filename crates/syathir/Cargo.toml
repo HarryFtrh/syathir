@@ -36,6 +36,7 @@ default = [
     "event",
     "seeder",
     "i18n",
+    "feature",
     "database-queue",
     "database-notification",
     "database-auth",
@@ -50,6 +51,7 @@ limiter = ["dep:syathir-limiter"]
 event = ["dep:syathir-event"]
 seeder = ["dep:syathir-seeder"]
 i18n = ["dep:syathir-i18n"]
+feature = ["dep:syathir-feature"]
 auth = ["dep:syathir-auth", "http"]
 database-auth = ["auth", "syathir-auth/database", "orm"]
 socialite = ["auth", "syathir-auth/socialite"]
@@ -108,6 +110,7 @@ syathir-limiter = { workspace = true, optional = true }
 syathir-event = { workspace = true, optional = true }
 syathir-seeder = { workspace = true, optional = true }
 syathir-i18n = { workspace = true, optional = true }
+syathir-feature = { workspace = true, optional = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }

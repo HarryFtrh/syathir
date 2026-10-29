@@ -17,7 +17,7 @@ pub trait Hasher: Send + Sync {
     fn verify(&self, hash_or_plain: &str, password: &str) -> bool;
 }
 
-/// Production-grade Argon2id password hasher using cryptographically secure random salt.
+/// Argon2id password hasher using cryptographically secure random salt.
 #[derive(Clone)]
 pub struct Argon2Hasher {
     params: argon2::Params,

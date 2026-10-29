@@ -1,7 +1,7 @@
-//! Automated ACME (Let's Encrypt) TLS certificate management (Salvo-inspired architecture).
+//! ACME (Let's Encrypt) TLS configuration descriptor.
 //!
-//! Enables standalone, zero-reverse-proxy deployments with automatic SSL provisioning
-//! on ports 80 and 443.
+//! Holds domain and contact email configuration used by ACME webroot challenge companions
+//! or deployment orchestrators.
 
 use std::path::PathBuf;
 

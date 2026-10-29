@@ -263,12 +263,36 @@ where
 
                 form.files.entry(field_name).or_default().push(uploaded);
             } else {
-                let text = field.text().await.map_err(|e| {
+                const MAX_FIELD_BYTES: usize = 1024 * 1024; // 1 MB limit per text field
+                let mut field_bytes = Vec::new();
+                while let Some(chunk) = field.chunk().await.map_err(|e| {
                     (
                         StatusCode::BAD_REQUEST,
                         axum::Json(json!({
                             "success": false,
-                            "message": format!("Error reading field text: {e}")
+                            "message": format!("Error reading field chunk: {e}")
+                        })),
+                    )
+                        .into_response()
+                })? {
+                    if field_bytes.len() + chunk.len() > MAX_FIELD_BYTES {
+                        return Err((
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            axum::Json(json!({
+                                "success": false,
+                                "message": format!("Form field '{field_name}' exceeds maximum allowed size of 1MB")
+                            })),
+                        )
+                            .into_response());
+                    }
+                    field_bytes.extend_from_slice(&chunk);
+                }
+                let text = String::from_utf8(field_bytes).map_err(|_| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "success": false,
+                            "message": format!("Form field '{field_name}' contains invalid UTF-8")
                         })),
                     )
                         .into_response()

@@ -328,9 +328,7 @@ fn mask_non_code(src: &str) -> String {
                 // Char literal ('x', '\n', '\'') vs lifetime ('a): only mask real literals.
                 if b.get(i + 1) == Some(&b'\\') {
                     if let Some(end) = b[i + 2..].iter().position(|&c| c == b'\'') {
-                        for k in i + 1..i + 2 + end {
-                            out[k] = b' ';
-                        }
+                        out[i + 1..i + 2 + end].fill(b' ');
                         i += 3 + end;
                         continue;
                     }

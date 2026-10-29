@@ -255,6 +255,19 @@ impl UploadedFile {
     /// If spooled to disk, performs an optimized filesystem copy.
     pub async fn write_to(&self, destination_path: impl AsRef<Path>) -> Result<()> {
         let dest = destination_path.as_ref();
+        let path_str = dest.to_string_lossy();
+        if path_str.contains('\0') {
+            return Err(SyathirError::Validation(
+                "Null byte detected in destination path".to_string(),
+            ));
+        }
+        for component in dest.components() {
+            if let std::path::Component::ParentDir = component {
+                return Err(SyathirError::Validation(
+                    "Path traversal ('..') detected in destination path".to_string(),
+                ));
+            }
+        }
         if let Some(parent) = dest.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }

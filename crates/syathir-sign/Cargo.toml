@@ -6,6 +6,7 @@ license.workspace = true
 description = "HMAC signed / temporary URLs for Syathir"
 
 [dependencies]
+syathir-http = { workspace = true }
 hmac = "0.12"
 sha2 = "0.10"
 subtle = "2.6"

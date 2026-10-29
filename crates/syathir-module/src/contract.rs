@@ -48,7 +48,7 @@ impl AppContracts for App {
 
     fn require_contract<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Arc<T>> {
         self.get_contract::<T>().ok_or_else(|| {
-            SyathirError::NotFound(format!(
+            SyathirError::Config(format!(
                 "Contract '{}' not registered in service container",
                 std::any::type_name::<T>()
             ))

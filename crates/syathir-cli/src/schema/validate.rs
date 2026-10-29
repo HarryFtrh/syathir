@@ -660,6 +660,31 @@ impl<'a> SemanticResolver<'a> {
                                 )),
                             );
                         }
+
+                        if !target_field_sym.is_primary && !target_field_sym.is_unique {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0206",
+                                    "target of foreign key reference must be a primary key or unique column",
+                                    attr.span,
+                                )
+                                .with_label(
+                                    attr.span,
+                                    format!(
+                                        "field `{}.{}` references non-unique column `{}.{}`",
+                                        model.name, field.name, fk.target_model, fk.target_field
+                                    ),
+                                )
+                                .with_label(
+                                    target_field_sym.span,
+                                    format!("target field `{}.{}` is not marked @id or @unique", fk.target_model, fk.target_field),
+                                )
+                                .with_help(format!(
+                                    "add `@unique` to `{}.{}` or reference the primary key instead",
+                                    fk.target_model, fk.target_field
+                                )),
+                            );
+                        }
                     }
                 }
             }

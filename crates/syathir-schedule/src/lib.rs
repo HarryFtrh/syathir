@@ -193,12 +193,12 @@ impl Task {
 
     fn current_minute(&self) -> i64 {
         match self.timezone_offset_secs {
-            Some(offset) => {
-                let tz = chrono::FixedOffset::east_opt(offset)
-                    .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
-                chrono::Utc::now().with_timezone(&tz).timestamp() / 60
+            Some(offset) => (chrono::Utc::now().timestamp() + offset as i64) / 60,
+            None => {
+                use chrono::Offset;
+                let now = Local::now();
+                (now.timestamp() + now.offset().fix().local_minus_utc() as i64) / 60
             }
-            None => Local::now().timestamp() / 60,
         }
     }
 
@@ -290,12 +290,9 @@ impl Task {
 
             let res = self.execute_job(current_minute).await;
             let _ = driver.release(&exec_key).await;
-            // Only release the slot lock if execution failed; on success, keep `slot_key` locked
-            // for the remainder of the scheduled window so sequential nodes in the same minute do
-            // not duplicate the run.
-            if !matches!(res, Ok(true)) {
-                let _ = driver.release(&slot_key).await;
-            }
+            // Retain the time-slot lock (`slot_key`) for the remainder of the scheduled window
+            // regardless of whether the job succeeded or failed. This prevents duplicate execution
+            // storms across cluster nodes in the same scheduled minute when a task encounters an error.
             return res;
         }
 
@@ -459,9 +456,12 @@ impl Schedule {
             for task in &self.tasks {
                 match task.is_due().await {
                     Ok(true) => {
-                        if let Err(err) = task.fire().await {
-                            tracing::error!(task = %task.name, error = %err, "Scheduled task execution failed");
-                        }
+                        let task_clone = task.clone();
+                        tokio::spawn(async move {
+                            if let Err(err) = task_clone.fire().await {
+                                tracing::error!(task = %task_clone.name, error = %err, "Scheduled task execution failed");
+                            }
+                        });
                     }
                     Ok(false) => {}
                     Err(err) => {

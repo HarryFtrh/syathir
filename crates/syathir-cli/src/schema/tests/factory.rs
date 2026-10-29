@@ -36,4 +36,6 @@ model Invoice {
     assert!(factory_rs.contains("attributes.insert(\"status\".to_string(), json!(\"PENDING\"))"));
     assert!(factory_rs.contains("pub fn set(mut self"));
     assert!(factory_rs.contains("pub fn make(&self) -> Value"));
+    assert!(factory_rs.contains("pub fn make_many(&self, count: usize) -> Vec<Value>"));
+    assert!(factory_rs.contains("pub fn count(&self, count: usize) -> Vec<Value>"));
 }

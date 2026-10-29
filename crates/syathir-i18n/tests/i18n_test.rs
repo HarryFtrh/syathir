@@ -58,6 +58,17 @@ async fn test_translator_interpolation_and_fallback() {
     assert_eq!(one_apple, "satu apel");
     let many_apples = translator.choice("id", "apples", 5, &[]).await;
     assert_eq!(many_apples, "banyak apel");
+
+    // Complex plural rules with explicit counts and range
+    let complex_json = r#"{
+        "items": "{0} Tidak ada barang|{1} Ada satu barang|[2,10] Ada beberapa (:count) barang|[11,*] Sangat banyak (:count) barang"
+    }"#;
+    translator.load_json("id", complex_json).await.unwrap();
+
+    assert_eq!(translator.choice("id", "items", 0, &[]).await, "Tidak ada barang");
+    assert_eq!(translator.choice("id", "items", 1, &[]).await, "Ada satu barang");
+    assert_eq!(translator.choice("id", "items", 5, &[]).await, "Ada beberapa (5) barang");
+    assert_eq!(translator.choice("id", "items", 100, &[]).await, "Sangat banyak (100) barang");
 }
 
 #[tokio::test]

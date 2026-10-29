@@ -5,8 +5,11 @@
 #![forbid(unsafe_code)]
 
 pub mod channels;
+pub mod fake;
 pub mod notification;
 pub mod notifier;
+
+pub use fake::NotifierFake;
 
 #[cfg(feature = "database-channel")]
 pub use channels::SqlDatabaseChannel;

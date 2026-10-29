@@ -70,12 +70,15 @@ impl Job for QueuedEventJob {
         if let Some(dispatcher) = dispatcher {
             dispatcher(&self.event_name, &self.payload).await
         } else {
-            tracing::info!(
+            tracing::warn!(
                 event = %self.event_name,
                 payload_len = self.payload.len(),
-                "Processing queued event job (no custom event dispatcher bound)"
+                "Failed to process queued event job: no custom event dispatcher registered"
             );
-            Ok(())
+            Err(syathir_core::SyathirError::Config(format!(
+                "Queued event dispatcher not initialized for event '{}'",
+                self.event_name
+            )))
         }
     }
 

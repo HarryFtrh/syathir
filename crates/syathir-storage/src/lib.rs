@@ -7,7 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub mod fake;
 pub mod upload;
+pub use fake::StorageFake;
 pub use upload::{FileStorage, UploadedFile};
 
 use async_trait::async_trait;
@@ -21,8 +23,11 @@ pub trait Driver: Send + Sync {
     async fn delete(&self, path: &str) -> Result<()>;
     async fn exists(&self, path: &str) -> Result<bool>;
 
-    /// Stream an AsyncRead source directly into destination storage.
-    /// Eliminates memory buffering for large files / video uploads.
+    /// Stream an `AsyncRead` source into destination storage.
+    ///
+    /// NOTE: The default trait implementation buffers into a `Vec<u8>` in memory before calling
+    /// [`put`]. Storage drivers like [`LocalDisk`] and [`S3Driver`] override this method to provide
+    /// unbuffered chunked streaming.
     async fn put_stream(
         &self,
         path: &str,
@@ -33,8 +38,11 @@ pub trait Driver: Send + Sync {
         self.put(path, &buf).await
     }
 
-    /// Stream an AsyncRead source directly from storage.
-    /// Eliminates loading the entire file into RAM for large files.
+    /// Stream an `AsyncRead` source from storage.
+    ///
+    /// NOTE: The default trait implementation loads the entire file into a `Cursor<Vec<u8>>` via
+    /// [`get`]. Storage drivers like [`LocalDisk`] and [`S3Driver`] override this method to provide
+    /// chunked streaming without loading whole files into memory.
     async fn get_stream(
         &self,
         path: &str,
@@ -48,6 +56,59 @@ pub trait Driver: Send + Sync {
         let bytes = self.get(path).await?;
         Ok(bytes.len() as u64)
     }
+
+    /// Return public URL for file path.
+    fn url(&self, path: &str) -> Result<String> {
+        let clean = validate_relative_path(path)?;
+        Ok(format!("/storage/{clean}"))
+    }
+
+    /// Generate a cryptographically signed temporary URL valid for `expires_in`.
+    async fn temporary_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+        let clean = validate_relative_path(path)?;
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() + expires_in.as_secs())
+            .unwrap_or(0);
+        let secret = std::env::var("APP_KEY").unwrap_or_else(|_| "syathir-temporary-url-secret".to_string());
+        let signature = compute_hmac_signature(clean, expires, &secret);
+        Ok(format!("/storage/{clean}?expires={expires}&signature={signature}"))
+    }
+}
+
+/// Compute HMAC-SHA256 signature for signed storage URLs.
+pub fn compute_hmac_signature(path: &str, expires: u64, secret: &str) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+
+    let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
+        Ok(m) => m,
+        Err(_) => return String::new(),
+    };
+    mac.update(format!("{path}:{expires}").as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Verify temporary signed storage URL validity and expiration.
+pub fn verify_temporary_url(path: &str, expires: u64, signature: &str, secret: &str) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if now > expires {
+        return false;
+    }
+    use hmac::{Hmac, Mac};
+    let Ok(sig_bytes) = hex::decode(signature) else {
+        return false;
+    };
+    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else {
+        return false;
+    };
+    mac.update(format!("{path}:{expires}").as_bytes());
+    // Constant-time comparison to prevent timing attacks.
+    mac.verify_slice(&sig_bytes).is_ok()
 }
 
 fn validate_relative_path(path: &str) -> Result<&str> {
@@ -90,11 +151,29 @@ fn validate_relative_path(path: &str) -> Result<&str> {
 
 pub struct LocalDisk {
     root: PathBuf,
+    base_url: String,
+    secret_key: Option<String>,
 }
 
 impl LocalDisk {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            base_url: "/storage".to_string(),
+            secret_key: None,
+        }
+    }
+
+    /// Set custom public URL prefix (default: `"/storage"`).
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Set explicit HMAC secret key for signed temporary URLs.
+    pub fn with_secret(mut self, secret: impl Into<String>) -> Self {
+        self.secret_key = Some(secret.into());
+        self
     }
 
     pub fn validate_relative_path(path: &str) -> Result<&str> {
@@ -186,6 +265,26 @@ impl Driver for LocalDisk {
             Err(e) => Err(e.into()),
         }
     }
+
+    fn url(&self, path: &str) -> Result<String> {
+        let clean = Self::validate_relative_path(path)?;
+        Ok(format!("{}/{}", self.base_url, clean))
+    }
+
+    async fn temporary_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+        let clean = Self::validate_relative_path(path)?;
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() + expires_in.as_secs())
+            .unwrap_or(0);
+        let secret = self
+            .secret_key
+            .clone()
+            .or_else(|| std::env::var("APP_KEY").ok())
+            .unwrap_or_else(|| "syathir-temporary-url-secret".to_string());
+        let signature = compute_hmac_signature(clean, expires, &secret);
+        Ok(format!("{}/{}?expires={expires}&signature={signature}", self.base_url, clean))
+    }
 }
 
 /// In-memory disk for tests.
@@ -239,11 +338,70 @@ impl Driver for MemoryDisk {
 #[derive(Clone)]
 pub struct Disk {
     driver: Arc<dyn Driver>,
+    base_url: Option<String>,
 }
 
 impl Disk {
     pub fn new(driver: Arc<dyn Driver>) -> Self {
-        Self { driver }
+        Self {
+            driver,
+            base_url: None,
+        }
+    }
+
+    /// Set custom base URL for generating public URLs on this disk.
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = Some(base_url.into());
+        self
+    }
+
+    /// Return the public URL for a given path.
+    ///
+    /// Uses the disk-level `base_url` override when set, otherwise the driver's own URL scheme
+    /// (`/storage/...` for local disks, bucket URL for S3).
+    pub fn url(&self, path: &str) -> Result<String> {
+        let clean = validate_relative_path(path)?;
+        if let Some(ref base) = self.base_url {
+            let trimmed = base.trim_end_matches('/');
+            Ok(format!("{trimmed}/{clean}"))
+        } else {
+            self.driver.url(clean)
+        }
+    }
+
+    /// Return the detected MIME type of a file based on its extension.
+    pub fn mime_type(&self, path: &str) -> &'static str {
+        Self::detect_mime_type(path)
+    }
+
+    /// Detect MIME type based on path extension.
+    pub fn detect_mime_type(path: &str) -> &'static str {
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        match ext.as_str() {
+            "html" | "htm" => "text/html",
+            "css" => "text/css",
+            "js" | "mjs" => "application/javascript",
+            "json" => "application/json",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "svg" => "image/svg+xml",
+            "webp" => "image/webp",
+            "pdf" => "application/pdf",
+            "zip" => "application/zip",
+            "txt" => "text/plain",
+            "csv" => "text/csv",
+            "xml" => "application/xml",
+            "mp4" => "video/mp4",
+            "mp3" => "audio/mpeg",
+            "wasm" => "application/wasm",
+            _ => "application/octet-stream",
+        }
     }
 
     pub async fn put(&self, path: &str, bytes: impl AsRef<[u8]>) -> Result<()> {
@@ -273,6 +431,11 @@ impl Disk {
 
     pub async fn exists(&self, path: &str) -> Result<bool> {
         self.driver.exists(path).await
+    }
+
+    /// Signed, expiring URL (HMAC for local disks, presigned for S3).
+    pub async fn temporary_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+        self.driver.temporary_url(path, expires_in).await
     }
 
     /// Stream an AsyncRead source directly into destination storage.
@@ -309,6 +472,14 @@ impl Storage {
             Disk::new(Arc::new(LocalDisk::new(root.as_ref()))),
         );
         s
+    }
+
+    /// Create an isolated in-memory storage fake for unit and integration tests.
+    pub fn fake() -> (Self, StorageFake) {
+        let fake = StorageFake::new();
+        let mut s = Self::new();
+        s.register(DEFAULT_STORAGE_DISK, fake.disk());
+        (s, fake)
     }
 
     pub fn register(&mut self, name: impl Into<String>, disk: Disk) -> &mut Self {
@@ -367,6 +538,21 @@ impl Storage {
 
     pub async fn exists(&self, path: &str) -> Result<bool> {
         self.default_disk()?.exists(path).await
+    }
+
+    /// Return the public URL for a given path on the default disk.
+    pub fn url(&self, path: &str) -> Result<String> {
+        self.default_disk()?.url(path)
+    }
+
+    /// Signed, expiring URL for a path on the default disk.
+    pub async fn temporary_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+        self.default_disk()?.temporary_url(path, expires_in).await
+    }
+
+    /// Return the detected MIME type of a file based on its extension.
+    pub fn mime_type(&self, path: &str) -> &'static str {
+        Disk::detect_mime_type(path)
     }
 
     #[cfg(feature = "s3")]
@@ -464,6 +650,20 @@ impl S3Driver {
 #[cfg(feature = "s3")]
 #[async_trait]
 impl Driver for S3Driver {
+    fn url(&self, path: &str) -> Result<String> {
+        let clean = validate_relative_path(path)?;
+        Ok(format!("{}/{}", self.bucket.url().trim_end_matches('/'), clean))
+    }
+
+    async fn temporary_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+        let clean = validate_relative_path(path)?;
+        let secs = expires_in.as_secs().clamp(1, 604_800) as u32;
+        self.bucket
+            .presign_get(clean, secs, None)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("S3 presign error on '{clean}': {e}")))
+    }
+
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
         let clean = validate_relative_path(path)?;
         self.bucket
@@ -503,6 +703,20 @@ impl Driver for S3Driver {
         Ok(())
     }
 
+    async fn size(&self, path: &str) -> Result<u64> {
+        let clean = validate_relative_path(path)?;
+        match self.bucket.head_object(clean).await {
+            Ok((meta, 200..=299)) => Ok(meta.content_length.map(|l| l.max(0) as u64).unwrap_or(0)),
+            Ok((_, 404)) => Err(SyathirError::NotFound(format!("S3 object not found '{clean}'"))),
+            Ok((_, status)) => Err(SyathirError::Internal(format!(
+                "S3 head_object unexpected status {status} on '{clean}'"
+            ))),
+            Err(e) => Err(SyathirError::Internal(format!(
+                "S3 head_object error on '{clean}': {e}"
+            ))),
+        }
+    }
+
     async fn exists(&self, path: &str) -> Result<bool> {
         let clean = validate_relative_path(path)?;
         match self.bucket.head_object(clean).await {
@@ -528,6 +742,77 @@ impl Driver for S3Driver {
             .await
             .map_err(|e| SyathirError::Internal(format!("S3 put_stream error on '{clean}': {e}")))?;
         Ok(())
+    }
+
+    async fn get_stream(
+        &self,
+        path: &str,
+    ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
+        let clean = validate_relative_path(path)?;
+        let response = self
+            .bucket
+            .get_object_stream(clean)
+            .await
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.contains("404") || msg.contains("NoSuchKey") {
+                    SyathirError::NotFound(format!("S3 object not found '{clean}': {e}"))
+                } else {
+                    SyathirError::Internal(format!("S3 get_object_stream error on '{clean}': {e}"))
+                }
+            })?;
+
+        match response.status_code {
+            200..=299 => {
+                let reader = S3StreamReader {
+                    stream: response.bytes,
+                    buffer: bytes::Bytes::new(),
+                };
+                Ok(Box::new(reader))
+            }
+            404 => Err(SyathirError::NotFound(format!("S3 object not found '{clean}'"))),
+            status => Err(SyathirError::Internal(format!(
+                "S3 get_object_stream unexpected status {status} on '{clean}'"
+            ))),
+        }
+    }
+}
+
+#[cfg(feature = "s3")]
+struct S3StreamReader {
+    stream: s3::request::DataStream,
+    buffer: bytes::Bytes,
+}
+
+#[cfg(feature = "s3")]
+impl tokio::io::AsyncRead for S3StreamReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        use tokio_stream::Stream;
+        loop {
+            if !self.buffer.is_empty() {
+                let to_read = self.buffer.len().min(buf.remaining());
+                buf.put_slice(&self.buffer[..to_read]);
+                self.buffer = self.buffer.slice(to_read..);
+                return std::task::Poll::Ready(Ok(()));
+            }
+
+            match std::pin::Pin::new(&mut self.stream).poll_next(cx) {
+                std::task::Poll::Ready(Some(Ok(chunk))) => {
+                    self.buffer = chunk;
+                }
+                std::task::Poll::Ready(Some(Err(err))) => {
+                    return std::task::Poll::Ready(Err(std::io::Error::other(err.to_string())));
+                }
+                std::task::Poll::Ready(None) => {
+                    return std::task::Poll::Ready(Ok(()));
+                }
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+            }
+        }
     }
 }
 
@@ -654,9 +939,75 @@ mod tests {
         tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut buf).await.unwrap();
         assert_eq!(buf, b"hello streaming world!");
 
+        // Test put_stream
+        let input_data = b"streaming upload directly to disk";
+        let reader = Box::new(std::io::Cursor::new(input_data));
+        disk.put_stream("uploaded_stream.txt", reader).await.unwrap();
+        assert_eq!(disk.size("uploaded_stream.txt").await.unwrap(), input_data.len() as u64);
+        let readback = disk.get("uploaded_stream.txt").await.unwrap();
+        assert_eq!(readback, input_data);
+
         // Test stream on missing file
         let stream_res = disk.get_stream("missing_stream.txt").await;
         assert!(matches!(stream_res, Err(SyathirError::NotFound(_))));
         assert!(matches!(disk.size("missing_stream.txt").await, Err(SyathirError::NotFound(_))));
+    }
+
+    #[test]
+    fn test_storage_url_and_mime_type_detection() {
+        let mem = Disk::new(Arc::new(MemoryDisk::default()));
+        // Default URL
+        assert_eq!(mem.url("avatars/user.png").unwrap(), "/storage/avatars/user.png");
+        // Traversal rejection
+        assert!(mem.url("../secret.key").is_err());
+
+        // Custom CDN base URL
+        let cdn_disk = mem.with_base_url("https://cdn.example.com/assets/");
+        assert_eq!(
+            cdn_disk.url("images/hero.webp").unwrap(),
+            "https://cdn.example.com/assets/images/hero.webp"
+        );
+
+        // MIME detection
+        assert_eq!(Disk::detect_mime_type("photo.jpg"), "image/jpeg");
+        assert_eq!(Disk::detect_mime_type("doc.pdf"), "application/pdf");
+        assert_eq!(Disk::detect_mime_type("data.json"), "application/json");
+        assert_eq!(Disk::detect_mime_type("style.css"), "text/css");
+        assert_eq!(Disk::detect_mime_type("archive.unknown"), "application/octet-stream");
+    }
+
+    #[tokio::test]
+    async fn test_local_disk_url_and_temporary_url_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let disk = Disk::new(Arc::new(
+            LocalDisk::new(tmp.path())
+                .with_base_url("https://cdn.example.com/storage/")
+                .with_secret("unit-test-secret"),
+        ));
+
+        assert_eq!(
+            disk.url("avatars/u1.png").unwrap(),
+            "https://cdn.example.com/storage/avatars/u1.png"
+        );
+        assert!(disk.url("../etc/passwd").is_err());
+
+        let signed = disk
+            .temporary_url("invoices/inv_1.pdf", std::time::Duration::from_secs(600))
+            .await
+            .unwrap();
+        let query = signed.split_once('?').unwrap().1;
+        let mut expires = 0u64;
+        let mut sig = String::new();
+        for pair in query.split('&') {
+            match pair.split_once('=') {
+                Some(("expires", v)) => expires = v.parse().unwrap(),
+                Some(("signature", v)) => sig = v.to_string(),
+                _ => {}
+            }
+        }
+        assert!(verify_temporary_url("invoices/inv_1.pdf", expires, &sig, "unit-test-secret"));
+        assert!(!verify_temporary_url("invoices/other.pdf", expires, &sig, "unit-test-secret"));
+        assert!(!verify_temporary_url("invoices/inv_1.pdf", expires, &sig, "wrong-secret"));
+        assert!(!verify_temporary_url("invoices/inv_1.pdf", 1, &sig, "unit-test-secret"));
     }
 }

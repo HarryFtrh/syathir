@@ -361,6 +361,7 @@ mod tests {
             factories: false,
             api_only: false,
             modular: false,
+            flutter: false,
             stubs_dir: None,
         };
 

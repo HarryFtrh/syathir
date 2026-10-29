@@ -1,0 +1,150 @@
+//! Testing fake for Syathir Queue.
+//!
+//! Allows assertions on dispatched jobs without executing them.
+
+use async_trait::async_trait;
+use std::sync::{Arc, Mutex};
+use syathir_core::Result;
+
+use crate::traits::{Job, Queue, QueueStats};
+
+/// A recorded job dispatch inside [`QueueFake`].
+#[derive(Clone, Debug)]
+pub struct DispatchedJob {
+    pub name: String,
+    pub queue: String,
+    pub payload: String,
+}
+
+/// In-memory queue fake that captures dispatched jobs for testing assertions.
+#[derive(Clone, Default)]
+pub struct QueueFake {
+    dispatched: Arc<Mutex<Vec<DispatchedJob>>>,
+}
+
+impl QueueFake {
+    pub fn new() -> Self {
+        Self {
+            dispatched: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Retrieve all dispatched jobs recorded by the fake.
+    pub fn dispatched_jobs(&self) -> Vec<DispatchedJob> {
+        self.dispatched.lock().unwrap().clone()
+    }
+
+    /// Total count of dispatched jobs.
+    pub fn count(&self) -> usize {
+        self.dispatched.lock().unwrap().len()
+    }
+
+    /// Assert that at least one job with the given name was pushed.
+    pub fn assert_pushed_name(&self, job_name: &str) {
+        let jobs = self.dispatched.lock().unwrap();
+        assert!(
+            jobs.iter().any(|j| j.name == job_name),
+            "Expected job `{}` to have been pushed, but it was not. Dispatched: {:?}",
+            job_name,
+            jobs.iter().map(|j| &j.name).collect::<Vec<_>>()
+        );
+    }
+
+    /// Assert that a job with the given name was pushed exactly `times` times.
+    pub fn assert_pushed_times_name(&self, job_name: &str, times: usize) {
+        let jobs = self.dispatched.lock().unwrap();
+        let actual = jobs.iter().filter(|j| j.name == job_name).count();
+        assert_eq!(
+            actual, times,
+            "Expected job `{}` to have been pushed {} times, but was pushed {} times.",
+            job_name, times, actual
+        );
+    }
+
+    /// Assert that no job with the given name was pushed.
+    pub fn assert_not_pushed_name(&self, job_name: &str) {
+        let jobs = self.dispatched.lock().unwrap();
+        assert!(
+            !jobs.iter().any(|j| j.name == job_name),
+            "Expected job `{}` NOT to have been pushed, but it was pushed.",
+            job_name
+        );
+    }
+
+    /// Assert that no jobs were pushed at all.
+    pub fn assert_nothing_pushed(&self) {
+        let jobs = self.dispatched.lock().unwrap();
+        assert!(
+            jobs.is_empty(),
+            "Expected no jobs to have been pushed, but found {} jobs: {:?}",
+            jobs.len(),
+            jobs.iter().map(|j| &j.name).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[async_trait]
+impl Queue for QueueFake {
+    async fn push(&self, job: Box<dyn Job>) -> Result<()> {
+        let rec = DispatchedJob {
+            name: job.job_name().to_string(),
+            queue: job.queue_name().to_string(),
+            payload: job.serialize_payload().unwrap_or_default(),
+        };
+        self.dispatched.lock().unwrap().push(rec);
+        Ok(())
+    }
+
+    async fn pop(&self) -> Result<Option<Box<dyn Job>>> {
+        Ok(None)
+    }
+
+    async fn len(&self) -> usize {
+        self.dispatched.lock().unwrap().len()
+    }
+
+    async fn stats(&self) -> Result<QueueStats> {
+        let count = self.len().await as u64;
+        Ok(QueueStats {
+            pending: count,
+            in_flight: 0,
+            failed: 0,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DummyJob {
+        name: &'static str,
+    }
+
+    #[async_trait]
+    impl Job for DummyJob {
+        async fn handle(&self) -> Result<()> {
+            Ok(())
+        }
+        fn job_name(&self) -> &str {
+            self.name
+        }
+    }
+
+    #[tokio::test]
+    async fn test_queue_fake_assertions() {
+        let fake = QueueFake::new();
+        fake.assert_nothing_pushed();
+
+        fake.push(Box::new(DummyJob { name: "SendEmail" })).await.unwrap();
+        fake.push(Box::new(DummyJob { name: "SendEmail" })).await.unwrap();
+        fake.push(Box::new(DummyJob { name: "GenerateReport" })).await.unwrap();
+
+        assert_eq!(fake.count(), 3);
+        fake.assert_pushed_name("SendEmail");
+        fake.assert_pushed_times_name("SendEmail", 2);
+        fake.assert_pushed_name("GenerateReport");
+        fake.assert_pushed_times_name("GenerateReport", 1);
+        fake.assert_not_pushed_name("DeleteAccount");
+    }
+}

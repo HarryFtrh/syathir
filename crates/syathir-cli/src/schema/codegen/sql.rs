@@ -246,7 +246,7 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
 
     for m2m in &model.many_to_many {
         let pivot_name = m2m.pivot_table.clone().unwrap_or_else(|| {
-            let mut parts = vec![to_snake_plural(&model.name), to_snake_plural(&m2m.target_model)];
+            let mut parts = [to_snake_plural(&model.name), to_snake_plural(&m2m.target_model)];
             parts.sort();
             parts.join("_")
         });
@@ -409,12 +409,10 @@ pub fn format_default_clause(def_val: &ResolvedDefault, dialect: &dyn SqlDialect
                 } else {
                     "0".to_string()
                 }
+            } else if *b {
+                "TRUE".to_string()
             } else {
-                if *b {
-                    "TRUE".to_string()
-                } else {
-                    "FALSE".to_string()
-                }
+                "FALSE".to_string()
             }
         }
         ResolvedDefault::String(s) => format!("'{s}'"),

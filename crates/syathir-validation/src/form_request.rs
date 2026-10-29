@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use axum::extract::{FromRequest, Request};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::de::DeserializeOwned;
@@ -67,24 +67,40 @@ pub enum FormRequestRejection {
 impl IntoResponse for FormRequestRejection {
     fn into_response(self) -> Response {
         match self {
-            Self::Forbidden => (
-                StatusCode::FORBIDDEN,
-                Json(json!({
+            Self::Forbidden => {
+                let body = json!({
+                    "type": "https://syathir.dev/errors/forbidden",
+                    "title": "Forbidden",
+                    "status": 403,
+                    "detail": "This action is unauthorized.",
                     "success": false,
                     "message": "This action is unauthorized.",
-                })),
-            )
-                .into_response(),
+                });
+                let mut res = (StatusCode::FORBIDDEN, Json(body)).into_response();
+                res.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/problem+json"),
+                );
+                res
+            }
             Self::Validation(v) => v.into_response(),
-            Self::Other(message) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({
+            Self::Other(message) => {
+                let body = json!({
+                    "type": "https://syathir.dev/errors/validation",
+                    "title": "Unprocessable Content",
+                    "status": 422,
+                    "detail": message,
                     "success": false,
                     "message": message,
                     "errors": {},
-                })),
-            )
-                .into_response(),
+                });
+                let mut res = (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
+                res.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/problem+json"),
+                );
+                res
+            }
         }
     }
 }

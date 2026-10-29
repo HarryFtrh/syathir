@@ -35,7 +35,7 @@ A single deployment binary, a single process, and a unified database connection 
                         PostgreSQL 17 Database
 ```
 
-- **Zero-Latency In-Memory Communication**: Inter-module calls run through public `api.rs` functions or typed `EventBus`. Execution latency is sub-microsecond ($< 1\ \mu\text{s}$) with zero network serialization penalties.
+- **In-Process Communication**: Inter-module calls run through public `api.rs` functions, Rust traits, or typed `EventBus`, eliminating network hops and serialization overhead.
 - **ACID Transactional Integrity**: Cross-domain workflows can participate in atomic database transactions without distributed two-phase commit overhead.
 - **Resource Efficiency**: A single self-contained binary running in ~20–50 MB RAM with consolidated connection pooling.
 
@@ -61,7 +61,7 @@ Independent binaries, isolated databases, and separate delivery pipelines:
 |---|---|---|
 | **Deployment Units** | 1 standalone binary | Multiple services & repositories |
 | **Communication Channel** | In-process function / In-memory EventBus | HTTP / gRPC / Remote Message Broker |
-| **Communication Latency** | **$< 1\ \mu\text{s}$ (Zero-cost memory)** | $5\text{--}20\text{ ms}$ (Network hop + serialization) |
+| **Communication Overhead** | **In-process memory call** | Network serialization & transport hop ($5\text{--}20\text{ ms}$) |
 | **Transactional Integrity** | **Atomic ACID Transactions** | Eventual Consistency / Distributed Sagas |
 | **Observability** | Unified stack traces & Tokio spans | Distributed tracing (OpenTelemetry) |
 | **Multi-Tenancy** | **Opt-in Fail-Closed PostgreSQL RLS** | Database-per-tenant or service-level scoping |
@@ -189,7 +189,7 @@ Satu executable binary mandiri, satu proses aplikasi, dan satu pool koneksi data
                         Database PostgreSQL 17
 ```
 
-- **Komunikasi In-Memory Bebas Latensi**: Pemanggilan antar-modul berjalan melalui fungsi publik `api.rs` atau `EventBus`. Latensi sub-mikrodetik ($< 1\ \mu\text{s}$) tanpa beban serialisasi jaringan.
+- **Komunikasi In-Process Cepat**: Pemanggilan antar-modul berjalan melalui fungsi publik `api.rs`, trait Rust, atau `EventBus` dalam satu proses, tanpa beban serialisasi JSON/Protobuf atau hop jaringan.
 - **Integritas Transaksi ACID**: Alur kerja lintas domain dapat berjalan di dalam transaksi database atomik tanpa kerumitan *two-phase commit* terdistribusi.
 - **Efisiensi Sumber Daya**: File binary mandiri yang hemat memori (~20–50 MB RAM) dengan satu pool koneksi database terpusat.
 
@@ -215,7 +215,7 @@ Binary independen, database terisolasi, dan pipeline deployment terpisah untuk m
 |---|---|---|
 | **Unit Deployment** | 1 binary mandiri | Banyak service & repositori |
 | **Kanal Komunikasi** | Pemanggilan fungsi in-process / EventBus | HTTP / gRPC / Message Broker eksternal |
-| **Latensi Komunikasi** | **$< 1\ \mu\text{s}$ (Memori lokal)** | $5\text{--}20\text{ ms}$ (Hop jaringan & serialisasi) |
+| **Overhead Komunikasi** | **Panggilan fungsi memori (in-process)** | Hop jaringan & serialisasi data ($5\text{--}20\text{ ms}$) |
 | **Integritas Transaksi** | **Transaksi Atomik ACID** | Konsistensi Eventual / Distributed Sagas |
 | **Observabilitas** | Stack trace tunggal & span Tokio terpadu | Distributed tracing (OpenTelemetry) |
 | **Multi-Tenancy** | **Fail-Closed PostgreSQL RLS** | Database-per-tenant atau filter manual di service |

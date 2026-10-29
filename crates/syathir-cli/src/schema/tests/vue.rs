@@ -129,6 +129,7 @@ fn test_headless_api_generation() {
         factories: true,
         api_only: true, // Headless API mode!
         modular: false,
+        flutter: false,
         stubs_dir: None,
     };
 
@@ -175,6 +176,7 @@ fn test_modular_domain_driven_generation() {
         factories: false,
         api_only: true,
         modular: true, // Modular domain-driven mode!
+        flutter: false,
         stubs_dir: None,
     };
 

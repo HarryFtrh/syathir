@@ -45,7 +45,7 @@ impl ClickHouseClient {
         let mut buf = self.buffer.lock().await;
         if buf.len() >= MAX_CLICKHOUSE_BUFFER_CAPACITY {
             tracing::warn!("ClickHouse batch buffer reached capacity (50000); pruning oldest items to prevent OOM");
-            let drop_count = self.config.batch_size.max(1).min(1000).min(buf.len());
+            let drop_count = self.config.batch_size.clamp(1, 1000).min(buf.len());
             buf.drain(0..drop_count);
         }
         buf.push((table_str, row));

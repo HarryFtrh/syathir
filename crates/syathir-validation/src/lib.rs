@@ -10,7 +10,7 @@ pub use validator::{Validate, ValidationError, ValidationErrors};
 
 use axum::extract::{Form, FromRequest, FromRequestParts, Query, Request};
 use axum::http::request::Parts;
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::de::DeserializeOwned;
@@ -155,15 +155,38 @@ impl ValidationRejection {
 
 impl IntoResponse for ValidationRejection {
     fn into_response(self) -> Response {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({
-                "success": false,
-                "message": self.message,
-                "errors": self.errors,
-            })),
-        )
-            .into_response()
+        let mut invalid_params = Vec::new();
+        for (field, msgs) in &self.errors {
+            if let Some(arr) = msgs.as_array() {
+                for m in arr {
+                    if let Some(s) = m.as_str() {
+                        invalid_params.push(json!({
+                            "name": field,
+                            "reason": s,
+                        }));
+                    }
+                }
+            }
+        }
+
+        let body = json!({
+            "type": "https://syathir.dev/errors/validation",
+            "title": "Unprocessable Content",
+            "status": 422,
+            "detail": self.message,
+            "invalid_params": invalid_params,
+            // Dual-emit backward-compatible fields
+            "success": false,
+            "message": self.message,
+            "errors": self.errors,
+        });
+
+        let mut res = (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
+        res.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/problem+json"),
+        );
+        res
     }
 }
 

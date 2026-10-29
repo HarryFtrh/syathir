@@ -46,10 +46,17 @@ impl LimiterDriver for MemoryLimiter {
                 !ts.is_empty()
             });
             if map.len() > 10_000 {
-                let evict_count = (map.len() - 10_000).max(1_000).min(map.len());
-                let keys_to_remove: Vec<String> =
-                    map.keys().take(evict_count).cloned().collect();
-                for k in keys_to_remove {
+                // Prioritize evicting keys with fewest hits (not locked out) and oldest timestamp
+                let mut candidates: Vec<(String, usize, u64)> = map
+                    .iter()
+                    .map(|(k, ts)| (k.clone(), ts.len(), ts.first().copied().unwrap_or(0)))
+                    .collect();
+                candidates.sort_by(|a, b| match a.1.cmp(&b.1) {
+                    std::cmp::Ordering::Equal => a.2.cmp(&b.2),
+                    other => other,
+                });
+                let evict_count = map.len().saturating_sub(8_000);
+                for (k, _, _) in candidates.into_iter().take(evict_count) {
                     map.remove(&k);
                 }
             }

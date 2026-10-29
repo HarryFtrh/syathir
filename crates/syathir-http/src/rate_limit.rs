@@ -9,12 +9,10 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use tokio::sync::Mutex;
-
-use crate::response::ApiError;
 
 #[derive(Debug, Clone)]
 pub struct RateLimiterConfig {
@@ -110,16 +108,21 @@ impl RateLimiter {
             let window = self.config.window;
             map.retain(|_, b| now.duration_since(b.window_start) < window);
             if map.len() > 10_000 {
-                // Hard ceiling against high-cardinality spoofing storms
                 let max_req = self.config.max_requests;
-                map.retain(|_, b| b.count >= max_req);
-                if map.len() > 10_000 {
-                    let evict_count = (map.len() - 10_000).max(1_000).min(map.len());
-                    let keys_to_remove: Vec<String> =
-                        map.keys().take(evict_count).cloned().collect();
-                    for k in keys_to_remove {
-                        map.remove(&k);
-                    }
+                // Identify candidates to evict: prioritize oldest entries that haven't exceeded quota
+                let mut candidates: Vec<(String, Instant, bool)> = map
+                    .iter()
+                    .map(|(k, b)| (k.clone(), b.window_start, b.count >= max_req))
+                    .collect();
+                // Sort so non-exceeded entries and oldest window_start come first
+                candidates.sort_by(|a, b| match (a.2, b.2) {
+                    (false, true) => std::cmp::Ordering::Less,
+                    (true, false) => std::cmp::Ordering::Greater,
+                    _ => a.1.cmp(&b.1),
+                });
+                let evict_count = map.len().saturating_sub(8_000);
+                for (k, _, _) in candidates.into_iter().take(evict_count) {
+                    map.remove(&k);
                 }
             }
         }
@@ -176,6 +179,10 @@ impl RateLimiter {
             .map(|s| s.config.trusted_proxies.as_slice())
             .unwrap_or(&[]);
 
+        let forwarded = req
+            .headers()
+            .get("forwarded")
+            .and_then(|v| v.to_str().ok());
         let xff = req
             .headers()
             .get("x-forwarded-for")
@@ -185,8 +192,9 @@ impl RateLimiter {
             .get("x-real-ip")
             .and_then(|v| v.to_str().ok());
 
-        syathir_core::extract_client_ip(
+        syathir_core::extract_client_ip_from_headers(
             peer_ip,
+            forwarded,
             xff,
             x_real,
             trusted_proxies,
@@ -208,6 +216,10 @@ impl RateLimiter {
                 .map(|s| s.config.trusted_proxies.as_slice())
                 .unwrap_or(&[]);
 
+            let forwarded = req
+                .headers()
+                .get("forwarded")
+                .and_then(|v| v.to_str().ok());
             let xff = req
                 .headers()
                 .get("x-forwarded-for")
@@ -217,8 +229,9 @@ impl RateLimiter {
                 .get("x-real-ip")
                 .and_then(|v| v.to_str().ok());
 
-            syathir_core::extract_client_ip(
+            syathir_core::extract_client_ip_from_headers(
                 peer_ip,
+                forwarded,
                 xff,
                 x_real,
                 trusted_proxies,
@@ -268,22 +281,29 @@ pub async fn rate_limit_middleware(req: Request, next: Next) -> Response {
     let decision = limiter.check(&key).await;
 
     if !decision.allowed {
-        let mut resp = ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            format!(
-                "Too many requests. Please retry after {}s.",
-                decision.retry_after_secs
-            ),
-        )
-        .into_response();
+        let problem = crate::problem::ProblemDetails::too_many_requests(format!(
+            "Too many requests. Please retry after {}s.",
+            decision.retry_after_secs
+        ))
+        .extension("retry_after_secs", decision.retry_after_secs);
 
+        let mut resp = problem.into_response();
         let headers = resp.headers_mut();
+
         if let Ok(val) = HeaderValue::from_str(&decision.retry_after_secs.to_string()) {
-            headers.insert(HeaderName::from_static("retry-after"), val);
+            headers.insert(HeaderName::from_static("retry-after"), val.clone());
+            // Standard IETF RateLimit-Reset
+            headers.insert(HeaderName::from_static("ratelimit-reset"), val);
         }
         if let Ok(val) = HeaderValue::from_str(&decision.limit.to_string()) {
+            // IETF and legacy headers
+            headers.insert(HeaderName::from_static("ratelimit-limit"), val.clone());
             headers.insert(HeaderName::from_static("x-ratelimit-limit"), val);
         }
+        headers.insert(
+            HeaderName::from_static("ratelimit-remaining"),
+            HeaderValue::from_static("0"),
+        );
         headers.insert(
             HeaderName::from_static("x-ratelimit-remaining"),
             HeaderValue::from_static("0"),
@@ -296,9 +316,11 @@ pub async fn rate_limit_middleware(req: Request, next: Next) -> Response {
     let headers = response.headers_mut();
 
     if let Ok(val) = HeaderValue::from_str(&decision.limit.to_string()) {
+        headers.insert(HeaderName::from_static("ratelimit-limit"), val.clone());
         headers.insert(HeaderName::from_static("x-ratelimit-limit"), val);
     }
     if let Ok(val) = HeaderValue::from_str(&decision.remaining.to_string()) {
+        headers.insert(HeaderName::from_static("ratelimit-remaining"), val.clone());
         headers.insert(HeaderName::from_static("x-ratelimit-remaining"), val);
     }
 

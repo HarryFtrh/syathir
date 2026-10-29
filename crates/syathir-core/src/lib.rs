@@ -4,11 +4,25 @@
 
 pub mod config;
 pub mod container;
+pub mod contract;
 pub mod error;
+pub mod pipeline;
 pub mod proxy;
 pub mod scope;
+pub mod tx;
+pub mod w3c;
 
-pub use proxy::{default_trusted_proxies, extract_client_ip, is_trusted_proxy, DEFAULT_TRUSTED_PROXIES};
+pub use contract::{Contract, ContractRejection, DomainEvent, ServiceContract};
+pub use pipeline::{pipe_fn, Pipe, PipeStack, Pipeline};
+pub use proxy::{
+    default_trusted_proxies, extract_client_ip, extract_client_ip_from_headers, is_trusted_proxy,
+    parse_rfc7239_forwarded, DEFAULT_TRUSTED_PROXIES,
+};
+pub use tx::{Propagation, TransactionContext, TransactionStatus};
+pub use w3c::{
+    W3cBaggage, W3cTraceContext, HEADER_BAGGAGE, HEADER_REQUEST_ID, HEADER_TRACEPARENT,
+    HEADER_TRACESTATE,
+};
 
 pub use config::{
     env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, CacheConfig, Config,

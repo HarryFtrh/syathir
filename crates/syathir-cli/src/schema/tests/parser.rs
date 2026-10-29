@@ -171,3 +171,21 @@ fn test_parser_composite_keys_m2m_and_rich_types() {
     assert_eq!(rp.fields[5].field_type, FieldType::Uuid);
     assert_eq!(rp.fields[6].field_type, FieldType::BigInt);
 }
+
+#[test]
+fn test_parser_polymorphic_morph_directive() {
+    let source = r#"
+        model Comment {
+            id id @primary @autoincrement
+            body text
+            @morph(commentable)
+            @timestamps
+        }
+    "#;
+
+    let schema = parse_str(source).expect("parsing schema with @morph should succeed");
+    let model = &schema.models[0];
+    assert!(model.fields.iter().any(|f| f.name == "commentable_id" && f.field_type == FieldType::Id));
+    assert!(model.fields.iter().any(|f| f.name == "commentable_type" && f.field_type == FieldType::String(None)));
+    assert!(model.composite_indexes.iter().any(|idx| idx == &vec!["commentable_type".to_string(), "commentable_id".to_string()]));
+}

@@ -7,12 +7,17 @@ description = "Multi-disk storage for Syathir"
 
 [features]
 default = []
-s3 = ["dep:rust-s3"]
+s3 = ["dep:rust-s3", "dep:tokio-stream"]
 
 [dependencies]
 async-trait = { workspace = true }
+bytes = "1"
+hex = "0.4"
+hmac = "0.12"
+sha2 = "0.10"
 syathir-core = { workspace = true }
 tokio = { workspace = true }
+tokio-stream = { version = "0.1", optional = true }
 uuid = { workspace = true }
 rust-s3 = { workspace = true, optional = true }
 

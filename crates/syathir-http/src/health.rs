@@ -1,6 +1,6 @@
 //! Multi-component system health check and diagnostic monitoring.
 //!
-//! Provides enterprise readiness and diagnostic reporting conforming to
+//! Readiness and diagnostic reporting conforming to
 //! cloud-native Kubernetes probes and RFC health-check format drafts.
 
 use std::collections::HashMap;
@@ -244,6 +244,30 @@ pub async fn comprehensive_health_handler(
     registry.evaluate().await
 }
 
+/// Kubernetes Liveness Probe handler (`/health/live`).
+///
+/// Verifies that the application process is running and responsive.
+/// Does not evaluate external dependencies to avoid pod restart loops.
+pub async fn liveness_probe_handler() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "up",
+            "alive": true
+        })),
+    )
+}
+
+/// Kubernetes Readiness Probe handler (`/health/ready`).
+///
+/// Evaluates registered system dependencies via [`HealthCheckRegistry`].
+/// Returns HTTP 200 OK if all dependencies are up, or HTTP 503 Service Unavailable if any fail.
+pub async fn readiness_probe_handler(
+    State(registry): State<Arc<HealthCheckRegistry>>,
+) -> impl IntoResponse {
+    registry.evaluate().await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,5 +339,26 @@ mod tests {
         assert_eq!(report.status, HealthStatus::Up);
         assert_eq!(report.checks["storage"].status, HealthStatus::Up);
         assert_eq!(report.checks["redis"].status, HealthStatus::Up);
+    }
+
+    #[tokio::test]
+    async fn test_kubernetes_probes() {
+        use axum::extract::State;
+        use axum::response::IntoResponse;
+
+        // 1. Liveness returns 200 OK
+        let live_res = liveness_probe_handler().await.into_response();
+        assert_eq!(live_res.status(), StatusCode::OK);
+
+        // 2. Readiness with registry
+        let registry = Arc::new(HealthCheckRegistry::new());
+        registry.register("db", || async { Ok(None) }).await;
+        let ready_res = readiness_probe_handler(State(registry.clone())).await.into_response();
+        assert_eq!(ready_res.status(), StatusCode::OK);
+
+        // 3. Readiness failure returns 503
+        registry.register("failing_service", || async { Err("fail".to_string()) }).await;
+        let ready_fail_res = readiness_probe_handler(State(registry)).await.into_response();
+        assert_eq!(ready_fail_res.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }

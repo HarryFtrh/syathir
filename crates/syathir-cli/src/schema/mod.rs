@@ -34,6 +34,7 @@ pub struct GeneratorOptions {
     pub factories: bool,
     pub api_only: bool,
     pub modular: bool,
+    pub flutter: bool,
     pub stubs_dir: Option<PathBuf>,
 }
 
@@ -45,6 +46,7 @@ impl Default for GeneratorOptions {
             factories: true,
             api_only: false,
             modular: false,
+            flutter: false,
             stubs_dir: None,
         }
     }
@@ -470,6 +472,77 @@ pub fn generate_from_schema(
         generated.push(factories_mod_path);
     }
 
+    // Optional Flutter / Dart code generation
+    if options.flutter || is_flutter_project(project_root) {
+        let flutter_base = if project_root.join("mobile/pubspec.yaml").exists() {
+            project_root.join("mobile/lib")
+        } else if project_root.join("flutter/pubspec.yaml").exists() {
+            project_root.join("flutter/lib")
+        } else if project_root.join("pubspec.yaml").exists() {
+            project_root.join("lib")
+        } else {
+            project_root.join("mobile/lib")
+        };
+
+        let flutter_core_dir = flutter_base.join("core");
+        let flutter_models_dir = flutter_base.join("models");
+        let flutter_services_dir = flutter_base.join("services");
+        let flutter_screens_dir = flutter_base.join("screens");
+
+        fs::create_dir_all(&flutter_core_dir)?;
+        fs::create_dir_all(&flutter_models_dir)?;
+        fs::create_dir_all(&flutter_services_dir)?;
+        fs::create_dir_all(&flutter_screens_dir)?;
+
+        // Core Flutter architecture: ApiClient, TokenStorage, AuthState
+        let app_name = project_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Syathir");
+
+        let api_client_path = flutter_core_dir.join("api_client.dart");
+        fs::write(&api_client_path, codegen::flutter::generate_dart_api_client(app_name))?;
+        generated.push(api_client_path);
+
+        let token_storage_path = flutter_core_dir.join("token_storage.dart");
+        fs::write(&token_storage_path, codegen::flutter::generate_dart_token_storage())?;
+        generated.push(token_storage_path);
+
+        let auth_state_path = flutter_core_dir.join("auth_state.dart");
+        fs::write(&auth_state_path, codegen::flutter::generate_dart_auth_state())?;
+        generated.push(auth_state_path);
+
+        for enum_def in &schema.enums {
+            let snake = codegen::rust::to_snake(&enum_def.name);
+            let code = codegen::flutter::generate_dart_enum(enum_def);
+            let path = flutter_models_dir.join(format!("{snake}_enum.dart"));
+            fs::write(&path, code)?;
+            generated.push(path);
+        }
+
+        for model in &schema.models {
+            let snake = codegen::rust::to_snake(&model.name);
+
+            // 1. Dart model
+            let model_code = codegen::flutter::generate_dart_model(model);
+            let model_path = flutter_models_dir.join(format!("{snake}.dart"));
+            fs::write(&model_path, model_code)?;
+            generated.push(model_path);
+
+            // 2. Dart API Service
+            let service_code = codegen::flutter::generate_dart_service(model);
+            let service_path = flutter_services_dir.join(format!("{snake}_service.dart"));
+            fs::write(&service_path, service_code)?;
+            generated.push(service_path);
+
+            // 3. Flutter Material 3 Screen
+            let screen_code = codegen::flutter::generate_flutter_screen(model);
+            let screen_path = flutter_screens_dir.join(format!("{snake}_list_screen.dart"));
+            fs::write(&screen_path, screen_code)?;
+            generated.push(screen_path);
+        }
+    }
+
     Ok(generated)
 }
 
@@ -493,6 +566,13 @@ pub fn is_react_project(project_root: &Path) -> bool {
     } else {
         false
     }
+}
+
+/// Detect whether the target project has a Flutter/Dart application (via `pubspec.yaml`).
+pub fn is_flutter_project(project_root: &Path) -> bool {
+    project_root.join("pubspec.yaml").exists()
+        || project_root.join("mobile/pubspec.yaml").exists()
+        || project_root.join("flutter/pubspec.yaml").exists()
 }
 
 /// Export OpenAPI 3.1 JSON specification from `schema.syathir`.

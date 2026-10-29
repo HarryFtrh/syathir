@@ -18,10 +18,14 @@ name = "cargo-syathir"
 path = "src/bin/cargo-syathir.rs"
 
 [dependencies]
+aes-gcm = "0.10"
 anyhow = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
 clap = { workspace = true }
 chrono = { workspace = true }
 dotenvy = { workspace = true }
+sha2 = "0.10"
 syathir-orm = { workspace = true }
 syathir-queue = { workspace = true }
 syathir-schedule = { workspace = true }
@@ -30,3 +34,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

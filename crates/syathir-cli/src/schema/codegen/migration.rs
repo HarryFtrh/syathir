@@ -81,7 +81,7 @@ pub fn generate_diff_migration_sql(
 
         for m2m in &model.many_to_many {
             let pivot_name = m2m.pivot_table.clone().unwrap_or_else(|| {
-                let mut parts = vec![to_snake_plural(&model.name), to_snake_plural(&m2m.target_model)];
+                let mut parts = [to_snake_plural(&model.name), to_snake_plural(&m2m.target_model)];
                 parts.sort();
                 parts.join("_")
             });

@@ -229,6 +229,53 @@ impl Db {
         }
     }
 
+    /// Execute a transaction, automatically retrying on transient concurrency failures
+    /// (deadlocks / serialization failures / SQLite busy locks) with exponential backoff + jitter.
+    ///
+    /// The closure must be re-runnable (`Fn`) because it may execute multiple times.
+    /// Non-transient errors are returned immediately without retrying.
+    ///
+    /// ```rust,ignore
+    /// db.transaction_with_retry(3, Duration::from_millis(50), |txn| Box::pin(async move {
+    ///     // ... debit / credit balances ...
+    ///     Ok(())
+    /// })).await?;
+    /// ```
+    pub async fn transaction_with_retry<F, T>(
+        &self,
+        max_attempts: u32,
+        base_delay: Duration,
+        f: F,
+    ) -> Result<T>
+    where
+        F: for<'c> Fn(
+            &'c sea_orm::DatabaseTransaction,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
+        let attempts = max_attempts.max(1);
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            match self.transaction(&f).await {
+                Ok(v) => return Ok(v),
+                Err(err) if attempt < attempts && is_retryable_tx_error(&err) => {
+                    let delay = retry_backoff_delay(base_delay, attempt);
+                    tracing::warn!(
+                        attempt,
+                        max_attempts = attempts,
+                        delay_ms = delay.as_millis() as u64,
+                        error = %err,
+                        "transient transaction failure — retrying"
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
     /// Execute closure inside a generic scope-scoped transaction.
     ///
     /// For every `(scope_name, scope_value)` in `scopes`, on PostgreSQL this dynamically executes:
@@ -413,9 +460,114 @@ fn ensure_driver(url: &str) -> Result<()> {
     )))
 }
 
+/// Whether a database error represents a transient concurrency failure that is safe to retry.
+///
+/// Recognises PostgreSQL `40P01` (deadlock) / `40001` (serialization failure),
+/// MySQL `1213` (deadlock) / `1205` (lock wait timeout), and SQLite `SQLITE_BUSY` / locked.
+pub fn is_retryable_tx_error(err: &SyathirError) -> bool {
+    let msg = match err {
+        SyathirError::Database(m) => m.to_ascii_lowercase(),
+        other => other.to_string().to_ascii_lowercase(),
+    };
+    const MARKERS: &[&str] = &[
+        "40p01",
+        "40001",
+        "deadlock",
+        "could not serialize access",
+        "serialization failure",
+        "1213",
+        "1205",
+        "lock wait timeout",
+        "database is locked",
+        "database table is locked",
+        "sqlite_busy",
+    ];
+    MARKERS.iter().any(|m| msg.contains(m))
+}
+
+/// Exponential backoff (`base * 2^(attempt-1)`, capped at 5s) plus up to 50% pseudo-random jitter.
+fn retry_backoff_delay(base: Duration, attempt: u32) -> Duration {
+    let exp = base.saturating_mul(1u32 << attempt.saturating_sub(1).min(10));
+    let capped = exp.min(Duration::from_secs(5));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let jitter_ms = (capped.as_millis() as u64 / 2).max(1);
+    capped + Duration::from_millis(nanos as u64 % jitter_ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_retryable_transaction_errors() {
+        assert!(is_retryable_tx_error(&SyathirError::Database(
+            "error returned from database: deadlock detected (SQLSTATE 40P01)".into()
+        )));
+        assert!(is_retryable_tx_error(&SyathirError::Database(
+            "Deadlock found when trying to get lock; try restarting transaction (1213)".into()
+        )));
+        assert!(is_retryable_tx_error(&SyathirError::Database(
+            "database is locked".into()
+        )));
+        assert!(!is_retryable_tx_error(&SyathirError::Database(
+            "duplicate key value violates unique constraint".into()
+        )));
+        assert!(!is_retryable_tx_error(&SyathirError::Validation("bad".into())));
+    }
+
+    #[test]
+    fn backoff_grows_and_is_capped() {
+        let base = Duration::from_millis(10);
+        let d1 = retry_backoff_delay(base, 1);
+        let d3 = retry_backoff_delay(base, 3);
+        assert!(d1 >= Duration::from_millis(10) && d1 < Duration::from_millis(16));
+        assert!(d3 >= Duration::from_millis(40) && d3 < Duration::from_millis(61));
+        assert!(retry_backoff_delay(Duration::from_secs(2), 20) <= Duration::from_millis(7500));
+    }
+
+    #[tokio::test]
+    async fn transaction_with_retry_recovers_from_transient_failure() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+
+        let db = Db::memory().await.unwrap();
+        let calls = Arc::new(AtomicU32::new(0));
+        let c = calls.clone();
+        let out = db
+            .transaction_with_retry(4, Duration::from_millis(1), move |_txn| {
+                let c = c.clone();
+                Box::pin(async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n < 3 {
+                        Err(SyathirError::Database("deadlock detected (40P01)".into()))
+                    } else {
+                        Ok(n)
+                    }
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(out, 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        // Non-retryable errors fail immediately.
+        let calls2 = Arc::new(AtomicU32::new(0));
+        let c2 = calls2.clone();
+        let res: Result<()> = db
+            .transaction_with_retry(5, Duration::from_millis(1), move |_txn| {
+                let c2 = c2.clone();
+                Box::pin(async move {
+                    c2.fetch_add(1, Ordering::SeqCst);
+                    Err(SyathirError::Database("unique constraint failed".into()))
+                })
+            })
+            .await;
+        assert!(res.is_err());
+        assert_eq!(calls2.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn detects_backends() {

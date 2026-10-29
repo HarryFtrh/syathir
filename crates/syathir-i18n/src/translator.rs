@@ -142,7 +142,8 @@ impl Translator {
     }
 
     /// Pluralized translation.
-    /// Format: `"Singular|Plural"`
+    /// Supports standard `"Singular|Plural"`, explicit counts `"{0} None|{1} One"`,
+    /// and ranges `"[2,10] Few|[11,*] Many"`.
     pub async fn choice(
         &self,
         locale: &str,
@@ -156,11 +157,43 @@ impl Translator {
             .unwrap_or_else(|| key.to_string());
         let parts: Vec<&str> = raw.split('|').collect();
 
-        let selected = if count == 1 || parts.len() <= 1 {
-            parts.first().copied().unwrap_or("")
-        } else {
-            parts.get(1).copied().unwrap_or(parts[0])
-        };
+        // 1. Check for explicit condition matches ({0}, {1}, [min,max])
+        let mut matched_part = None;
+        for part in &parts {
+            let trimmed = part.trim();
+            if let Some(rest) = trimmed.strip_prefix('{') {
+                if let Some((num_str, text)) = rest.split_once('}') {
+                    if let Ok(num) = num_str.trim().parse::<usize>() {
+                        if num == count {
+                            matched_part = Some(text.trim_start());
+                            break;
+                        }
+                        continue;
+                    }
+                }
+            } else if let Some(rest) = trimmed.strip_prefix('[') {
+                if let Some((range_str, text)) = rest.split_once(']') {
+                    if let Some((min_str, max_str)) = range_str.split_once(',') {
+                        let min = min_str.trim().parse::<usize>().unwrap_or(0);
+                        let max_unlimited = max_str.trim() == "*";
+                        let max = max_str.trim().parse::<usize>().unwrap_or(usize::MAX);
+                        if count >= min && (max_unlimited || count <= max) {
+                            matched_part = Some(text.trim_start());
+                            break;
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let selected = matched_part.unwrap_or_else(|| {
+            if count == 1 || parts.len() <= 1 {
+                parts.first().copied().unwrap_or("")
+            } else {
+                parts.get(1).copied().unwrap_or(parts[0])
+            }
+        });
 
         let count_str = count.to_string();
         let mut sorted_params: Vec<(&str, &str)> = Vec::with_capacity(params.len() + 1);

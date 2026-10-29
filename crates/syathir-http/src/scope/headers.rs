@@ -27,6 +27,30 @@ impl ServiceMeshScope {
         next: Next,
         header_name: &'static str,
     ) -> Response {
+        let peer_ip = req
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|ci| ci.0.ip());
+
+        let default_proxies = syathir_core::default_trusted_proxies();
+        let app_proxies = req
+            .extensions()
+            .get::<std::sync::Arc<syathir_core::AppState>>()
+            .map(|s| s.config.trusted_proxies.clone());
+
+        let trusted_proxies = app_proxies
+            .as_deref()
+            .unwrap_or(&default_proxies);
+
+        let is_peer_trusted = peer_ip
+            .as_ref()
+            .map(|ip| syathir_core::is_trusted_proxy(ip, trusted_proxies))
+            .unwrap_or_else(|| !syathir_core::is_production());
+
+        if !is_peer_trusted {
+            return next.run(req).await;
+        }
+
         let id = req
             .headers()
             .get(header_name)
@@ -56,6 +80,8 @@ impl ServiceMeshScope {
 pub struct TrustedScopeHeaders {
     /// Pairs of `(header_name, scope_domain_name)`
     pub mappings: Vec<(String, String)>,
+    /// Optional explicit list of trusted reverse proxy IP addresses / CIDRs.
+    pub trusted_proxies: Option<Vec<String>>,
 }
 
 impl TrustedScopeHeaders {
@@ -70,13 +96,22 @@ impl TrustedScopeHeaders {
         self
     }
 
+    /// Set explicit trusted proxies for this middleware.
+    pub fn with_trusted_proxies(mut self, proxies: Vec<String>) -> Self {
+        self.trusted_proxies = Some(proxies);
+        self
+    }
+
     /// Create mappings from pairs of static strings.
     pub fn from_pairs(pairs: &[(&str, &str)]) -> Self {
         let mappings = pairs
             .iter()
             .map(|(h, s)| (h.to_string(), s.to_string()))
             .collect();
-        Self { mappings }
+        Self {
+            mappings,
+            trusted_proxies: None,
+        }
     }
 
     /// Standard gateway headers convention:
@@ -102,6 +137,33 @@ pub async fn trusted_headers_scope_middleware(
     next: Next,
     config: TrustedScopeHeaders,
 ) -> Response {
+    let peer_ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip());
+
+    let default_proxies = syathir_core::default_trusted_proxies();
+    let app_proxies = req
+        .extensions()
+        .get::<std::sync::Arc<syathir_core::AppState>>()
+        .map(|s| s.config.trusted_proxies.clone());
+
+    let trusted_proxies = config
+        .trusted_proxies
+        .as_ref()
+        .or(app_proxies.as_ref())
+        .map(|p| p.as_slice())
+        .unwrap_or(&default_proxies);
+
+    let is_peer_trusted = peer_ip
+        .as_ref()
+        .map(|ip| syathir_core::is_trusted_proxy(ip, trusted_proxies))
+        .unwrap_or_else(|| !syathir_core::is_production());
+
+    if !is_peer_trusted {
+        return next.run(req).await;
+    }
+
     let mut iso = req
         .extensions()
         .get::<IsolationScopes>()

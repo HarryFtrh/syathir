@@ -14,6 +14,7 @@ use crate::driver::CacheDriver;
 pub struct RedisDriver {
     client: redis::Client,
     conn: Arc<OnceCell<redis::aio::MultiplexedConnection>>,
+    prefix: String,
 }
 
 impl RedisDriver {
@@ -24,7 +25,14 @@ impl RedisDriver {
         Ok(Self {
             client,
             conn: Arc::new(OnceCell::new()),
+            prefix: "syathir:cache".to_string(),
         })
+    }
+
+    /// Set an explicit key namespace prefix for this Redis driver.
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
     }
 
     async fn get_conn(&self) -> Result<redis::aio::MultiplexedConnection> {
@@ -112,10 +120,30 @@ impl CacheDriver for RedisDriver {
 
     async fn flush(&self) -> Result<()> {
         let mut conn = self.get_conn().await?;
-        redis::cmd("FLUSHDB")
-            .query_async::<()>(&mut conn)
+        let match_pattern = if self.prefix.is_empty() {
+            "syathir:cache:*".to_string()
+        } else {
+            format!("{}:*", self.prefix.trim_end_matches(':'))
+        };
+
+        let script = redis::Script::new(r#"
+            local cursor = "0"
+            repeat
+                local res = redis.call("SCAN", cursor, "MATCH", ARGV[1], "COUNT", 100)
+                cursor = res[1]
+                local keys = res[2]
+                if #keys > 0 then
+                    redis.call("UNLINK", unpack(keys))
+                end
+            until cursor == "0"
+            return true
+        "#);
+
+        script
+            .arg(&match_pattern)
+            .invoke_async::<()>(&mut conn)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis FLUSHDB failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis scoped cache flush failed: {e}")))?;
         Ok(())
     }
 

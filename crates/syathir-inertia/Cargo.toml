@@ -3,7 +3,7 @@ name = "syathir-inertia"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Production-grade Inertia.js protocol adapter for Syathir on Axum"
+description = "Inertia.js v2 protocol adapter for Syathir on Axum"
 
 [features]
 default = ["ssr"]
