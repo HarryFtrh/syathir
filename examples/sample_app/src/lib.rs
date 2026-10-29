@@ -526,14 +526,41 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         // ── W3C Server-Sent Events (SSE) AI Streaming Demo ────────────────────
         .route(
             "/api/stream",
-            get(|| async {
-                let chunks = vec![
-                    SseEvent::new("Halo ").event("token"),
-                    SseEvent::new("dari ").event("token"),
-                    SseEvent::new("Syathir!").event("token"),
-                ];
+            get(|last_id: LastEventId| async move {
+                let mut chunks = Vec::new();
+                if let Some(ref prev) = last_id.0 {
+                    chunks.push(SseEvent::new(format!("resumed from {prev}")).event("system"));
+                }
+                chunks.extend(vec![
+                    SseEvent::new("Halo ").event("token").id("tok_1"),
+                    SseEvent::new("dari ").event("token").id("tok_2"),
+                    SseEvent::new("Syathir!").event("token").id("tok_3"),
+                ]);
                 sse(futures_util::stream::iter(chunks))
             }),
+        )
+        // ── W3C Client Hints Demo ─────────────────────────────────────────────
+        .route(
+            "/api/device-info",
+            get(|hints: ClientHints| async move {
+                (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "is_mobile": hints.is_mobile,
+                        "platform": hints.platform,
+                        "dpr": hints.dpr,
+                    })),
+                )
+            })
+            .layer(axum::middleware::from_fn(syathir::http::client_hints_middleware)),
+        )
+        // ── RFC 8470 TLS 1.3 0-RTT Anti-Replay Demo ───────────────────────────
+        .route(
+            "/api/protected-order",
+            post(|| async {
+                (StatusCode::CREATED, Json(serde_json::json!({ "order_created": true })))
+            })
+            .layer(axum::middleware::from_fn(syathir::http::early_data_middleware)),
         )
         // ── CNCF CloudEvents 1.0 Demo ─────────────────────────────────────────
         .route(

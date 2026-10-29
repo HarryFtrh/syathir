@@ -8,10 +8,42 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::body::Body;
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt};
 use serde::Serialize;
+
+/// Standard W3C Server-Sent Events reconnection header.
+pub const HEADER_LAST_EVENT_ID: &str = "last-event-id";
+
+/// Extractor for W3C / WHATWG SSE `Last-Event-ID` request header.
+///
+/// When an SSE connection drops and the client reconnects via EventSource,
+/// the browser transmits `Last-Event-ID: <id>`, allowing the server to replay missed events.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LastEventId(pub Option<String>);
+
+impl<S> FromRequestParts<S> for LastEventId
+where
+    S: Send + Sync,
+{
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let last_id = parts
+            .headers
+            .get(HEADER_LAST_EVENT_ID)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Ok(Self(last_id))
+    }
+}
 
 /// A single Server-Sent Event message formatted according to W3C SSE standard.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -251,5 +283,23 @@ mod tests {
             response.headers().get("x-accel-buffering").unwrap(),
             "no"
         );
+    }
+
+    #[tokio::test]
+    async fn test_last_event_id_extractor() {
+        let req = axum::http::Request::builder()
+            .header(HEADER_LAST_EVENT_ID, "evt_998877")
+            .body(Body::empty())
+            .unwrap();
+        let (mut parts, _) = req.into_parts();
+        let extracted = LastEventId::from_request_parts(&mut parts, &()).await.unwrap();
+        assert_eq!(extracted.0.as_deref(), Some("evt_998877"));
+
+        let req_empty = axum::http::Request::builder()
+            .body(Body::empty())
+            .unwrap();
+        let (mut parts_empty, _) = req_empty.into_parts();
+        let extracted_empty = LastEventId::from_request_parts(&mut parts_empty, &()).await.unwrap();
+        assert_eq!(extracted_empty.0, None);
     }
 }

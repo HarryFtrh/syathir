@@ -242,7 +242,10 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
         let cookie_token = match existing_cookie_token {
             Some(tok) if !tok.is_empty() => tok,
             _ => {
-                return ApiError::new(StatusCode::FORBIDDEN, "CSRF cookie missing or invalid")
+                return crate::problem::ProblemDetails::new(StatusCode::FORBIDDEN, "Forbidden")
+                    .r#type("https://syathir.dev/problems/csrf-missing-cookie")
+                    .detail("CSRF cookie missing or invalid")
+                    .extension("error", serde_json::json!("CSRF cookie missing or invalid"))
                     .into_response();
             }
         };
@@ -250,16 +253,20 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
         let submitted_token = match csrf.extract_header_token(req.headers()) {
             Some(tok) if !tok.is_empty() => tok,
             _ => {
-                return ApiError::new(
-                    StatusCode::FORBIDDEN,
-                    "CSRF token missing from request header",
-                )
-                .into_response();
+                return crate::problem::ProblemDetails::new(StatusCode::FORBIDDEN, "Forbidden")
+                    .r#type("https://syathir.dev/problems/csrf-missing-token")
+                    .detail("CSRF token missing from request header")
+                    .extension("error", serde_json::json!("CSRF token missing from request header"))
+                    .into_response();
             }
         };
 
         if !constant_time_eq(cookie_token.as_bytes(), submitted_token.as_bytes()) {
-            return ApiError::new(StatusCode::FORBIDDEN, "CSRF token mismatch").into_response();
+            return crate::problem::ProblemDetails::new(StatusCode::FORBIDDEN, "Forbidden")
+                .r#type("https://syathir.dev/problems/csrf-mismatch")
+                .detail("CSRF token mismatch")
+                .extension("error", serde_json::json!("CSRF token mismatch"))
+                .into_response();
         }
 
         req.extensions_mut().insert(CsrfToken(cookie_token));

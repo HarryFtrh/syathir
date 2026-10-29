@@ -782,4 +782,83 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .to_str()
         .unwrap()
         .contains("application/health+json"));
+
+    // ── 27. Modern Standards Round 3: RateLimit, SSE Last-Event-ID, Early-Data & Client Hints ─
+    // A. W3C SSE Last-Event-ID resume verification
+    let sse_resume_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/stream")
+                .header(syathir::http::HEADER_LAST_EVENT_ID, "tok_previous_99")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_resume_res.status(), StatusCode::OK);
+    let sse_resume_bytes = axum::body::to_bytes(sse_resume_res.into_body(), 10000).await.unwrap();
+    let sse_resume_text = String::from_utf8(sse_resume_bytes.to_vec()).unwrap();
+    assert!(sse_resume_text.contains("resumed from tok_previous_99"));
+
+    // B. RFC 8470 TLS 1.3 0-RTT Anti-Replay (Early-Data: 1 on POST rejected with 425)
+    let early_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/protected-order")
+                .header(syathir::http::HEADER_EARLY_DATA, "1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(early_res.status(), StatusCode::TOO_EARLY);
+    assert_eq!(
+        early_res.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/problem+json"
+    );
+
+    // C. W3C Client Hints (Accept-CH & ClientHints extractor)
+    let hints_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/device-info")
+                .header(syathir::http::HEADER_SEC_CH_UA_MOBILE, "?1")
+                .header(syathir::http::HEADER_SEC_CH_UA_PLATFORM, "\"Android\"")
+                .header(syathir::http::HEADER_SEC_CH_DPR, "2.0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hints_res.status(), StatusCode::OK);
+    assert!(hints_res.headers().contains_key("accept-ch"));
+    let hints_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(hints_res.into_body(), 10000).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(hints_body["is_mobile"], true);
+    assert_eq!(hints_body["platform"], "Android");
+
+    // D. Auth failure emits RFC 9457 application/problem+json
+    let failed_auth_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"email":"nobody@example.com","password":"bad"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed_auth_res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        failed_auth_res.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/problem+json"
+    );
 }

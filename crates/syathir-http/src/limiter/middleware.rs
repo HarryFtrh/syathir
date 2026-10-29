@@ -1,7 +1,7 @@
 //! Axum middleware integration for Rate Limiter.
 
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -25,21 +25,48 @@ pub async fn rate_limit_middleware(
     };
 
     if !status.allowed {
-        let body = json!({
-            "success": false,
-            "error": "Too Many Requests",
-            "message": "Rate limit exceeded. Please try again later.",
-            "retry_after": status.reset_after_secs
-        })
-        .to_string();
+        let problem = crate::problem::ProblemDetails::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too Many Requests",
+        )
+        .r#type("https://syathir.dev/problems/rate-limit-exceeded")
+        .detail("Rate limit quota exceeded. Please wait before retrying.")
+        .extension("retry_after", json!(status.reset_after_secs))
+        .extension("limit", json!(status.limit))
+        .extension("error", json!("Too Many Requests"))
+        .extension("message", json!("Rate limit exceeded. Please try again later."));
 
-        let mut res = (StatusCode::TOO_MANY_REQUESTS, body).into_response();
+        let mut res = problem.into_response();
         let headers = res.headers_mut();
 
+        // IETF RateLimit Headers (draft-ietf-httpapi-ratelimit-headers)
         headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
+            axum::http::header::HeaderName::from_static("ratelimit-limit"),
+            HeaderValue::from(status.limit),
         );
+        headers.insert(
+            axum::http::header::HeaderName::from_static("ratelimit-remaining"),
+            HeaderValue::from(0),
+        );
+        headers.insert(
+            axum::http::header::HeaderName::from_static("ratelimit-reset"),
+            HeaderValue::from(status.reset_after_secs),
+        );
+        let policy_str = format!("{};w={}", status.limit, status.reset_after_secs);
+        if let Ok(p_val) = HeaderValue::from_str(&policy_str) {
+            headers.insert(
+                axum::http::header::HeaderName::from_static("ratelimit-policy"),
+                p_val,
+            );
+        }
+
+        // Standard Retry-After (RFC 9110)
+        headers.insert(
+            axum::http::header::HeaderName::from_static("retry-after"),
+            HeaderValue::from(status.reset_after_secs),
+        );
+
+        // Legacy X-RateLimit headers (backward compatibility)
         headers.insert(
             axum::http::header::HeaderName::from_static("x-ratelimit-limit"),
             HeaderValue::from(status.limit),
@@ -52,10 +79,6 @@ pub async fn rate_limit_middleware(
             axum::http::header::HeaderName::from_static("x-ratelimit-reset"),
             HeaderValue::from(status.reset_after_secs),
         );
-        headers.insert(
-            axum::http::header::HeaderName::from_static("retry-after"),
-            HeaderValue::from(status.reset_after_secs),
-        );
 
         return res;
     }
@@ -63,6 +86,28 @@ pub async fn rate_limit_middleware(
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
 
+    // IETF RateLimit Headers
+    headers.insert(
+        axum::http::header::HeaderName::from_static("ratelimit-limit"),
+        HeaderValue::from(status.limit),
+    );
+    headers.insert(
+        axum::http::header::HeaderName::from_static("ratelimit-remaining"),
+        HeaderValue::from(status.remaining),
+    );
+    headers.insert(
+        axum::http::header::HeaderName::from_static("ratelimit-reset"),
+        HeaderValue::from(status.reset_after_secs),
+    );
+    let policy_str = format!("{};w={}", status.limit, status.reset_after_secs);
+    if let Ok(p_val) = HeaderValue::from_str(&policy_str) {
+        headers.insert(
+            axum::http::header::HeaderName::from_static("ratelimit-policy"),
+            p_val,
+        );
+    }
+
+    // Legacy headers
     headers.insert(
         axum::http::header::HeaderName::from_static("x-ratelimit-limit"),
         HeaderValue::from(status.limit),
@@ -95,21 +140,48 @@ pub async fn tiered_rate_limit_middleware(
     };
 
     if !status.allowed {
-        let body = json!({
-            "success": false,
-            "error": "Too Many Requests",
-            "message": "Rate limit exceeded. Please try again later.",
-            "retry_after": status.reset_after_secs
-        })
-        .to_string();
+        let problem = crate::problem::ProblemDetails::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too Many Requests",
+        )
+        .r#type("https://syathir.dev/problems/rate-limit-exceeded")
+        .detail("Rate limit quota exceeded. Please wait before retrying.")
+        .extension("retry_after", json!(status.reset_after_secs))
+        .extension("limit", json!(status.limit))
+        .extension("error", json!("Too Many Requests"))
+        .extension("message", json!("Rate limit exceeded. Please try again later."));
 
-        let mut res = (StatusCode::TOO_MANY_REQUESTS, body).into_response();
+        let mut res = problem.into_response();
         let headers = res.headers_mut();
 
+        // IETF RateLimit Headers (draft-ietf-httpapi-ratelimit-headers)
         headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
+            axum::http::header::HeaderName::from_static("ratelimit-limit"),
+            HeaderValue::from(status.limit),
         );
+        headers.insert(
+            axum::http::header::HeaderName::from_static("ratelimit-remaining"),
+            HeaderValue::from(0),
+        );
+        headers.insert(
+            axum::http::header::HeaderName::from_static("ratelimit-reset"),
+            HeaderValue::from(status.reset_after_secs),
+        );
+        let policy_str = format!("{};w={}", status.limit, status.reset_after_secs);
+        if let Ok(p_val) = HeaderValue::from_str(&policy_str) {
+            headers.insert(
+                axum::http::header::HeaderName::from_static("ratelimit-policy"),
+                p_val,
+            );
+        }
+
+        // Standard Retry-After (RFC 9110)
+        headers.insert(
+            axum::http::header::HeaderName::from_static("retry-after"),
+            HeaderValue::from(status.reset_after_secs),
+        );
+
+        // Legacy X-RateLimit headers (backward compatibility)
         headers.insert(
             axum::http::header::HeaderName::from_static("x-ratelimit-limit"),
             HeaderValue::from(status.limit),
@@ -122,10 +194,6 @@ pub async fn tiered_rate_limit_middleware(
             axum::http::header::HeaderName::from_static("x-ratelimit-reset"),
             HeaderValue::from(status.reset_after_secs),
         );
-        headers.insert(
-            axum::http::header::HeaderName::from_static("retry-after"),
-            HeaderValue::from(status.reset_after_secs),
-        );
 
         return res;
     }
@@ -133,6 +201,28 @@ pub async fn tiered_rate_limit_middleware(
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
 
+    // IETF RateLimit Headers
+    headers.insert(
+        axum::http::header::HeaderName::from_static("ratelimit-limit"),
+        HeaderValue::from(status.limit),
+    );
+    headers.insert(
+        axum::http::header::HeaderName::from_static("ratelimit-remaining"),
+        HeaderValue::from(status.remaining),
+    );
+    headers.insert(
+        axum::http::header::HeaderName::from_static("ratelimit-reset"),
+        HeaderValue::from(status.reset_after_secs),
+    );
+    let policy_str = format!("{};w={}", status.limit, status.reset_after_secs);
+    if let Ok(p_val) = HeaderValue::from_str(&policy_str) {
+        headers.insert(
+            axum::http::header::HeaderName::from_static("ratelimit-policy"),
+            p_val,
+        );
+    }
+
+    // Legacy headers
     headers.insert(
         axum::http::header::HeaderName::from_static("x-ratelimit-limit"),
         HeaderValue::from(status.limit),

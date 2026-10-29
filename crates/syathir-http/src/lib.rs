@@ -6,8 +6,10 @@ pub mod acme;
 pub mod broadcast;
 pub mod cache_control;
 pub mod client;
+pub mod client_hints;
 pub mod csrf;
 pub mod drain;
+pub mod early_data;
 pub mod etag;
 pub mod health;
 pub mod idempotency;
@@ -37,8 +39,14 @@ pub use broadcast::{
 };
 pub use cache_control::{CacheControl, WithCacheControl};
 pub use client::{Http, HttpClient, HttpClientError, HttpFake, HttpResponse, RecordedRequest};
+pub use client_hints::{
+    client_hints_middleware, ClientHints, HEADER_ACCEPT_CH, HEADER_SEC_CH_DPR,
+    HEADER_SEC_CH_UA, HEADER_SEC_CH_UA_MOBILE, HEADER_SEC_CH_UA_PLATFORM,
+    HEADER_SEC_CH_VIEWPORT_WIDTH,
+};
 pub use drain::{connection_drain_middleware, ConnectionDrainState};
-pub use sse::{sse, SseEvent, SseStream};
+pub use early_data::{early_data_middleware, EarlyData, HEADER_EARLY_DATA};
+pub use sse::{sse, LastEventId, SseEvent, SseStream, HEADER_LAST_EVENT_ID};
 pub use versioning::{
     api_version_middleware, ApiVersion, ApiVersionConfig, ApiVersionStrategy,
 };

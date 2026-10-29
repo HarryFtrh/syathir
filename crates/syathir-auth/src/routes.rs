@@ -169,7 +169,15 @@ pub async fn login(
             }
             (
                 StatusCode::FORBIDDEN,
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/problem+json"),
+                )],
                 Json(json!({
+                    "type": "https://syathir.dev/problems/account-suspended",
+                    "title": "Forbidden",
+                    "status": 403,
+                    "detail": "Account is inactive or suspended",
                     "success": false,
                     "code": ERR_CODE_ACCOUNT_SUSPENDED,
                     "error": "Account is inactive or suspended"
@@ -183,7 +191,15 @@ pub async fn login(
             }
             (
                 StatusCode::UNAUTHORIZED,
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/problem+json"),
+                )],
                 Json(json!({
+                    "type": "https://syathir.dev/problems/invalid-credentials",
+                    "title": "Unauthorized",
+                    "status": 401,
+                    "detail": "Invalid email or password",
                     "success": false,
                     "code": ERR_CODE_INVALID_CREDENTIALS,
                     "error": "Invalid email or password"
@@ -432,7 +448,15 @@ pub async fn reset_password(
             }
             return (
                 StatusCode::UNAUTHORIZED,
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/problem+json"),
+                )],
                 Json(json!({
+                    "type": "https://syathir.dev/problems/invalid-reset-token",
+                    "title": "Unauthorized",
+                    "status": 401,
+                    "detail": "Invalid or expired password reset token",
                     "success": false,
                     "code": ERR_CODE_INVALID_RESET_TOKEN,
                     "error": "Invalid or expired password reset token"
@@ -450,7 +474,15 @@ pub async fn reset_password(
             }
             return (
                 StatusCode::UNAUTHORIZED,
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/problem+json"),
+                )],
                 Json(json!({
+                    "type": "https://syathir.dev/problems/invalid-reset-token",
+                    "title": "Unauthorized",
+                    "status": 401,
+                    "detail": "Invalid or expired password reset token",
                     "success": false,
                     "code": ERR_CODE_INVALID_RESET_TOKEN,
                     "error": "Invalid or expired password reset token"
@@ -467,7 +499,15 @@ pub async fn reset_password(
         }
         return (
             StatusCode::UNAUTHORIZED,
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/problem+json"),
+            )],
             Json(json!({
+                "type": "https://syathir.dev/problems/invalid-reset-token",
+                "title": "Unauthorized",
+                "status": 401,
+                "detail": "Invalid or expired password reset token",
                 "success": false,
                 "code": ERR_CODE_INVALID_RESET_TOKEN,
                 "error": "Invalid or expired password reset token"
