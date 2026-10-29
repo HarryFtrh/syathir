@@ -5,6 +5,7 @@
 pub mod acme;
 pub mod broadcast;
 pub mod cache_control;
+pub mod cache_status;
 pub mod client;
 pub mod client_hints;
 pub mod csrf;
@@ -20,8 +21,10 @@ pub mod middleware;
 pub mod openapi_ui;
 pub mod pagination;
 pub mod problem;
+pub mod proxy_status;
 pub mod queue_ui;
 pub mod rate_limit;
+pub mod reporting;
 pub mod resource;
 pub mod response;
 pub mod routing;
@@ -38,6 +41,7 @@ pub use broadcast::{
     BroadcastClusterDriver, BroadcastHub, BroadcastMessage, RedisBroadcastClusterDriver,
 };
 pub use cache_control::{CacheControl, WithCacheControl};
+pub use cache_status::{CacheStatus, WithCacheStatus, HEADER_CACHE_STATUS};
 pub use client::{Http, HttpClient, HttpClientError, HttpFake, HttpResponse, RecordedRequest};
 pub use client_hints::{
     client_hints_middleware, ClientHints, HEADER_ACCEPT_CH, HEADER_SEC_CH_DPR,
@@ -46,6 +50,10 @@ pub use client_hints::{
 };
 pub use drain::{connection_drain_middleware, ConnectionDrainState};
 pub use early_data::{early_data_middleware, EarlyData, HEADER_EARLY_DATA};
+pub use proxy_status::{ProxyStatus, ProxyStatusError, WithProxyStatus, HEADER_PROXY_STATUS};
+pub use reporting::{
+    browser_reports_handler, BrowserReport, HEADER_REPORTING_ENDPOINTS, REPORTS_JSON_MIME,
+};
 pub use sse::{sse, LastEventId, SseEvent, SseStream, HEADER_LAST_EVENT_ID};
 pub use versioning::{
     api_version_middleware, ApiVersion, ApiVersionConfig, ApiVersionStrategy,

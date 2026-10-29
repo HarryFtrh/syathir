@@ -634,6 +634,35 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
+        // ── RFC 9211 Cache-Status Demo ────────────────────────────────────────
+        .route(
+            "/api/cache-status-demo",
+            get(|| async {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .body(Body::from(r#"{"cached":true}"#))
+                    .unwrap()
+                    .with_cache_status(CacheStatus::hit("syathir-cache").ttl(3600))
+            }),
+        )
+        // ── RFC 9209 Proxy-Status Demo ────────────────────────────────────────
+        .route(
+            "/api/gateway-fail",
+            get(|| async {
+                Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .body(Body::empty())
+                    .unwrap()
+                    .with_proxy_status(
+                        ProxyStatus::new("syathir")
+                            .error(ProxyStatusError::ConnectionRefused)
+                            .next_hop("10.0.0.8:5432")
+                            .details("postgres pool connection timed out"),
+                    )
+            }),
+        )
+        // ── W3C Reporting API Demo ────────────────────────────────────────────
+        .route("/reports", post(browser_reports_handler))
         // ── Mount Catalog Bounded Context ─────────────────────────────────────
         // Zero-argument — CatalogModule resolves Db/Cache/EventBus from App
         .module(&CatalogModule::default());

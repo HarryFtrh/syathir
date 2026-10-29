@@ -24,6 +24,7 @@ use crate::{Auth, AuthUser, Credentials, User};
 /// - `POST /auth/logout-all`
 /// - `POST /auth/forgot-password`
 /// - `POST /auth/reset-password`
+/// - `POST /auth/introspect` (IETF RFC 7662)
 pub fn router() -> Router {
     Router::new()
         .route("/login", post(login))
@@ -32,6 +33,14 @@ pub fn router() -> Router {
         .route("/logout-all", post(logout_all))
         .route("/forgot-password", post(forgot_password))
         .route("/reset-password", post(reset_password))
+        .route("/introspect", post(introspect))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IntrospectRequest {
+    pub token: String,
+    #[serde(default)]
+    pub token_type_hint: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -213,6 +222,36 @@ pub async fn login(
 /// `GET /auth/me` — requires active authentication (Bearer token or session cookie).
 pub async fn me(AuthUser(user): AuthUser) -> Json<User> {
     Json(user)
+}
+
+/// `POST /auth/introspect` — IETF RFC 7662 OAuth 2.0 Token Introspection endpoint.
+///
+/// Returns metadata regarding the validity and claims of the provided token.
+pub async fn introspect(
+    Extension(auth): Extension<Auth>,
+    Json(body): Json<IntrospectRequest>,
+) -> Response {
+    let token = body.token.trim();
+    if token.is_empty() {
+        return (StatusCode::OK, Json(json!({ "active": false }))).into_response();
+    }
+
+    match auth.user_from_token(token).await {
+        Ok(Some(user)) => (
+            StatusCode::OK,
+            Json(json!({
+                "active": true,
+                "sub": user.id,
+                "username": user.email,
+                "email": user.email,
+                "name": user.name,
+                "token_type": "Bearer",
+                "scope": "read write"
+            })),
+        )
+            .into_response(),
+        _ => (StatusCode::OK, Json(json!({ "active": false }))).into_response(),
+    }
 }
 
 /// `POST /auth/logout` — revokes the active token and clears session cookie.

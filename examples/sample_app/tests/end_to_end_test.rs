@@ -861,4 +861,68 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         failed_auth_res.headers().get(header::CONTENT_TYPE).unwrap(),
         "application/problem+json"
     );
+
+    // ── 28. Modern Standards Round 4: Introspection, Cache-Status, Proxy-Status, Reporting API
+    // A. RFC 7662 OAuth 2.0 Token Introspection
+    let introspect_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/introspect")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&json!({ "token": "invalid_probe" })).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(introspect_res.status(), StatusCode::OK);
+    let introspect_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(introspect_res.into_body(), 10000).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(introspect_body["active"], false);
+
+    // B. RFC 9211 Cache-Status Header
+    let cs_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/cache-status-demo").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(cs_res.status(), StatusCode::OK);
+    let cs_hdr = cs_res.headers().get("cache-status").unwrap().to_str().unwrap();
+    assert!(cs_hdr.contains("syathir-cache; hit"));
+    assert!(cs_hdr.contains("ttl=3600"));
+
+    // C. RFC 9209 Proxy-Status Header
+    let ps_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/gateway-fail").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(ps_res.status(), StatusCode::BAD_GATEWAY);
+    let ps_hdr = ps_res.headers().get("proxy-status").unwrap().to_str().unwrap();
+    assert!(ps_hdr.contains("syathir; error=connection_refused"));
+    assert!(ps_hdr.contains("next-hop=\"10.0.0.8:5432\""));
+
+    // D. W3C Reporting API (application/reports+json)
+    let report_payload = json!([{
+        "type": "csp-violation",
+        "age": 45,
+        "url": "https://syathir.dev/app",
+        "body": { "blockedURL": "http://insecure.cdn.com/bad.js" }
+    }]);
+    let report_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/reports")
+                .header("content-type", "application/reports+json")
+                .body(Body::from(serde_json::to_vec(&report_payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report_res.status(), StatusCode::NO_CONTENT);
 }

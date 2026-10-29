@@ -572,3 +572,45 @@ async fn test_forgot_password_custom_dispatcher() {
     assert_eq!(sent_email.lock().await.as_deref(), Some("alice@example.com"));
     assert!(sent_token.lock().await.is_some());
 }
+
+#[tokio::test]
+async fn test_rfc7662_token_introspection() {
+    let (app, auth, _user) = setup_test_app();
+
+    // 1. Issue valid token
+    let (token, _) = auth
+        .attempt(&syathir_auth::Credentials {
+            email: "alice@example.com".into(),
+            password: "secret123".into(),
+        })
+        .await
+        .unwrap();
+
+    // 2. Introspect valid token -> active: true
+    let req = Request::builder()
+        .method("POST")
+        .uri("/auth/introspect")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({ "token": token })).unwrap()))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["active"], true);
+    assert_eq!(body["sub"], 1);
+    assert_eq!(body["username"], "alice@example.com");
+
+    // 3. Introspect invalid token -> active: false
+    let req_invalid = Request::builder()
+        .method("POST")
+        .uri("/auth/introspect")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({ "token": "invalid_or_expired_token" })).unwrap()))
+        .unwrap();
+    let res_invalid = app.oneshot(req_invalid).await.unwrap();
+    assert_eq!(res_invalid.status(), StatusCode::OK);
+    let bytes_invalid = to_bytes(res_invalid.into_body(), usize::MAX).await.unwrap();
+    let body_invalid: Value = serde_json::from_slice(&bytes_invalid).unwrap();
+    assert_eq!(body_invalid["active"], false);
+}
