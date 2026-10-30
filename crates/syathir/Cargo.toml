@@ -42,14 +42,18 @@ default = [
     "database-auth",
     "database-feature",
     "database-schedule",
+    "database-cache",
+    "database-limiter",
 ]
 full = ["default", "production-drivers", "socialite", "redis-schedule"]
 
 http = ["dep:syathir-http", "dep:axum"]
 scout = ["dep:syathir-scout"]
 cache = ["dep:syathir-cache"]
+database-cache = ["cache", "syathir-cache/database-driver", "orm"]
 telemetry = ["dep:syathir-telemetry"]
 limiter = ["dep:syathir-limiter"]
+database-limiter = ["limiter", "syathir-limiter/database-driver", "orm"]
 event = ["dep:syathir-event"]
 seeder = ["dep:syathir-seeder"]
 i18n = ["dep:syathir-i18n"]

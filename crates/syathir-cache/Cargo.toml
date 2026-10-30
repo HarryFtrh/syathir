@@ -17,6 +17,7 @@ workspace = true
 [features]
 default = ["http"]
 redis-driver = ["dep:redis"]
+database-driver = ["dep:sea-orm"]
 http = ["dep:axum"]
 
 [dependencies]
@@ -28,4 +29,8 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 redis = { workspace = true, optional = true }
+sea-orm = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
+
+[dev-dependencies]
+syathir-orm = { workspace = true }

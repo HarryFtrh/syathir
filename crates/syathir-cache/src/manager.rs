@@ -47,6 +47,13 @@ impl Cache {
         Ok(Self::new(Arc::new(driver)))
     }
 
+    /// Create a database-backed SQL cache instance via SeaORM.
+    #[cfg(feature = "database-driver")]
+    pub fn database(db: sea_orm::DatabaseConnection) -> Self {
+        let driver = crate::drivers::DatabaseDriver::new(db);
+        Self::new(Arc::new(driver))
+    }
+
     /// Set a key prefix for this cache instance.
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();

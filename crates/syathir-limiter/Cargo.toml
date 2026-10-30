@@ -9,6 +9,7 @@ repository.workspace = true
 [features]
 default = []
 redis-driver = ["dep:redis", "syathir-http/redis"]
+database-driver = ["dep:sea-orm"]
 
 [dependencies]
 syathir-http = { workspace = true }
@@ -21,6 +22,8 @@ serde_json = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
 redis = { workspace = true, optional = true }
+sea-orm = { workspace = true, optional = true }
 
 [dev-dependencies]
 reqwest = { workspace = true }
+syathir-orm = { workspace = true }

@@ -38,6 +38,8 @@ pub use driver::CacheDriver;
 pub use drivers::MemoryDriver;
 #[cfg(feature = "redis-driver")]
 pub use drivers::RedisDriver;
+#[cfg(feature = "database-driver")]
+pub use drivers::{DatabaseDriver, DEFAULT_CACHE_TABLE};
 pub use entry::CacheEntry;
 #[cfg(feature = "http")]
 pub use http::swr_cache_control_middleware;

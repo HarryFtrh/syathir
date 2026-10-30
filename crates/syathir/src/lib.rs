@@ -105,6 +105,10 @@ pub use syathir_cache as cache;
 pub use syathir_cache::swr_cache_control_middleware;
 #[cfg(all(feature = "cache", feature = "redis-cache"))]
 pub use syathir_cache::RedisDriver;
+#[cfg(all(feature = "cache", feature = "database-cache"))]
+pub use syathir_cache::DatabaseDriver as DatabaseCacheDriver;
+#[cfg(all(feature = "cache", feature = "database-cache"))]
+pub use syathir_cache::DatabaseDriver;
 #[cfg(feature = "cache")]
 pub use syathir_cache::{
     Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight, TaggedCache,
@@ -158,6 +162,8 @@ pub use syathir_telemetry::{
 pub use syathir_limiter as limiter;
 #[cfg(all(feature = "limiter", feature = "redis-limiter"))]
 pub use syathir_limiter::RedisLimiter;
+#[cfg(all(feature = "limiter", feature = "database-limiter"))]
+pub use syathir_limiter::DatabaseLimiter;
 #[cfg(feature = "limiter")]
 pub use syathir_limiter::{
     rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver, MemoryLimiter, RateLimitStatus,
@@ -247,6 +253,8 @@ pub mod prelude {
     pub use syathir_cache::swr_cache_control_middleware;
     #[cfg(all(feature = "cache", feature = "redis-cache"))]
     pub use syathir_cache::RedisDriver;
+    #[cfg(all(feature = "cache", feature = "database-cache"))]
+    pub use syathir_cache::{DatabaseDriver, DatabaseDriver as DatabaseCacheDriver};
     #[cfg(feature = "cache")]
     pub use syathir_cache::{
         Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight, TaggedCache,
@@ -408,6 +416,8 @@ pub mod prelude {
     pub use syathir_inertia::{Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse};
     #[cfg(all(feature = "limiter", feature = "redis-limiter"))]
     pub use syathir_limiter::RedisLimiter;
+    #[cfg(all(feature = "limiter", feature = "database-limiter"))]
+    pub use syathir_limiter::DatabaseLimiter;
     #[cfg(feature = "limiter")]
     pub use syathir_limiter::{
         rate_limit_middleware, tiered_rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver,
