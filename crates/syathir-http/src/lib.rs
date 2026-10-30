@@ -26,6 +26,7 @@ pub mod pagination;
 pub mod problem;
 pub mod proxy_status;
 pub mod queue_ui;
+pub mod range;
 pub mod rate_limit;
 pub mod reporting;
 pub mod resource;
@@ -63,6 +64,9 @@ pub use http_signatures::{
 };
 pub use ndjson::{ndjson, JSONLINES_MIME, NDJSON_MIME, Ndjson, NdjsonStream};
 pub use proxy_status::{ProxyStatus, ProxyStatusError, WithProxyStatus, HEADER_PROXY_STATUS};
+pub use range::{
+    ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES, HEADER_RANGE,
+};
 pub use reporting::{
     browser_reports_handler, BrowserReport, HEADER_REPORTING_ENDPOINTS, REPORTS_JSON_MIME,
 };

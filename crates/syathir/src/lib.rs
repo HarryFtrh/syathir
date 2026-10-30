@@ -134,7 +134,8 @@ pub use syathir_http::{
     SecurityTxtConfig, SfDictionary, SfItem, SfList, SfParser, SfValue, SortDirection, State,
     StatusCode, UploadConfig, UploadedFile, Uri, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
     HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, JSONLINES_MIME, NDJSON_MIME, ndjson, Ndjson,
-    NdjsonStream,
+    NdjsonStream, ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES,
+    HEADER_RANGE,
 };
 #[cfg(feature = "module")]
 pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
@@ -346,7 +347,12 @@ pub mod prelude {
         CsrfConfig,
         CsrfProtection,
         CsrfToken,
+        ACCEPT_RANGES_BYTES,
+        ByteRange,
+        ContentDisposition,
+        DispositionType,
         Extension,
+        FileResponse,
         Form,
         FromRequest,
         FromRequestParts,
