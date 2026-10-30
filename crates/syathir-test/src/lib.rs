@@ -55,6 +55,12 @@ impl TestClient {
         self
     }
 
+    /// Attach a Cookie header to subsequent requests.
+    pub fn with_cookie(self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        let cookie_val = format!("{}={}", name.into(), value.into());
+        self.with_header("cookie", cookie_val)
+    }
+
     fn router_with_auth(&self) -> Router {
         let current = CurrentUser(self.acting_as.clone());
         let mut r = self.router.clone().layer(Extension(current));
@@ -72,6 +78,11 @@ impl TestClient {
 
     pub async fn get(&self, path: &str) -> TestResponse {
         self.request(Method::GET, path, None).await
+    }
+
+    /// Perform a bare HTTP POST request without a request body.
+    pub async fn post(&self, path: &str) -> TestResponse {
+        self.request(Method::POST, path, None).await
     }
 
     pub async fn post_json(&self, path: &str, body: &impl Serialize) -> TestResponse {
@@ -169,6 +180,41 @@ impl TestResponse {
             String::from_utf8_lossy(&self.body)
         );
         self
+    }
+
+    /// Assert that status is 201 Created.
+    pub fn assert_created(&self) -> &Self {
+        self.assert_status(StatusCode::CREATED)
+    }
+
+    /// Assert that status is 204 No Content.
+    pub fn assert_no_content(&self) -> &Self {
+        self.assert_status(StatusCode::NO_CONTENT)
+    }
+
+    /// Assert that status is 400 Bad Request.
+    pub fn assert_bad_request(&self) -> &Self {
+        self.assert_status(StatusCode::BAD_REQUEST)
+    }
+
+    /// Assert that status is 401 Unauthorized.
+    pub fn assert_unauthorized(&self) -> &Self {
+        self.assert_status(StatusCode::UNAUTHORIZED)
+    }
+
+    /// Assert that status is 403 Forbidden.
+    pub fn assert_forbidden(&self) -> &Self {
+        self.assert_status(StatusCode::FORBIDDEN)
+    }
+
+    /// Assert that status is 404 Not Found.
+    pub fn assert_not_found(&self) -> &Self {
+        self.assert_status(StatusCode::NOT_FOUND)
+    }
+
+    /// Assert that status is 422 Unprocessable Entity.
+    pub fn assert_unprocessable(&self) -> &Self {
+        self.assert_status(StatusCode::UNPROCESSABLE_ENTITY)
     }
 
     pub fn assert_json(&self, expected: Value) -> &Self {
@@ -434,5 +480,37 @@ mod tests {
             .await
             .assert_ok()
             .assert_json_missing("non_existent_field");
+    }
+
+    #[tokio::test]
+    async fn test_status_convenience_assertions_and_cookies() {
+        let router = Router::new()
+            .route("/created", post(|| async { StatusCode::CREATED }))
+            .route("/no-content", get(|| async { StatusCode::NO_CONTENT }))
+            .route("/bad-req", get(|| async { StatusCode::BAD_REQUEST }))
+            .route("/unauth", get(|| async { StatusCode::UNAUTHORIZED }))
+            .route("/forbid", get(|| async { StatusCode::FORBIDDEN }))
+            .route("/notfound", get(|| async { StatusCode::NOT_FOUND }))
+            .route("/unproc", get(|| async { StatusCode::UNPROCESSABLE_ENTITY }))
+            .route("/cookie-check", get(|headers: axum::http::HeaderMap| async move {
+                let cookie = headers.get("cookie").and_then(|v| v.to_str().ok()).unwrap_or("");
+                Json(json!({ "cookie": cookie }))
+            }));
+
+        let client = TestClient::new(router);
+        client.post("/created").await.assert_created();
+        client.get("/no-content").await.assert_no_content();
+        client.get("/bad-req").await.assert_bad_request();
+        client.get("/unauth").await.assert_unauthorized();
+        client.get("/forbid").await.assert_forbidden();
+        client.get("/notfound").await.assert_not_found();
+        client.get("/unproc").await.assert_unprocessable();
+
+        client
+            .with_cookie("session_id", "xyz123")
+            .get("/cookie-check")
+            .await
+            .assert_ok()
+            .assert_json_path("cookie", &json!("session_id=xyz123"));
     }
 }

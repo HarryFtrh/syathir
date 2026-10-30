@@ -62,6 +62,7 @@ pub struct Message {
     pub cc: Vec<String>,
     pub bcc: Vec<String>,
     pub from: Option<String>,
+    pub reply_to: Option<String>,
     pub subject: String,
     pub body: String,
     pub html: bool,
@@ -118,6 +119,11 @@ impl Message {
 
     pub fn cc(mut self, addr: impl Into<String>) -> Self {
         self.cc.push(sanitize_header(&addr.into()));
+        self
+    }
+
+    pub fn reply_to(mut self, addr: impl Into<String>) -> Self {
+        self.reply_to = Some(sanitize_header(&addr.into()));
         self
     }
 
@@ -561,6 +567,13 @@ impl Mailer for SmtpMailer {
                 SyathirError::Validation(format!("Invalid 'bcc' address '{bcc}': {e}"))
             })?;
             builder = builder.bcc(mailbox);
+        }
+
+        if let Some(ref reply_to) = message.reply_to {
+            let mailbox: Mailbox = reply_to.parse().map_err(|e| {
+                SyathirError::Validation(format!("Invalid 'reply_to' address '{reply_to}': {e}"))
+            })?;
+            builder = builder.reply_to(mailbox);
         }
 
         let email = if message.attachments.is_empty() {

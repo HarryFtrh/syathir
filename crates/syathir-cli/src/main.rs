@@ -155,6 +155,8 @@ enum Commands {
     MakeListener { name: String, #[arg(long, default_value = ".")] path: PathBuf },
     #[command(name = "make:mail")]
     MakeMail { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:notification")]
+    MakeNotification { name: String, #[arg(long, default_value = ".")] path: PathBuf },
     #[command(name = "make:middleware")]
     MakeMiddleware { name: String, #[arg(long, default_value = ".")] path: PathBuf },
     #[command(name = "make:request")]
@@ -698,6 +700,7 @@ enum AddKind {
     Event,
     Listener,
     Mail,
+    Notification,
     Middleware,
     /// ergonomic authorized + validated request
     Request,
@@ -801,6 +804,7 @@ pub fn main() -> Result<()> {
         Commands::MakeEvent { name, path } => add(AddKind::Event, &name, &path)?,
         Commands::MakeListener { name, path } => add(AddKind::Listener, &name, &path)?,
         Commands::MakeMail { name, path } => add(AddKind::Mail, &name, &path)?,
+        Commands::MakeNotification { name, path } => add(AddKind::Notification, &name, &path)?,
         Commands::MakeMiddleware { name, path } => add(AddKind::Middleware, &name, &path)?,
         Commands::MakeRequest { name, path } => add(AddKind::Request, &name, &path)?,
         Commands::MakePolicy { name, path } => add(AddKind::Policy, &name, &path)?,
@@ -1328,6 +1332,7 @@ fn add(kind: AddKind, name: &str, root: &Path) -> Result<()> {
         AddKind::Event => add_event(name, root)?,
         AddKind::Listener => add_listener(name, root)?,
         AddKind::Mail => add_mail(name, root)?,
+        AddKind::Notification => add_notification(name, root)?,
         AddKind::Middleware => add_middleware(name, root)?,
         AddKind::Request => add_request(name, root)?,
         AddKind::Policy => add_policy(name, root)?,
@@ -1898,6 +1903,68 @@ impl Mailable for {type_name} {{
         ),
     )?;
     println!("Added mail {}", path.display());
+    Ok(())
+}
+
+fn add_notification(name: &str, root: &Path) -> Result<()> {
+    let (dir, clean_name) = resolve_target_dir(name, "src/notifications", root);
+    let type_name = to_pascal(&clean_name);
+    let file_stem = to_snake(&type_name);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"//! {type_name} notification
+
+use async_trait::async_trait;
+use syathir::notify::{{Channel, Notifiable, Notification}};
+use syathir::mail::Message;
+use syathir::prelude::*;
+
+pub struct {type_name} {{
+    pub title: String,
+}}
+
+impl {type_name} {{
+    pub fn new(title: impl Into<String>) -> Self {{
+        Self {{
+            title: title.into(),
+        }}
+    }}
+}}
+
+#[async_trait]
+impl Notification for {type_name} {{
+    fn via(&self) -> Vec<Channel> {{
+        vec![Channel::Mail, Channel::Database]
+    }}
+
+    async fn to_mail(&self, notifiable: &dyn Notifiable) -> Result<Option<Message>> {{
+        if let Some(to) = notifiable.route_notification_for_mail() {{
+            Ok(Some(
+                Message::to(to)
+                    .subject(&self.title)
+                    .body(format!("Notification: {{}}", self.title)),
+            ))
+        }} else {{
+            Ok(None)
+        }}
+    }}
+
+    async fn to_database(&self, _notifiable: &dyn Notifiable) -> Result<Option<serde_json::Value>> {{
+        Ok(Some(serde_json::json!({{
+            "title": self.title,
+        }})))
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added notification {}", path.display());
     Ok(())
 }
 
@@ -3188,6 +3255,14 @@ mod tests {
         assert!(restored_file.exists());
         let restored_content = fs::read_to_string(&restored_file).unwrap();
         assert_eq!(restored_content, "DATABASE_URL=postgres://user:pass@localhost:5432/mydb\nSECRET_KEY=mysecret\n");
+
+        // 4. Test make:notification scaffold
+        add(AddKind::Notification, "InvoicePaid", root).unwrap();
+        let notif_file = root.join("src/notifications/invoice_paid.rs");
+        assert!(notif_file.exists());
+        let notif_content = fs::read_to_string(&notif_file).unwrap();
+        assert!(notif_content.contains("pub struct InvoicePaid"));
+        assert!(notif_content.contains("impl Notification for InvoicePaid"));
     }
 }
 

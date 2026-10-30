@@ -53,6 +53,17 @@ impl MailFake {
         );
     }
 
+    /// Assert that an email with the given reply-to address was sent.
+    pub async fn assert_sent_reply_to(&self, expected_reply_to: &str) {
+        let msgs = self.inner.all().await;
+        assert!(
+            msgs.iter().any(|m| m.reply_to.as_deref() == Some(expected_reply_to)),
+            "Expected email with reply-to `{}` but found: {:?}",
+            expected_reply_to,
+            msgs.iter().map(|m| &m.reply_to).collect::<Vec<_>>()
+        );
+    }
+
     /// Assert that exactly `times` emails were sent.
     pub async fn assert_sent_times(&self, times: usize) {
         let actual = self.count().await;
@@ -87,6 +98,7 @@ mod tests {
         let mail = Mail::new(fake.mailer());
         mail.raw(
             Message::to("user@example.com")
+                .reply_to("support@example.com")
                 .subject("Welcome!")
                 .body("Hello, user!"),
         )
@@ -95,6 +107,7 @@ mod tests {
 
         fake.assert_sent_times(1).await;
         fake.assert_sent_to("user@example.com").await;
+        fake.assert_sent_reply_to("support@example.com").await;
         fake.assert_sent_subject("Welcome!").await;
     }
 }
