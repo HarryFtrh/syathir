@@ -1017,4 +1017,128 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
     );
     assert_eq!(job_payload.baggage.as_deref(), Some("userId=alice"));
+
+    // ── 30. Modern Standards Round 6: Security.txt, ACME HTTP-01, RFC 9440 Client-Cert, RFC 8941/9651 SFV
+    // A. RFC 9116 security.txt
+    let sec_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/security.txt")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sec_res.status(), StatusCode::OK);
+    let sec_txt = String::from_utf8(
+        axum::body::to_bytes(sec_res.into_body(), 10000).await.unwrap().to_vec(),
+    )
+    .unwrap();
+    assert!(sec_txt.contains("Contact: mailto:security@syathir.dev"));
+    assert!(sec_txt.contains("Expires: 2027-12-31T23:59:59Z"));
+    assert!(sec_txt.contains("Preferred-Languages: en, id"));
+
+    // Legacy /security.txt fallback
+    let sec_fallback = router
+        .clone()
+        .oneshot(Request::builder().uri("/security.txt").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(sec_fallback.status(), StatusCode::OK);
+
+    // B. RFC 8555 ACME HTTP-01 Webroot Challenge Responder
+    let acme_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/acme-challenge/acme-tok-01")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acme_res.status(), StatusCode::OK);
+    let acme_body = String::from_utf8(
+        axum::body::to_bytes(acme_res.into_body(), 10000).await.unwrap().to_vec(),
+    )
+    .unwrap();
+    assert_eq!(acme_body, "acme-tok-01.key-auth-xyz");
+
+    // Unregistered token should 404
+    let acme_404 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/acme-challenge/nonexistent")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acme_404.status(), StatusCode::NOT_FOUND);
+
+    // C. RFC 9440 Client-Cert mTLS Gateway Header
+    // 1. Missing header -> 401 Unauthorized
+    let mtls_missing = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/mtls-protected").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(mtls_missing.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Valid Client-Cert header -> 200 OK
+    let sample_der = b"RFC9440-DER-CERT-DATA-SAMPLE".to_vec();
+    let cert = syathir::http::ClientCert { der_bytes: sample_der };
+    let mtls_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/mtls-protected")
+                .header(syathir::http::HEADER_CLIENT_CERT, cert.to_header_value())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mtls_res.status(), StatusCode::OK);
+    let mtls_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(mtls_res.into_body(), 10000).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mtls_body["status"], "authenticated");
+    assert_eq!(mtls_body["der_len"], 28);
+    assert_eq!(mtls_body["pem_prefix"], "-----BEGIN CERTIFICATE-----");
+
+    // D. RFC 8941 & RFC 9651 Structured Fields for HTTP
+    let sfv_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/sfv-demo").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(sfv_res.status(), StatusCode::OK);
+    let sfv_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(sfv_res.into_body(), 10000).await.unwrap(),
+    )
+    .unwrap();
+    let serialized_sfv = sfv_body["serialized"].as_str().unwrap();
+    assert!(serialized_sfv.contains("priority=1;urgent"));
+    assert!(serialized_sfv.contains("source=cloud-gateway"));
+    assert!(serialized_sfv.contains("cacheable"));
+
+    // Verify parsing back with SfParser
+    let mut parser = syathir::http::SfParser::new(serialized_sfv);
+    let parsed_dict = parser.parse_dictionary().unwrap();
+    assert_eq!(
+        parsed_dict.get("priority").unwrap().item,
+        syathir::http::SfItem::Integer(1)
+    );
+    assert_eq!(
+        parsed_dict.get("priority").unwrap().parameters[0].0,
+        "urgent"
+    );
+    assert_eq!(
+        parsed_dict.get("cacheable").unwrap().item,
+        syathir::http::SfItem::Boolean(true)
+    );
 }

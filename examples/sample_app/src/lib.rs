@@ -133,6 +133,10 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
     // 11. Mailer (in-memory for demo & tests)
     let mail = Mail::in_memory();
 
+    // 12. ACME HTTP-01 Webroot Challenge Store (RFC 8555)
+    let acme_store = AcmeChallengeStore::new();
+    acme_store.register("acme-tok-01", "acme-tok-01.key-auth-xyz");
+
     // ── Return context for tests / workers ────────────────────────────────────
     let context = Arc::new(AppStateContext {
         db: db.clone(),
@@ -171,6 +175,13 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .with_i18n(translator.clone())
         .with_view_engine(view_engine.clone())
         .with_auth(auth)
+        .with_acme_challenge(acme_store)
+        .with_security_txt(
+            SecurityTxtConfig::new("mailto:security@syathir.dev", "2027-12-31T23:59:59Z")
+                .with_canonical("https://syathir.dev/.well-known/security.txt")
+                .with_policy("https://syathir.dev/security-policy")
+                .with_preferred_languages("en, id"),
+        )
         .with_public_dir()
         // ── Application routes ────────────────────────────────────────────────
         .route(
@@ -693,6 +704,30 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                     Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "signature_verified": true }))).into_response(),
                     _ => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "signature_verified": false }))).into_response(),
                 }
+            }),
+        )
+        // ── RFC 9440 Client-Cert mTLS Gateway Header Demo ─────────────────────
+        .route(
+            "/api/mtls-protected",
+            get(|RequireClientCert(cert): RequireClientCert| async move {
+                (StatusCode::OK, Json(serde_json::json!({
+                    "status": "authenticated",
+                    "der_len": cert.der_bytes.len(),
+                    "pem_prefix": &cert.to_pem()[..27]
+                })))
+            }),
+        )
+        // ── RFC 8941 & RFC 9651 Structured Fields for HTTP Demo ───────────────
+        .route(
+            "/api/sfv-demo",
+            get(|| async move {
+                let mut dict = SfDictionary::new();
+                dict.insert("priority", SfValue::new(SfItem::Integer(1)).with_flag("urgent"));
+                dict.insert("source", SfValue::new(SfItem::Token("cloud-gateway".into())));
+                dict.insert("cacheable", SfValue::new(SfItem::Boolean(true)));
+                (StatusCode::OK, Json(serde_json::json!({
+                    "serialized": dict.serialize()
+                })))
             }),
         )
         // ── Mount Catalog Bounded Context ─────────────────────────────────────

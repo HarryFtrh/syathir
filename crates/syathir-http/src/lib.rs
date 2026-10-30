@@ -12,6 +12,7 @@ pub mod csrf;
 pub mod drain;
 pub mod early_data;
 pub mod etag;
+pub mod client_cert;
 pub mod health;
 pub mod http_signatures;
 pub mod idempotency;
@@ -30,20 +31,25 @@ pub mod resource;
 pub mod response;
 pub mod routing;
 pub mod scope;
+pub mod security_txt;
 pub mod server_timing;
 pub mod sign;
 pub mod sse;
+pub mod structured_fields;
 pub mod upload;
 pub mod versioning;
 pub mod ws;
 
-pub use acme::AcmeConfig;
+pub use acme::{acme_challenge_router, AcmeChallengeStore, AcmeConfig};
 pub use broadcast::{
     BroadcastClusterDriver, BroadcastHub, BroadcastMessage, RedisBroadcastClusterDriver,
 };
 pub use cache_control::{CacheControl, WithCacheControl};
 pub use cache_status::{CacheStatus, WithCacheStatus, HEADER_CACHE_STATUS};
 pub use client::{Http, HttpClient, HttpClientError, HttpFake, HttpResponse, RecordedRequest};
+pub use client_cert::{
+    ClientCert, MaybeClientCert, RequireClientCert, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
+};
 pub use client_hints::{
     client_hints_middleware, ClientHints, HEADER_ACCEPT_CH, HEADER_SEC_CH_DPR,
     HEADER_SEC_CH_UA, HEADER_SEC_CH_UA_MOBILE, HEADER_SEC_CH_UA_PLATFORM,
@@ -58,7 +64,11 @@ pub use proxy_status::{ProxyStatus, ProxyStatusError, WithProxyStatus, HEADER_PR
 pub use reporting::{
     browser_reports_handler, BrowserReport, HEADER_REPORTING_ENDPOINTS, REPORTS_JSON_MIME,
 };
+pub use security_txt::{security_txt_router, SecurityTxtConfig};
 pub use sse::{sse, LastEventId, SseEvent, SseStream, HEADER_LAST_EVENT_ID};
+pub use structured_fields::{
+    SfDictionary, SfItem, SfList, SfParser, SfValue,
+};
 pub use versioning::{
     api_version_middleware, ApiVersion, ApiVersionConfig, ApiVersionStrategy,
 };
@@ -390,6 +400,16 @@ impl App {
     /// Store ACME configuration descriptor in application extensions for companion webroot runners.
     pub fn with_acme(self, config: AcmeConfig) -> Self {
         self.layer(axum::Extension(config))
+    }
+
+    /// Mount RFC 8555 ACME HTTP-01 webroot challenge responder at `/.well-known/acme-challenge/{token}`.
+    pub fn with_acme_challenge(self, store: AcmeChallengeStore) -> Self {
+        self.merge(acme_challenge_router(store))
+    }
+
+    /// Mount RFC 9116 `security.txt` endpoint at `/.well-known/security.txt` and `/security.txt`.
+    pub fn with_security_txt(self, config: SecurityTxtConfig) -> Self {
+        self.merge(security_txt_router(config))
     }
 
     /// Enable subdomain-based multi-tenancy isolation (e.g. `acme.example.com` -> tenant "acme").

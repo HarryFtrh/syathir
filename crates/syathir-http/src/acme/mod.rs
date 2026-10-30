@@ -127,6 +127,84 @@ impl Default for AcmeConfig {
     }
 }
 
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use axum::extract::Path;
+use axum::http::{header, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::Router;
+
+/// In-memory & file-based ACME HTTP-01 key authorization storage (RFC 8555 Section 8.3).
+#[derive(Debug, Clone, Default)]
+pub struct AcmeChallengeStore {
+    tokens: Arc<RwLock<HashMap<String, String>>>,
+    webroot_dir: Option<PathBuf>,
+}
+
+impl AcmeChallengeStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_webroot(path: impl Into<PathBuf>) -> Self {
+        Self {
+            tokens: Arc::new(RwLock::new(HashMap::new())),
+            webroot_dir: Some(path.into()),
+        }
+    }
+
+    pub fn register(&self, token: impl Into<String>, key_auth: impl Into<String>) {
+        if let Ok(mut lock) = self.tokens.write() {
+            lock.insert(token.into(), key_auth.into());
+        }
+    }
+
+    pub fn unregister(&self, token: &str) {
+        if let Ok(mut lock) = self.tokens.write() {
+            lock.remove(token);
+        }
+    }
+
+    pub fn resolve(&self, token: &str) -> Option<String> {
+        // First check in-memory tokens
+        if let Ok(lock) = self.tokens.read() {
+            if let Some(val) = lock.get(token) {
+                return Some(val.clone());
+            }
+        }
+        // Then check webroot on disk if configured
+        if let Some(ref webroot) = self.webroot_dir {
+            let challenge_file = webroot.join(".well-known/acme-challenge").join(token);
+            if let Ok(content) = std::fs::read_to_string(challenge_file) {
+                return Some(content.trim().to_string());
+            }
+        }
+        None
+    }
+}
+
+/// Create an Axum router for RFC 8555 HTTP-01 challenge responder.
+pub fn acme_challenge_router(store: AcmeChallengeStore) -> Router {
+    Router::new().route(
+        "/.well-known/acme-challenge/{token}",
+        get(move |Path(token): Path<String>| {
+            let store = store.clone();
+            async move {
+                match store.resolve(&token) {
+                    Some(key_auth) => (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                        key_auth,
+                    )
+                        .into_response(),
+                    None => (StatusCode::NOT_FOUND, "ACME challenge token not found").into_response(),
+                }
+            }
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +220,19 @@ mod tests {
         assert_eq!(config.domains[1], "api.example.com");
         assert_eq!(config.contact_email, "dev@example.com");
         assert!(!config.production);
+    }
+
+    #[test]
+    fn test_acme_challenge_store() {
+        let store = AcmeChallengeStore::new();
+        store.register("test-token-123", "test-token-123.auth-key-456");
+        assert_eq!(
+            store.resolve("test-token-123"),
+            Some("test-token-123.auth-key-456".to_string())
+        );
+        assert_eq!(store.resolve("unknown-token"), None);
+
+        store.unregister("test-token-123");
+        assert_eq!(store.resolve("test-token-123"), None);
     }
 }
