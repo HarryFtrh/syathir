@@ -11,6 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use syathir_core::AppState;
 
+use crate::jwks::JwksSet;
 use crate::session::{
     build_clear_session_cookie_with_config, build_session_cookie_with_config,
     extract_session_token_with_name,
@@ -26,6 +27,7 @@ use crate::{Auth, AuthUser, Credentials, User};
 /// - `POST /auth/reset-password`
 /// - `POST /auth/introspect` (IETF RFC 7662)
 /// - `GET /.well-known/oauth-authorization-server` (IETF RFC 8414)
+/// - `GET /.well-known/jwks.json` (IETF RFC 7517)
 pub fn router() -> Router {
     Router::new()
         .route("/login", post(login))
@@ -38,6 +40,8 @@ pub fn router() -> Router {
         .route("/.well-known/oauth-authorization-server", get(oauth_metadata))
         .route("/.well-known/openid-configuration", get(oauth_metadata))
         .route("/oauth-authorization-server", get(oauth_metadata))
+        .route("/.well-known/jwks.json", get(jwks_handler))
+        .route("/jwks.json", get(jwks_handler))
 }
 
 /// IETF RFC 8414 OAuth 2.0 Authorization Server Metadata response.
@@ -45,12 +49,22 @@ pub fn router() -> Router {
 pub struct OAuthMetadata {
     pub issuer: String,
     pub token_endpoint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jwks_uri: Option<String>,
     pub introspection_endpoint: String,
     pub revocation_endpoint: String,
     pub userinfo_endpoint: String,
     pub response_types_supported: Vec<String>,
     pub grant_types_supported: Vec<String>,
     pub token_endpoint_auth_methods_supported: Vec<String>,
+}
+
+/// `GET /.well-known/jwks.json` (IETF RFC 7517 JSON Web Key Set).
+pub async fn jwks_handler(jwks: Option<Extension<Arc<JwksSet>>>) -> Json<JwksSet> {
+    match jwks {
+        Some(Extension(set)) => Json((*set).clone()),
+        None => Json(JwksSet::default()),
+    }
 }
 
 /// `GET /.well-known/oauth-authorization-server` & `GET /.well-known/openid-configuration`.
@@ -73,6 +87,7 @@ pub async fn oauth_metadata(headers: HeaderMap) -> Json<OAuthMetadata> {
     Json(OAuthMetadata {
         issuer: clean_base.to_string(),
         token_endpoint: format!("{clean_base}/auth/login"),
+        jwks_uri: Some(format!("{clean_base}/.well-known/jwks.json")),
         introspection_endpoint: format!("{clean_base}/auth/introspect"),
         revocation_endpoint: format!("{clean_base}/auth/logout"),
         userinfo_endpoint: format!("{clean_base}/auth/me"),

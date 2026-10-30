@@ -614,3 +614,46 @@ async fn test_rfc7662_token_introspection() {
     let body_invalid: Value = serde_json::from_slice(&bytes_invalid).unwrap();
     assert_eq!(body_invalid["active"], false);
 }
+
+#[tokio::test]
+async fn test_rfc8414_oauth_metadata_and_rfc7517_jwks() {
+    let jwks = Arc::new(
+        syathir_auth::JwksSet::new()
+            .with_key(syathir_auth::JwksKey::rsa("key-1", "RS256", "modulus_sample", "AQAB")),
+    );
+
+    let app = Router::new()
+        .nest("/auth", auth_router())
+        .layer(axum::Extension(jwks.clone()));
+
+    // 1. Discovery metadata
+    let req = Request::builder()
+        .uri("/auth/.well-known/oauth-authorization-server")
+        .header("host", "api.example.com")
+        .body(Body::empty())
+        .unwrap();
+
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["issuer"], "https://api.example.com");
+    assert_eq!(
+        body["jwks_uri"],
+        "https://api.example.com/.well-known/jwks.json"
+    );
+
+    // 2. JWKS endpoint
+    let req_jwks = Request::builder()
+        .uri("/auth/.well-known/jwks.json")
+        .body(Body::empty())
+        .unwrap();
+
+    let res_jwks = app.oneshot(req_jwks).await.unwrap();
+    assert_eq!(res_jwks.status(), StatusCode::OK);
+    let jwks_bytes = to_bytes(res_jwks.into_body(), usize::MAX).await.unwrap();
+    let jwks_body: Value = serde_json::from_slice(&jwks_bytes).unwrap();
+    assert_eq!(jwks_body["keys"][0]["kid"], "key-1");
+    assert_eq!(jwks_body["keys"][0]["kty"], "RSA");
+    assert_eq!(jwks_body["keys"][0]["alg"], "RS256");
+}

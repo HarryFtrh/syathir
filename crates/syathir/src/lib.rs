@@ -135,7 +135,8 @@ pub use syathir_http::{
     StatusCode, UploadConfig, UploadedFile, Uri, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
     HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, JSONLINES_MIME, NDJSON_MIME, ndjson, Ndjson,
     NdjsonStream, ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES,
-    HEADER_RANGE,
+    HEADER_RANGE, render_sitemap_xml, robots_txt_router, sitemap_xml_router, RobotsConfig,
+    RobotsGroup, SitemapUrl,
 };
 #[cfg(feature = "module")]
 pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
@@ -245,6 +246,7 @@ pub mod prelude {
         verify_reset_token, Argon2Hasher, Auth, AuthUser, Credentials, CurrentUser, Hasher,
         LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, SocialProvider,
         SocialUser, Socialite, ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord,
+        JwksKey, JwksSet,
         SESSION_COOKIE_NAME,
     };
     #[cfg(all(feature = "auth", feature = "database-auth"))]
@@ -395,7 +397,13 @@ pub mod prelude {
         RawQuery,
         Redirect,
         render_scalar_html,
+        render_sitemap_xml,
         render_swagger_html,
+        robots_txt_router,
+        sitemap_xml_router,
+        RobotsConfig,
+        RobotsGroup,
+        SitemapUrl,
         Request,
         Response,
         Route,

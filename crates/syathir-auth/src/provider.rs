@@ -443,6 +443,7 @@ impl UserProvider for DatabaseUserProvider {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "database")]
     use super::*;
 
     #[cfg(feature = "database")]

@@ -31,6 +31,7 @@ pub mod rate_limit;
 pub mod reporting;
 pub mod resource;
 pub mod response;
+pub mod robots;
 pub mod routing;
 pub mod scope;
 pub mod security_txt;
@@ -69,6 +70,10 @@ pub use range::{
 };
 pub use reporting::{
     browser_reports_handler, BrowserReport, HEADER_REPORTING_ENDPOINTS, REPORTS_JSON_MIME,
+};
+pub use robots::{
+    render_sitemap_xml, robots_txt_router, sitemap_xml_router, RobotsConfig, RobotsGroup,
+    SitemapUrl,
 };
 pub use security_txt::{security_txt_router, SecurityTxtConfig};
 pub use sse::{sse, LastEventId, SseEvent, SseStream, HEADER_LAST_EVENT_ID};

@@ -4,6 +4,7 @@
 
 pub mod extract;
 pub mod hasher;
+pub mod jwks;
 pub mod passkey;
 pub mod provider;
 pub mod reset;
@@ -17,6 +18,7 @@ pub mod totp;
 pub use extract::{bearer_auth, AuthUser, CurrentUser, MaybeUser};
 pub use syathir_core::IsolationScopes;
 pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
+pub use jwks::{JwksKey, JwksSet};
 pub use passkey::{
     AllowedCredential, AuthenticatorSelection, CredParam, PasskeyAuthenticationChallenge,
     PasskeyRegistrationChallenge, PasskeyUser, RelyingParty, StoredPasskeyCredential,
