@@ -20,6 +20,7 @@ pub mod limiter;
 pub mod maintenance;
 pub mod metrics;
 pub mod middleware;
+pub mod ndjson;
 pub mod openapi_ui;
 pub mod pagination;
 pub mod problem;
@@ -60,6 +61,7 @@ pub use early_data::{early_data_middleware, EarlyData, HEADER_EARLY_DATA};
 pub use http_signatures::{
     HttpMessageSigner, DEFAULT_SIGNATURE_TOLERANCE_SECS, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
 };
+pub use ndjson::{ndjson, JSONLINES_MIME, NDJSON_MIME, Ndjson, NdjsonStream};
 pub use proxy_status::{ProxyStatus, ProxyStatusError, WithProxyStatus, HEADER_PROXY_STATUS};
 pub use reporting::{
     browser_reports_handler, BrowserReport, HEADER_REPORTING_ENDPOINTS, REPORTS_JSON_MIME,

@@ -2,10 +2,14 @@
 
 use crate::locale::{parse_accept_language, Locale};
 use axum::extract::Request;
+use axum::http::{header, HeaderValue};
 use axum::middleware::Next;
 use axum::response::Response;
 
 /// Inspects request query `?lang=...` or `Accept-Language` header and injects `Locale` into request extensions.
+///
+/// Dual-emits RFC 9110 Section 8.7 [`Content-Language`] and RFC 9110 Section 12.5.5 [`Vary: Accept-Language`]
+/// on the response to enable standard CDN caching, client content negotiation, and SEO indexing.
 pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
     // 1. Check query parameter ?lang= (must be <= 16 chars and valid ASCII alphanumeric/hyphen/underscore)
     let query_lang = req.uri().query().and_then(|q| {
@@ -48,6 +52,33 @@ pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
         default_locale
     };
 
-    req.extensions_mut().insert(Locale(detected));
-    next.run(req).await
+    req.extensions_mut().insert(Locale(detected.clone()));
+    let mut response = next.run(req).await;
+
+    // RFC 9110 Section 8.7: Content-Language
+    if let Ok(val) = HeaderValue::from_str(&detected) {
+        response
+            .headers_mut()
+            .entry(header::CONTENT_LANGUAGE)
+            .or_insert(val);
+    }
+
+    // RFC 9110 Section 12.5.5: Vary Accept-Language
+    match response.headers_mut().entry(header::VARY) {
+        axum::http::header::Entry::Occupied(mut entry) => {
+            if let Ok(existing) = entry.get().to_str() {
+                if !existing.to_lowercase().contains("accept-language") {
+                    let combined = format!("{}, Accept-Language", existing);
+                    if let Ok(new_val) = HeaderValue::from_str(&combined) {
+                        entry.insert(new_val);
+                    }
+                }
+            }
+        }
+        axum::http::header::Entry::Vacant(entry) => {
+            entry.insert(HeaderValue::from_static("Accept-Language"));
+        }
+    }
+
+    response
 }

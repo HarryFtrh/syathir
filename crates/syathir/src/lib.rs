@@ -133,7 +133,8 @@ pub use syathir_http::{
     RateLimiterConfig, RawQuery, Redirect, Request, RequireClientCert, Response, Route, Router,
     SecurityTxtConfig, SfDictionary, SfItem, SfList, SfParser, SfValue, SortDirection, State,
     StatusCode, UploadConfig, UploadedFile, Uri, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
-    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
+    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, JSONLINES_MIME, NDJSON_MIME, ndjson, Ndjson,
+    NdjsonStream,
 };
 #[cfg(feature = "module")]
 pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
@@ -368,6 +369,11 @@ pub mod prelude {
         MethodFilter,
         MethodRouter,
         MultipartForm,
+        ndjson,
+        Ndjson,
+        NdjsonStream,
+        NDJSON_MIME,
+        JSONLINES_MIME,
         Next,
         OptionalLocationContext,
         OptionalScopeContext,

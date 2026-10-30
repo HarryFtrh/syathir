@@ -728,7 +728,8 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert!(cc_hdr.contains("max-age=3600"));
     assert!(cc_hdr.contains("stale-while-revalidate=60"));
     let vary_hdr = cache_res.headers().get("vary").unwrap().to_str().unwrap();
-    assert_eq!(vary_hdr, "Accept-Encoding, Origin");
+    assert!(vary_hdr.contains("Accept-Encoding"));
+    assert!(vary_hdr.contains("Origin"));
 
     // B. Standard Webhooks (standardwebhooks.com) verification
     let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";

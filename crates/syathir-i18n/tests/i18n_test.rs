@@ -89,6 +89,16 @@ async fn test_locale_middleware_detection() {
 
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get("content-language").and_then(|v| v.to_str().ok()),
+        Some("id")
+    );
+    assert!(res
+        .headers()
+        .get("vary")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.contains("Accept-Language"))
+        .unwrap_or(false));
     let body = axum::body::to_bytes(res.into_body(), 100).await.unwrap();
     assert_eq!(String::from_utf8(body.to_vec()).unwrap(), "id");
 
@@ -101,6 +111,13 @@ async fn test_locale_middleware_detection() {
 
     let res_override = app.oneshot(req_override).await.unwrap();
     assert_eq!(res_override.status(), StatusCode::OK);
+    assert_eq!(
+        res_override
+            .headers()
+            .get("content-language")
+            .and_then(|v| v.to_str().ok()),
+        Some("ja")
+    );
     let body_override = axum::body::to_bytes(res_override.into_body(), 100)
         .await
         .unwrap();
