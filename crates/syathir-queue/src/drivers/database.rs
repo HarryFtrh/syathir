@@ -173,8 +173,22 @@ impl DatabaseQueue {
         payload: &str,
         max_retries: u32,
     ) -> Result<String> {
+        self.push_payload_delay_conn(conn, name, payload, max_retries, 0)
+            .await
+    }
+
+    /// Push a job payload with an optional delay in milliseconds within an active connection/transaction.
+    pub async fn push_payload_delay_conn<C: sea_orm::ConnectionTrait>(
+        &self,
+        conn: &C,
+        name: &str,
+        payload: &str,
+        max_retries: u32,
+        delay_ms: u64,
+    ) -> Result<String> {
         use sea_orm::Statement;
         let now = current_timestamp_ms() as i64;
+        let available_at = (current_timestamp_ms().saturating_add(delay_ms)) as i64;
         // Lexicographically sortable id (`job-<ms>-<seq>-<rand>`) so `ORDER BY available_at, id`
         // yields FIFO order. A bare UUIDv4 id made the dequeue order effectively random.
         let seq = JOB_COUNTER.fetch_add(1, Ordering::SeqCst) % 10_000_000_000;
@@ -201,7 +215,7 @@ impl DatabaseQueue {
                 payload.to_string().into(),
                 0.into(),
                 (max_retries as i64).into(),
-                now.into(),
+                available_at.into(),
             ],
         );
 
@@ -731,7 +745,10 @@ impl Queue for DatabaseQueue {
         let payload = job.serialize_payload()?;
         let retries = job.max_retries();
         let backoff = job.base_backoff_ms();
-        let id = self.push_payload(name, &payload, retries).await?;
+        let delay_ms = job.delay_ms();
+        let id = self
+            .push_payload_delay_conn(&self.db, name, &payload, retries, delay_ms)
+            .await?;
         if let Ok(mut map) = self.job_backoffs.write() {
             map.insert(id, backoff);
             map.insert(name.to_string(), backoff);
@@ -754,8 +771,9 @@ impl Queue for DatabaseQueue {
             let payload = job.serialize_payload()?;
             let retries = job.max_retries();
             let backoff = job.base_backoff_ms();
+            let delay_ms = job.delay_ms();
             let id = self
-                .push_payload_conn(&txn, name, &payload, retries)
+                .push_payload_delay_conn(&txn, name, &payload, retries, delay_ms)
                 .await?;
             if let Ok(mut map) = self.job_backoffs.write() {
                 map.insert(id, backoff);

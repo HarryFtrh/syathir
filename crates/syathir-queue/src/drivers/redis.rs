@@ -136,6 +136,18 @@ impl RedisQueue {
         max_retries: u32,
         base_backoff_ms: u64,
     ) -> Result<String> {
+        self.push_payload_with_delay_and_backoff(name, payload, max_retries, base_backoff_ms, 0)
+            .await
+    }
+
+    pub async fn push_payload_with_delay_and_backoff(
+        &self,
+        name: &str,
+        payload: &str,
+        max_retries: u32,
+        base_backoff_ms: u64,
+        delay_ms: u64,
+    ) -> Result<String> {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
 
@@ -147,7 +159,7 @@ impl RedisQueue {
             payload: payload.to_string(),
             attempts: 0,
             max_attempts: max_retries,
-            available_at_ms: current_timestamp_ms(),
+            available_at_ms: current_timestamp_ms().saturating_add(delay_ms),
             base_backoff_ms,
             leased_at_ms: None,
             traceparent: None,
@@ -430,7 +442,8 @@ impl Queue for RedisQueue {
         let payload = job.serialize_payload()?;
         let retries = job.max_retries();
         let backoff_ms = job.base_backoff_ms();
-        self.push_payload_with_backoff(name, &payload, retries, backoff_ms)
+        let delay_ms = job.delay_ms();
+        self.push_payload_with_delay_and_backoff(name, &payload, retries, backoff_ms, delay_ms)
             .await?;
         Ok(())
     }
@@ -445,6 +458,7 @@ impl Queue for RedisQueue {
         for job in jobs {
             let id = uuid::Uuid::new_v4().to_string();
             let payload_str = job.serialize_payload()?;
+            let delay_ms = job.delay_ms();
             let job_payload = JobPayload {
                 id,
                 name: job.job_name().to_string(),
@@ -452,7 +466,7 @@ impl Queue for RedisQueue {
                 payload: payload_str,
                 attempts: 0,
                 max_attempts: job.max_retries(),
-                available_at_ms: now,
+                available_at_ms: now.saturating_add(delay_ms),
                 base_backoff_ms: job.base_backoff_ms(),
                 leased_at_ms: None,
                 traceparent: None,

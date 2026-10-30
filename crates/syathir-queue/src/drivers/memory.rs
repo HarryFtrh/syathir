@@ -67,6 +67,10 @@ impl Job for LeasedMemoryJob {
     fn unique_for_secs(&self) -> u64 {
         self.job.unique_for_secs()
     }
+
+    fn delay_ms(&self) -> u64 {
+        self.job.delay_ms()
+    }
 }
 
 
@@ -262,20 +266,23 @@ impl Queue for MemoryQueue {
         let queue_name = job.queue_name().to_string();
         let max_retries = job.max_retries();
 
+        let delay_ms = job.delay_ms();
+        let available_at_ms = current_timestamp_ms().saturating_add(delay_ms);
+
         let metadata = JobMetadata {
             job_id,
             queue: queue_name,
             job_name: job_name.clone(),
             attempts: 0,
             max_attempts: max_retries,
-            available_at_ms: current_timestamp_ms(),
+            available_at_ms,
             failed_at_ms: None,
             last_error: None,
             traceparent: None,
             baggage: None,
         };
 
-        tracing::debug!(job_id = %metadata.job_id, job = %job_name, "queue push");
+        tracing::debug!(job_id = %metadata.job_id, job = %job_name, delay_ms, "queue push");
         self.inner.lock().await.push_back(JobEnvelope {
             job: Arc::new(job),
             metadata,
@@ -294,6 +301,8 @@ impl Queue for MemoryQueue {
             let job_name = job.job_name().to_string();
             let queue_name = job.queue_name().to_string();
             let max_retries = job.max_retries();
+            let delay_ms = job.delay_ms();
+            let available_at_ms = now.saturating_add(delay_ms);
             envelopes.push(JobEnvelope {
                 job: Arc::new(job),
                 metadata: JobMetadata {
@@ -302,7 +311,7 @@ impl Queue for MemoryQueue {
                     job_name,
                     attempts: 0,
                     max_attempts: max_retries,
-                    available_at_ms: now,
+                    available_at_ms,
                     failed_at_ms: None,
                     last_error: None,
                     traceparent: None,

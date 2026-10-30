@@ -138,11 +138,12 @@ impl From<SyathirError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = ApiErrorBody {
-            success: false,
-            message: self.message,
-        };
-        (self.status, Json(body)).into_response()
+        let title = self.status.canonical_reason().unwrap_or("Error");
+        let problem = crate::problem::ProblemDetails::new(self.status, title)
+            .detail(self.message.clone())
+            .extension("success", false)
+            .extension("message", self.message);
+        problem.into_response()
     }
 }
 

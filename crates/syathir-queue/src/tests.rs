@@ -580,5 +580,41 @@ mod database_queue_tests {
         assert_eq!(after_stats.pending, 2);
         assert_eq!(after_stats.in_flight, 0);
     }
+
+    #[tokio::test]
+    async fn test_delayed_job_execution() {
+        struct DelayedJob {
+            delay_ms: u64,
+        }
+
+        #[async_trait]
+        impl Job for DelayedJob {
+            async fn handle(&self) -> Result<()> {
+                Ok(())
+            }
+            fn job_name(&self) -> &str {
+                "delayed_job"
+            }
+            fn delay_ms(&self) -> u64 {
+                self.delay_ms
+            }
+        }
+
+        let queue = Arc::new(MemoryQueue::new());
+        // Push a job delayed by 150ms
+        queue.push(Box::new(DelayedJob { delay_ms: 150 })).await.unwrap();
+
+        // Immediately popping or draining should find nothing available
+        assert!(queue.pop().await.unwrap().is_none());
+        assert_eq!(queue.drain(1).await.unwrap(), 0);
+
+        // Wait until delay elapses
+        tokio::time::sleep(tokio::time::Duration::from_millis(160)).await;
+
+        // Now the job is ready
+        let popped = queue.pop().await.unwrap();
+        assert!(popped.is_some());
+        assert_eq!(popped.unwrap().job_name(), "delayed_job");
+    }
 }
 

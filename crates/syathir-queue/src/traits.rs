@@ -62,6 +62,11 @@ pub trait Job: Send + Sync {
     fn unique_for_secs(&self) -> u64 {
         300
     }
+
+    /// Delay before this job becomes available for worker polling, in milliseconds (default: 0 = immediate).
+    fn delay_ms(&self) -> u64 {
+        0
+    }
 }
 
 
