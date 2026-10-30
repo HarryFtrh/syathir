@@ -87,6 +87,12 @@ impl Serialize for ResourceObject {
     }
 }
 
+impl axum::response::IntoResponse for ResourceObject {
+    fn into_response(self) -> axum::response::Response {
+        axum::Json(self.map).into_response()
+    }
+}
+
 /// Transform a domain model into a presentation resource.
 pub trait Resource: Sized {
     type Model;

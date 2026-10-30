@@ -48,6 +48,11 @@ pub use syathir_sign as sign;
 pub use syathir_storage as storage;
 #[cfg(feature = "validation")]
 pub use syathir_validation as validation;
+#[cfg(feature = "validation")]
+pub use syathir_validation::{
+    validator, FormReq, FormRequest, FormRequestRejection, Validate, Validated, ValidatedForm,
+    ValidatedPath, ValidatedQuery, ValidationError, ValidationErrors, ValidationRejection,
+};
 #[cfg(feature = "view")]
 pub use syathir_view as view;
 
@@ -136,7 +141,8 @@ pub use syathir_http::{
     HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, JSONLINES_MIME, NDJSON_MIME, ndjson, Ndjson,
     NdjsonStream, ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES,
     HEADER_RANGE, render_sitemap_xml, robots_txt_router, sitemap_xml_router, RobotsConfig,
-    RobotsGroup, SitemapUrl,
+    RobotsGroup, SitemapUrl, Resource, ResourceObject, signed_middleware, UrlSigner,
+    ValidSignature, WebhookVerifier,
 };
 #[cfg(feature = "module")]
 pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
@@ -404,6 +410,8 @@ pub mod prelude {
         RobotsConfig,
         RobotsGroup,
         SitemapUrl,
+        signed_middleware,
+        ValidSignature,
         Request,
         Response,
         Route,
@@ -560,8 +568,8 @@ pub mod prelude {
     };
     #[cfg(feature = "validation")]
     pub use syathir_validation::{
-        validator, FormReq, FormRequest, FormRequestRejection, Validate, Validated,
-        ValidationError, ValidationErrors, ValidationRejection,
+        validator, FormReq, FormRequest, FormRequestRejection, Validate, Validated, ValidatedForm,
+        ValidatedPath, ValidatedQuery, ValidationError, ValidationErrors, ValidationRejection,
     };
     #[cfg(feature = "view")]
     pub use syathir_view::{render, render_template, view, ViewEngine};

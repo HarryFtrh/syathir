@@ -96,6 +96,100 @@ impl UrlSigner {
     }
 }
 
+use axum::extract::{FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+
+/// Axum extractor that asserts the request URI was cryptographically signed with [`UrlSigner`].
+///
+/// Rejects with HTTP 403 Forbidden and RFC 9457 `application/problem+json` if signature is invalid,
+/// missing, or expired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidSignature;
+
+impl<S: Send + Sync> FromRequestParts<S> for ValidSignature {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let signer = parts
+            .extensions
+            .get::<UrlSigner>()
+            .cloned()
+            .or_else(|| std::env::var("APP_KEY").ok().map(UrlSigner::new));
+
+        let Some(signer) = signer else {
+            let body = json!({
+                "type": "https://syathir.dev/errors/missing-signer",
+                "title": "URL Signer Not Configured",
+                "status": 500,
+                "detail": "Application key or UrlSigner extension is not available"
+            });
+            let mut res = (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(body)).into_response();
+            res.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/problem+json"),
+            );
+            return Err(res);
+        };
+
+        let path_and_query = parts
+            .uri
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .unwrap_or("");
+
+        match signer.validate(path_and_query) {
+            Ok(true) => Ok(ValidSignature),
+            Ok(false) => {
+                let body = json!({
+                    "type": "https://syathir.dev/errors/invalid-signature",
+                    "title": "Invalid or Expired Signature",
+                    "status": 403,
+                    "detail": "The signed URL signature is invalid or has expired."
+                });
+                let mut res = (StatusCode::FORBIDDEN, axum::Json(body)).into_response();
+                res.headers_mut().insert(
+                    axum::http::header::CONTENT_TYPE,
+                    axum::http::HeaderValue::from_static("application/problem+json"),
+                );
+                Err(res)
+            }
+            Err(e) => {
+                let body = json!({
+                    "type": "https://syathir.dev/errors/malformed-signed-url",
+                    "title": "Malformed Signed URL",
+                    "status": 400,
+                    "detail": e.to_string()
+                });
+                let mut res = (StatusCode::BAD_REQUEST, axum::Json(body)).into_response();
+                res.headers_mut().insert(
+                    axum::http::header::CONTENT_TYPE,
+                    axum::http::HeaderValue::from_static("application/problem+json"),
+                );
+                Err(res)
+            }
+        }
+    }
+}
+
+/// Axum middleware that validates incoming request signed URLs.
+pub async fn signed_middleware(req: Request, next: Next) -> Response {
+    let (mut parts, body) = req.into_parts();
+    match ValidSignature::from_request_parts(&mut parts, &()).await {
+        Ok(_) => {
+            let req = Request::from_parts(parts, body);
+            next.run(req).await
+        }
+        Err(rejection) => rejection,
+    }
+}
+
 fn canonical(path: &str, params: &BTreeMap<String, String>) -> String {
     format!("{path}?{}", encode_query(params))
 }
@@ -193,5 +287,58 @@ mod tests {
         let signed = signer.sign("/download?file=report.pdf&mode=inline", params, 60).unwrap();
         assert_eq!(signed.matches('?').count(), 1);
         assert!(signer.validate(&signed).unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_signed_middleware_and_valid_signature_extractor() {
+        use axum::routing::get;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        let signer = UrlSigner::new("test-key-32-bytes-long-secret");
+        let app = Router::new()
+            .route(
+                "/protected",
+                get(|_: ValidSignature| async { "access_granted" }),
+            )
+            .layer(axum::Extension(signer.clone()));
+
+        // 1. Valid signed link
+        let mut params = BTreeMap::new();
+        params.insert("action".to_string(), "unsubscribe".to_string());
+        let signed_url = signer.sign("/protected", params, 300).unwrap();
+
+        let req = Request::builder()
+            .uri(&signed_url)
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        assert_eq!(body, "access_granted");
+
+        // 2. Tampered query parameter
+        let tampered_url = format!("{signed_url}&tampered=true");
+        let req_tampered = Request::builder()
+            .uri(&tampered_url)
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let res_tampered = app.clone().oneshot(req_tampered).await.unwrap();
+        assert_eq!(res_tampered.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            res_tampered.headers().get("content-type").unwrap(),
+            "application/problem+json"
+        );
+
+        // 3. Unsigned request
+        let req_unsigned = Request::builder()
+            .uri("/protected")
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let res_unsigned = app.oneshot(req_unsigned).await.unwrap();
+        assert_eq!(res_unsigned.status(), StatusCode::BAD_REQUEST);
     }
 }

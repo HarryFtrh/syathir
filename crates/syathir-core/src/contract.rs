@@ -35,6 +35,18 @@ impl<T: ?Sized + Send + Sync + 'static> From<Arc<T>> for Contract<T> {
     }
 }
 
+impl<T: ?Sized + Send + Sync + 'static> AsRef<T> for Contract<T> {
+    fn as_ref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Default + Send + Sync + 'static> Default for Contract<T> {
+    fn default() -> Self {
+        Self(Arc::new(T::default()))
+    }
+}
+
 /// Trait for cross-module service contracts.
 pub trait ServiceContract: Send + Sync + 'static {
     /// Return the contract name, defaulting to the type name.

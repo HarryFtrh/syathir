@@ -102,8 +102,9 @@ pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDi
 pub use queue_ui::{queue_dashboard_routes, render_queue_dashboard_html, QueueDashboardState};
 pub use resource::{Resource, ResourceObject};
 pub use sign::{
-    UrlSigner, WebhookVerifier, HEADER_WEBHOOK_ID, HEADER_WEBHOOK_SIGNATURE,
-    HEADER_WEBHOOK_TIMESTAMP,
+    signed_middleware, UrlSigner, ValidSignature, WebhookVerifier, HEADER_WEBHOOK_ID,
+    HEADER_WEBHOOK_SIGNATURE, HEADER_WEBHOOK_TIMESTAMP, SIGNED_URL_EXPIRES_PARAM,
+    SIGNED_URL_SIGNATURE_PARAM,
 };
 pub use etag::{compute_etag, etag_middleware, matches_if_none_match};
 pub use problem::{InvalidParam, ProblemDetails, PROBLEM_JSON_MIME};
