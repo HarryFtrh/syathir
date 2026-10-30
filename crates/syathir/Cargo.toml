@@ -40,8 +40,10 @@ default = [
     "database-queue",
     "database-notification",
     "database-auth",
+    "database-feature",
+    "database-schedule",
 ]
-full = ["default", "production-drivers", "socialite"]
+full = ["default", "production-drivers", "socialite", "redis-schedule"]
 
 http = ["dep:syathir-http", "dep:axum"]
 scout = ["dep:syathir-scout"]
@@ -52,6 +54,7 @@ event = ["dep:syathir-event"]
 seeder = ["dep:syathir-seeder"]
 i18n = ["dep:syathir-i18n"]
 feature = ["dep:syathir-feature"]
+database-feature = ["feature", "syathir-feature/database", "orm"]
 auth = ["dep:syathir-auth", "http"]
 database-auth = ["auth", "syathir-auth/database", "orm"]
 socialite = ["auth", "syathir-auth/socialite"]
@@ -65,6 +68,8 @@ mail = ["dep:syathir-mail"]
 notify = ["dep:syathir-notify", "mail"]
 queue = ["dep:syathir-queue"]
 schedule = ["dep:syathir-schedule"]
+database-schedule = ["schedule", "syathir-schedule/database-lock", "orm"]
+redis-schedule = ["schedule", "syathir-schedule/redis-lock"]
 storage = ["dep:syathir-storage"]
 sign = ["dep:syathir-sign"]
 view = ["dep:syathir-view"]

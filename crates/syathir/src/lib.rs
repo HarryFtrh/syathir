@@ -17,7 +17,9 @@ pub use syathir_core as core;
 #[cfg(feature = "feature")]
 pub use syathir_feature as feature;
 #[cfg(feature = "feature")]
-pub use syathir_feature::{Feature, FeatureManager, FeatureFake};
+pub use syathir_feature::{Feature, FeatureDriver, FeatureFake, FeatureManager, MemoryFeatureDriver};
+#[cfg(all(feature = "feature", feature = "database-feature"))]
+pub use syathir_feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
 #[cfg(feature = "http")]
 pub use syathir_http as http;
 #[cfg(feature = "http")]
@@ -238,7 +240,9 @@ pub mod prelude {
         SESSION_COOKIE_NAME,
     };
     #[cfg(all(feature = "auth", feature = "database-auth"))]
-    pub use syathir_auth::DatabaseTokenStore;
+    pub use syathir_auth::{DatabaseTokenStore, DatabaseUserProvider, DEFAULT_USER_TABLE};
+    #[cfg(all(feature = "feature", feature = "database-feature"))]
+    pub use syathir_feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
     #[cfg(all(feature = "cache", feature = "http"))]
     pub use syathir_cache::swr_cache_control_middleware;
     #[cfg(all(feature = "cache", feature = "redis-cache"))]
@@ -492,7 +496,13 @@ pub mod prelude {
         PaginatedResponse, PaginationMeta, PaginationQuery, Resource, ResourceObject,
     };
     #[cfg(feature = "schedule")]
-    pub use syathir_schedule::{job, Schedule, Task, Trigger};
+    pub use syathir_schedule::{
+        job, InMemoryScheduleLockDriver, Schedule, ScheduleLockDriver, Task, Trigger,
+    };
+    #[cfg(all(feature = "schedule", feature = "database-schedule"))]
+    pub use syathir_schedule::{DatabaseScheduleLockDriver, DEFAULT_SCHEDULE_LOCKS_TABLE};
+    #[cfg(all(feature = "schedule", feature = "redis-schedule"))]
+    pub use syathir_schedule::RedisScheduleLockDriver;
     #[cfg(all(feature = "scout", feature = "meilisearch"))]
     pub use syathir_scout::MeilisearchEngine;
     #[cfg(feature = "scout")]

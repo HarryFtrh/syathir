@@ -5,9 +5,14 @@ edition.workspace = true
 license.workspace = true
 description = "Feature flags and gradual rollout engine for Syathir (Pennant-style)"
 
+[features]
+default = []
+database = ["dep:sea-orm"]
+
 [dependencies]
 syathir-core = { workspace = true }
 async-trait = { workspace = true }
+sea-orm = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
@@ -16,3 +21,4 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+syathir-orm = { workspace = true }

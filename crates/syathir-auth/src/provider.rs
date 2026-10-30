@@ -139,3 +139,347 @@ impl UserProvider for MemoryUserProvider {
         }
     }
 }
+
+#[cfg(feature = "database")]
+pub const DEFAULT_USER_TABLE: &str = "users";
+
+#[cfg(feature = "database")]
+/// Database user provider backed by SeaORM connection for SQL databases.
+#[derive(Clone)]
+pub struct DatabaseUserProvider {
+    db: sea_orm::DatabaseConnection,
+    table_name: String,
+    id_column: String,
+    email_column: String,
+    name_column: String,
+    password_column: String,
+    role_column: String,
+    is_active_column: String,
+}
+
+#[cfg(feature = "database")]
+impl DatabaseUserProvider {
+    /// Create new `DatabaseUserProvider` with default column names.
+    pub fn new(db: sea_orm::DatabaseConnection) -> Self {
+        Self {
+            db,
+            table_name: DEFAULT_USER_TABLE.to_string(),
+            id_column: "id".to_string(),
+            email_column: "email".to_string(),
+            name_column: "name".to_string(),
+            password_column: "password".to_string(),
+            role_column: "role".to_string(),
+            is_active_column: "is_active".to_string(),
+        }
+    }
+
+    /// Set custom users table name.
+    pub fn with_table(mut self, table_name: impl Into<String>) -> Self {
+        self.table_name = table_name.into();
+        self
+    }
+
+    /// Set custom column names.
+    pub fn with_columns(
+        mut self,
+        id_col: impl Into<String>,
+        email_col: impl Into<String>,
+        name_col: impl Into<String>,
+        password_col: impl Into<String>,
+        role_col: impl Into<String>,
+        is_active_col: impl Into<String>,
+    ) -> Self {
+        self.id_column = id_col.into();
+        self.email_column = email_col.into();
+        self.name_column = name_col.into();
+        self.password_column = password_col.into();
+        self.role_column = role_col.into();
+        self.is_active_column = is_active_col.into();
+        self
+    }
+
+    /// Ensure users table exists in database (convenience helper for test environments).
+    pub async fn ensure_table(&self) -> Result<()> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let id_col = &self.id_column;
+        let email_col = &self.email_column;
+        let name_col = &self.name_column;
+        let password_col = &self.password_column;
+        let role_col = &self.role_column;
+        let is_active_col = &self.is_active_column;
+
+        let sql = match backend {
+            sea_orm::DatabaseBackend::Postgres => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    {id_col} BIGSERIAL PRIMARY KEY,
+                    {email_col} VARCHAR(255) NOT NULL UNIQUE,
+                    {name_col} VARCHAR(255) NOT NULL,
+                    {password_col} VARCHAR(255) NOT NULL,
+                    {role_col} VARCHAR(64) NOT NULL DEFAULT 'user',
+                    {is_active_col} BOOLEAN NOT NULL DEFAULT TRUE
+                )"
+            ),
+            sea_orm::DatabaseBackend::MySql => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    {id_col} BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    {email_col} VARCHAR(255) NOT NULL UNIQUE,
+                    {name_col} VARCHAR(255) NOT NULL,
+                    {password_col} VARCHAR(255) NOT NULL,
+                    {role_col} VARCHAR(64) NOT NULL DEFAULT 'user',
+                    {is_active_col} BOOLEAN NOT NULL DEFAULT TRUE
+                )"
+            ),
+            _ => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    {id_col} INTEGER PRIMARY KEY AUTOINCREMENT,
+                    {email_col} TEXT NOT NULL UNIQUE,
+                    {name_col} TEXT NOT NULL,
+                    {password_col} TEXT NOT NULL,
+                    {role_col} TEXT NOT NULL DEFAULT 'user',
+                    {is_active_col} INTEGER NOT NULL DEFAULT 1
+                )"
+            ),
+        };
+
+        self.db
+            .execute(Statement::from_string(backend, sql))
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(format!("Failed to create {table} table: {e}")))?;
+
+        Ok(())
+    }
+}
+
+#[cfg(feature = "database")]
+#[async_trait]
+impl UserProvider for DatabaseUserProvider {
+    async fn find_by_email(&self, email: &str) -> Result<Option<UserRecord>> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let sql = if pg {
+            format!(
+                "SELECT {}, {}, {}, {}, {}, {} FROM {} WHERE LOWER({}) = LOWER($1) LIMIT 1",
+                self.id_column,
+                self.email_column,
+                self.name_column,
+                self.password_column,
+                self.role_column,
+                self.is_active_column,
+                table,
+                self.email_column
+            )
+        } else {
+            format!(
+                "SELECT {}, {}, {}, {}, {}, {} FROM {} WHERE LOWER({}) = LOWER(?) LIMIT 1",
+                self.id_column,
+                self.email_column,
+                self.name_column,
+                self.password_column,
+                self.role_column,
+                self.is_active_column,
+                table,
+                self.email_column
+            )
+        };
+
+        let opt_row = self
+            .db
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [email.trim().to_string().into()],
+            ))
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(format!("Database user lookup error: {e}")))?;
+
+        let Some(row) = opt_row else {
+            return Ok(None);
+        };
+
+        let id: i64 = row
+            .try_get("", &self.id_column)
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let user_email: String = row
+            .try_get("", &self.email_column)
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let name: String = row
+            .try_get("", &self.name_column)
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let password: String = row
+            .try_get("", &self.password_column)
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let role: String = row
+            .try_get("", &self.role_column)
+            .unwrap_or_else(|_| "user".to_string());
+
+        let is_active = if let Ok(b) = row.try_get::<bool>("", &self.is_active_column) {
+            b
+        } else if let Ok(i) = row.try_get::<i64>("", &self.is_active_column) {
+            i != 0
+        } else if let Ok(i) = row.try_get::<i32>("", &self.is_active_column) {
+            i != 0
+        } else {
+            true
+        };
+
+        let mut user = User::new(id, user_email, name);
+        user.role = role.clone();
+        user.roles = vec![role];
+        user.is_active = is_active;
+
+        Ok(Some(UserRecord::new(user, password)))
+    }
+
+    async fn find_by_id(&self, id: i64) -> Result<Option<User>> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let sql = if pg {
+            format!(
+                "SELECT {}, {}, {}, {}, {} FROM {} WHERE {} = $1 LIMIT 1",
+                self.id_column,
+                self.email_column,
+                self.name_column,
+                self.role_column,
+                self.is_active_column,
+                table,
+                self.id_column
+            )
+        } else {
+            format!(
+                "SELECT {}, {}, {}, {}, {} FROM {} WHERE {} = ? LIMIT 1",
+                self.id_column,
+                self.email_column,
+                self.name_column,
+                self.role_column,
+                self.is_active_column,
+                table,
+                self.id_column
+            )
+        };
+
+        let opt_row = self
+            .db
+            .query_one(Statement::from_sql_and_values(backend, &sql, [id.into()]))
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(format!("Database user find_by_id error: {e}")))?;
+
+        let Some(row) = opt_row else {
+            return Ok(None);
+        };
+
+        let user_id: i64 = row
+            .try_get("", &self.id_column)
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let user_email: String = row
+            .try_get("", &self.email_column)
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let name: String = row
+            .try_get("", &self.name_column)
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let role: String = row
+            .try_get("", &self.role_column)
+            .unwrap_or_else(|_| "user".to_string());
+
+        let is_active = if let Ok(b) = row.try_get::<bool>("", &self.is_active_column) {
+            b
+        } else if let Ok(i) = row.try_get::<i64>("", &self.is_active_column) {
+            i != 0
+        } else if let Ok(i) = row.try_get::<i32>("", &self.is_active_column) {
+            i != 0
+        } else {
+            true
+        };
+
+        let mut user = User::new(user_id, user_email, name);
+        user.role = role.clone();
+        user.roles = vec![role];
+        user.is_active = is_active;
+
+        Ok(Some(user))
+    }
+
+    async fn update_password(&self, email: &str, new_password_hash: &str) -> Result<bool> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let sql = if pg {
+            format!(
+                "UPDATE {} SET {} = $1 WHERE LOWER({}) = LOWER($2)",
+                table, self.password_column, self.email_column
+            )
+        } else {
+            format!(
+                "UPDATE {} SET {} = ? WHERE LOWER({}) = LOWER(?)",
+                table, self.password_column, self.email_column
+            )
+        };
+
+        let res = self
+            .db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [
+                    new_password_hash.to_string().into(),
+                    email.trim().to_string().into(),
+                ],
+            ))
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(format!("Failed to update user password: {e}")))?;
+
+        Ok(res.rows_affected() > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn test_database_user_provider_lifecycle() {
+        use sea_orm::{ConnectionTrait, Statement};
+        let db = syathir_orm::Db::memory().await.unwrap().conn;
+        let provider = DatabaseUserProvider::new(db.clone());
+        provider.ensure_table().await.unwrap();
+
+        db.execute(Statement::from_string(
+            db.get_database_backend(),
+            "INSERT INTO users (email, name, password, role, is_active) VALUES ('dev@syathir.dev', 'Developer', 'hashed_pass_123', 'admin', 1)",
+        ))
+        .await
+        .unwrap();
+
+        // 1. find_by_email (case-insensitive)
+        let record = provider.find_by_email("DEV@SYATHIR.DEV").await.unwrap().expect("User should exist");
+        assert_eq!(record.user.email, "dev@syathir.dev");
+        assert_eq!(record.user.name, "Developer");
+        assert_eq!(record.user.role, "admin");
+        assert!(record.user.is_active);
+        assert_eq!(record.password(), "hashed_pass_123");
+
+        // 2. find_by_id
+        let user = provider.find_by_id(record.user.id).await.unwrap().expect("User should be found by id");
+        assert_eq!(user.email, "dev@syathir.dev");
+
+        // 3. update_password
+        let updated = provider.update_password("dev@syathir.dev", "new_hashed_secret").await.unwrap();
+        assert!(updated);
+        let record_updated = provider.find_by_email("dev@syathir.dev").await.unwrap().unwrap();
+        assert_eq!(record_updated.password(), "new_hashed_secret");
+
+        // Non-existent user
+        assert!(provider.find_by_email("ghost@syathir.dev").await.unwrap().is_none());
+        assert!(provider.find_by_id(99999).await.unwrap().is_none());
+    }
+}

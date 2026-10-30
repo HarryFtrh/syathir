@@ -66,6 +66,190 @@ impl ScheduleLockDriver for InMemoryScheduleLockDriver {
     }
 }
 
+#[cfg(feature = "redis-lock")]
+/// Redis distributed schedule lock driver using atomic `SET NX PX`.
+#[derive(Clone)]
+pub struct RedisScheduleLockDriver {
+    client: redis::Client,
+    prefix: String,
+}
+
+#[cfg(feature = "redis-lock")]
+impl RedisScheduleLockDriver {
+    pub fn new(client: redis::Client) -> Self {
+        Self {
+            client,
+            prefix: "syathir:schedule:lock:".to_string(),
+        }
+    }
+
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+}
+
+#[cfg(feature = "redis-lock")]
+#[async_trait]
+impl ScheduleLockDriver for RedisScheduleLockDriver {
+    async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool> {
+        let mut conn = self
+            .client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis schedule lock connection error: {e}")))?;
+
+        let redis_key = format!("{}{key}", self.prefix);
+        let ttl_ms = ttl.as_millis() as u64;
+
+        let res: Option<String> = redis::cmd("SET")
+            .arg(&redis_key)
+            .arg("1")
+            .arg("NX")
+            .arg("PX")
+            .arg(ttl_ms)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis schedule lock acquire error: {e}")))?;
+
+        Ok(res.as_deref() == Some("OK"))
+    }
+
+    async fn release(&self, key: &str) -> Result<()> {
+        use redis::AsyncCommands;
+        let mut conn = self
+            .client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis schedule lock connection error: {e}")))?;
+
+        let redis_key = format!("{}{key}", self.prefix);
+        let _: () = conn
+            .del(redis_key)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis schedule lock release error: {e}")))?;
+
+        Ok(())
+    }
+}
+
+#[cfg(feature = "database-lock")]
+pub const DEFAULT_SCHEDULE_LOCKS_TABLE: &str = "schedule_locks";
+
+#[cfg(feature = "database-lock")]
+/// Database distributed schedule lock driver via SeaORM.
+#[derive(Clone)]
+pub struct DatabaseScheduleLockDriver {
+    db: sea_orm::DatabaseConnection,
+    table_name: String,
+}
+
+#[cfg(feature = "database-lock")]
+impl DatabaseScheduleLockDriver {
+    pub fn new(db: sea_orm::DatabaseConnection) -> Self {
+        Self {
+            db,
+            table_name: DEFAULT_SCHEDULE_LOCKS_TABLE.to_string(),
+        }
+    }
+
+    pub fn with_table(mut self, table: impl Into<String>) -> Self {
+        self.table_name = table.into();
+        self
+    }
+
+    pub async fn ensure_table(&self) -> Result<()> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let sql = format!(
+            "CREATE TABLE IF NOT EXISTS {table} (
+                lock_key VARCHAR(255) PRIMARY KEY,
+                owner VARCHAR(255) NOT NULL,
+                expires_at_ms BIGINT NOT NULL
+            )"
+        );
+        self.db
+            .execute(Statement::from_string(backend, sql))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to create {table} table: {e}")))?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "database-lock")]
+#[async_trait]
+impl ScheduleLockDriver for DatabaseScheduleLockDriver {
+    async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let now_ms = syathir_core::current_timestamp_ms();
+        let expires_at_ms = now_ms + ttl.as_millis() as i64;
+
+        // Clean expired lock for this key
+        let del_sql = if pg {
+            format!("DELETE FROM {table} WHERE lock_key = $1 AND expires_at_ms <= $2")
+        } else {
+            format!("DELETE FROM {table} WHERE lock_key = ? AND expires_at_ms <= ?")
+        };
+        let _ = self
+            .db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &del_sql,
+                [key.to_string().into(), now_ms.into()],
+            ))
+            .await;
+
+        // Try to insert lock
+        let ins_sql = if pg {
+            format!("INSERT INTO {table} (lock_key, owner, expires_at_ms) VALUES ($1, $2, $3)")
+        } else {
+            format!("INSERT INTO {table} (lock_key, owner, expires_at_ms) VALUES (?, ?, ?)")
+        };
+
+        let res = self
+            .db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &ins_sql,
+                [key.to_string().into(), "worker".into(), expires_at_ms.into()],
+            ))
+            .await;
+
+        match res {
+            Ok(_) => Ok(true),
+            Err(_) => Ok(false),
+        }
+    }
+
+    async fn release(&self, key: &str) -> Result<()> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let del_sql = if pg {
+            format!("DELETE FROM {table} WHERE lock_key = $1")
+        } else {
+            format!("DELETE FROM {table} WHERE lock_key = ?")
+        };
+
+        self.db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &del_sql,
+                [key.to_string().into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to release schedule lock: {e}")))?;
+
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub enum Trigger {
     /// 5-field cron: `min hour day month weekday` (seconds auto-prefixed)
@@ -842,5 +1026,28 @@ mod tests {
             .with_timezone_offset(7 * 3600);
         assert_eq!(task_jkt.timezone_offset_secs, Some(25200));
         assert!(task_jkt.is_due().await.unwrap());
+    }
+
+    #[cfg(feature = "database-lock")]
+    #[tokio::test]
+    async fn test_database_schedule_lock_driver_lifecycle() {
+        let db = syathir_orm::Db::memory().await.unwrap().conn;
+        let driver = DatabaseScheduleLockDriver::new(db);
+        driver.ensure_table().await.unwrap();
+
+        // 1. Acquire initial lock
+        let acquired = driver.acquire("cron:sync_orders", Duration::from_secs(5)).await.unwrap();
+        assert!(acquired);
+
+        // 2. Second attempt while locked must fail
+        let second = driver.acquire("cron:sync_orders", Duration::from_secs(5)).await.unwrap();
+        assert!(!second);
+
+        // 3. Release lock
+        driver.release("cron:sync_orders").await.unwrap();
+
+        // 4. Can acquire again
+        let third = driver.acquire("cron:sync_orders", Duration::from_secs(5)).await.unwrap();
+        assert!(third);
     }
 }

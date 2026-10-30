@@ -90,6 +90,153 @@ impl FeatureDriver for MemoryFeatureDriver {
     }
 }
 
+#[cfg(feature = "database")]
+pub const DEFAULT_FEATURE_TABLE: &str = "features";
+
+#[cfg(feature = "database")]
+/// Persistent database driver for feature flags via SeaORM.
+#[derive(Clone)]
+pub struct DatabaseFeatureDriver {
+    db: sea_orm::DatabaseConnection,
+    table_name: String,
+}
+
+#[cfg(feature = "database")]
+impl DatabaseFeatureDriver {
+    pub fn new(db: sea_orm::DatabaseConnection) -> Self {
+        Self {
+            db,
+            table_name: DEFAULT_FEATURE_TABLE.to_string(),
+        }
+    }
+
+    pub fn with_table(mut self, table_name: impl Into<String>) -> Self {
+        self.table_name = table_name.into();
+        self
+    }
+
+    /// Ensure the features table exists.
+    pub async fn ensure_table(&self) -> Result<(), String> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let sql = format!(
+            "CREATE TABLE IF NOT EXISTS {table} (
+                name VARCHAR(255) NOT NULL,
+                scope VARCHAR(255) NOT NULL DEFAULT 'global',
+                value TEXT NOT NULL,
+                PRIMARY KEY (name, scope)
+            )"
+        );
+        self.db
+            .execute(Statement::from_string(backend, sql))
+            .await
+            .map_err(|e| format!("Failed to create {table} table: {e}"))?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "database")]
+#[async_trait]
+impl FeatureDriver for DatabaseFeatureDriver {
+    async fn get(&self, feature: &str, scope: Option<&str>) -> Option<Value> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let scope_str = scope.unwrap_or("global");
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let sql = if pg {
+            format!("SELECT value FROM {table} WHERE name = $1 AND scope = $2 LIMIT 1")
+        } else {
+            format!("SELECT value FROM {table} WHERE name = ? AND scope = ? LIMIT 1")
+        };
+
+        let opt_row = self
+            .db
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [feature.to_string().into(), scope_str.to_string().into()],
+            ))
+            .await
+            .ok()?;
+
+        let row = opt_row?;
+        let raw_val: String = row.try_get("", "value").ok()?;
+        serde_json::from_str(&raw_val).ok()
+    }
+
+    async fn set(&self, feature: &str, scope: Option<&str>, value: Value) -> Result<(), String> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let scope_str = scope.unwrap_or("global");
+        let val_str = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let del_sql = if pg {
+            format!("DELETE FROM {table} WHERE name = $1 AND scope = $2")
+        } else {
+            format!("DELETE FROM {table} WHERE name = ? AND scope = ?")
+        };
+
+        let _ = self
+            .db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &del_sql,
+                [feature.to_string().into(), scope_str.to_string().into()],
+            ))
+            .await;
+
+        let ins_sql = if pg {
+            format!("INSERT INTO {table} (name, scope, value) VALUES ($1, $2, $3)")
+        } else {
+            format!("INSERT INTO {table} (name, scope, value) VALUES (?, ?, ?)")
+        };
+
+        self.db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &ins_sql,
+                [
+                    feature.to_string().into(),
+                    scope_str.to_string().into(),
+                    val_str.into(),
+                ],
+            ))
+            .await
+            .map_err(|e| format!("Failed to set feature in database: {e}"))?;
+
+        Ok(())
+    }
+
+    async fn purge(&self, feature: &str) -> Result<(), String> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = &self.table_name;
+        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+
+        let sql = if pg {
+            format!("DELETE FROM {table} WHERE name = $1")
+        } else {
+            format!("DELETE FROM {table} WHERE name = ?")
+        };
+
+        self.db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [feature.to_string().into()],
+            ))
+            .await
+            .map_err(|e| format!("Failed to purge feature in database: {e}"))?;
+
+        Ok(())
+    }
+}
+
 /// Feature Flag Manager coordinating drivers and resolution logic.
 #[derive(Clone)]
 pub struct FeatureManager {
@@ -118,6 +265,12 @@ impl FeatureManager {
             driver,
             resolvers: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    #[cfg(feature = "database")]
+    /// Create a feature manager backed by a database connection.
+    pub fn database(db: sea_orm::DatabaseConnection) -> Self {
+        Self::with_driver(Arc::new(DatabaseFeatureDriver::new(db)))
     }
 
     /// Define a feature with a custom asynchronous resolver closure.
@@ -383,5 +536,29 @@ mod tests {
         fake.activate_for("ai_search", "user_pro").await;
         fake.assert_active_for("ai_search", "user_pro").await;
         fake.assert_not_active_for("ai_search", "user_free").await;
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn test_database_feature_driver_lifecycle() {
+        let db = syathir_orm::Db::memory().await.unwrap().conn;
+        let driver = DatabaseFeatureDriver::new(db.clone());
+        driver.ensure_table().await.unwrap();
+
+        let mgr = FeatureManager::database(db);
+
+        // Global flag
+        assert!(!mgr.active("beta_editor").await);
+        mgr.activate("beta_editor").await;
+        assert!(mgr.active("beta_editor").await);
+
+        // Scoped flag
+        mgr.activate_for("new_checkout", "user_premium").await;
+        assert!(mgr.active_for("new_checkout", "user_premium").await);
+        assert!(!mgr.active_for("new_checkout", "user_regular").await);
+
+        // Purge
+        mgr.purge("beta_editor").await;
+        assert!(!mgr.active("beta_editor").await);
     }
 }

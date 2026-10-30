@@ -22,6 +22,8 @@ pub use passkey::{
     PasskeyRegistrationChallenge, PasskeyUser, RelyingParty, StoredPasskeyCredential,
 };
 pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
+#[cfg(feature = "database")]
+pub use provider::{DatabaseUserProvider, DEFAULT_USER_TABLE};
 pub use reset::{
     extract_token_email, generate_reset_token, generate_reset_token_bound, verify_reset_token,
     verify_reset_token_bound,

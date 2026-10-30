@@ -3227,10 +3227,12 @@ name = "syathir-feature"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "sea-orm",
  "serde",
  "serde_json",
  "sha2",
  "syathir-core",
+ "syathir-orm",
  "tokio",
  "tracing",
 ]
@@ -3415,7 +3417,10 @@ dependencies = [
  "async-trait",
  "chrono",
  "cron",
+ "redis",
+ "sea-orm",
  "syathir-core",
+ "syathir-orm",
  "tokio",
  "tracing",
 ]
