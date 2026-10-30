@@ -31,7 +31,7 @@ pub use reset::{
     verify_reset_token_bound,
 };
 pub use routes::{
-    oauth_metadata, router as auth_router, OAuthMetadata, ERR_CODE_ACCOUNT_SUSPENDED,
+    jwks_handler, oauth_metadata, router as auth_router, OAuthMetadata, ERR_CODE_ACCOUNT_SUSPENDED,
     ERR_CODE_HASHING_FAILED, ERR_CODE_INTERNAL_ERROR, ERR_CODE_INVALID_CREDENTIALS,
     ERR_CODE_INVALID_RESET_TOKEN, ERR_CODE_PASSWORD_UPDATE_FAILED,
     ERR_CODE_SESSION_REVOCATION_FAILED, ERR_CODE_TOO_MANY_REQUESTS,

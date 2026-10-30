@@ -95,6 +95,10 @@ impl AppAuthExt for App {
                 "/.well-known/openid-configuration",
                 axum::routing::get(syathir_auth::oauth_metadata),
             )
+            .route(
+                "/.well-known/jwks.json",
+                axum::routing::get(syathir_auth::jwks_handler),
+            )
             .layer(axum::middleware::from_fn(bearer_auth))
             .layer(Extension(auth))
     }

@@ -423,6 +423,16 @@ impl App {
         self.merge(security_txt_router(config))
     }
 
+    /// Mount RFC 9309 `robots.txt` endpoint at `/robots.txt`.
+    pub fn with_robots_txt(self, config: RobotsConfig) -> Self {
+        self.merge(robots_txt_router(config))
+    }
+
+    /// Mount sitemaps.org XML sitemap endpoint at `/sitemap.xml`.
+    pub fn with_sitemap(self, urls: Vec<SitemapUrl>) -> Self {
+        self.merge(sitemap_xml_router(urls))
+    }
+
     /// Enable subdomain-based multi-tenancy isolation (e.g. `acme.example.com` -> tenant "acme").
     ///
     /// Resolves tenant context without JWT from `Host` or `X-Forwarded-Host`.
