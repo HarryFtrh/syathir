@@ -18,6 +18,11 @@ pub trait Notifiable: Send + Sync {
 pub trait Notification: Send + Sync {
     fn via(&self) -> Vec<Channel>;
 
+    /// Determine if the notification should be sent for a given notifiable and channel.
+    fn should_send(&self, _notifiable: &dyn Notifiable, _channel: &Channel) -> bool {
+        true
+    }
+
     async fn to_mail(&self, notifiable: &dyn Notifiable) -> Result<Option<Message>> {
         let _ = notifiable;
         Ok(None)

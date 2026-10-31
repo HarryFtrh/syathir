@@ -9,6 +9,7 @@ use syathir_core::Result;
 #[derive(Default)]
 pub struct DatabaseSeeder {
     seeders: Vec<Box<dyn Seeder>>,
+    called_once_names: Vec<String>,
 }
 
 impl DatabaseSeeder {
@@ -23,10 +24,25 @@ impl DatabaseSeeder {
         self
     }
 
+    /// Add a seeder to the execution plan only if it has not already been added via `call_once`.
+    pub fn call_once<S: Seeder + Default + 'static>(&mut self) -> &mut Self {
+        let name = S::default().seeder_name().to_string();
+        if !self.called_once_names.contains(&name) {
+            self.called_once_names.push(name);
+            self.seeders.push(Box::new(S::default()));
+        }
+        self
+    }
+
     /// Add an explicit seeder instance to the execution plan.
     pub fn register<S: Seeder>(&mut self, seeder: S) -> &mut Self {
         self.seeders.push(Box::new(seeder));
         self
+    }
+
+    /// List of registered seeder names in order of execution.
+    pub fn seeder_names(&self) -> Vec<&'static str> {
+        self.seeders.iter().map(|s| s.seeder_name()).collect()
     }
 
     /// Number of registered seeders.
@@ -64,5 +80,47 @@ impl Seeder for DatabaseSeeder {
 
     fn seeder_name(&self) -> &'static str {
         "DatabaseSeeder"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct DummySeeder;
+
+    #[async_trait]
+    impl Seeder for DummySeeder {
+        async fn run(&self, _db: &DatabaseConnection) -> Result<()> {
+            Ok(())
+        }
+        fn seeder_name(&self) -> &'static str {
+            "DummySeeder"
+        }
+    }
+
+    #[derive(Default)]
+    struct AnotherSeeder;
+
+    #[async_trait]
+    impl Seeder for AnotherSeeder {
+        async fn run(&self, _db: &DatabaseConnection) -> Result<()> {
+            Ok(())
+        }
+        fn seeder_name(&self) -> &'static str {
+            "AnotherSeeder"
+        }
+    }
+
+    #[test]
+    fn test_call_once_deduplication() {
+        let mut seeder = DatabaseSeeder::new();
+        seeder.call_once::<DummySeeder>();
+        seeder.call_once::<AnotherSeeder>();
+        seeder.call_once::<DummySeeder>(); // duplicate, should be skipped
+
+        assert_eq!(seeder.len(), 2);
+        assert_eq!(seeder.seeder_names(), vec!["DummySeeder", "AnotherSeeder"]);
     }
 }

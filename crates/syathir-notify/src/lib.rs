@@ -245,4 +245,46 @@ mod tests {
         let channel = HttpWebhookChannel::new();
         let _ = channel.clone();
     }
+
+    struct ConditionalNotification;
+
+    #[async_trait]
+    impl Notification for ConditionalNotification {
+        fn via(&self) -> Vec<Channel> {
+            vec![Channel::Mail, Channel::Database]
+        }
+
+        fn should_send(&self, _notifiable: &dyn Notifiable, channel: &Channel) -> bool {
+            // Only send to Database, suppress Mail
+            matches!(channel, Channel::Database)
+        }
+
+        async fn to_mail(&self, notifiable: &dyn Notifiable) -> Result<Option<Message>> {
+            let to = notifiable.route_notification_for_mail().unwrap();
+            Ok(Some(Message::to(to).subject("Suppressed").body("Test")))
+        }
+
+        async fn to_database(&self, _notifiable: &dyn Notifiable) -> Result<Option<Value>> {
+            Ok(Some(json!({ "allowed": true })))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_notification_should_send_filter() {
+        let mail_store = MemoryMailer::new();
+        let db_store = MemoryDatabase::new();
+        let notifier = Notifier::new()
+            .with_mail(Mail::memory(mail_store.clone()))
+            .with_database(db_store.clone());
+
+        let user = User { id: 88, email: "u88@x.com".into() };
+        notifier.send(&user, ConditionalNotification).await.unwrap();
+
+        // Mail should NOT have been sent
+        assert!(!mail_store.assert_sent_to("u88@x.com").await);
+        // Database notification should have been stored
+        let rows = db_store.for_user("88").await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].data["allowed"], true);
+    }
 }

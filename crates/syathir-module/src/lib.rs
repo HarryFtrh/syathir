@@ -62,6 +62,86 @@ pub trait Module: Send + Sync {
     fn migrations(&self) -> Option<std::path::PathBuf> {
         None
     }
+
+    /// Declared module dependencies by name. Dependencies will be ordered, registered, and booted before this module.
+    fn dependencies(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+}
+
+/// Validate that all declared dependencies across the module slice exist.
+pub fn validate_dependencies(modules: &[&dyn Module]) -> syathir_core::Result<()> {
+    let names: std::collections::HashSet<&'static str> = modules.iter().map(|m| m.name()).collect();
+    for module in modules {
+        for dep in module.dependencies() {
+            if !names.contains(dep) {
+                return Err(syathir_core::SyathirError::Config(format!(
+                    "Module '{}' requires missing dependency module '{}'",
+                    module.name(),
+                    dep
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Order modules topologically based on declared dependencies.
+pub fn order_modules_by_dependencies<'a>(
+    modules: &[&'a dyn Module],
+) -> syathir_core::Result<Vec<&'a dyn Module>> {
+    use std::collections::{HashMap, VecDeque};
+
+    let mut in_degree: HashMap<&'static str, usize> = HashMap::new();
+    let mut adj: HashMap<&'static str, Vec<&'static str>> = HashMap::new();
+    let mut module_map: HashMap<&'static str, &'a dyn Module> = HashMap::new();
+
+    for m in modules {
+        let name = m.name();
+        module_map.insert(name, *m);
+        in_degree.entry(name).or_insert(0);
+        adj.entry(name).or_default();
+    }
+
+    for m in modules {
+        let name = m.name();
+        for dep in m.dependencies() {
+            adj.entry(dep).or_default().push(name);
+            *in_degree.entry(name).or_default() += 1;
+        }
+    }
+
+    let mut queue: VecDeque<&'static str> = VecDeque::new();
+    for (name, deg) in &in_degree {
+        if *deg == 0 {
+            queue.push_back(*name);
+        }
+    }
+
+    let mut ordered = Vec::new();
+    while let Some(u) = queue.pop_front() {
+        if let Some(m) = module_map.get(u) {
+            ordered.push(*m);
+        }
+        if let Some(neighbors) = adj.get(u) {
+            for v in neighbors {
+                if let Some(deg) = in_degree.get_mut(v) {
+                    *deg -= 1;
+                    if *deg == 0 {
+                        queue.push_back(*v);
+                    }
+                }
+            }
+        }
+    }
+
+    if ordered.len() != modules.len() {
+        return Err(syathir_core::SyathirError::Config(
+            "Cyclic module dependency detected among registered modules".to_string(),
+        ));
+    }
+
+    Ok(ordered)
 }
 
 /// Helper to mount a module's router with normalized prefix.
@@ -89,17 +169,20 @@ pub fn try_mount(mut app: App, module: &dyn Module) -> syathir_core::Result<App>
 }
 
 /// Mount many modules using a robust two-phase lifecycle:
-/// - Phase 1: Register all modules and mount their routes so all contracts and DI services are bound.
-/// - Phase 2: Boot all modules, allowing cross-module dependency resolution without circular boot failures.
+/// - Phase 1: Register all modules and mount their routes in topological dependency order.
+/// - Phase 2: Boot all modules now that all services/contracts are registered.
 pub fn try_mount_all(mut app: App, modules: &[&dyn Module]) -> syathir_core::Result<App> {
+    validate_dependencies(modules)?;
+    let ordered = order_modules_by_dependencies(modules)?;
+
     // Phase 1: Register and mount routes for all modules
-    for m in modules {
+    for m in &ordered {
         m.try_register(&mut app)?;
         mount_module_router(&mut app, *m);
     }
 
     // Phase 2: Boot all modules now that all services/contracts are registered
-    for m in modules {
+    for m in &ordered {
         m.try_boot(&app)?;
     }
 
@@ -333,5 +416,36 @@ mod tests {
         // In two-phase mount, all modules register first, then all boot.
         let _app = App::with_config(Default::default())
             .modules(&[&BootConsumerModule, &InventoryModule { stock: 77 }]);
+    }
+
+    struct DepA;
+    impl Module for DepA {
+        fn name(&self) -> &'static str { "dep_a" }
+    }
+
+    struct DepB;
+    impl Module for DepB {
+        fn name(&self) -> &'static str { "dep_b" }
+        fn dependencies(&self) -> Vec<&'static str> { vec!["dep_a"] }
+    }
+
+    struct DepC;
+    impl Module for DepC {
+        fn name(&self) -> &'static str { "dep_c" }
+        fn dependencies(&self) -> Vec<&'static str> { vec!["dep_b"] }
+    }
+
+    #[test]
+    fn test_module_dependency_validation_and_ordering() {
+        // Correct order or reverse order should both sort to: DepA, DepB, DepC
+        let modules: Vec<&dyn Module> = vec![&DepC, &DepA, &DepB];
+        let ordered = order_modules_by_dependencies(&modules).expect("Topological sort succeeds");
+        let names: Vec<&'static str> = ordered.iter().map(|m| m.name()).collect();
+        assert_eq!(names, vec!["dep_a", "dep_b", "dep_c"]);
+
+        // Missing dependency check
+        let missing_dep_modules: Vec<&dyn Module> = vec![&DepB];
+        let err = validate_dependencies(&missing_dep_modules).unwrap_err();
+        assert!(err.to_string().contains("requires missing dependency module 'dep_a'"));
     }
 }

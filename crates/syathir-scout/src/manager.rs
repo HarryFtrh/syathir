@@ -24,6 +24,13 @@ impl Scout {
         Self { engine }
     }
 
+    /// Create an isolated testing fake with recording and assertion capabilities.
+    pub fn fake() -> (Self, Arc<crate::fake::ScoutFake>) {
+        let fake = Arc::new(crate::fake::ScoutFake::new());
+        let scout = Self::new(fake.clone());
+        (scout, fake)
+    }
+
     /// Create a Scout manager with the in-memory engine (zero external dependencies).
     pub fn memory() -> Self {
         Self::new(Arc::new(MemoryEngine::new()))

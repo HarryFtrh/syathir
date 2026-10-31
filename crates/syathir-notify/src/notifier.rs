@@ -69,6 +69,10 @@ impl Notifier {
 
     pub async fn send<N: Notification>(&self, notifiable: &dyn Notifiable, n: N) -> Result<()> {
         for channel in n.via() {
+            if !n.should_send(notifiable, &channel) {
+                tracing::debug!(channel = ?channel, "Skipping notification delivery: should_send returned false");
+                continue;
+            }
             match channel {
                 Channel::Mail => {
                     if let Some(mail) = &self.mail {

@@ -153,7 +153,7 @@ pub use syathir_scout::MeilisearchEngine;
 #[cfg(feature = "scout")]
 pub use syathir_scout::{
     DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob,
-    MemoryEngine, RawSearchResult, Scout, SearchDocument, SearchEngine, SearchHit, SearchQuery,
+    MemoryEngine, RawSearchResult, Scout, ScoutFake, SearchDocument, SearchEngine, SearchHit, SearchQuery,
     SearchResult, Searchable,
 };
 
@@ -547,7 +547,7 @@ pub mod prelude {
     #[cfg(feature = "scout")]
     pub use syathir_scout::{
         DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob,
-        MemoryEngine, RawSearchResult, Scout, SearchDocument, SearchEngine, SearchHit, SearchQuery,
+        MemoryEngine, RawSearchResult, Scout, ScoutFake, SearchDocument, SearchEngine, SearchHit, SearchQuery,
         SearchResult, Searchable,
     };
     #[cfg(feature = "seeder")]

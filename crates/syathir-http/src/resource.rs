@@ -68,6 +68,33 @@ impl ResourceObject {
         }
     }
 
+    /// Include `key` only when `cond` is false.
+    pub fn when_not(self, cond: bool, key: impl Into<String>, value: impl Serialize) -> Self {
+        if !cond {
+            self.put(key, value)
+        } else {
+            self
+        }
+    }
+
+    /// Lazily compute and include `key` when `is_loaded` is true (e.g. relation loaded).
+    pub fn when_loaded<F, V>(self, is_loaded: bool, key: impl Into<String>, f: F) -> Self
+    where
+        F: FnOnce() -> V,
+        V: Serialize,
+    {
+        if is_loaded {
+            self.put(key, f())
+        } else {
+            self
+        }
+    }
+
+    /// Include `key` with value `val` only if `opt` is `Some(val)` (alias for `when_some`).
+    pub fn when_has<V: Serialize>(self, key: impl Into<String>, opt: Option<V>) -> Self {
+        self.when_some(key, opt)
+    }
+
     /// Merge another object’s fields.
     pub fn merge(mut self, other: ResourceObject) -> Self {
         for (k, v) in other.map {
@@ -78,6 +105,26 @@ impl ResourceObject {
 
     pub fn into_value(self) -> Value {
         Value::Object(self.map)
+    }
+}
+
+impl From<Map<String, Value>> for ResourceObject {
+    fn from(map: Map<String, Value>) -> Self {
+        Self { map }
+    }
+}
+
+impl FromIterator<(String, Value)> for ResourceObject {
+    fn from_iter<T: IntoIterator<Item = (String, Value)>>(iter: T) -> Self {
+        Self {
+            map: iter.into_iter().collect(),
+        }
+    }
+}
+
+impl From<ResourceObject> for Value {
+    fn from(obj: ResourceObject) -> Self {
+        obj.into_value()
     }
 }
 
@@ -263,6 +310,12 @@ impl<T> PaginatedResponse<T> {
     }
 }
 
+impl<T: Serialize> axum::response::IntoResponse for PaginatedResponse<T> {
+    fn into_response(self) -> axum::response::Response {
+        axum::Json(self).into_response()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,13 +384,34 @@ mod tests {
         let obj = ResourceObject::new()
             .when_with(true, "computed", || 42)
             .when_with(false, "skipped", || -> i32 { panic!("should not be called") })
+            .when_not(false, "not_flag", "included")
+            .when_not(true, "not_flag_skip", "excluded")
+            .when_loaded(true, "posts", || vec!["post1", "post2"])
+            .when_loaded(false, "comments", || -> Vec<&str> { panic!("not loaded") })
+            .when_has("extra", Some("present"))
+            .when_has::<String>("missing_extra", None)
             .when_some("bio", Some("Rust Engineer"))
             .when_some::<String>("avatar", None)
             .into_value();
         assert_eq!(obj["computed"], 42);
+        assert_eq!(obj["not_flag"], "included");
+        assert!(obj.get("not_flag_skip").is_none());
+        assert_eq!(obj["posts"][0], "post1");
+        assert!(obj.get("comments").is_none());
+        assert_eq!(obj["extra"], "present");
+        assert!(obj.get("missing_extra").is_none());
         assert_eq!(obj["bio"], "Rust Engineer");
         assert!(obj.get("avatar").is_none());
         assert!(obj.get("skipped").is_none());
+
+        // Test FromIterator and From<ResourceObject> for Value
+        let from_iter = ResourceObject::from_iter(vec![
+            ("key1".to_string(), serde_json::json!("val1")),
+            ("key2".to_string(), serde_json::json!(100)),
+        ]);
+        let val: serde_json::Value = from_iter.into();
+        assert_eq!(val["key1"], "val1");
+        assert_eq!(val["key2"], 100);
     }
 
     #[test]
