@@ -1,8 +1,11 @@
 //! Lightweight HTML view renderer & Inertia.js shell layer for Syathir.
-//!
-//! Re-exports from [`syathir_inertia`].
 
 #![forbid(unsafe_code)]
+
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use serde_json::{Map, Value};
 
 pub use syathir_inertia as inertia;
 pub use syathir_inertia::{
@@ -10,3 +13,100 @@ pub use syathir_inertia::{
     InertiaResponse, ViewEngine, X_INERTIA, X_INERTIA_LOCATION, X_INERTIA_PARTIAL_COMPONENT,
     X_INERTIA_PARTIAL_DATA, X_INERTIA_PARTIAL_EXCEPT, X_INERTIA_RESET, X_INERTIA_VERSION,
 };
+
+/// A server-rendered HTML view response with fluent builder.
+///
+/// Implements `IntoResponse`, so it can be returned directly from HTTP handlers:
+///
+/// ```rust,no_run
+/// use syathir_view::View;
+///
+/// async fn home() -> View {
+///     View::make("welcome").with("title", "Welcome to Syathir")
+/// }
+/// ```
+#[derive(Debug, Clone)]
+pub struct View {
+    name: String,
+    data: Map<String, Value>,
+    status: StatusCode,
+}
+
+impl View {
+    /// Create a new server-rendered view response for the named template.
+    pub fn make(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            data: Map::new(),
+            status: StatusCode::OK,
+        }
+    }
+
+    /// Bind a single key-value parameter into the view context.
+    pub fn with(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
+        if let Ok(v) = serde_json::to_value(value) {
+            self.data.insert(key.into(), v);
+        }
+        self
+    }
+
+    /// Merge a serializable struct or map into the view context.
+    pub fn with_data<T: Serialize>(mut self, data: &T) -> Self {
+        if let Ok(Value::Object(map)) = serde_json::to_value(data) {
+            self.data.extend(map);
+        }
+        self
+    }
+
+    /// Set a custom HTTP status code (default: 200 OK).
+    pub fn status(mut self, status: StatusCode) -> Self {
+        self.status = status;
+        self
+    }
+}
+
+impl IntoResponse for View {
+    fn into_response(self) -> Response {
+        let val = Value::Object(self.data);
+        match syathir_inertia::render(&self.name, &val) {
+            Ok(html) => {
+                let mut res = (self.status, html).into_response();
+                res.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                );
+                res
+            }
+            Err(e) => {
+                let mut res = (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("View rendering error: {e}"),
+                )
+                    .into_response();
+                res.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/plain; charset=utf-8"),
+                );
+                res
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_view_fluent_builder_and_data_binding() {
+        let view = View::make("welcome")
+            .with("name", "Alice")
+            .with("count", 42)
+            .status(StatusCode::OK);
+
+        assert_eq!(view.name, "welcome");
+        assert_eq!(view.status, StatusCode::OK);
+        assert_eq!(view.data.get("name").unwrap(), "Alice");
+        assert_eq!(view.data.get("count").unwrap(), 42);
+    }
+}

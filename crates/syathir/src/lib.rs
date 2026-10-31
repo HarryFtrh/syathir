@@ -116,7 +116,7 @@ pub use syathir_cache::DatabaseDriver as DatabaseCacheDriver;
 pub use syathir_cache::DatabaseDriver;
 #[cfg(feature = "cache")]
 pub use syathir_cache::{
-    Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight, TaggedCache,
+    Cache, CacheDriver, CacheEntry, CacheFake, MemoryDriver, SingleFlight, TaggedCache,
 };
 
 pub use syathir_contracts::{Contract, DomainEvent, ServiceContract};
@@ -268,7 +268,7 @@ pub mod prelude {
     pub use syathir_cache::{DatabaseDriver, DatabaseDriver as DatabaseCacheDriver};
     #[cfg(feature = "cache")]
     pub use syathir_cache::{
-        Cache, CacheDriver, CacheEntry, MemoryDriver, SingleFlight, TaggedCache,
+        Cache, CacheDriver, CacheEntry, CacheFake, MemoryDriver, SingleFlight, TaggedCache,
     };
 
     pub use syathir_core::config::Env;
@@ -573,7 +573,7 @@ pub mod prelude {
         ValidatedPath, ValidatedQuery, ValidationError, ValidationErrors, ValidationRejection,
     };
     #[cfg(feature = "view")]
-    pub use syathir_view::{render, render_template, view, ViewEngine};
+    pub use syathir_view::{render, render_template, view, View, ViewEngine};
     #[cfg(feature = "http")]
     pub use crate::boot::AppBootExt;
     #[cfg(feature = "http")]

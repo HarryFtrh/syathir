@@ -98,6 +98,11 @@ impl<T: Send + 'static> Pipeline<T> {
             async move { Ok(val) }
         })
     }
+
+    /// Complete the pipeline and return the final processed passable value directly.
+    pub async fn then_return(self) -> Result<T> {
+        self.then(|val| val).await
+    }
 }
 
 /// A reusable collection of pipes that can process multiple values.
@@ -192,5 +197,13 @@ mod tests {
 
         let res2 = stack.process(20).await.unwrap();
         assert_eq!(res2, 42);
+
+        let res_return = Pipeline::send(10)
+            .through(AddOne)
+            .through(Double)
+            .then_return()
+            .await
+            .unwrap();
+        assert_eq!(res_return, 22);
     }
 }

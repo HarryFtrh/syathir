@@ -123,6 +123,11 @@ impl Limiter {
     pub async fn reset(&self, key: &str) -> Result<()> {
         self.driver.reset(key).await
     }
+
+    /// Clear quota manually for an explicit key (alias for `reset`).
+    pub async fn clear(&self, key: &str) -> Result<()> {
+        self.reset(key).await
+    }
 }
 
 /// Construct an IP extractor closure that validates reverse proxies before trusting forwarding headers.

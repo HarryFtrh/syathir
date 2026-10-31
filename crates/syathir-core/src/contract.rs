@@ -29,6 +29,19 @@ impl<T: ?Sized + Send + Sync + 'static> Contract<T> {
     }
 }
 
+impl<T: Send + Sync + 'static> Contract<T> {
+    /// Construct a contract wrapping an owned value directly.
+    pub fn from_val(val: T) -> Self {
+        Self(Arc::new(val))
+    }
+}
+
+impl<T: Send + Sync + 'static> From<T> for Contract<T> {
+    fn from(val: T) -> Self {
+        Self::from_val(val)
+    }
+}
+
 impl<T: ?Sized + Send + Sync + 'static> From<Arc<T>> for Contract<T> {
     fn from(inner: Arc<T>) -> Self {
         Self(inner)
@@ -81,15 +94,24 @@ impl axum::response::IntoResponse for ContractRejection {
             self.message
         };
         let body = serde_json::json!({
+            "type": "https://syathir.dev/errors/contract-not-bound",
+            "title": "Internal Server Error",
+            "status": 500,
+            "detail": client_message,
             "success": false,
             "error": "ContractNotBound",
             "message": client_message,
         });
-        (
+        let mut res = (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             axum::Json(body),
         )
-            .into_response()
+            .into_response();
+        res.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/problem+json"),
+        );
+        res
     }
 }
 

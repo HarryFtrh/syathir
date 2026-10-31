@@ -27,6 +27,7 @@
 pub mod driver;
 pub mod drivers;
 pub mod entry;
+pub mod fake;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod lock;
@@ -41,6 +42,7 @@ pub use drivers::RedisDriver;
 #[cfg(feature = "database-driver")]
 pub use drivers::{DatabaseDriver, DEFAULT_CACHE_TABLE};
 pub use entry::CacheEntry;
+pub use fake::CacheFake;
 #[cfg(feature = "http")]
 pub use http::swr_cache_control_middleware;
 pub use lock::Lock;

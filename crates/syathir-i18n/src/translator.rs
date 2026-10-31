@@ -124,6 +124,16 @@ impl Translator {
             .cloned()
     }
 
+    /// Check if a translation key exists for a given locale (or fallback).
+    pub async fn has(&self, locale: &str, key: &str) -> bool {
+        self.get_raw(locale, key).await.is_some()
+    }
+
+    /// Shorthand alias for `trans`.
+    pub async fn t(&self, locale: &str, key: &str, params: &[(&str, &str)]) -> String {
+        self.trans(locale, key, params).await
+    }
+
     /// Translate a key for a given locale, with parameter replacements (`:param`).
     pub async fn trans(&self, locale: &str, key: &str, params: &[(&str, &str)]) -> String {
         let Some(mut result) = self.get_raw(locale, key).await else {
@@ -280,5 +290,11 @@ mod tests {
             .choice("id-ID", "count_msg", 3, &[("counter", "10")])
             .await;
         assert_eq!(choice_res, "3 dari 10");
+
+        assert!(translator.has("id", "msg").await);
+        assert!(!translator.has("id", "non_existent_key").await);
+
+        let t_res = translator.t("id", "msg", &[("user", "Andi"), ("user_name", "AndiPratama")]).await;
+        assert_eq!(t_res, "Halo Andi dan AndiPratama");
     }
 }

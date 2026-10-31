@@ -40,6 +40,11 @@ impl Cache {
         Self::new(Arc::new(MemoryDriver::new()))
     }
 
+    /// Create a testing fake instance of Cache with recording assertions.
+    pub fn fake() -> crate::fake::CacheFake {
+        crate::fake::CacheFake::new()
+    }
+
     /// Create a distributed Redis cache instance.
     #[cfg(feature = "redis-driver")]
     pub fn redis(url: &str) -> Result<Self> {
@@ -130,6 +135,19 @@ impl Cache {
         let json = serde_json::to_string(&entry)
             .map_err(|e| SyathirError::Internal(format!("Cache serialize failed: {e}")))?;
         self.driver.set(&full_key, &json, ttl).await
+    }
+
+    /// Alias for `set`, matching Laravel `Cache::put()`.
+    pub async fn put<T>(&self, key: &str, value: &T, ttl: Duration) -> Result<()>
+    where
+        T: Serialize,
+    {
+        self.set(key, value, ttl).await
+    }
+
+    /// Check whether an item exists in the cache and has not expired.
+    pub async fn has(&self, key: &str) -> bool {
+        self.get::<serde_json::Value>(key).await.ok().flatten().is_some()
     }
 
     /// Store an item in the cache only if the key does not already exist (SETNX).
