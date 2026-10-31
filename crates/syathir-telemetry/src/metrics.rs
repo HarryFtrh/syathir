@@ -55,12 +55,105 @@ pub struct MetricsRegistry {
     requests_in_flight: Arc<AtomicI64>,
     request_counters: Arc<RwLock<HashMap<String, Arc<AtomicU64>>>>,
     histograms: Arc<RwLock<HashMap<String, Arc<HistogramData>>>>,
+    custom_counters: Arc<RwLock<HashMap<String, Arc<AtomicU64>>>>,
+    custom_gauges: Arc<RwLock<HashMap<String, Arc<AtomicI64>>>>,
+    custom_histograms: Arc<RwLock<HashMap<String, Arc<HistogramData>>>>,
 }
 
 impl MetricsRegistry {
     /// Create a new empty metrics registry.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Format a metric identifier with labels in Prometheus format.
+    fn format_metric_key(name: &str, labels: &[(&str, &str)]) -> String {
+        let clean_name = Self::escape_prometheus_label(name);
+        if labels.is_empty() {
+            clean_name
+        } else {
+            let parts: Vec<String> = labels
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{}=\"{}\"",
+                        Self::escape_prometheus_label(k),
+                        Self::escape_prometheus_label(v)
+                    )
+                })
+                .collect();
+            format!("{}{{{}}}", clean_name, parts.join(","))
+        }
+    }
+
+    /// Increment a custom Prometheus counter by a given amount.
+    pub async fn inc_counter(&self, name: &str, labels: &[(&str, &str)], amount: u64) {
+        let key = Self::format_metric_key(name, labels);
+        let counter = self.custom_counters.read().await.get(&key).cloned();
+        if let Some(c) = counter {
+            c.fetch_add(amount, Ordering::Relaxed);
+        } else {
+            let mut write = self.custom_counters.write().await;
+            let entry = write.entry(key).or_default();
+            entry.fetch_add(amount, Ordering::Relaxed);
+        }
+    }
+
+    /// Set a custom Prometheus gauge value.
+    pub async fn set_gauge(&self, name: &str, labels: &[(&str, &str)], value: i64) {
+        let key = Self::format_metric_key(name, labels);
+        let gauge = self.custom_gauges.read().await.get(&key).cloned();
+        if let Some(g) = gauge {
+            g.store(value, Ordering::Relaxed);
+        } else {
+            let mut write = self.custom_gauges.write().await;
+            let entry = write.entry(key).or_default();
+            entry.store(value, Ordering::Relaxed);
+        }
+    }
+
+    /// Increment a custom Prometheus gauge.
+    pub async fn inc_gauge(&self, name: &str, labels: &[(&str, &str)], amount: i64) {
+        let key = Self::format_metric_key(name, labels);
+        let gauge = self.custom_gauges.read().await.get(&key).cloned();
+        if let Some(g) = gauge {
+            g.fetch_add(amount, Ordering::Relaxed);
+        } else {
+            let mut write = self.custom_gauges.write().await;
+            let entry = write.entry(key).or_default();
+            entry.fetch_add(amount, Ordering::Relaxed);
+        }
+    }
+
+    /// Decrement a custom Prometheus gauge.
+    pub async fn dec_gauge(&self, name: &str, labels: &[(&str, &str)], amount: i64) {
+        let key = Self::format_metric_key(name, labels);
+        let gauge = self.custom_gauges.read().await.get(&key).cloned();
+        if let Some(g) = gauge {
+            g.fetch_sub(amount, Ordering::Relaxed);
+        } else {
+            let mut write = self.custom_gauges.write().await;
+            let entry = write.entry(key).or_default();
+            entry.fetch_sub(amount, Ordering::Relaxed);
+        }
+    }
+
+    /// Observe a value in a custom Prometheus histogram.
+    pub async fn observe_histogram(&self, name: &str, labels: &[(&str, &str)], value_secs: f64) {
+        if !value_secs.is_finite() || value_secs < 0.0 {
+            return;
+        }
+        let key = Self::format_metric_key(name, labels);
+        let hist = self.custom_histograms.read().await.get(&key).cloned();
+        if let Some(h) = hist {
+            h.observe(value_secs);
+        } else {
+            let mut write = self.custom_histograms.write().await;
+            let entry = write
+                .entry(key)
+                .or_insert_with(|| Arc::new(HistogramData::new(DEFAULT_BUCKETS)));
+            entry.observe(value_secs);
+        }
     }
 
     /// Increment in-flight requests gauge.
@@ -194,6 +287,42 @@ impl MetricsRegistry {
             }
         }
 
+        // Custom application counters
+        {
+            let counters = self.custom_counters.read().await;
+            if !counters.is_empty() {
+                out.push('\n');
+                for (key, count) in counters.iter() {
+                    out.push_str(&format!("{} {}\n", key, count.load(Ordering::Relaxed)));
+                }
+            }
+        }
+
+        // Custom application gauges
+        {
+            let gauges = self.custom_gauges.read().await;
+            if !gauges.is_empty() {
+                out.push('\n');
+                for (key, val) in gauges.iter() {
+                    out.push_str(&format!("{} {}\n", key, val.load(Ordering::Relaxed)));
+                }
+            }
+        }
+
+        // Custom application histograms
+        {
+            let hists = self.custom_histograms.read().await;
+            if !hists.is_empty() {
+                out.push('\n');
+                for (key, hist) in hists.iter() {
+                    let total = hist.total_count.load(Ordering::Relaxed);
+                    let sum_secs = hist.sum.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+                    out.push_str(&format!("{}_sum {}\n", key, sum_secs));
+                    out.push_str(&format!("{}_count {}\n", key, total));
+                }
+            }
+        }
+
         out
     }
 }
@@ -212,5 +341,20 @@ mod tests {
 
         let prom = reg.render_prometheus().await;
         assert!(prom.contains("http_request_duration_seconds_count{method=\"GET\",path=\"/test\"} 1"));
+    }
+
+    #[tokio::test]
+    async fn test_custom_metrics_collection_and_prometheus_rendering() {
+        let reg = MetricsRegistry::new();
+        reg.inc_counter("orders_created_total", &[("tier", "gold"), ("region", "ap-southeast")], 5).await;
+        reg.set_gauge("active_connections", &[("protocol", "ws")], 42).await;
+        reg.inc_gauge("active_connections", &[("protocol", "ws")], 3).await;
+        reg.dec_gauge("active_connections", &[("protocol", "ws")], 1).await;
+        reg.observe_histogram("payment_processing_seconds", &[("gateway", "stripe")], 0.25).await;
+
+        let prom = reg.render_prometheus().await;
+        assert!(prom.contains("orders_created_total{tier=\"gold\",region=\"ap-southeast\"} 5"));
+        assert!(prom.contains("active_connections{protocol=\"ws\"} 44"));
+        assert!(prom.contains("payment_processing_seconds{gateway=\"stripe\"}_count 1"));
     }
 }

@@ -169,6 +169,12 @@ enum Commands {
     MakeFactory { name: String, #[arg(long, default_value = ".")] path: PathBuf },
     #[command(name = "make:seeder")]
     MakeSeeder { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:command")]
+    MakeCommand { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:contract")]
+    MakeContract { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:channel")]
+    MakeChannel { name: String, #[arg(long, default_value = ".")] path: PathBuf },
 
     /// Generate a secure 32-byte cryptographic application key and set it in .env
     #[command(name = "key:generate")]
@@ -714,6 +720,12 @@ enum AddKind {
     Seeder,
     /// Bounded context module (modular monolith)
     Module,
+    /// CLI Console Command
+    Command,
+    /// Cross-module Decoupled Contract
+    Contract,
+    /// Custom Notification Channel
+    Channel,
 }
 
 pub fn main() -> Result<()> {
@@ -811,6 +823,9 @@ pub fn main() -> Result<()> {
         Commands::MakeResource { name, path } => add(AddKind::Resource, &name, &path)?,
         Commands::MakeFactory { name, path } => add(AddKind::Factory, &name, &path)?,
         Commands::MakeSeeder { name, path } => add(AddKind::Seeder, &name, &path)?,
+        Commands::MakeCommand { name, path } => add(AddKind::Command, &name, &path)?,
+        Commands::MakeContract { name, path } => add(AddKind::Contract, &name, &path)?,
+        Commands::MakeChannel { name, path } => add(AddKind::Channel, &name, &path)?,
         Commands::KeyGenerate { path } => key_generate_cmd(&path)?,
         Commands::EnvEncrypt {
             key,
@@ -1340,6 +1355,9 @@ fn add(kind: AddKind, name: &str, root: &Path) -> Result<()> {
         AddKind::Factory => add_factory(name, root)?,
         AddKind::Seeder => add_seeder(name, root)?,
         AddKind::Module => add_module(name, root)?,
+        AddKind::Command => add_command(name, root)?,
+        AddKind::Contract => add_contract(name, root)?,
+        AddKind::Channel => add_channel(name, root)?,
     }
     Ok(())
 }
@@ -1965,6 +1983,126 @@ impl Notification for {type_name} {{
         ),
     )?;
     println!("Added notification {}", path.display());
+    Ok(())
+}
+
+fn add_command(name: &str, root: &Path) -> Result<()> {
+    let (dir, clean_name) = resolve_target_dir(name, "src/commands", root);
+    let type_name = to_pascal(&clean_name);
+    let file_stem = to_snake(&type_name);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"//! {type_name} console command
+
+use clap::Args;
+use syathir_core::Result;
+
+#[derive(Args, Debug, Clone)]
+pub struct {type_name} {{
+    /// Optional command argument
+    #[arg(short, long)]
+    pub name: Option<String>,
+}}
+
+impl {type_name} {{
+    pub async fn handle(&self) -> Result<()> {{
+        println!("Executing command {type_name} with argument: {{:?}}", self.name);
+        Ok(())
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added command {}", path.display());
+    Ok(())
+}
+
+fn add_contract(name: &str, root: &Path) -> Result<()> {
+    let (dir, clean_name) = resolve_target_dir(name, "src/contracts", root);
+    let type_name = to_pascal(&clean_name);
+    let file_stem = to_snake(&type_name);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"//! {type_name} contract for decoupled bounded contexts
+
+use async_trait::async_trait;
+use serde::{{Deserialize, Serialize}};
+use syathir::contracts::ServiceContract;
+use syathir_core::Result;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct {type_name}Dto {{
+    pub id: String,
+    pub payload: serde_json::Value,
+}}
+
+#[async_trait]
+pub trait {type_name}: ServiceContract {{
+    async fn execute(&self, dto: {type_name}Dto) -> Result<serde_json::Value>;
+}}
+"#
+        ),
+    )?;
+    println!("Added contract {}", path.display());
+    Ok(())
+}
+
+fn add_channel(name: &str, root: &Path) -> Result<()> {
+    let (dir, clean_name) = resolve_target_dir(name, "src/channels", root);
+    let type_name = to_pascal(&clean_name);
+    let file_stem = to_snake(&type_name);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"//! {type_name} custom notification channel
+
+use async_trait::async_trait;
+use serde_json::Value;
+use syathir::notify::{{CustomChannel, Notifiable}};
+use syathir_core::Result;
+
+#[derive(Clone, Default)]
+pub struct {type_name};
+
+impl {type_name} {{
+    pub fn new() -> Self {{
+        Self
+    }}
+}}
+
+#[async_trait]
+impl CustomChannel for {type_name} {{
+    async fn send(&self, notifiable: &dyn Notifiable, payload: Value) -> Result<()> {{
+        let recipient_key = notifiable.key();
+        tracing::info!(
+            recipient = %recipient_key,
+            payload = %payload,
+            "Delivered notification via {type_name}"
+        );
+        Ok(())
+    }}
+}}
+"#
+        ),
+    )?;
+    println!("Added channel {}", path.display());
     Ok(())
 }
 
@@ -3263,6 +3401,28 @@ mod tests {
         let notif_content = fs::read_to_string(&notif_file).unwrap();
         assert!(notif_content.contains("pub struct InvoicePaid"));
         assert!(notif_content.contains("impl Notification for InvoicePaid"));
+
+        // 5. Test make:command scaffold
+        add(AddKind::Command, "PruneOldAudits", root).unwrap();
+        let cmd_file = root.join("src/commands/prune_old_audits.rs");
+        assert!(cmd_file.exists());
+        let cmd_content = fs::read_to_string(&cmd_file).unwrap();
+        assert!(cmd_content.contains("pub struct PruneOldAudits"));
+        assert!(cmd_content.contains("pub async fn handle(&self) -> Result<()>"));
+
+        // 6. Test make:contract scaffold
+        add(AddKind::Contract, "PaymentGateway", root).unwrap();
+        let contract_file = root.join("src/contracts/payment_gateway.rs");
+        assert!(contract_file.exists());
+        let contract_content = fs::read_to_string(&contract_file).unwrap();
+        assert!(contract_content.contains("pub trait PaymentGateway: ServiceContract"));
+
+        // 7. Test make:channel scaffold
+        add(AddKind::Channel, "PusherChannel", root).unwrap();
+        let channel_file = root.join("src/channels/pusher_channel.rs");
+        assert!(channel_file.exists());
+        let channel_content = fs::read_to_string(&channel_file).unwrap();
+        assert!(channel_content.contains("impl CustomChannel for PusherChannel"));
     }
 }
 

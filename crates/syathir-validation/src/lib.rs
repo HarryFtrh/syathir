@@ -19,6 +19,9 @@ use serde_json::{json, Map, Value};
 /// Extractor that deserializes JSON and runs `Validate` (no authorize step).
 pub struct Validated<T>(pub T);
 
+/// Alias for [`Validated`] explicitly representing validated JSON request bodies.
+pub type ValidatedJson<T> = Validated<T>;
+
 impl<T> std::ops::Deref for Validated<T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {

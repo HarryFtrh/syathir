@@ -51,7 +51,8 @@ pub use syathir_validation as validation;
 #[cfg(feature = "validation")]
 pub use syathir_validation::{
     validator, FormReq, FormRequest, FormRequestRejection, Validate, Validated, ValidatedForm,
-    ValidatedPath, ValidatedQuery, ValidationError, ValidationErrors, ValidationRejection,
+    ValidatedJson, ValidatedPath, ValidatedQuery, ValidationError, ValidationErrors,
+    ValidationRejection,
 };
 #[cfg(feature = "view")]
 pub use syathir_view as view;
@@ -570,7 +571,8 @@ pub mod prelude {
     #[cfg(feature = "validation")]
     pub use syathir_validation::{
         validator, FormReq, FormRequest, FormRequestRejection, Validate, Validated, ValidatedForm,
-        ValidatedPath, ValidatedQuery, ValidationError, ValidationErrors, ValidationRejection,
+        ValidatedJson, ValidatedPath, ValidatedQuery, ValidationError, ValidationErrors,
+        ValidationRejection,
     };
     #[cfg(feature = "view")]
     pub use syathir_view::{render, render_template, view, View, ViewEngine};

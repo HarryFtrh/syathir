@@ -335,6 +335,23 @@ impl Driver for MemoryDisk {
     }
 }
 
+impl MemoryDisk {
+    /// Return the count of stored files.
+    pub async fn len(&self) -> usize {
+        self.files.read().await.len()
+    }
+
+    /// Check if the memory disk contains zero files.
+    pub async fn is_empty(&self) -> bool {
+        self.files.read().await.is_empty()
+    }
+
+    /// List all currently stored file paths.
+    pub async fn files(&self) -> Vec<String> {
+        self.files.read().await.keys().cloned().collect()
+    }
+}
+
 #[derive(Clone)]
 pub struct Disk {
     driver: Arc<dyn Driver>,
