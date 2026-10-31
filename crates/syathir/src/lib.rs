@@ -183,7 +183,8 @@ pub use syathir_event as event;
 #[cfg(feature = "event")]
 pub use syathir_event::{
     set_queued_event_dispatcher, Event, Event as DomainEventContract, EventBus,
-    EventBus as DomainEventBus, Listener, QueuedEventDispatcher, QueuedEventJob, ShouldQueue,
+    EventBus as DomainEventBus, EventFake, Listener, QueuedEventDispatcher, QueuedEventJob,
+    ShouldQueue,
 };
 
 #[cfg(feature = "seeder")]
@@ -273,8 +274,8 @@ pub mod prelude {
     pub use syathir_core::config::Env;
     #[cfg(feature = "event")]
     pub use syathir_event::{
-        Event, Event as DomainEventContract, EventBus, EventBus as DomainEventBus, Listener,
-        QueuedEventJob, ShouldQueue,
+        Event, Event as DomainEventContract, EventBus, EventBus as DomainEventBus, EventFake,
+        Listener, QueuedEventJob, ShouldQueue,
     };
     #[cfg(feature = "http")]
     pub use syathir_http::{

@@ -77,6 +77,18 @@ impl EventBus {
         );
     }
 
+    /// Assert that no events were dispatched.
+    pub fn assert_nothing_dispatched(&self) {
+        let recorded = self.recorded.read().unwrap_or_else(|e| e.into_inner());
+        let count = recorded.len();
+        assert_eq!(
+            count,
+            0,
+            "Expected no events to have been dispatched, but found {} dispatched event(s).",
+            count
+        );
+    }
+
     /// Return all dispatched events of type E recorded during fake mode.
     pub fn dispatched_events<E: Event>(&self) -> Vec<Arc<E>> {
         let type_id = TypeId::of::<E>();
