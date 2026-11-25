@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 
 mod form_request;
+pub mod password;
 
 pub use form_request::{FormReq, FormRequest, FormRequestRejection};
+pub use password::Password;
 pub use validator;
 pub use validator::{Validate, ValidationError, ValidationErrors};
 

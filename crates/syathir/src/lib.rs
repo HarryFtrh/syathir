@@ -529,8 +529,8 @@ pub mod prelude {
     pub use syathir_queue::RedisQueue;
     #[cfg(feature = "queue")]
     pub use syathir_queue::{
-        FailedJob, Job, JobMetadata, JobPayload, JobRegistry, MemoryQueue, Queue, QueueStats,
-        Worker,
+        FailedJob, Job, JobBatch, JobChain, JobMetadata, JobPayload, JobRegistry, MemoryQueue,
+        Queue, QueueStats, Worker,
     };
 
     #[cfg(feature = "resource")]
@@ -572,9 +572,9 @@ pub mod prelude {
     };
     #[cfg(feature = "validation")]
     pub use syathir_validation::{
-        validator, FormReq, FormRequest, FormRequestRejection, Validate, Validated, ValidatedForm,
-        ValidatedJson, ValidatedPath, ValidatedQuery, ValidationError, ValidationErrors,
-        ValidationRejection,
+        validator, FormReq, FormRequest, FormRequestRejection, Password, Validate, Validated,
+        ValidatedForm, ValidatedJson, ValidatedPath, ValidatedQuery, ValidationError,
+        ValidationErrors, ValidationRejection,
     };
     #[cfg(feature = "view")]
     pub use syathir_view::{render, render_template, view, View, ViewEngine};

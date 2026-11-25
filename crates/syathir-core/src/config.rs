@@ -656,6 +656,15 @@ pub struct SecurityConfig {
     pub coep: Option<String>,
     pub corp: Option<String>,
     pub alt_svc: Option<String>,
+    pub csp: Option<String>,
+}
+
+impl SecurityConfig {
+    /// Configure custom Content-Security-Policy directive string.
+    pub fn with_csp(mut self, csp: impl Into<String>) -> Self {
+        self.csp = Some(csp.into());
+        self
+    }
 }
 
 impl Default for SecurityConfig {
@@ -673,6 +682,7 @@ impl Default for SecurityConfig {
             coep: std::env::var("SECURITY_COEP").ok(),
             corp: std::env::var("SECURITY_CORP").ok().or_else(|| Some(DEFAULT_CORP.to_string())),
             alt_svc: std::env::var("SECURITY_ALT_SVC").ok().or_else(|| Some(DEFAULT_ALT_SVC.to_string())),
+            csp: std::env::var("SECURITY_CSP").ok().filter(|s| !s.trim().is_empty()),
         }
     }
 }

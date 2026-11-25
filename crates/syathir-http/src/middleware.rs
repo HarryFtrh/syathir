@@ -112,6 +112,15 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
         }
     }
 
+    if let Some(ref csp) = sec_config.csp {
+        if let Ok(val) = axum::http::HeaderValue::from_str(csp) {
+            headers.insert(
+                axum::http::header::HeaderName::from_static("content-security-policy"),
+                val,
+            );
+        }
+    }
+
     response
 }
 
@@ -320,5 +329,27 @@ mod tests {
         // Tracestate is propagated
         let ts = res.headers().get("tracestate").unwrap().to_str().unwrap();
         assert_eq!(ts, "rojo=1,congo=2");
+    }
+
+    #[tokio::test]
+    async fn security_headers_middleware_injects_csp_when_configured() {
+        use tower::ServiceExt;
+        let mut sec_config = syathir_core::SecurityConfig::default();
+        sec_config.csp = Some("default-src 'self'; script-src 'self' 'unsafe-inline'".to_string());
+
+        let app = Router::new()
+            .route("/secure", get(|| async { "safe" }))
+            .layer(from_fn(security_headers_middleware))
+            .layer(axum::Extension(sec_config));
+
+        let req = axum::http::Request::builder()
+            .uri("/secure")
+            .body(Body::empty())
+            .unwrap();
+
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), axum::http::StatusCode::OK);
+        let csp = res.headers().get("content-security-policy").unwrap().to_str().unwrap();
+        assert!(csp.contains("default-src 'self'"));
     }
 }

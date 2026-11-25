@@ -118,6 +118,18 @@ impl JobChain {
         }
     }
 
+    /// Add a job to the end of the sequential chain.
+    pub fn then(mut self, job: impl Job + 'static) -> Self {
+        self.jobs.push(Box::new(job));
+        self
+    }
+
+    /// Add a boxed job to the end of the sequential chain.
+    pub fn then_boxed(mut self, job: Box<dyn Job>) -> Self {
+        self.jobs.push(job);
+        self
+    }
+
     /// Chain ID.
     pub fn id(&self) -> &str {
         &self.id
@@ -138,6 +150,28 @@ impl JobChain {
             job.handle().await?;
         }
         Ok(())
+    }
+
+    /// Dispatch this entire chain as a composite job into the given queue.
+    pub async fn dispatch(self, queue: &dyn Queue) -> Result<String> {
+        let chain_id = self.id.clone();
+        queue.push(Box::new(self)).await?;
+        Ok(chain_id)
+    }
+}
+
+#[async_trait]
+impl Job for JobChain {
+    async fn handle(&self) -> Result<()> {
+        self.run_sequential().await
+    }
+
+    fn job_name(&self) -> &str {
+        "JobChain"
+    }
+
+    fn job_id(&self) -> Option<&str> {
+        Some(&self.id)
     }
 }
 
@@ -204,14 +238,37 @@ mod tests {
 
     #[tokio::test]
     async fn test_job_chain_sequential_execution() {
-        let jobs: Vec<Box<dyn Job>> = vec![
-            Box::new(TestJob { _val: 1 }),
-            Box::new(TestJob { _val: 2 }),
-        ];
+        use std::sync::atomic::AtomicU32;
+        let counter = Arc::new(AtomicU32::new(0));
 
-        let chain = JobChain::new(jobs);
-        assert_eq!(chain.len(), 2);
+        struct CounterJob(Arc<AtomicU32>, u32);
+        #[async_trait]
+        impl Job for CounterJob {
+            async fn handle(&self) -> Result<()> {
+                self.0.fetch_add(self.1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let chain = JobChain::new(vec![Box::new(CounterJob(counter.clone(), 10))])
+            .then(CounterJob(counter.clone(), 20))
+            .then_boxed(Box::new(CounterJob(counter.clone(), 30)));
+
+        assert_eq!(chain.len(), 3);
         assert!(chain.run_sequential().await.is_ok());
+        assert_eq!(counter.load(Ordering::SeqCst), 60);
+
+        // Test dispatch as composite Job to queue
+        let q = MemoryQueue::new();
+        let chain2 = JobChain::new(vec![]).then(CounterJob(counter.clone(), 5));
+        let id = chain2.dispatch(&q).await.unwrap();
+        assert!(!id.is_empty());
+        assert_eq!(q.len().await, 1);
+
+        let popped = q.pop().await.unwrap().unwrap();
+        assert_eq!(popped.job_name(), "JobChain");
+        popped.handle().await.unwrap();
+        assert_eq!(counter.load(Ordering::SeqCst), 65);
     }
 
     #[tokio::test]

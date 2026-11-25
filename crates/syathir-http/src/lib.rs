@@ -498,6 +498,26 @@ impl App {
             },
         ))
     }
+
+    /// Set custom Content-Security-Policy header on all responses.
+    pub fn with_csp(self, csp: impl Into<String>) -> Self {
+        let csp_val = csp.into();
+        self.layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let csp = csp_val.clone();
+                async move {
+                    let mut resp = next.run(req).await;
+                    if let Ok(val) = axum::http::HeaderValue::from_str(&csp) {
+                        resp.headers_mut().insert(
+                            axum::http::header::HeaderName::from_static("content-security-policy"),
+                            val,
+                        );
+                    }
+                    resp
+                }
+            },
+        ))
+    }
 }
 
 type ReadinessFuture =

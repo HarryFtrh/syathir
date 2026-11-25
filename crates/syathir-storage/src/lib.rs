@@ -74,6 +74,18 @@ pub trait Driver: Send + Sync {
         let signature = compute_hmac_signature(clean, expires, &secret);
         Ok(format!("/storage/{clean}?expires={expires}&signature={signature}"))
     }
+
+    /// Generate a cryptographically signed temporary upload URL for direct client PUT/upload valid for `expires_in`.
+    async fn temporary_upload_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+        let clean = validate_relative_path(path)?;
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() + expires_in.as_secs())
+            .unwrap_or(0);
+        let secret = std::env::var("APP_KEY").unwrap_or_else(|_| "syathir-temporary-url-secret".to_string());
+        let signature = compute_hmac_upload_signature(clean, expires, &secret);
+        Ok(format!("/storage/upload/{clean}?expires={expires}&signature={signature}"))
+    }
 }
 
 /// Compute HMAC-SHA256 signature for signed storage URLs.
@@ -87,6 +99,20 @@ pub fn compute_hmac_signature(path: &str, expires: u64, secret: &str) -> String 
         Err(_) => return String::new(),
     };
     mac.update(format!("{path}:{expires}").as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Compute HMAC-SHA256 signature for signed storage upload URLs.
+pub fn compute_hmac_upload_signature(path: &str, expires: u64, secret: &str) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+
+    let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
+        Ok(m) => m,
+        Err(_) => return String::new(),
+    };
+    mac.update(format!("upload:{path}:{expires}").as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
 
@@ -107,6 +133,27 @@ pub fn verify_temporary_url(path: &str, expires: u64, signature: &str, secret: &
         return false;
     };
     mac.update(format!("{path}:{expires}").as_bytes());
+    // Constant-time comparison to prevent timing attacks.
+    mac.verify_slice(&sig_bytes).is_ok()
+}
+
+/// Verify temporary signed storage upload URL validity and expiration.
+pub fn verify_temporary_upload_url(path: &str, expires: u64, signature: &str, secret: &str) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if now > expires {
+        return false;
+    }
+    use hmac::{Hmac, Mac};
+    let Ok(sig_bytes) = hex::decode(signature) else {
+        return false;
+    };
+    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else {
+        return false;
+    };
+    mac.update(format!("upload:{path}:{expires}").as_bytes());
     // Constant-time comparison to prevent timing attacks.
     mac.verify_slice(&sig_bytes).is_ok()
 }
@@ -285,6 +332,21 @@ impl Driver for LocalDisk {
         let signature = compute_hmac_signature(clean, expires, &secret);
         Ok(format!("{}/{}?expires={expires}&signature={signature}", self.base_url, clean))
     }
+
+    async fn temporary_upload_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+        let clean = Self::validate_relative_path(path)?;
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() + expires_in.as_secs())
+            .unwrap_or(0);
+        let secret = self
+            .secret_key
+            .clone()
+            .or_else(|| std::env::var("APP_KEY").ok())
+            .unwrap_or_else(|| "syathir-temporary-url-secret".to_string());
+        let signature = compute_hmac_upload_signature(clean, expires, &secret);
+        Ok(format!("{}/upload/{}?expires={expires}&signature={signature}", self.base_url, clean))
+    }
 }
 
 /// In-memory disk for tests.
@@ -455,6 +517,11 @@ impl Disk {
         self.driver.temporary_url(path, expires_in).await
     }
 
+    /// Signed, expiring direct upload URL (HMAC for local disks, presigned PUT for S3).
+    pub async fn temporary_upload_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+        self.driver.temporary_upload_url(path, expires_in).await
+    }
+
     /// Stream an AsyncRead source directly into destination storage.
     pub async fn put_stream(
         &self,
@@ -565,6 +632,11 @@ impl Storage {
     /// Signed, expiring URL for a path on the default disk.
     pub async fn temporary_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
         self.default_disk()?.temporary_url(path, expires_in).await
+    }
+
+    /// Signed, expiring direct upload URL for a path on the default disk.
+    pub async fn temporary_upload_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+        self.default_disk()?.temporary_upload_url(path, expires_in).await
     }
 
     /// Return the detected MIME type of a file based on its extension.
@@ -679,6 +751,15 @@ impl Driver for S3Driver {
             .presign_get(clean, secs, None)
             .await
             .map_err(|e| SyathirError::Internal(format!("S3 presign error on '{clean}': {e}")))
+    }
+
+    async fn temporary_upload_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
+        let clean = validate_relative_path(path)?;
+        let secs = expires_in.as_secs().clamp(1, 604_800) as u32;
+        self.bucket
+            .presign_put(clean, secs, None)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("S3 presign_put error on '{clean}': {e}")))
     }
 
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
@@ -1026,5 +1107,25 @@ mod tests {
         assert!(!verify_temporary_url("invoices/other.pdf", expires, &sig, "unit-test-secret"));
         assert!(!verify_temporary_url("invoices/inv_1.pdf", expires, &sig, "wrong-secret"));
         assert!(!verify_temporary_url("invoices/inv_1.pdf", 1, &sig, "unit-test-secret"));
+
+        // Test temporary_upload_url
+        let upload_url = disk
+            .temporary_upload_url("uploads/direct.bin", std::time::Duration::from_secs(300))
+            .await
+            .unwrap();
+        assert!(upload_url.contains("/upload/uploads/direct.bin"));
+        let up_query = upload_url.split_once('?').unwrap().1;
+        let mut up_expires = 0u64;
+        let mut up_sig = String::new();
+        for pair in up_query.split('&') {
+            match pair.split_once('=') {
+                Some(("expires", v)) => up_expires = v.parse().unwrap(),
+                Some(("signature", v)) => up_sig = v.to_string(),
+                _ => {}
+            }
+        }
+        assert!(verify_temporary_upload_url("uploads/direct.bin", up_expires, &up_sig, "unit-test-secret"));
+        assert!(!verify_temporary_upload_url("uploads/tampered.bin", up_expires, &up_sig, "unit-test-secret"));
+        assert!(!verify_temporary_url("uploads/direct.bin", up_expires, &up_sig, "unit-test-secret"));
     }
 }
