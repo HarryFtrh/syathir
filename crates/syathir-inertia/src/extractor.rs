@@ -12,6 +12,33 @@ use super::headers::{
     X_INERTIA_RESET, X_INERTIA_VERSION,
 };
 
+/// Shared page properties passed to all Inertia page renders across the request.
+#[derive(Debug, Clone, Default)]
+pub struct InertiaSharedProps {
+    props: serde_json::Map<String, serde_json::Value>,
+}
+
+impl InertiaSharedProps {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, key: impl Into<String>, value: impl serde::Serialize) {
+        if let Ok(v) = serde_json::to_value(value) {
+            self.props.insert(key.into(), v);
+        }
+    }
+
+    pub fn with(mut self, key: impl Into<String>, value: impl serde::Serialize) -> Self {
+        self.insert(key, value);
+        self
+    }
+
+    pub fn inner(&self) -> &serde_json::Map<String, serde_json::Value> {
+        &self.props
+    }
+}
+
 /// Axum extractor providing typed Inertia request context.
 #[derive(Debug, Clone)]
 pub struct Inertia {
@@ -33,6 +60,8 @@ pub struct Inertia {
     pub reset_props: Vec<String>,
     /// Global server-side Inertia configuration.
     pub config: Arc<InertiaConfig>,
+    /// Shared props collected from middleware or shared dynamically during the request.
+    pub shared_props: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Inertia {
@@ -47,11 +76,19 @@ impl Default for Inertia {
             partial_except: Vec::new(),
             reset_props: Vec::new(),
             config: Arc::new(InertiaConfig::default()),
+            shared_props: serde_json::Map::new(),
         }
     }
 }
 
 impl Inertia {
+    /// Share a key-value prop across this request's Inertia responses.
+    pub fn share(&mut self, key: impl Into<String>, value: impl serde::Serialize) {
+        if let Ok(v) = serde_json::to_value(value) {
+            self.shared_props.insert(key.into(), v);
+        }
+    }
+
     /// Determine whether the request contains an asset version mismatch.
     ///
     /// Per the Inertia specification:
@@ -149,6 +186,12 @@ where
             .cloned()
             .unwrap_or_else(|| Arc::new(InertiaConfig::default()));
 
+        let shared_props = parts
+            .extensions
+            .get::<InertiaSharedProps>()
+            .map(|s| s.inner().clone())
+            .unwrap_or_default();
+
         Ok(Inertia {
             is_inertia,
             url,
@@ -159,6 +202,7 @@ where
             partial_except,
             reset_props,
             config,
+            shared_props,
         })
     }
 }

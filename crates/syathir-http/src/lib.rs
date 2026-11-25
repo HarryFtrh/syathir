@@ -844,6 +844,30 @@ impl App {
         self.layer(axum::extract::DefaultBodyLimit::max(max_bytes))
     }
 
+    /// Explicitly override CORS with a permissive policy allowing all origins, headers, and methods.
+    pub fn with_cors_permissive(self) -> Self {
+        self.layer(tower_http::cors::CorsLayer::permissive())
+    }
+
+    /// Explicitly configure CORS with allowed origins.
+    pub fn with_cors_origins(self, origins: &[&str]) -> Self {
+        use axum::http::HeaderValue;
+        use tower_http::cors::CorsLayer;
+
+        let parsed_origins: Vec<HeaderValue> = origins
+            .iter()
+            .filter_map(|o| o.parse::<HeaderValue>().ok())
+            .collect();
+
+        let layer = CorsLayer::new()
+            .allow_origin(parsed_origins)
+            .allow_methods(tower_http::cors::Any)
+            .allow_headers(tower_http::cors::Any)
+            .allow_credentials(true);
+
+        self.layer(layer)
+    }
+
     /// Finalize router and inject shared `AppState` (extract with `Extension<Arc<AppState>>`).
     pub fn into_router(self) -> Router {
         let mut router = self.router;

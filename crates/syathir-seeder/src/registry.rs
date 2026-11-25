@@ -70,6 +70,26 @@ impl DatabaseSeeder {
         tracing::info!("All database seeders completed successfully.");
         Ok(())
     }
+
+    /// Run registered seeders while reporting progress after each seeder completes.
+    pub async fn run_with_progress<F>(&self, db: &DatabaseConnection, mut on_progress: F) -> Result<()>
+    where
+        F: FnMut(&'static str, usize, usize) + Send,
+    {
+        let total = self.seeders.len();
+        tracing::info!(count = total, "Starting database seeders with progress reporting...");
+        for (i, seeder) in self.seeders.iter().enumerate() {
+            let name = seeder.seeder_name();
+            tracing::info!(seeder = %name, index = i + 1, total = total, "Running seeder...");
+            if let Err(e) = seeder.run(db).await {
+                tracing::error!(seeder = %name, error = %e, "Seeder execution failed");
+                return Err(e);
+            }
+            on_progress(name, i + 1, total);
+        }
+        tracing::info!("All database seeders completed successfully.");
+        Ok(())
+    }
 }
 
 #[async_trait]

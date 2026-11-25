@@ -162,6 +162,13 @@ impl Inertia {
         }
 
         let mut props_val = serde_json::to_value(props).map_err(InertiaError::SerializeProps)?;
+        if let serde_json::Value::Object(ref mut map) = props_val {
+            for (k, v) in &self.shared_props {
+                if !map.contains_key(k) {
+                    map.insert(k.clone(), v.clone());
+                }
+            }
+        }
         let is_partial = self.is_inertia
             && self.partial_component.as_deref() == Some(component)
             && (!self.partial_data.is_empty() || !self.partial_except.is_empty());

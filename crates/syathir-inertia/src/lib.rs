@@ -21,7 +21,7 @@ pub mod view;
 
 pub use config::InertiaConfig;
 pub use error::InertiaError;
-pub use extractor::Inertia;
+pub use extractor::{Inertia, InertiaSharedProps};
 pub use headers::*;
 pub use page::InertiaPage;
 pub use response::InertiaResponse;
@@ -350,5 +350,22 @@ mod tests {
         let ssr_resp = inertia.render_ssr("Dashboard", json!({ "user": "Alice" })).await.unwrap();
         let http_res = ssr_resp.into_response();
         assert_eq!(http_res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_shared_props_merge_into_rendered_page() {
+        let mut inertia = Inertia {
+            is_inertia: true,
+            url: "/profile".into(),
+            ..Default::default()
+        };
+        inertia.share("appName", "Syathir Enterprise");
+        inertia.share("auth_user", json!({ "id": 1, "name": "Admin" }));
+
+        let resp = inertia.render("Profile", json!({ "bio": "Rust Developer" })).unwrap();
+        let props = resp.page.props;
+        assert_eq!(props["appName"], "Syathir Enterprise");
+        assert_eq!(props["auth_user"]["name"], "Admin");
+        assert_eq!(props["bio"], "Rust Developer");
     }
 }

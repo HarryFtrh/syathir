@@ -443,7 +443,9 @@ pub mod prelude {
     #[cfg(feature = "i18n")]
     pub use syathir_i18n::{locale_middleware, parse_accept_language, Locale, Translator};
     #[cfg(feature = "inertia")]
-    pub use syathir_inertia::{Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse};
+    pub use syathir_inertia::{
+        Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse, InertiaSharedProps,
+    };
     #[cfg(all(feature = "limiter", feature = "redis-limiter"))]
     pub use syathir_limiter::RedisLimiter;
     #[cfg(all(feature = "limiter", feature = "database-limiter"))]

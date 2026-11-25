@@ -320,6 +320,46 @@ impl Task {
         }
     }
 
+    /// Create a task scheduled to run every minute (`* * * * *`).
+    pub fn every_minute(name: impl Into<String>, job: JobFn) -> Self {
+        Self::cron(name, every_minute(), job)
+    }
+
+    /// Create a task scheduled to run once every hour at minute 0 (`0 * * * *`).
+    pub fn hourly(name: impl Into<String>, job: JobFn) -> Self {
+        Self::cron(name, hourly(), job)
+    }
+
+    /// Create a task scheduled to run once every day at midnight (`0 0 * * *`).
+    pub fn daily(name: impl Into<String>, job: JobFn) -> Self {
+        Self::cron(name, daily(), job)
+    }
+
+    /// Create a task scheduled to run once every day at a specific hour and minute.
+    pub fn daily_at(name: impl Into<String>, hour: u32, minute: u32, job: JobFn) -> Self {
+        Self::cron(name, daily_at(hour, minute), job)
+    }
+
+    /// Create a task scheduled to run once every week on Sunday at midnight (`0 0 * * 0`).
+    pub fn weekly(name: impl Into<String>, job: JobFn) -> Self {
+        Self::cron(name, weekly(), job)
+    }
+
+    /// Create a task scheduled to run once every month on the 1st at midnight (`0 0 1 * *`).
+    pub fn monthly(name: impl Into<String>, job: JobFn) -> Self {
+        Self::cron(name, monthly(), job)
+    }
+
+    /// Create a task scheduled to run on weekdays (Monday-Friday) at midnight (`0 0 * * 1-5`).
+    pub fn weekdays(name: impl Into<String>, job: JobFn) -> Self {
+        Self::cron(name, weekdays(), job)
+    }
+
+    /// Create a task scheduled to run on weekends (Saturday-Sunday) at midnight (`0 0 * * 6,0`).
+    pub fn weekends(name: impl Into<String>, job: JobFn) -> Self {
+        Self::cron(name, weekends(), job)
+    }
+
     pub fn without_overlapping(mut self) -> Self {
         self.without_overlapping = true;
         self
@@ -574,6 +614,36 @@ impl Schedule {
         self
     }
 
+    /// Register a task scheduled to run every minute.
+    pub fn every_minute(self, name: impl Into<String>, job: JobFn) -> Self {
+        self.task(Task::every_minute(name, job))
+    }
+
+    /// Register a task scheduled to run hourly.
+    pub fn hourly(self, name: impl Into<String>, job: JobFn) -> Self {
+        self.task(Task::hourly(name, job))
+    }
+
+    /// Register a task scheduled to run daily at midnight.
+    pub fn daily(self, name: impl Into<String>, job: JobFn) -> Self {
+        self.task(Task::daily(name, job))
+    }
+
+    /// Register a task scheduled to run daily at a specific time.
+    pub fn daily_at(self, name: impl Into<String>, hour: u32, minute: u32, job: JobFn) -> Self {
+        self.task(Task::daily_at(name, hour, minute, job))
+    }
+
+    /// Register a task scheduled to run weekly.
+    pub fn weekly(self, name: impl Into<String>, job: JobFn) -> Self {
+        self.task(Task::weekly(name, job))
+    }
+
+    /// Register a task scheduled to run monthly.
+    pub fn monthly(self, name: impl Into<String>, job: JobFn) -> Self {
+        self.task(Task::monthly(name, job))
+    }
+
     pub fn tasks(&self) -> &[Task] {
         &self.tasks
     }
@@ -736,6 +806,10 @@ fn cron_matches_current_minute(expr: &str, offset_secs: Option<i32>) -> Result<b
     }
 }
 
+pub fn daily() -> String {
+    "0 0 * * *".into()
+}
+
 pub fn daily_at(hour: u32, minute: u32) -> String {
     format!("{minute} {hour} * * *")
 }
@@ -746,6 +820,22 @@ pub fn hourly() -> String {
 
 pub fn every_minute() -> String {
     "* * * * *".into()
+}
+
+pub fn weekly() -> String {
+    "0 0 * * 0".into()
+}
+
+pub fn monthly() -> String {
+    "0 0 1 * *".into()
+}
+
+pub fn weekdays() -> String {
+    "0 0 * * 1-5".into()
+}
+
+pub fn weekends() -> String {
+    "0 0 * * 6,0".into()
 }
 
 #[cfg(test)]
@@ -1049,5 +1139,25 @@ mod tests {
         // 4. Can acquire again
         let third = driver.acquire("cron:sync_orders", Duration::from_secs(5)).await.unwrap();
         assert!(third);
+    }
+
+    #[tokio::test]
+    async fn test_fluent_task_and_schedule_constructors() {
+        let schedule = Schedule::new()
+            .every_minute("min", job(|| async { Ok(()) }))
+            .hourly("hour", job(|| async { Ok(()) }))
+            .daily("day", job(|| async { Ok(()) }))
+            .daily_at("day_time", 14, 30, job(|| async { Ok(()) }))
+            .weekly("week", job(|| async { Ok(()) }))
+            .monthly("month", job(|| async { Ok(()) }));
+
+        assert_eq!(schedule.tasks().len(), 6);
+        let desc = schedule.describe();
+        assert_eq!(desc[0], ("min".to_string(), "cron:* * * * *".to_string()));
+        assert_eq!(desc[1], ("hour".to_string(), "cron:0 * * * *".to_string()));
+        assert_eq!(desc[2], ("day".to_string(), "cron:0 0 * * *".to_string()));
+        assert_eq!(desc[3], ("day_time".to_string(), "cron:30 14 * * *".to_string()));
+        assert_eq!(desc[4], ("week".to_string(), "cron:0 0 * * 0".to_string()));
+        assert_eq!(desc[5], ("month".to_string(), "cron:0 0 1 * *".to_string()));
     }
 }
