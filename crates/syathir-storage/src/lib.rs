@@ -757,7 +757,7 @@ impl Driver for S3Driver {
         let clean = validate_relative_path(path)?;
         let secs = expires_in.as_secs().clamp(1, 604_800) as u32;
         self.bucket
-            .presign_put(clean, secs, None)
+            .presign_put(clean, secs, None, None)
             .await
             .map_err(|e| SyathirError::Internal(format!("S3 presign_put error on '{clean}': {e}")))
     }
