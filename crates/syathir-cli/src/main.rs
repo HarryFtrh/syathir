@@ -398,12 +398,33 @@ enum Commands {
 
     /// Start a queue worker
     Work {
+        /// Queue name to consume from (default: "default")
         #[arg(long, default_value = "default")]
         queue: String,
+        /// Application root directory (default: .)
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        #[arg(short, long, default_value = "1")]
+        /// Number of concurrent worker tasks in the pool
+        #[arg(short, long, default_value_t = 1)]
         concurrency: usize,
+        /// Exit gracefully after processing N jobs
+        #[arg(long)]
+        max_jobs: Option<usize>,
+        /// Exit gracefully after running for N seconds
+        #[arg(long)]
+        max_time: Option<u64>,
+        /// Exit gracefully if RSS memory exceeds N megabytes
+        #[arg(long)]
+        memory: Option<usize>,
+        /// Per-job execution timeout in seconds
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Graceful shutdown drain timeout for in-flight jobs in seconds
+        #[arg(long)]
+        drain_timeout: Option<u64>,
+        /// Idle poll interval in milliseconds when queue is empty
+        #[arg(long)]
+        sleep: Option<u64>,
     },
 
     /// List permanently failed jobs in the dead-letter queue
@@ -910,7 +931,25 @@ pub fn main() -> Result<()> {
             queue,
             path,
             concurrency,
-        } => work_cmd(&queue, &path, concurrency)?,
+            max_jobs,
+            max_time,
+            memory,
+            timeout,
+            drain_timeout,
+            sleep,
+        } => work_cmd(
+            &path,
+            &WorkOptions {
+                queue,
+                concurrency,
+                max_jobs,
+                max_time,
+                memory,
+                timeout,
+                drain_timeout,
+                sleep,
+            },
+        )?,
         Commands::QueueFailed { queue, limit, path } => {
             pollster_run(queue_failed_cmd(path, queue, limit))?
         }
@@ -964,7 +1003,55 @@ pub fn main() -> Result<()> {
     Ok(())
 }
 
-fn work_cmd(queue: &str, path: &Path, concurrency: usize) -> Result<()> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkOptions {
+    queue: String,
+    concurrency: usize,
+    max_jobs: Option<usize>,
+    max_time: Option<u64>,
+    memory: Option<usize>,
+    timeout: Option<u64>,
+    drain_timeout: Option<u64>,
+    sleep: Option<u64>,
+}
+
+impl WorkOptions {
+    fn to_worker_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--queue".to_string(),
+            self.queue.clone(),
+            "--concurrency".to_string(),
+            self.concurrency.max(1).to_string(),
+        ];
+        if let Some(v) = self.max_jobs {
+            args.push("--max-jobs".to_string());
+            args.push(v.to_string());
+        }
+        if let Some(v) = self.max_time {
+            args.push("--max-time".to_string());
+            args.push(v.to_string());
+        }
+        if let Some(v) = self.memory {
+            args.push("--memory".to_string());
+            args.push(v.to_string());
+        }
+        if let Some(v) = self.timeout {
+            args.push("--timeout".to_string());
+            args.push(v.to_string());
+        }
+        if let Some(v) = self.drain_timeout {
+            args.push("--drain-timeout".to_string());
+            args.push(v.to_string());
+        }
+        if let Some(v) = self.sleep {
+            args.push("--sleep".to_string());
+            args.push(v.to_string());
+        }
+        args
+    }
+}
+
+fn work_cmd(path: &Path, opts: &WorkOptions) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let has_worker_bin =
         root.join("src/bin/worker.rs").exists() || root.join("src/bin/work.rs").exists();
@@ -974,10 +1061,14 @@ fn work_cmd(queue: &str, path: &Path, concurrency: usize) -> Result<()> {
         } else {
             "work"
         };
-        let concurrency_str = concurrency.max(1).to_string();
-        println!("syathir work — spawning cargo run --bin {bin_name} -- --queue {queue} --concurrency {concurrency_str}");
+        let worker_args = opts.to_worker_args();
+        println!(
+            "syathir work — spawning cargo run --bin {bin_name} -- {}",
+            worker_args.join(" ")
+        );
         let status = std::process::Command::new("cargo")
-            .args(["run", "--bin", bin_name, "--", "--queue", queue, "--concurrency", &concurrency_str])
+            .args(["run", "--bin", bin_name, "--"])
+            .args(&worker_args)
             .current_dir(&root)
             .status()
             .context("spawn worker binary")?;
@@ -987,7 +1078,10 @@ fn work_cmd(queue: &str, path: &Path, concurrency: usize) -> Result<()> {
         return Ok(());
     }
 
-    println!("syathir work — queue `{queue}`, concurrency {concurrency}");
+    println!(
+        "syathir work — queue `{}`, concurrency {}",
+        opts.queue, opts.concurrency
+    );
     println!(
         "No src/bin/worker.rs or src/bin/work.rs found in {}.",
         root.display()
@@ -3423,6 +3517,78 @@ mod tests {
         assert!(channel_file.exists());
         let channel_content = fs::read_to_string(&channel_file).unwrap();
         assert!(channel_content.contains("impl CustomChannel for PusherChannel"));
+    }
+
+    #[test]
+    fn test_work_command_parses_all_lifecycle_flags() {
+        let cli = Cli::try_parse_from([
+            "syathir",
+            "work",
+            "--queue",
+            "emails",
+            "--concurrency",
+            "4",
+            "--max-jobs",
+            "500",
+            "--max-time",
+            "3600",
+            "--memory",
+            "256",
+            "--timeout",
+            "60",
+            "--drain-timeout",
+            "30",
+            "--sleep",
+            "100",
+        ])
+        .expect("syathir work lifecycle flags should parse");
+
+        match cli.command {
+            Commands::Work {
+                queue,
+                concurrency,
+                max_jobs,
+                max_time,
+                memory,
+                timeout,
+                drain_timeout,
+                sleep,
+                ..
+            } => {
+                let opts = WorkOptions {
+                    queue,
+                    concurrency,
+                    max_jobs,
+                    max_time,
+                    memory,
+                    timeout,
+                    drain_timeout,
+                    sleep,
+                };
+                assert_eq!(
+                    opts.to_worker_args(),
+                    vec![
+                        "--queue",
+                        "emails",
+                        "--concurrency",
+                        "4",
+                        "--max-jobs",
+                        "500",
+                        "--max-time",
+                        "3600",
+                        "--memory",
+                        "256",
+                        "--timeout",
+                        "60",
+                        "--drain-timeout",
+                        "30",
+                        "--sleep",
+                        "100",
+                    ]
+                );
+            }
+            _ => panic!("unexpected command variant"),
+        }
     }
 }
 

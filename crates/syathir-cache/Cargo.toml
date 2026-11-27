@@ -10,6 +10,7 @@ documentation.workspace = true
 keywords = ["cache", "swr", "stale-while-revalidate", "redis", "singleflight"]
 categories.workspace = true
 rust-version.workspace = true
+description = "Multi-driver cache layer with stale-while-revalidate, tags, locks, and singleflight for Syathir"
 
 [lints]
 workspace = true

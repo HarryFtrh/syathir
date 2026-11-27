@@ -59,6 +59,7 @@ default-members = [
     "crates/syathir-event",
     "crates/syathir-seeder",
     "crates/syathir-i18n",
+    "crates/syathir-feature",
 ]
 
 
@@ -81,34 +82,34 @@ unsafe_code = "forbid"
 all = "warn"
 
 [workspace.dependencies]
-syathir = { path = "crates/syathir" }
-syathir-core = { path = "crates/syathir-core" }
-syathir-contracts = { path = "crates/syathir-contracts" }
-syathir-http = { path = "crates/syathir-http" }
-syathir-orm = { path = "crates/syathir-orm" }
-syathir-view = { path = "crates/syathir-view" }
-syathir-inertia = { path = "crates/syathir-inertia" }
-syathir-auth = { path = "crates/syathir-auth" }
+syathir = { version = "0.1.0", path = "crates/syathir" }
+syathir-core = { version = "0.1.0", path = "crates/syathir-core" }
+syathir-contracts = { version = "0.1.0", path = "crates/syathir-contracts" }
+syathir-http = { version = "0.1.0", path = "crates/syathir-http" }
+syathir-orm = { version = "0.1.0", path = "crates/syathir-orm" }
+syathir-view = { version = "0.1.0", path = "crates/syathir-view" }
+syathir-inertia = { version = "0.1.0", path = "crates/syathir-inertia" }
+syathir-auth = { version = "0.1.0", path = "crates/syathir-auth" }
 
-syathir-queue = { path = "crates/syathir-queue" }
-syathir-validation = { path = "crates/syathir-validation" }
-syathir-resource = { path = "crates/syathir-resource" }
-syathir-pipeline = { path = "crates/syathir-pipeline" }
-syathir-storage = { path = "crates/syathir-storage" }
-syathir-sign = { path = "crates/syathir-sign" }
-syathir-test = { path = "crates/syathir-test" }
-syathir-schedule = { path = "crates/syathir-schedule" }
-syathir-mail = { path = "crates/syathir-mail" }
-syathir-notify = { path = "crates/syathir-notify" }
-syathir-module = { path = "crates/syathir-module" }
-syathir-scout = { path = "crates/syathir-scout" }
-syathir-cache = { path = "crates/syathir-cache" }
-syathir-telemetry = { path = "crates/syathir-telemetry" }
-syathir-limiter = { path = "crates/syathir-limiter" }
-syathir-event = { path = "crates/syathir-event" }
-syathir-seeder = { path = "crates/syathir-seeder" }
-syathir-i18n = { path = "crates/syathir-i18n" }
-syathir-feature = { path = "crates/syathir-feature" }
+syathir-queue = { version = "0.1.0", path = "crates/syathir-queue" }
+syathir-validation = { version = "0.1.0", path = "crates/syathir-validation" }
+syathir-resource = { version = "0.1.0", path = "crates/syathir-resource" }
+syathir-pipeline = { version = "0.1.0", path = "crates/syathir-pipeline" }
+syathir-storage = { version = "0.1.0", path = "crates/syathir-storage" }
+syathir-sign = { version = "0.1.0", path = "crates/syathir-sign" }
+syathir-test = { version = "0.1.0", path = "crates/syathir-test" }
+syathir-schedule = { version = "0.1.0", path = "crates/syathir-schedule" }
+syathir-mail = { version = "0.1.0", path = "crates/syathir-mail" }
+syathir-notify = { version = "0.1.0", path = "crates/syathir-notify" }
+syathir-module = { version = "0.1.0", path = "crates/syathir-module" }
+syathir-scout = { version = "0.1.0", path = "crates/syathir-scout" }
+syathir-cache = { version = "0.1.0", path = "crates/syathir-cache" }
+syathir-telemetry = { version = "0.1.0", path = "crates/syathir-telemetry" }
+syathir-limiter = { version = "0.1.0", path = "crates/syathir-limiter" }
+syathir-event = { version = "0.1.0", path = "crates/syathir-event" }
+syathir-seeder = { version = "0.1.0", path = "crates/syathir-seeder" }
+syathir-i18n = { version = "0.1.0", path = "crates/syathir-i18n" }
+syathir-feature = { version = "0.1.0", path = "crates/syathir-feature" }
 
 anyhow = "1"
 async-trait = "0.1"

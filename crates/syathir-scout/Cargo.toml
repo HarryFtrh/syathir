@@ -10,6 +10,7 @@ documentation.workspace = true
 keywords = ["search", "scout", "fulltext", "meilisearch", "postgres"]
 categories.workspace = true
 rust-version.workspace = true
+description = "Full-text search abstraction with PostgreSQL, SQLite, and Meilisearch engines for Syathir"
 
 [lints]
 workspace = true

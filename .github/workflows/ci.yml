@@ -22,7 +22,7 @@ jobs:
       - name: Install Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
@@ -33,5 +33,26 @@ jobs:
       - name: Verify Code Compilation (All Features & Cloud Drivers)
         run: cargo check --workspace --all-targets --all-features
 
+      - name: Run Clippy Lints (Zero Warnings)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Verify Rustdoc Builds Cleanly
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps --all-features
+
       - name: Run Test Suite
         run: cargo test --workspace --no-fail-fast
+
+  security-audit:
+    name: RustSec Advisory Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Audit Cargo.lock against RustSec Database
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

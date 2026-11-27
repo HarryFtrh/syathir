@@ -1092,23 +1092,57 @@ async function submit() {
         bin.join("worker.rs"),
         r#"use std::env;
 use std::sync::Arc;
+use std::time::Duration;
 use syathir::prelude::*;
-use syathir::queue::{MemoryQueue, Worker};
+use syathir::queue::{DatabaseQueue, MemoryQueue, Queue, Worker};
+
+fn parse_arg<T: std::str::FromStr>(args: &[String], long: &str, short: Option<&str>) -> Option<T> {
+    args.windows(2)
+        .find(|w| w[0] == long || short.is_some_and(|s| w[0] == s))
+        .and_then(|w| w[1].parse::<T>().ok())
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _ = AppConfig::from_env()?;
-
+    let config = AppConfig::from_env()?;
     let args: Vec<String> = env::args().collect();
-    let concurrency = args
-        .windows(2)
-        .find(|w| w[0] == "--concurrency" || w[0] == "-c")
-        .and_then(|w| w[1].parse::<usize>().ok())
-        .unwrap_or(1);
 
-    println!("Starting Syathir Queue Worker daemon (concurrency: {concurrency})...");
-    let queue = Arc::new(MemoryQueue::new());
-    let worker = Worker::new(queue).with_sleep_interval(std::time::Duration::from_millis(250));
+    let queue_name = parse_arg::<String>(&args, "--queue", Some("-q"))
+        .unwrap_or_else(|| config.queue.default_queue.clone());
+    let concurrency = parse_arg::<usize>(&args, "--concurrency", Some("-c")).unwrap_or(1);
+    let sleep_ms = parse_arg::<u64>(&args, "--sleep", None).unwrap_or(250);
+
+    println!(
+        "Starting Syathir Queue Worker daemon (queue: '{queue_name}', concurrency: {concurrency})..."
+    );
+
+    let queue: Arc<dyn Queue> = match config.queue.driver.to_lowercase().as_str() {
+        "database" => {
+            let db_url = config.database.url.as_deref().unwrap_or("sqlite::memory:");
+            let db = syathir::orm::Db::connect(db_url).await?;
+            let q = DatabaseQueue::new(db.conn.clone()).with_queue(&queue_name);
+            q.ensure_table().await?;
+            Arc::new(q)
+        }
+        _ => Arc::new(MemoryQueue::new()),
+    };
+
+    let mut worker = Worker::new(queue).with_sleep_interval(Duration::from_millis(sleep_ms));
+    if let Some(max_jobs) = parse_arg::<usize>(&args, "--max-jobs", None) {
+        worker = worker.with_max_jobs(max_jobs);
+    }
+    if let Some(max_time) = parse_arg::<u64>(&args, "--max-time", None) {
+        worker = worker.with_max_time(Duration::from_secs(max_time));
+    }
+    if let Some(memory_mb) = parse_arg::<usize>(&args, "--memory", None) {
+        worker = worker.with_max_memory_mb(memory_mb);
+    }
+    if let Some(timeout_secs) = parse_arg::<u64>(&args, "--timeout", None) {
+        worker = worker.with_job_timeout(Duration::from_secs(timeout_secs));
+    }
+    if let Some(drain_secs) = parse_arg::<u64>(&args, "--drain-timeout", None) {
+        worker = worker.with_drain_timeout(Duration::from_secs(drain_secs));
+    }
 
     worker.run_pool(concurrency).await
 }

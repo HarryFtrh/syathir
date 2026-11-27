@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+description = "Multi-driver sliding-window and token-bucket rate limiting for Syathir"
 
 [features]
 default = []
