@@ -11,6 +11,9 @@ use crate::traits::Queue;
 /// Default sleep interval when worker is waiting for jobs (250ms).
 pub const DEFAULT_WORKER_SLEEP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// Default graceful shutdown drain timeout for in-flight jobs in worker pool (15s).
+pub const DEFAULT_WORKER_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Default restart marker written by `syathir queue:restart` (relative to the app root / CWD).
 pub const DEFAULT_RESTART_SIGNAL_FILE: &str = "storage/framework/queue-restart";
 
@@ -135,6 +138,7 @@ pub struct Worker {
     queue: Arc<dyn Queue>,
     sleep_interval: std::time::Duration,
     job_timeout: Option<std::time::Duration>,
+    drain_timeout: std::time::Duration,
     restart_file: Option<std::path::PathBuf>,
     pause_file: Option<std::path::PathBuf>,
     max_jobs: Option<usize>,
@@ -149,6 +153,7 @@ impl Worker {
             queue,
             sleep_interval: DEFAULT_WORKER_SLEEP_INTERVAL,
             job_timeout: None,
+            drain_timeout: DEFAULT_WORKER_DRAIN_TIMEOUT,
             restart_file: Some(std::path::PathBuf::from(DEFAULT_RESTART_SIGNAL_FILE)),
             pause_file: Some(std::path::PathBuf::from(DEFAULT_PAUSE_SIGNAL_FILE)),
             max_jobs: None,
@@ -216,6 +221,12 @@ impl Worker {
     /// Set idle poll duration when no jobs are available in queue (default: 250ms).
     pub fn with_sleep_interval(mut self, interval: std::time::Duration) -> Self {
         self.sleep_interval = interval;
+        self
+    }
+
+    /// Set graceful shutdown drain timeout for in-flight jobs in worker pool (default: 15s).
+    pub fn with_drain_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.drain_timeout = timeout;
         self
     }
 
@@ -463,11 +474,12 @@ impl Worker {
         }
 
         let reason = wait_for_stop(restart_file, started_at_ms).await;
-        tracing::info!(reason, "Stop signal received. Draining in-flight jobs in worker pool...");
+        let drain_timeout = self.drain_timeout;
+        tracing::info!(reason, ?drain_timeout, "Stop signal received. Draining in-flight jobs in worker pool...");
         shutdown.store(true, Ordering::Release);
         shutdown_notify.notify_waiters();
         let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
+            drain_timeout,
             async {
                 while set.join_next().await.is_some() {}
             },
@@ -559,6 +571,7 @@ mod restart_tests {
         let worker = Worker::new(queue.clone())
             .with_sleep_interval(std::time::Duration::from_millis(10))
             .without_restart_signal()
+            .with_drain_timeout(std::time::Duration::from_secs(5))
             .with_max_jobs(3);
 
         // Run should exit automatically after 3 jobs
