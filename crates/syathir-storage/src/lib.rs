@@ -164,6 +164,12 @@ fn validate_relative_path(path: &str) -> Result<&str> {
             "Null byte detected in storage path '{path}'"
         )));
     }
+    // Reject Windows 8.3 short-name aliases (e.g. env~1, git~1) to prevent disclosure of protected files
+    if path.contains('~') {
+        return Err(SyathirError::Validation(format!(
+            "Windows 8.3 short-name alias pattern '~' is forbidden in storage path '{path}'"
+        )));
+    }
     let clean = path.trim_start_matches(['/', '\\']);
     if clean.is_empty() {
         return Err(SyathirError::Validation(
@@ -1058,6 +1064,9 @@ mod tests {
         assert_eq!(mem.url("avatars/user.png").unwrap(), "/storage/avatars/user.png");
         // Traversal rejection
         assert!(mem.url("../secret.key").is_err());
+        // Windows 8.3 short-name rejection
+        assert!(mem.url("env~1").is_err());
+        assert!(mem.url("sub/git~1/config").is_err());
 
         // Custom CDN base URL
         let cdn_disk = mem.with_base_url("https://cdn.example.com/assets/");
