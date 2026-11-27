@@ -11,6 +11,11 @@ mod jobs;
 
 pub use tracing;
 
+#[cfg(feature = "macros")]
+pub use syathir_macros as macros;
+#[cfg(feature = "macros")]
+pub use syathir_macros::{job, main, ApiResource};
+
 #[cfg(feature = "auth")]
 pub use syathir_auth as auth;
 pub use syathir_core as core;
@@ -23,7 +28,10 @@ pub use syathir_feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
 #[cfg(feature = "http")]
 pub use syathir_http as http;
 #[cfg(feature = "http")]
-pub use syathir_http::{Http, HttpClient, HttpFake};
+pub use syathir_http::{
+    Http, HttpClient, HttpFake, OpenApiBuilder, OpenApiOperation, OpenApiParam, OpenApiParamIn,
+    OpenApiResponse,
+};
 #[cfg(feature = "inertia")]
 pub use syathir_inertia as inertia;
 #[cfg(feature = "mail")]
@@ -537,6 +545,8 @@ pub mod prelude {
     pub use syathir_resource::{
         PaginatedResponse, PaginationMeta, PaginationQuery, Resource, ResourceObject,
     };
+    #[cfg(feature = "macros")]
+    pub use syathir_macros::ApiResource;
     #[cfg(feature = "schedule")]
     pub use syathir_schedule::{
         job, InMemoryScheduleLockDriver, Schedule, ScheduleLockDriver, Task, Trigger,
@@ -565,10 +575,11 @@ pub mod prelude {
     pub use syathir_storage::{Disk, Driver, LocalDisk, MemoryDisk, S3Config, Storage};
     #[cfg(feature = "telemetry")]
     pub use syathir_telemetry::{
-        init_subscriber, metrics_handler, metrics_middleware, request_id_middleware,
-        telescope_dashboard, telescope_middleware, telescope_routes, LogFormat, MetricsRegistry,
-        MetricsRegistry as TelemetryRegistry, RequestId, Telescope, TelescopeConfig, TelescopeEntry,
-        TelescopeSummary, TelemetryConfig, REQUEST_ID_HEADER,
+        build_otlp_json_payload, init_subscriber, metrics_handler, metrics_middleware,
+        request_id_middleware, telescope_dashboard, telescope_middleware, telescope_routes,
+        LogFormat, MetricsRegistry, MetricsRegistry as TelemetryRegistry, OtlpConfig,
+        OtlpExporterHandle, OtlpLayer, OtlpSpanBuffer, OtlpSpanData, RequestId, Telescope,
+        TelescopeConfig, TelescopeEntry, TelescopeSummary, TelemetryConfig, REQUEST_ID_HEADER,
     };
     #[cfg(feature = "validation")]
     pub use syathir_validation::{

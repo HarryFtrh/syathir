@@ -334,8 +334,10 @@ mod tests {
     #[tokio::test]
     async fn security_headers_middleware_injects_csp_when_configured() {
         use tower::ServiceExt;
-        let mut sec_config = syathir_core::SecurityConfig::default();
-        sec_config.csp = Some("default-src 'self'; script-src 'self' 'unsafe-inline'".to_string());
+        let sec_config = syathir_core::SecurityConfig {
+            csp: Some("default-src 'self'; script-src 'self' 'unsafe-inline'".to_string()),
+            ..Default::default()
+        };
 
         let app = Router::new()
             .route("/secure", get(|| async { "safe" }))

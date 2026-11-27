@@ -386,14 +386,291 @@ fn get_json_value<'a>(data: &'a serde_json::Value, path: &str) -> Option<&'a ser
     Some(cur)
 }
 
-/// Render a raw template string with JSON value interpolation.
+const MAX_CONTROL_FLOW_DEPTH: usize = 16;
+
+fn is_truthy(val: Option<&serde_json::Value>) -> bool {
+    match val {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                i != 0
+            } else if let Some(u) = n.as_u64() {
+                u != 0
+            } else if let Some(f) = n.as_f64() {
+                f != 0.0
+            } else {
+                false
+            }
+        }
+        Some(serde_json::Value::String(s)) => !s.is_empty(),
+        Some(serde_json::Value::Array(arr)) => !arr.is_empty(),
+        Some(serde_json::Value::Object(map)) => !map.is_empty(),
+    }
+}
+
+fn resolve_operand(expr: &str, data: &serde_json::Value) -> Option<serde_json::Value> {
+    let trimmed = expr.trim();
+    if (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+        || (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+    {
+        return Some(serde_json::Value::String(
+            trimmed[1..trimmed.len() - 1].to_string(),
+        ));
+    }
+    if trimmed == "true" {
+        return Some(serde_json::Value::Bool(true));
+    }
+    if trimmed == "false" {
+        return Some(serde_json::Value::Bool(false));
+    }
+    if trimmed == "null" {
+        return Some(serde_json::Value::Null);
+    }
+    if let Ok(n) = trimmed.parse::<i64>() {
+        return Some(serde_json::Value::Number(n.into()));
+    }
+    if let Ok(f) = trimmed.parse::<f64>() {
+        if let Some(num) = serde_json::Number::from_f64(f) {
+            return Some(serde_json::Value::Number(num));
+        }
+    }
+    get_json_value(data, trimmed).cloned()
+}
+
+fn eval_condition(expr: &str, data: &serde_json::Value) -> bool {
+    let trimmed = expr.trim();
+    if let Some(inner) = trimmed.strip_prefix('!') {
+        if !inner.starts_with('=') {
+            return !eval_condition(inner, data);
+        }
+    }
+    if let Some((lhs, rhs)) = trimmed.split_once("==") {
+        return resolve_operand(lhs, data) == resolve_operand(rhs, data);
+    }
+    if let Some((lhs, rhs)) = trimmed.split_once("!=") {
+        return resolve_operand(lhs, data) != resolve_operand(rhs, data);
+    }
+    is_truthy(get_json_value(data, trimmed))
+}
+
+fn find_matching_paren(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_quote: Option<char> = None;
+    for (idx, ch) in s.char_indices() {
+        if let Some(q) = in_quote {
+            if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => in_quote = Some(ch),
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_balanced_if_end(body: &str) -> Option<(Option<usize>, usize)> {
+    let mut depth = 1usize;
+    let mut top_else_idx = None;
+    let mut i = 0;
+    while i < body.len() {
+        let rem = &body[i..];
+        if rem.starts_with("@if(") {
+            depth += 1;
+            i += 4;
+            continue;
+        }
+        if rem.starts_with("@endif") && is_directive_boundary(&rem[6..]) {
+            depth -= 1;
+            if depth == 0 {
+                return Some((top_else_idx, i));
+            }
+            i += 6;
+            continue;
+        }
+        if depth == 1 && top_else_idx.is_none() && rem.starts_with("@else") && is_directive_boundary(&rem[5..]) {
+            top_else_idx = Some(i);
+            i += 5;
+            continue;
+        }
+        i += rem.chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
+fn find_balanced_foreach_end(body: &str) -> Option<(Option<usize>, usize)> {
+    let mut depth = 1usize;
+    let mut top_empty_idx = None;
+    let mut i = 0;
+    while i < body.len() {
+        let rem = &body[i..];
+        if rem.starts_with("@foreach(") {
+            depth += 1;
+            i += 9;
+            continue;
+        }
+        if rem.starts_with("@endforeach") && is_directive_boundary(&rem[11..]) {
+            depth -= 1;
+            if depth == 0 {
+                return Some((top_empty_idx, i));
+            }
+            i += 11;
+            continue;
+        }
+        if depth == 1 && top_empty_idx.is_none() && rem.starts_with("@empty") && is_directive_boundary(&rem[6..]) {
+            top_empty_idx = Some(i);
+            i += 6;
+            continue;
+        }
+        i += rem.chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
+fn is_directive_boundary(after: &str) -> bool {
+    match after.chars().next() {
+        None => true,
+        Some(ch) => !ch.is_ascii_alphanumeric() && ch != '_',
+    }
+}
+
+/// Render a raw template string with control-flow directives (`@if`/`@else`/`@endif`,
+/// `@unless`/`@endunless`, `@foreach`/`@empty`/`@endforeach`) and JSON value interpolation:
 ///
 /// - `{{ key }}`: Safely HTML-escaped output (XSS-safe).
 /// - `{{{ key }}}` or `{!! key !!}`: Raw unescaped HTML output.
 ///
-/// Uses a single-pass scanner to completely prevent secondary template injection
-/// (e.g. user input containing `{{ secret }}` will NEVER be evaluated).
+/// Uses a single-pass variable scanner per scope to completely prevent secondary template injection
+/// (e.g. user input containing `{{ secret }}` or `@if(...)` will NEVER be evaluated).
 pub fn render_template(template: &str, data: &serde_json::Value) -> String {
+    render_scoped(template, data, 0)
+}
+
+fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> String {
+    if depth > MAX_CONTROL_FLOW_DEPTH {
+        return interpolate_variables(template, data);
+    }
+
+    let mut out = String::with_capacity(template.len());
+    let mut i = 0;
+
+    while i < template.len() {
+        let remainder = &template[i..];
+
+        // 1. @if(cond) ... [@else ...] @endif
+        if remainder.starts_with("@if(") {
+            if let Some(close_paren) = find_matching_paren(&remainder[3..]) {
+                let cond_expr = &remainder[4..3 + close_paren];
+                let after_header = &remainder[3 + close_paren + 1..];
+                if let Some((else_idx, endif_idx)) = find_balanced_if_end(after_header) {
+                    let chosen_branch = if eval_condition(cond_expr, data) {
+                        match else_idx {
+                            Some(e_idx) => &after_header[..e_idx],
+                            None => &after_header[..endif_idx],
+                        }
+                    } else {
+                        match else_idx {
+                            Some(e_idx) => &after_header[e_idx + 5..endif_idx],
+                            None => "",
+                        }
+                    };
+                    out.push_str(&render_scoped(chosen_branch, data, depth + 1));
+                    i += (3 + close_paren + 1) + endif_idx + 6;
+                    continue;
+                }
+            }
+        }
+
+        // 2. @unless(cond) ... @endunless
+        if remainder.starts_with("@unless(") {
+            if let Some(close_paren) = find_matching_paren(&remainder[7..]) {
+                let cond_expr = &remainder[8..7 + close_paren];
+                let after_header = &remainder[7 + close_paren + 1..];
+                if let Some(end_idx) = after_header.find("@endunless") {
+                    if !eval_condition(cond_expr, data) {
+                        let branch = &after_header[..end_idx];
+                        out.push_str(&render_scoped(branch, data, depth + 1));
+                    }
+                    i += (7 + close_paren + 1) + end_idx + 10;
+                    continue;
+                }
+            }
+        }
+
+        // 3. @foreach(items as item) ... [@empty ...] @endforeach
+        if remainder.starts_with("@foreach(") {
+            if let Some(close_paren) = find_matching_paren(&remainder[8..]) {
+                let header_expr = &remainder[9..8 + close_paren];
+                let after_header = &remainder[8 + close_paren + 1..];
+                if let Some((list_expr, item_var)) = header_expr.split_once(" as ") {
+                    let list_path = list_expr.trim();
+                    let item_name = item_var.trim();
+                    if !list_path.is_empty() && !item_name.is_empty() {
+                        if let Some((empty_idx, end_idx)) = find_balanced_foreach_end(after_header) {
+                            let loop_body = match empty_idx {
+                                Some(e_idx) => &after_header[..e_idx],
+                                None => &after_header[..end_idx],
+                            };
+                            let empty_body = empty_idx.map(|e_idx| &after_header[e_idx + 6..end_idx]);
+
+                            match get_json_value(data, list_path).and_then(|v| v.as_array()) {
+                                Some(arr) if !arr.is_empty() => {
+                                    let count = arr.len();
+                                    let base_map = data.as_object().cloned().unwrap_or_default();
+                                    for (idx, elem) in arr.iter().enumerate() {
+                                        let mut child_map = base_map.clone();
+                                        child_map.insert(item_name.to_string(), elem.clone());
+                                        child_map.insert(
+                                            "loop".to_string(),
+                                            serde_json::json!({
+                                                "index": idx,
+                                                "iteration": idx + 1,
+                                                "first": idx == 0,
+                                                "last": idx + 1 == count,
+                                                "count": count,
+                                            }),
+                                        );
+                                        let child_val = serde_json::Value::Object(child_map);
+                                        out.push_str(&render_scoped(loop_body, &child_val, depth + 1));
+                                    }
+                                }
+                                _ => {
+                                    if let Some(fallback) = empty_body {
+                                        out.push_str(&render_scoped(fallback, data, depth + 1));
+                                    }
+                                }
+                            }
+                            i += (8 + close_paren + 1) + end_idx + 11;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Advance to next `@` directive candidate or end of string, interpolating variables in the plain chunk
+        let next_at = remainder[1..]
+            .find('@')
+            .map(|offset| 1 + offset)
+            .unwrap_or(remainder.len());
+        out.push_str(&interpolate_variables(&remainder[..next_at], data));
+        i += next_at;
+    }
+
+    out
+}
+
+fn interpolate_variables(template: &str, data: &serde_json::Value) -> String {
     let mut out = String::with_capacity(template.len());
     let mut chars = template.char_indices().peekable();
 
@@ -525,6 +802,42 @@ mod tests {
     fn test_view_not_found_error() {
         let res = render("non_existent", &json!({}));
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_view_if_else_unless_and_foreach_directives() {
+        let tpl = concat!(
+            "@if(user.role == 'admin')<span>Admin: {{ user.name }}</span>@else<span>Member: {{ user.name }}</span>@endif|",
+            "@unless(user.suspended)ACTIVE@endunless|",
+            "<ul>@foreach(items as item)<li data-i=\"{{ loop.iteration }}\">@if(item.featured)*@endif{{ item.title }}</li>@empty<li>Empty</li>@endforeach</ul>|",
+            "@foreach(empty_list as x){{ x }}@empty<span>NONE</span>@endforeach"
+        );
+
+        let data = json!({
+            "user": { "name": "<Alice>", "role": "admin", "suspended": false },
+            "items": [
+                { "title": "Rust & Axum", "featured": true },
+                { "title": "Syathir", "featured": false }
+            ],
+            "empty_list": []
+        });
+
+        let rendered = render_template(tpl, &data);
+        assert_eq!(
+            rendered,
+            "<span>Admin: &lt;Alice&gt;</span>|ACTIVE|<ul><li data-i=\"1\">*Rust &amp; Axum</li><li data-i=\"2\">Syathir</li></ul>|<span>NONE</span>"
+        );
+
+        // Ensure secondary SSTI/directive injection inside user variables is NEVER evaluated
+        let ssti_data = json!({
+            "user": { "name": "@if(true){{ secret }}@endif", "role": "member", "suspended": true },
+            "secret": "LEAKED",
+            "items": [],
+            "empty_list": []
+        });
+        let safe_rendered = render_template(tpl, &ssti_data);
+        assert!(!safe_rendered.contains("LEAKED"));
+        assert!(safe_rendered.contains("Member: @if(true){{ secret }}@endif"));
     }
 
     #[test]

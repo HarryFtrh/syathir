@@ -29,6 +29,7 @@ members = [
     "crates/syathir-seeder",
     "crates/syathir-i18n",
     "crates/syathir-feature",
+    "crates/syathir-macros",
     "examples/sample_app",
 ]
 default-members = [
@@ -60,6 +61,7 @@ default-members = [
     "crates/syathir-seeder",
     "crates/syathir-i18n",
     "crates/syathir-feature",
+    "crates/syathir-macros",
 ]
 
 
@@ -110,6 +112,7 @@ syathir-event = { version = "0.1.0", path = "crates/syathir-event" }
 syathir-seeder = { version = "0.1.0", path = "crates/syathir-seeder" }
 syathir-i18n = { version = "0.1.0", path = "crates/syathir-i18n" }
 syathir-feature = { version = "0.1.0", path = "crates/syathir-feature" }
+syathir-macros = { version = "0.1.0", path = "crates/syathir-macros" }
 
 anyhow = "1"
 async-trait = "0.1"

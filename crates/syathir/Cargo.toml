@@ -37,6 +37,7 @@ default = [
     "seeder",
     "i18n",
     "feature",
+    "macros",
     "database-queue",
     "database-notification",
     "database-auth",
@@ -58,6 +59,7 @@ event = ["dep:syathir-event"]
 seeder = ["dep:syathir-seeder"]
 i18n = ["dep:syathir-i18n"]
 feature = ["dep:syathir-feature"]
+macros = ["dep:syathir-macros"]
 database-feature = ["feature", "syathir-feature/database", "orm"]
 auth = ["dep:syathir-auth", "http"]
 database-auth = ["auth", "syathir-auth/database", "orm"]
@@ -120,6 +122,7 @@ syathir-event = { workspace = true, optional = true }
 syathir-seeder = { workspace = true, optional = true }
 syathir-i18n = { workspace = true, optional = true }
 syathir-feature = { workspace = true, optional = true }
+syathir-macros = { workspace = true, optional = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }

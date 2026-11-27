@@ -9,12 +9,17 @@
 
 pub mod handler;
 pub mod metrics;
+pub mod otlp;
 pub mod request_id;
 pub mod subscriber;
 pub mod telescope;
 
 pub use handler::{metrics_handler, metrics_middleware};
 pub use metrics::MetricsRegistry;
+pub use otlp::{
+    build_otlp_json_payload, OtlpConfig, OtlpExporterHandle, OtlpLayer, OtlpSpanBuffer,
+    OtlpSpanData,
+};
 pub use request_id::{
     request_id_middleware, RequestId, REQUEST_ID_HEADER, W3C_BAGGAGE_HEADER,
     W3C_TRACEPARENT_HEADER, W3C_TRACESTATE_HEADER,

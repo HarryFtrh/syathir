@@ -97,7 +97,10 @@ pub use metrics::{
     prometheus_metrics_handler, prometheus_metrics_middleware, PrometheusMetrics,
     DEFAULT_LATENCY_BUCKETS,
 };
-pub use openapi_ui::{render_scalar_html, render_swagger_html};
+pub use openapi_ui::{
+    render_scalar_html, render_swagger_html, OpenApiBuilder, OpenApiOperation, OpenApiParam,
+    OpenApiParamIn, OpenApiResponse,
+};
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
 pub use queue_ui::{queue_dashboard_routes, render_queue_dashboard_html, QueueDashboardState};
 pub use resource::{Resource, ResourceObject};

@@ -3090,6 +3090,7 @@ dependencies = [
  "syathir-i18n",
  "syathir-inertia",
  "syathir-limiter",
+ "syathir-macros",
  "syathir-mail",
  "syathir-module",
  "syathir-notify",
@@ -3316,6 +3317,22 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+]
+
+[[package]]
+name = "syathir-macros"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syathir-core",
+ "syathir-queue",
+ "syathir-resource",
+ "syn 2.0.119",
+ "tokio",
 ]
 
 [[package]]
