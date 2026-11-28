@@ -28,9 +28,9 @@
 With Syathir, you get a unified developer experience:
 - **Built on Axum & Tokio**: Asynchronous HTTP handling with compile-time type safety.
 - **Modular Monolith by Default**: Single binary deployment with modular domain contexts and optional service extraction tooling (`syathir split`).
-- **Security & Multi-Tenancy**: PostgreSQL Row Level Security (RLS) integration, multi-tenant scoped transactions, TOTP two-factor authentication, audit trails, sliding-window rate limiting, token & session management, and signed URLs.
-- **Integrated Tooling & Runtime REPL**: Declarative Schema DSL compiler (`.syathir`), interactive console (`syathir tinker`), reversible SQL migrations, persistent queues with unique job deduplication, worker lifecycle limits (`max-jobs`, `max-time`, `memory`), backlog monitoring and pruning (`syathir work`, `syathir queue:restart`, `syathir queue:pause`, `syathir queue:resume`, `syathir queue:monitor`, `syathir queue:prune`, `syathir queue:retry`), maintenance mode (`syathir down` / `syathir up`), environment envelope encryption (`syathir env:encrypt`), database fixtures & seeders with `Faker`, FormRequest DTO validation, and Svelte 5 / Vue 3 / React (TypeScript) Inertia.js adapters.
-- **Web APIs & Observability**: Interactive OpenAPI documentation (`/docs`), request inspection dashboard (`/telescope`), end-to-end `X-Request-ID` distributed tracing middleware, chunked streaming downloads (`get_stream`), Real-time Broadcast (SSE & WebSocket Hub), Prometheus metrics (`/metrics`), Socialite OAuth2, and webhook signature verification (Stripe, GitHub, Midtrans).
+- **Security & Multi-Tenancy**: 100% `#![forbid(unsafe_code)]` across all 29 workspace crates, PostgreSQL Row Level Security (RLS) integration, multi-tenant scoped transactions, Passkey/WebAuthn & TOTP two-factor authentication, audit trails, sliding-window rate limiting, token & session management, presigned S3 upload/download URLs, and constant-time signed URLs.
+- **Integrated Tooling, Macros & Runtime REPL**: Ergonomic procedural macros (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`), Pennant-style feature flags & gradual rollouts (`syathir-feature`), declarative Schema DSL compiler (`.syathir`), interactive console (`syathir tinker`), reversible SQL migrations, persistent queues with `JobChain`, batches, unique job deduplication, and full CLI worker lifecycle flags (`--max-jobs`, `--max-time`, `--memory`, `--timeout`, `--drain-timeout`), maintenance mode (`syathir down` / `syathir up`), environment envelope encryption (`syathir env:encrypt`), database fixtures & seeders with `Faker`, FormRequest DTO & `Password` rule validation, server-rendered views (`@extends`, `@if`/`@else`, `@foreach`), and Svelte 5 / Vue 3 / React (TypeScript) Inertia.js adapters.
+- **Web APIs & Observability**: Interactive OpenAPI v3.1 documentation (`/docs` Scalar & Swagger UI + programmatic `OpenApiBuilder`), OpenTelemetry OTLP/HTTP JSON trace exporter (`OtlpConfig`), request inspection dashboard (`/telescope`), end-to-end W3C `traceparent` & `X-Request-ID` distributed tracing, chunked streaming downloads (`get_stream`), Real-time Broadcast (SSE & WebSocket Hub), Prometheus metrics (`/metrics`), Socialite OAuth2, and webhook signature verification (Stripe, GitHub, Midtrans).
 
 ### Documentation Map
 
@@ -38,10 +38,13 @@ With Syathir, you get a unified developer experience:
 |---|---|
 | **[GUIDE.md](docs/GUIDE.md)** | Start here — Complete framework walkthrough and standard happy path |
 | **[CONVENTIONS.md](docs/CONVENTIONS.md)** | Directory layout, FormRequest validation, and coding standards |
-| **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Modular monolith paradigms, bounded contexts, and service extraction |
+| **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Modular monolith paradigms, 29-crate map, bounded contexts, and service extraction |
 | **[DATABASE.md](docs/DATABASE.md)** | Database drivers (PostgreSQL, SQLite, MySQL) and connection management |
 | **[SCHEMA_SPEC.md](docs/SCHEMA_SPEC.md)** | Schema DSL syntax, compiler pipeline, error codes, and codegen contracts |
 | **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Zero-downtime deployment: Docker Compose, Pingora, Caddy, Traefik, HAProxy, and Kubernetes |
+| **[SECURITY.md](SECURITY.md)** | Security architecture guarantees and vulnerability disclosure policy |
+| **[CONTRIBUTING.md](CONTRIBUTING.md)** | Workspace development guide, coding standards, and release workflow |
+| **[CHANGELOG.md](CHANGELOG.md)** | Version history and release notes |
 
 ### Quick Start
 
@@ -85,7 +88,7 @@ syathir = { path = "../syathir/crates/syathir" }
 ```rust
 use syathir::prelude::*;
 
-#[tokio::main]
+#[syathir::main]
 async fn main() -> Result<()> {
     let auth = Auth::memory_user("dev@localhost", "Dev", "password");
 
@@ -112,9 +115,9 @@ async fn main() -> Result<()> {
 Keunggulan utama Syathir:
 - **Dibangun di atas Axum & Tokio**: Penanganan HTTP asynchronous dengan keamanan tipe pada saat kompilasi (*compile-time type safety*).
 - **Monolit Modular Default**: Deployment satu file binary dengan batasan domain yang modular dan utilitas ekstraksi service (`syathir split`).
-- **Keamanan & Multi-Tenancy**: Integrasi PostgreSQL Row Level Security (RLS), transaksi dengan scope tenant, autentikasi 2FA TOTP, pencatatan jejak audit, rate limiting sliding-window, manajemen sesi & token, dan signed URLs.
-- **Tooling Terpadu & Runtime REPL**: Kompilator deklaratif Schema DSL (`.syathir`), konsol interaktif (`syathir tinker`), migrasi SQL yang dapat di-rollback, antrean dengan sinyal operasional & Dead-Letter Queue (`syathir work`, `syathir queue:restart`, `syathir queue:pause`, `syathir queue:resume`, `syathir queue:retry`), mode pemeliharaan (`syathir down` / `syathir up`), enkripsi amplop env (`syathir env:encrypt`), seeder & fixtures database dengan `Faker`, validasi FormRequest DTO, serta adapter protokol Inertia.js untuk Svelte 5, Vue 3, dan React (TypeScript).
-- **Ekosistem API & Observabilitas**: Dokumentasi interaktif bawaan (`/docs`), dashboard inspeksi request Telescope (`/telescope`), download streaming chunked (`get_stream`), Broadcast Real-Time (SSE & WebSocket Hub), metrik Prometheus (`/metrics`), Socialite OAuth2, serta verifikasi webhook signature (Stripe, GitHub, Midtrans).
+- **Keamanan & Multi-Tenancy**: 100% `#![forbid(unsafe_code)]` di seluruh 29 crate workspace, integrasi PostgreSQL Row Level Security (RLS), transaksi dengan scope tenant, autentikasi Passkey/WebAuthn & 2FA TOTP, jejak audit, rate limiting sliding-window, presigned URL upload/download S3, dan signed URLs constant-time.
+- **Tooling Terpadu, Macro & Runtime REPL**: Procedural macro ergonomis (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`), feature flags & rollout bertahap (`syathir-feature`), kompilator Schema DSL (`.syathir`), konsol interaktif (`syathir tinker`), migrasi SQL yang dapat di-rollback, antrean dengan `JobChain`, batch, deduplikasi job unik, serta flag siklus hidup worker penuh (`--max-jobs`, `--max-time`, `--memory`, `--timeout`, `--drain-timeout`), mode pemeliharaan (`syathir down` / `syathir up`), enkripsi amplop env (`syathir env:encrypt`), seeder & fixtures database dengan `Faker`, validasi FormRequest DTO & aturan `Password`, template view (`@extends`, `@if`/`@else`, `@foreach`), serta adapter Inertia.js untuk Svelte 5, Vue 3, dan React (TypeScript).
+- **Ekosistem API & Observabilitas**: Dokumentasi interaktif OpenAPI v3.1 (`/docs` Scalar & Swagger UI + `OpenApiBuilder` terprogram), exporter trace OpenTelemetry OTLP/HTTP JSON (`OtlpConfig`), dashboard inspeksi request Telescope (`/telescope`), W3C `traceparent` & `X-Request-ID`, download streaming chunked (`get_stream`), Broadcast Real-Time (SSE & WebSocket Hub), metrik Prometheus (`/metrics`), Socialite OAuth2, serta verifikasi webhook signature (Stripe, GitHub, Midtrans).
 
 ### Peta Dokumentasi
 
@@ -122,10 +125,13 @@ Keunggulan utama Syathir:
 |---|---|
 | **[GUIDE.md](docs/GUIDE.md)** | Mulai di sini — Panduan lengkap framework dan alur kerja standar (*happy path*) |
 | **[CONVENTIONS.md](docs/CONVENTIONS.md)** | Tata letak direktori, validasi FormRequest, dan standar penulisan kode |
-| **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Paradigma arsitektur monolit modular, batasan domain, dan ekstraksi service |
+| **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Paradigma arsitektur monolit modular, peta 29 crate, batasan domain, dan ekstraksi service |
 | **[DATABASE.md](docs/DATABASE.md)** | Driver database (PostgreSQL, SQLite, MySQL) dan manajemen koneksi pool |
 | **[SCHEMA_SPEC.md](docs/SCHEMA_SPEC.md)** | Sintaks Schema DSL, pipeline kompilator, kode error, dan kontrak codegen |
 | **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Panduan deployment tanpa downtime: Docker Compose, Pingora, Caddy, Traefik, HAProxy, dan Kubernetes |
+| **[SECURITY.md](SECURITY.md)** | Jaminan arsitektur keamanan dan kebijakan pelaporan celah keamanan |
+| **[CONTRIBUTING.md](CONTRIBUTING.md)** | Panduan pengembangan workspace, standar kode, dan alur rilis |
+| **[CHANGELOG.md](CHANGELOG.md)** | Riwayat versi dan catatan rilis |
 
 ### Panduan Cepat
 
@@ -169,7 +175,7 @@ syathir = { path = "../syathir/crates/syathir" }
 ```rust
 use syathir::prelude::*;
 
-#[tokio::main]
+#[syathir::main]
 async fn main() -> Result<()> {
     let auth = Auth::memory_user("dev@localhost", "Dev", "password");
 

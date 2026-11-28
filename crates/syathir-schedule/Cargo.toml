@@ -3,6 +3,10 @@ name = "syathir-schedule"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 description = "Task scheduler for Syathir (cron + intervals)"
 
 [features]

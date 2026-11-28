@@ -163,6 +163,14 @@ Syathir establishes a clear boundary between application-level dependency inject
    - Allows request-level overriding/mocking of domain contracts for testing or specialized middleware pipelines.
    - Cross-module contracts (e.g., `OrderContract`, `PaymentContract`) decouple callers from concrete domain implementations.
 
+#### 8. 29-Crate Workspace Map (`#![forbid(unsafe_code)]`)
+Every crate in the Syathir workspace enforces `#![forbid(unsafe_code)]` at the compiler level:
+
+- **Foundation & Macros**: `syathir` (umbrella facade), `syathir-core`, `syathir-contracts`, `syathir-module`, `syathir-pipeline`, `syathir-macros` (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`).
+- **HTTP, Views & API Presentation**: `syathir-http` (Axum 0.8, WS, SSE, OpenApiBuilder, Health, Security), `syathir-validation` (`FormRequest`, `Password`), `syathir-resource`, `syathir-inertia`, `syathir-view`, `syathir-sign`, `syathir-limiter`, `syathir-i18n`.
+- **Data, Search & Storage**: `syathir-orm` (SeaORM, migrations, soft-delete, audit, RLS), `syathir-seeder`, `syathir-cache`, `syathir-storage` (Local, Memory, S3 presigned GET/PUT), `syathir-scout` (Postgres, SQLite, Meilisearch), `syathir-feature`.
+- **Security, Async Jobs & Observability**: `syathir-auth` (Argon2, Sessions, Tokens, TOTP, Passkey/WebAuthn, Socialite, JWKS), `syathir-queue` (Memory, Database, Redis, Batches, `JobChain`, Worker Pools), `syathir-schedule`, `syathir-event` (CloudEvents), `syathir-mail`, `syathir-notify`, `syathir-telemetry` (Prometheus, W3C TraceContext, OTLP Exporter, Telescope), `syathir-test`, `syathir-cli`.
+
 ---
 
 <a name="bahasa-indonesia"></a>
@@ -316,4 +324,12 @@ Syathir menegakkan pemisahan yang jelas antara Dependency Injection tingkat apli
    - `Contract<T>` bertindak sebagai extractor Axum yang pertama kali memeriksa request extensions. Jika tidak ditemukan, ia otomatis melakukan fallback ke `ServiceContainer` aplikasi.
    - Memungkinkan overriding/mocking kontrak domain pada level per-request untuk kebutuhan pengujian integrasi atau pipeline middleware khusus.
    - Kontrak antar-modul (seperti `OrderContract`, `PaymentContract`) memastikan modul independen dari implementasi konkret modul lain.
+
+#### 8. Peta 29 Crate Workspace (`#![forbid(unsafe_code)]`)
+Seluruh 29 crate di dalam workspace Syathir mengunci `#![forbid(unsafe_code)]` pada level kompilator:
+
+- **Fondasi & Macro**: `syathir` (facade utama), `syathir-core`, `syathir-contracts`, `syathir-module`, `syathir-pipeline`, `syathir-macros` (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`).
+- **HTTP, View & Presentasi API**: `syathir-http` (Axum 0.8, WS, SSE, OpenApiBuilder, Health, Security), `syathir-validation` (`FormRequest`, `Password`), `syathir-resource`, `syathir-inertia`, `syathir-view`, `syathir-sign`, `syathir-limiter`, `syathir-i18n`.
+- **Data, Pencarian & Penyimpanan**: `syathir-orm` (SeaORM, migrasi, soft-delete, audit, RLS), `syathir-seeder`, `syathir-cache`, `syathir-storage` (Local, Memory, S3 presigned GET/PUT), `syathir-scout` (Postgres, SQLite, Meilisearch), `syathir-feature`.
+- **Keamanan, Job Asinkron & Observabilitas**: `syathir-auth` (Argon2, Sesi, Token, TOTP, Passkey/WebAuthn, Socialite, JWKS), `syathir-queue` (Memory, Database, Redis, Batch, `JobChain`, Worker Pool), `syathir-schedule`, `syathir-event` (CloudEvents), `syathir-mail`, `syathir-notify`, `syathir-telemetry` (Prometheus, W3C TraceContext, OTLP Exporter, Telescope), `syathir-test`, `syathir-cli`.
 

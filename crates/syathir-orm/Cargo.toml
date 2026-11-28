@@ -3,6 +3,10 @@ name = "syathir-orm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 description = "ORM DX for Syathir — SeaORM drivers, SQL migrator, Factory, Seeder"
 
 [features]

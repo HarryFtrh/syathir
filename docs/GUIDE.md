@@ -371,8 +371,8 @@ assert_eq!(faker.name(), Faker::with_seed(42).name());
 #### H. Queue Worker Concurrency Pool & Dead-Letter Queue Suite
 Run parallel Tokio worker pools and manage dead-letter queues (DLQ) via CLI:
 ```bash
-# Run 16 concurrent workers with graceful SIGINT/SIGTERM shutdown
-syathir work -c 16
+# Run 16 concurrent workers with lifecycle limits & 30s graceful shutdown drain
+syathir work --queue emails -c 16 --max-jobs 1000 --max-time 3600 --memory 512 --timeout 60 --drain-timeout 30
 
 # Inspect real-time queue health (pending, in-flight, failed)
 syathir queue:stats
@@ -463,6 +463,99 @@ let task_jkt = Task::cron("nightly_report", "0 0 * * *", job(|| async { Ok(()) }
 // Run every hour in strict UTC
 let task_utc = Task::cron("hourly_audit", "0 * * * *", job(|| async { Ok(()) }))
     .utc();
+```
+
+#### N. Ergonomic Procedural Macros (`syathir-macros`)
+Eliminate boilerplate for async entrypoints, background jobs, and API resources:
+```rust
+use serde::{Deserialize, Serialize};
+use syathir::prelude::*;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendInvoiceEmail {
+    pub invoice_id: String,
+}
+
+#[syathir::job(queue = "emails", retries = 5, backoff_ms = 500, timeout = 60, serde = true)]
+impl SendInvoiceEmail {
+    async fn handle(&self) -> Result<()> {
+        tracing::info!(invoice_id = %self.invoice_id, "Sending invoice email");
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, ApiResource)]
+pub struct UserAccount {
+    pub id: u64,
+    #[resource(rename = "displayName")]
+    pub display_name: String,
+    #[resource(skip)]
+    pub password_hash: String,
+    #[resource(skip_if_none)]
+    pub avatar_url: Option<String>,
+}
+```
+
+#### O. Programmatic OpenAPI v3.1 Builder (`OpenApiBuilder`)
+Document custom routes programmatically, merge `.syathir` generated specs, and mount Scalar + Swagger UI in one line:
+```rust
+use syathir::{OpenApiBuilder, OpenApiOperation};
+
+let docs_router = OpenApiBuilder::new("Commerce API", "1.0.0")
+    .bearer_auth()
+    .post(
+        "/api/orders/:id/checkout",
+        OpenApiOperation::new("Checkout an order")
+            .tag("Orders")
+            .bearer_secured()
+            .path_param("id", "string", "Order UUID")
+            .response(200, "Order checked out", None),
+    )
+    .into_router("/docs", "/openapi.json");
+```
+
+#### P. OpenTelemetry (OTLP/HTTP JSON) Trace Exporting
+Export distributed W3C spans directly to Jaeger, Grafana Tempo, OpenTelemetry Collector, Honeycomb, or Datadog (auto-configured when `OTEL_EXPORTER_OTLP_ENDPOINT` is set):
+```rust
+use syathir::prelude::*;
+
+init_subscriber(
+    TelemetryConfig::production().with_otlp(
+        OtlpConfig::new("http://127.0.0.1:4318", "commerce-api")
+            .with_environment("production"),
+    ),
+);
+```
+
+#### Q. Feature Flags & Gradual Rollouts (`syathir-feature`)
+Evaluate global, tenant/user-scoped, or deterministic percentage rollouts (`Feature` / `FeatureManager`):
+```rust
+use syathir::prelude::*;
+
+let features = FeatureManager::memory();
+features.enable_percentage("new_checkout", 25).await?; // 25% deterministic hash rollout
+
+if features.active_for("new_checkout", "user:42").await? {
+    // Serve new checkout flow
+}
+```
+
+#### R. Server-Side HTML View Control Flow (`@if`, `@unless`, `@foreach`)
+`ViewEngine` supports layout inheritance (`@extends`, `@section`, `@yield`, `@include`) alongside SSTI-safe conditional & loop directives:
+```html
+@if(user.role == 'admin')
+  <span class="badge">Admin: {{ user.name }}</span>
+@else
+  <span>Member: {{ user.name }}</span>
+@endif
+
+<ul>
+  @foreach(orders as order)
+    <li>#{{ loop.iteration }} — {{ order.code }}</li>
+  @empty
+    <li>No orders yet.</li>
+  @endforeach
+</ul>
 ```
 
 ### 12. Golden Rules
@@ -717,8 +810,8 @@ let user_email = faker.email();
 #### H. Concurrency Pool Worker & Suite Dead-Letter Queue (DLQ)
 Menjalankan pool worker Tokio paralel dan mengelola job yang gagal secara tuntas:
 ```bash
-# Menjalankan 16 worker bersamaan dengan graceful shutdown
-syathir work -c 16
+# Menjalankan 16 worker bersamaan dengan batas siklus hidup & graceful drain 30 detik
+syathir work --queue emails -c 16 --max-jobs 1000 --max-time 3600 --memory 512 --timeout 60 --drain-timeout 30
 
 # Memeriksa statistik antrean real-time (pending, in-flight, failed)
 syathir queue:stats
@@ -799,6 +892,99 @@ let task_wib = Task::cron("laporan_malam", "0 0 * * *", job(|| async { Ok(()) })
 // Berjalan setiap jam dalam UTC
 let task_utc = Task::cron("audit_per_jam", "0 * * * *", job(|| async { Ok(()) }))
     .utc();
+```
+
+#### N. Procedural Macro Ergonomis (`syathir-macros`)
+Menghilangkan boilerplate pada entrypoint async, job antrean, dan transformasi API resource:
+```rust
+use serde::{Deserialize, Serialize};
+use syathir::prelude::*;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KirimEmailInvoice {
+    pub invoice_id: String,
+}
+
+#[syathir::job(queue = "emails", retries = 5, backoff_ms = 500, timeout = 60, serde = true)]
+impl KirimEmailInvoice {
+    async fn handle(&self) -> Result<()> {
+        tracing::info!(invoice_id = %self.invoice_id, "Mengirim email invoice");
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, ApiResource)]
+pub struct AkunPengguna {
+    pub id: u64,
+    #[resource(rename = "namaLengkap")]
+    pub nama_lengkap: String,
+    #[resource(skip)]
+    pub password_hash: String,
+    #[resource(skip_if_none)]
+    pub avatar_url: Option<String>,
+}
+```
+
+#### O. Programmatic OpenAPI v3.1 Builder (`OpenApiBuilder`)
+Mendokumentasikan custom route manual, menggabungkan spec `.syathir`, dan memasang Scalar (`/docs`) + Swagger UI (`/docs/swagger`) dalam satu baris:
+```rust
+use syathir::{OpenApiBuilder, OpenApiOperation};
+
+let docs_router = OpenApiBuilder::new("Commerce API", "1.0.0")
+    .bearer_auth()
+    .post(
+        "/api/orders/:id/checkout",
+        OpenApiOperation::new("Checkout pesanan")
+            .tag("Orders")
+            .bearer_secured()
+            .path_param("id", "string", "UUID Pesanan")
+            .response(200, "Berhasil checkout", None),
+    )
+    .into_router("/docs", "/openapi.json");
+```
+
+#### P. OpenTelemetry (OTLP/HTTP JSON) Trace Exporter
+Mengekspor span terdistribusi W3C langsung ke Jaeger, Grafana Tempo, OpenTelemetry Collector, Honeycomb, atau Datadog (otomatis aktif jika env `OTEL_EXPORTER_OTLP_ENDPOINT` disetel):
+```rust
+use syathir::prelude::*;
+
+init_subscriber(
+    TelemetryConfig::production().with_otlp(
+        OtlpConfig::new("http://127.0.0.1:4318", "commerce-api")
+            .with_environment("production"),
+    ),
+);
+```
+
+#### Q. Feature Flags & Gradual Rollouts (`syathir-feature`)
+Mengelola fitur bertahap global, per-user/tenant, maupun persentase deterministik (`FeatureManager`):
+```rust
+use syathir::prelude::*;
+
+let features = FeatureManager::memory();
+features.enable_percentage("checkout_baru", 25).await?; // Rollout ke 25% user secara konsisten
+
+if features.active_for("checkout_baru", "user:42").await? {
+    // Tampilkan alur checkout baru
+}
+```
+
+#### R. Kontrol Alur Template View (`@if`, `@unless`, `@foreach`)
+`ViewEngine` mendukung pewarisan layout (`@extends`, `@section`, `@yield`, `@include`) serta direktif kondisional dan loop yang kebal terhadap XSS & SSTI:
+```html
+@if(user.role == 'admin')
+  <span class="badge">Admin: {{ user.name }}</span>
+@else
+  <span>Member: {{ user.name }}</span>
+@endif
+
+<ul>
+  @foreach(orders as order)
+    <li>#{{ loop.iteration }} — {{ order.code }}</li>
+  @empty
+    <li>Belum ada pesanan.</li>
+  @endforeach
+</ul>
 ```
 
 ### 8. Aturan Emas Arsitektur

@@ -3,6 +3,10 @@ name = "syathir-feature"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 description = "Feature flags and gradual rollout engine for Syathir (Pennant-style)"
 
 [features]

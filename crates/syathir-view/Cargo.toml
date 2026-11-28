@@ -3,6 +3,10 @@ name = "syathir-view"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 description = "Lightweight HTML view renderer & Inertia.js shell layer for Syathir"
 
 [dependencies]

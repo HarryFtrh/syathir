@@ -3,6 +3,10 @@ name = "syathir-http"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 description = "HTTP layer for syathir — routing, middleware, responses (Axum-powered)"
 
 [features]
