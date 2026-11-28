@@ -56,7 +56,7 @@ enum Commands {
     },
 
     /// Scaffold production Dockerfile (cargo-chef multi-stage), compose.yml, and .dockerignore
-    #[command(name = "docker", alias = "docker:init")]
+    #[command(name = "docker", alias = "docker:init", visible_alias = "kiri:init")]
     Docker {
         /// Application name (defaults to current directory name)
         #[arg(long)]
@@ -67,6 +67,16 @@ enum Commands {
         /// Overwrite existing files
         #[arg(long, short)]
         force: bool,
+    },
+
+    /// Manage containers via Kiri (`libracoder/kiri` Rust container runtime, with Docker/Podman fallback)
+    #[command(name = "kiri", visible_alias = "container")]
+    Kiri {
+        #[command(subcommand)]
+        action: Option<KiriAction>,
+        /// Target project root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
     },
 
     /// Scaffold Linux systemd service unit files for web and background worker
@@ -749,6 +759,66 @@ enum AddKind {
     Channel,
 }
 
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+enum KiriAction {
+    /// Scaffold Kiri & OCI compatible Dockerfile, compose.yml (*.kiri.local), and .dockerignore
+    Init {
+        /// Application name (defaults to current directory name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Overwrite existing files
+        #[arg(long, short)]
+        force: bool,
+    },
+    /// Start services using Kiri Compose (`kiri compose up -d`)
+    Up {
+        /// Run in foreground instead of detached mode
+        #[arg(long)]
+        foreground: bool,
+        /// Rebuild images before starting
+        #[arg(long)]
+        build: bool,
+        /// Optional compose file path
+        #[arg(short, long)]
+        file: Option<String>,
+    },
+    /// Stop and remove Compose services (`kiri compose down`)
+    Down {
+        /// Also remove named volumes
+        #[arg(short, long)]
+        volumes: bool,
+        /// Optional compose file path
+        #[arg(short, long)]
+        file: Option<String>,
+    },
+    /// Stream container logs (`kiri compose logs`)
+    Logs {
+        /// Follow log output
+        #[arg(short, long)]
+        follow: bool,
+        /// Optional compose file path
+        #[arg(short, long)]
+        file: Option<String>,
+    },
+    /// Inspect Kiri daemon socket (`/run/kiri/docker.sock`) and running containers
+    Status,
+    /// Expose local application port over Kiri's public HTTPS tunnel (`kiri share <port>`)
+    Share {
+        /// Local HTTP port to share (default: 8000)
+        #[arg(default_value_t = 8000)]
+        port: u16,
+        /// Optional custom subdomain name
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Manage Kiri's integrated single-node Kubernetes cluster (`start`, `stop`, `status`, `delete`)
+    K8s {
+        /// Cluster action: start, stop, status, or delete
+        #[arg(default_value = "status")]
+        cmd: String,
+    },
+}
+
 pub fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().collect();
     // If invoked as a cargo subcommand (`cargo syathir ...`),
@@ -773,6 +843,54 @@ pub fn main() -> Result<()> {
             });
             docker::init_docker(&path, &app_name, force)?;
         }
+        Commands::Kiri { action, path } => match action.unwrap_or(KiriAction::Status) {
+            KiriAction::Init { name, force } => {
+                let app_name = name.unwrap_or_else(|| {
+                    path.canonicalize()
+                        .ok()
+                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                        .unwrap_or_else(|| "app".to_string())
+                });
+                docker::init_docker(&path, &app_name, force)?;
+            }
+            KiriAction::Up {
+                foreground,
+                build,
+                file,
+            } => {
+                let mut sub = vec!["up"];
+                if !foreground {
+                    sub.push("-d");
+                }
+                if build {
+                    sub.push("--build");
+                }
+                docker::run_compose_command(&path, file.as_deref(), &sub)?;
+            }
+            KiriAction::Down { volumes, file } => {
+                let mut sub = vec!["down"];
+                if volumes {
+                    sub.push("-v");
+                }
+                docker::run_compose_command(&path, file.as_deref(), &sub)?;
+            }
+            KiriAction::Logs { follow, file } => {
+                let mut sub = vec!["logs"];
+                if follow {
+                    sub.push("-f");
+                }
+                docker::run_compose_command(&path, file.as_deref(), &sub)?;
+            }
+            KiriAction::Status => {
+                docker::print_kiri_status(&path)?;
+            }
+            KiriAction::Share { port, name } => {
+                docker::run_kiri_share(&path, port, name.as_deref())?;
+            }
+            KiriAction::K8s { cmd } => {
+                docker::run_kiri_k8s(&path, &cmd)?;
+            }
+        },
         Commands::DeploySystemd { name, user, path } => {
             let app_name = name.unwrap_or_else(|| {
                 path.canonicalize()
@@ -3588,6 +3706,33 @@ mod tests {
                 );
             }
             _ => panic!("unexpected command variant"),
+        }
+    }
+
+    #[test]
+    fn test_kiri_cli_commands_parsing() {
+        let up_cli = Cli::try_parse_from(["syathir", "kiri", "up", "--build"]).unwrap();
+        match up_cli.command {
+            Commands::Kiri {
+                action:
+                    Some(KiriAction::Up {
+                        foreground: false,
+                        build: true,
+                        ..
+                    }),
+                ..
+            } => {}
+            _ => panic!("expected KiriAction::Up"),
+        }
+
+        let share_cli =
+            Cli::try_parse_from(["syathir", "kiri", "share", "8080", "--name", "demo"]).unwrap();
+        match share_cli.command {
+            Commands::Kiri {
+                action: Some(KiriAction::Share { port: 8080, name }),
+                ..
+            } => assert_eq!(name.as_deref(), Some("demo")),
+            _ => panic!("expected KiriAction::Share"),
         }
     }
 }

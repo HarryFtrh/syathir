@@ -110,9 +110,9 @@ APP_HOST=127.0.0.1
 APP_PORT=8000
 LOG_LEVEL=info,syathir=debug
 
-# Security & CORS
+# Security & CORS (includes automatic Kiri `*.kiri.local` HTTPS domains)
 # TODO: Replace with your actual frontend origins before deploying to production.
-CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
+CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173,https://*.kiri.local,http://*.kiri.local
 CSRF_COOKIE_NAME=_csrf_token
 CSRF_HEADER_NAME=X-CSRF-Token
 TRUST_PROXY_HEADERS=false
@@ -2026,7 +2026,7 @@ spec:
     println!("  2. syathir schema generate   # Compile schema into models, DTOs & migrations");
     println!("  3. cargo run                 # Launch HTTP server");
     println!(
-        "  4. docker compose up -d      # Launch anti-downtime stack (App + Pingora + PostgreSQL)\n"
+        "  4. syathir kiri up           # Launch stack via Kiri (`kiri compose up -d`, or Docker fallback)\n"
     );
     Ok(())
 }

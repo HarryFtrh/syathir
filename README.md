@@ -41,7 +41,7 @@ With Syathir, you get a unified developer experience:
 | **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Modular monolith paradigms, 29-crate map, bounded contexts, and service extraction |
 | **[DATABASE.md](docs/DATABASE.md)** | Database drivers (PostgreSQL, SQLite, MySQL) and connection management |
 | **[SCHEMA_SPEC.md](docs/SCHEMA_SPEC.md)** | Schema DSL syntax, compiler pipeline, error codes, and codegen contracts |
-| **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Zero-downtime deployment: Docker Compose, Pingora, Caddy, Traefik, HAProxy, and Kubernetes |
+| **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Zero-downtime deployment: Kiri (`libracoder/kiri`), Docker Compose, Pingora, Caddy, Traefik, HAProxy, and Kubernetes |
 | **[SECURITY.md](SECURITY.md)** | Security architecture guarantees and vulnerability disclosure policy |
 | **[CONTRIBUTING.md](CONTRIBUTING.md)** | Workspace development guide, coding standards, and release workflow |
 | **[CHANGELOG.md](CHANGELOG.md)** | Version history and release notes |
@@ -128,7 +128,7 @@ Keunggulan utama Syathir:
 | **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Paradigma arsitektur monolit modular, peta 29 crate, batasan domain, dan ekstraksi service |
 | **[DATABASE.md](docs/DATABASE.md)** | Driver database (PostgreSQL, SQLite, MySQL) dan manajemen koneksi pool |
 | **[SCHEMA_SPEC.md](docs/SCHEMA_SPEC.md)** | Sintaks Schema DSL, pipeline kompilator, kode error, dan kontrak codegen |
-| **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Panduan deployment tanpa downtime: Docker Compose, Pingora, Caddy, Traefik, HAProxy, dan Kubernetes |
+| **[ZERO_DOWNTIME.md](docs/ZERO_DOWNTIME.md)** | Panduan deployment tanpa downtime: Kiri (`libracoder/kiri`), Docker Compose, Pingora, Caddy, Traefik, HAProxy, dan Kubernetes |
 | **[SECURITY.md](SECURITY.md)** | Jaminan arsitektur keamanan dan kebijakan pelaporan celah keamanan |
 | **[CONTRIBUTING.md](CONTRIBUTING.md)** | Panduan pengembangan workspace, standar kode, dan alur rilis |
 | **[CHANGELOG.md](CHANGELOG.md)** | Riwayat versi dan catatan rilis |

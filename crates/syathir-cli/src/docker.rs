@@ -1,10 +1,223 @@
-//! DevOps & Production deployment scaffolding (Docker & systemd).
+//! DevOps & Production deployment scaffolding (Kiri, Docker, Podman & systemd).
+//!
+//! First-class support for **Kiri** (`libracoder/kiri` — lightweight Rust container runtime
+//! speaking the OCI/Docker API on `/run/kiri/docker.sock` with automatic `*.kiri.local` HTTPS domains),
+//! with seamless fallback to Docker and Podman.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-/// Generate Dockerfile with multi-stage cargo-chef caching, compose.yml, and .dockerignore.
+/// Default Linux/WSL2 Kiri daemon socket path.
+pub const KIRI_LINUX_SOCKET: &str = "/run/kiri/docker.sock";
+
+/// Supported OCI container runtimes, ordered by Syathir preference (Kiri first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerRuntime {
+    /// Kiri (`libracoder/kiri`) — Rust-native lightweight container runtime.
+    Kiri,
+    /// Traditional Docker Engine / Docker Desktop.
+    Docker,
+    /// Rootless Podman runtime.
+    Podman,
+}
+
+impl ContainerRuntime {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kiri => "kiri",
+            Self::Docker => "docker",
+            Self::Podman => "podman",
+        }
+    }
+
+    pub fn binary(self) -> &'static str {
+        self.as_str()
+    }
+
+    /// Build the argument vector for running a Compose subcommand on this runtime.
+    pub fn compose_args<'a>(self, compose_file: Option<&'a str>, subargs: &[&'a str]) -> Vec<&'a str> {
+        let mut out = vec!["compose"];
+        if let Some(f) = compose_file {
+            out.push("-f");
+            out.push(f);
+        }
+        out.extend_from_slice(subargs);
+        out
+    }
+}
+
+/// Resolve container runtime from explicit name (`"kiri"`, `"docker"`, `"podman"`).
+pub fn parse_container_runtime(raw: &str) -> Option<ContainerRuntime> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "kiri" => Some(ContainerRuntime::Kiri),
+        "docker" => Some(ContainerRuntime::Docker),
+        "podman" => Some(ContainerRuntime::Podman),
+        _ => None,
+    }
+}
+
+fn command_exists(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                let candidate = dir.join(bin);
+                candidate.is_file()
+                    || (cfg!(windows) && dir.join(format!("{bin}.exe")).is_file())
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Detect the active container runtime on the host, prioritizing **Kiri** over Docker and Podman.
+///
+/// Can be explicitly overridden with `SYATHIR_CONTAINER_RUNTIME=kiri|docker|podman`.
+pub fn detect_container_runtime() -> Option<ContainerRuntime> {
+    if let Ok(override_rt) = std::env::var("SYATHIR_CONTAINER_RUNTIME") {
+        if let Some(rt) = parse_container_runtime(&override_rt) {
+            return Some(rt);
+        }
+    }
+
+    if command_exists("kiri") || Path::new(KIRI_LINUX_SOCKET).exists() || kiri_user_socket().is_some() {
+        return Some(ContainerRuntime::Kiri);
+    }
+    if command_exists("docker") {
+        return Some(ContainerRuntime::Docker);
+    }
+    if command_exists("podman") {
+        return Some(ContainerRuntime::Podman);
+    }
+    None
+}
+
+fn kiri_user_socket() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let candidate = PathBuf::from(home).join(".kiri").join("docker.sock");
+    candidate.exists().then_some(candidate)
+}
+
+fn resolve_compose_file(root: &Path) -> Option<&'static str> {
+    [
+        "compose.yml",
+        "compose.yaml",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+    ]
+    .into_iter()
+    .find(|candidate| root.join(candidate).exists())
+}
+
+/// Print Kiri / container runtime diagnostic status.
+pub fn print_kiri_status(root: &Path) -> Result<()> {
+    println!("\x1b[1;36m=== Syathir Container Runtime Status (Kiri-First) ===\x1b[0m");
+    match detect_container_runtime() {
+        Some(rt) => println!("  Active Runtime : \x1b[1;32m{}\x1b[0m", rt.as_str()),
+        None => {
+            println!("  Active Runtime : \x1b[1;33mnone detected\x1b[0m");
+            println!("  Install Kiri   : bash scripts/install-kiri.sh  (or https://github.com/libracoder/kiri)");
+            return Ok(());
+        }
+    }
+
+    let linux_sock = Path::new(KIRI_LINUX_SOCKET).exists();
+    let user_sock = kiri_user_socket();
+    println!(
+        "  Kiri Socket    : {}",
+        if linux_sock {
+            format!("{KIRI_LINUX_SOCKET} (online)")
+        } else if let Some(ref p) = user_sock {
+            format!("{} (online)", p.display())
+        } else {
+            "not active (start with: sudo kiri host-access $USER)".to_string()
+        }
+    );
+
+    if let Some(cf) = resolve_compose_file(root) {
+        println!("  Compose File   : {cf}");
+    }
+
+    if command_exists("kiri") {
+        println!("\nRunning `kiri ps`:");
+        let _ = Command::new("kiri").arg("ps").current_dir(root).status();
+    }
+    Ok(())
+}
+
+/// Execute `compose` lifecycle commands (`up`, `down`, `logs`) preferring Kiri.
+pub fn run_compose_command(root: &Path, compose_file: Option<&str>, subargs: &[&str]) -> Result<()> {
+    let rt = detect_container_runtime().ok_or_else(|| {
+        anyhow::anyhow!(
+            "No container runtime (`kiri`, `docker`, or `podman`) found on PATH. Install Kiri via `bash scripts/install-kiri.sh` or from https://github.com/libracoder/kiri"
+        )
+    })?;
+
+    let effective_file = compose_file.or_else(|| resolve_compose_file(root));
+    let args = rt.compose_args(effective_file, subargs);
+    println!(
+        "\x1b[1;36m→ Running `{} {}`\x1b[0m",
+        rt.binary(),
+        args.join(" ")
+    );
+    let status = Command::new(rt.binary())
+        .args(&args)
+        .current_dir(root)
+        .status()
+        .with_context(|| format!("Failed to spawn `{}`", rt.binary()))?;
+    if !status.success() {
+        bail!("`{} {}` exited with status {status}", rt.binary(), args.join(" "));
+    }
+    Ok(())
+}
+
+/// Share a local Syathir port over Kiri's public HTTPS tunnel (`kiri share <port>`).
+pub fn run_kiri_share(root: &Path, port: u16, name: Option<&str>) -> Result<()> {
+    if !command_exists("kiri") {
+        bail!("`kiri` CLI is required for HTTPS port sharing. Install Kiri from https://github.com/libracoder/kiri");
+    }
+    let port_str = port.to_string();
+    let mut args = vec!["share", port_str.as_str()];
+    if let Some(n) = name {
+        args.push("--name");
+        args.push(n);
+    }
+    println!("\x1b[1;36m→ Sharing local port {port} via `kiri {}`\x1b[0m", args.join(" "));
+    let status = Command::new("kiri")
+        .args(&args)
+        .current_dir(root)
+        .status()
+        .context("Failed to execute `kiri share`")?;
+    if !status.success() {
+        bail!("`kiri share` exited with status {status}");
+    }
+    Ok(())
+}
+
+/// Manage Kiri's built-in lightweight Kubernetes cluster (`kiri k8s start|stop|status`).
+pub fn run_kiri_k8s(root: &Path, action: &str) -> Result<()> {
+    if !command_exists("kiri") {
+        bail!("`kiri` CLI is required for `kiri k8s`. Install Kiri from https://github.com/libracoder/kiri");
+    }
+    let args: Vec<&str> = match action {
+        "start" => vec!["k8s", "start", "--use"],
+        "stop" => vec!["k8s", "stop"],
+        "delete" => vec!["k8s", "delete"],
+        _ => vec!["k8s", "status"],
+    };
+    println!("\x1b[1;36m→ Running `kiri {}`\x1b[0m", args.join(" "));
+    let status = Command::new("kiri")
+        .args(&args)
+        .current_dir(root)
+        .status()
+        .context("Failed to execute `kiri k8s`")?;
+    if !status.success() {
+        bail!("`kiri k8s` exited with status {status}");
+    }
+    Ok(())
+}
+
+/// Generate Dockerfile with multi-stage cargo-chef caching, Kiri/Docker-compatible compose.yml, and .dockerignore.
 pub fn init_docker(root: &Path, app_name: &str, force: bool) -> Result<()> {
     let clean_app = app_name.replace('-', "_");
 
@@ -53,7 +266,7 @@ ENV APP_ENV=production \
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD curl -f http://127.0.0.1:8000/health || exit 1
+    CMD curl -f http://127.0.0.1:8000/readyz || curl -f http://127.0.0.1:8000/healthz || exit 1
 
 ENTRYPOINT ["/usr/local/bin/app"]
 "#,
@@ -61,16 +274,17 @@ ENTRYPOINT ["/usr/local/bin/app"]
         );
         fs::write(&dockerfile_path, dockerfile_content)
             .with_context(|| format!("Failed to write {:?}", dockerfile_path))?;
-        println!("\x1b[1;32m✓ Created Dockerfile (Multi-stage cargo-chef)\x1b[0m");
+        println!("\x1b[1;32m✓ Created Dockerfile (Multi-stage cargo-chef, Kiri & OCI compatible)\x1b[0m");
     }
 
-    // 2. compose.yml
+    // 2. compose.yml (Kiri & Docker Compose compatible, with automatic *.kiri.local HTTPS origin)
     let compose_path = root.join("compose.yml");
     if compose_path.exists() && !force {
         println!("\x1b[33m! compose.yml already exists. Use --force to overwrite.\x1b[0m");
     } else {
         let compose_content = format!(
-            r#"services:
+            r#"# Compatible with Kiri (`kiri compose up -d` -> https://{clean_app}_web.kiri.local) & Docker Compose
+services:
   app:
     build:
       context: .
@@ -82,6 +296,7 @@ ENTRYPOINT ["/usr/local/bin/app"]
     environment:
       APP_ENV: production
       APP_PORT: 8000
+      CORS_ALLOWED_ORIGINS: https://{clean_app}_web.kiri.local,https://*.kiri.local,http://localhost:8000
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/{clean_app}
       REDIS_URL: redis://redis:6379/0
       RUST_LOG: info
@@ -97,7 +312,7 @@ ENTRYPOINT ["/usr/local/bin/app"]
       dockerfile: Dockerfile
     container_name: {clean_app}_worker
     restart: unless-stopped
-    entrypoint: ["/usr/local/bin/app", "work", "--concurrency", "4"]
+    entrypoint: ["/usr/local/bin/app", "work", "--concurrency", "4", "--drain-timeout", "30"]
     environment:
       APP_ENV: production
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/{clean_app}
@@ -256,6 +471,18 @@ mod tests {
         let compose = fs::read_to_string(dir.path().join("compose.yml")).unwrap();
         assert!(compose.contains("postgres:16-alpine"));
         assert!(compose.contains("redis:7-alpine"));
+        assert!(compose.contains(".kiri.local"));
+    }
+
+    #[test]
+    fn test_kiri_container_runtime_parsing_and_compose_args() {
+        assert_eq!(parse_container_runtime("kiri"), Some(ContainerRuntime::Kiri));
+        assert_eq!(parse_container_runtime("DOCKER"), Some(ContainerRuntime::Docker));
+        assert_eq!(parse_container_runtime("podman"), Some(ContainerRuntime::Podman));
+        assert_eq!(parse_container_runtime("unknown"), None);
+
+        let args = ContainerRuntime::Kiri.compose_args(Some("compose.yml"), &["up", "-d"]);
+        assert_eq!(args, vec!["compose", "-f", "compose.yml", "up", "-d"]);
     }
 
     #[test]

@@ -806,12 +806,16 @@ impl App {
             if allowed.is_empty() {
                 CorsLayer::new()
             } else {
-                let origins: Vec<HeaderValue> = allowed
-                    .iter()
-                    .filter_map(|o| HeaderValue::from_str(o).ok())
-                    .collect();
+                let patterns: Arc<Vec<String>> = Arc::new(allowed.clone());
                 let mut layer = CorsLayer::new()
-                    .allow_origin(origins)
+                    .allow_origin(tower_http::cors::AllowOrigin::predicate(
+                        move |origin: &HeaderValue, _req_parts| {
+                            origin
+                                .to_str()
+                                .map(|o| patterns.iter().any(|pat| origin_matches_pattern(o, pat)))
+                                .unwrap_or(false)
+                        },
+                    ))
                     .allow_methods(methods);
                 if self.state.app_config.cors.allowed_headers.is_empty() {
                     layer = layer.allow_headers(tower_http::cors::AllowHeaders::mirror_request());
@@ -872,23 +876,39 @@ impl App {
         self.layer(tower_http::cors::CorsLayer::permissive())
     }
 
-    /// Explicitly configure CORS with allowed origins.
+    /// Explicitly configure CORS with allowed origins (supports exact origins and `https://*.kiri.local` subdomain wildcards).
     pub fn with_cors_origins(self, origins: &[&str]) -> Self {
-        use axum::http::HeaderValue;
         use tower_http::cors::CorsLayer;
 
-        let parsed_origins: Vec<HeaderValue> = origins
-            .iter()
-            .filter_map(|o| o.parse::<HeaderValue>().ok())
-            .collect();
+        let patterns: Arc<Vec<String>> =
+            Arc::new(origins.iter().map(|s| (*s).to_string()).collect());
 
         let layer = CorsLayer::new()
-            .allow_origin(parsed_origins)
-            .allow_methods(tower_http::cors::Any)
-            .allow_headers(tower_http::cors::Any)
+            .allow_origin(tower_http::cors::AllowOrigin::predicate(
+                move |origin: &HeaderValue, _req_parts| {
+                    origin
+                        .to_str()
+                        .map(|o| patterns.iter().any(|pat| origin_matches_pattern(o, pat)))
+                        .unwrap_or(false)
+                },
+            ))
+            .allow_methods(tower_http::cors::AllowMethods::mirror_request())
+            .allow_headers(tower_http::cors::AllowHeaders::mirror_request())
             .allow_credentials(true);
 
         self.layer(layer)
+    }
+
+    /// Preset CORS policy allowing local Kiri container domains (`https://*.kiri.local` and `http://*.kiri.local`)
+    /// alongside standard `localhost` development ports.
+    pub fn with_cors_kiri_local(self) -> Self {
+        self.with_cors_origins(&[
+            "https://*.kiri.local",
+            "http://*.kiri.local",
+            "http://localhost:3000",
+            "http://localhost:5173",
+            "http://localhost:8000",
+        ])
     }
 
     /// Finalize router and inject shared `AppState` (extract with `Extension<Arc<AppState>>`).
@@ -982,5 +1002,81 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+    }
+}
+
+/// Match an HTTP `Origin` header value against an exact origin or a subdomain wildcard pattern
+/// such as `"https://*.kiri.local"` or `"*.kiri.local"`.
+///
+/// Enforces strict dot-boundary checks so `"https://evil-kiri.local"` never matches `"https://*.kiri.local"`.
+pub fn origin_matches_pattern(origin: &str, pattern: &str) -> bool {
+    let origin = origin.trim();
+    let pattern = pattern.trim();
+    if origin.is_empty() || pattern.is_empty() {
+        return false;
+    }
+    if pattern == "*" {
+        return true;
+    }
+    if origin.eq_ignore_ascii_case(pattern) {
+        return true;
+    }
+
+    let Some((orig_scheme, orig_rest)) = origin.split_once("://") else {
+        return false;
+    };
+    let orig_host = orig_rest.split(':').next().unwrap_or(orig_rest);
+
+    if let Some((pat_scheme, pat_rest)) = pattern.split_once("://") {
+        if !orig_scheme.eq_ignore_ascii_case(pat_scheme) {
+            return false;
+        }
+        if let Some(suffix) = pat_rest.strip_prefix("*.") {
+            // Require at least one non-empty subdomain label before `.{suffix}`
+            return orig_host.len() > suffix.len() + 1
+                && orig_host
+                    .to_ascii_lowercase()
+                    .ends_with(&format!(".{}", suffix.to_ascii_lowercase()));
+        }
+        return false;
+    }
+
+    if let Some(suffix) = pattern.strip_prefix("*.") {
+        return orig_host.len() > suffix.len() + 1
+            && orig_host
+                .to_ascii_lowercase()
+                .ends_with(&format!(".{}", suffix.to_ascii_lowercase()));
+    }
+
+    false
+}
+
+#[cfg(test)]
+mod kiri_cors_tests {
+    use super::*;
+
+    #[test]
+    fn test_kiri_local_wildcard_origin_matching_enforces_dot_boundary() {
+        assert!(origin_matches_pattern(
+            "https://myapp_web.kiri.local",
+            "https://*.kiri.local"
+        ));
+        assert!(origin_matches_pattern(
+            "https://api.myapp.kiri.local:8443",
+            "https://*.kiri.local"
+        ));
+        assert!(!origin_matches_pattern(
+            "http://myapp.kiri.local",
+            "https://*.kiri.local"
+        ));
+        // Must reject spoofed suffix without dot boundary!
+        assert!(!origin_matches_pattern(
+            "https://evil-kiri.local",
+            "https://*.kiri.local"
+        ));
+        assert!(!origin_matches_pattern(
+            "https://kiri.local",
+            "https://*.kiri.local"
+        ));
     }
 }

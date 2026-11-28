@@ -46,7 +46,12 @@ To execute rolling updates without dropping a single in-flight client connection
 3. **Start-Before-Stop Rolling Strategy**:
    New container instances must boot and pass readiness probes **before** old instances are terminated (`maxSurge: 1, maxUnavailable: 0`).
 
-### 2. Zero-Downtime on Docker Compose (Multi-Proxy Support)
+### 2. Zero-Downtime on Kiri & Docker Compose (Multi-Proxy Support)
+
+Syathir treats **[Kiri](https://github.com/libracoder/kiri)** as its recommended first-class container runtime replacement for Docker Desktop:
+- **100% Rust Engine**: Runs containers directly on Linux/WSL2 (`/run/kiri/docker.sock`) or lightweight Apple `Virtualization.framework` on macOS without heavy `dockerd`/`containerd` overhead.
+- **Drop-in Compose & `*.kiri.local` HTTPS**: Existing `compose.yml` / `docker-compose.yml` files work natively via `syathir kiri up` (`kiri compose up -d`), automatically assigning local HTTPS domains (`https://<container>.kiri.local`).
+- **Built-in HTTPS Tunnel & K8s**: Share local port 8000 publicly with `syathir kiri share 8000` or spin up a local Kubernetes test cluster with `syathir kiri k8s start`.
 
 Every newly scaffolded Syathir application provides production-grade `docker-compose.yml` templates and ready-to-run configurations under `deploy/proxies/` for all major reverse proxies:
 
@@ -164,7 +169,12 @@ Untuk melakukan pembaruan versi aplikasi (*rolling update*) tanpa memutus satu p
 3. **Strategi Rolling Update Start-Before-Stop**:
    Container versi baru wajib aktif dan lolos uji kesiapan **sebelum** container versi lama dimatikan (`maxSurge: 1, maxUnavailable: 0`).
 
-### 2. Zero-Downtime pada Docker Compose (Dukungan Multi-Proxy)
+### 2. Zero-Downtime pada Kiri & Docker Compose (Dukungan Multi-Proxy)
+
+Syathir mendukung penuh **[Kiri](https://github.com/libracoder/kiri)** sebagai container runtime utama pengganti Docker Desktop:
+- **Engine 100% Rust**: Menjalankan container langsung di kernel Linux/WSL2 (`/run/kiri/docker.sock`) atau Apple `Virtualization.framework` di macOS tanpa beban daemon `dockerd`/`containerd`.
+- **Kompatibel Compose & Domain HTTPS `*.kiri.local`**: Seluruh file `compose.yml` / `docker-compose.yml` langsung berjalan dengan `syathir kiri up` (`kiri compose up -d`) lengkap dengan domain HTTPS lokal otomatis (`https://<container>.kiri.local`).
+- **Tunnel Publik & Kubernetes Bawaan**: Bagikan port lokal ke internet dengan `syathir kiri share 8000` atau nyalakan cluster Kubernetes lokal dengan `syathir kiri k8s start`.
 
 Setiap proyek Syathir baru menyertakan konfigurasi `docker-compose.yml` kelas produksi serta template siap pakai di bawah direktori `deploy/proxies/` untuk semua reverse proxy modern:
 
