@@ -105,6 +105,7 @@ codegen-units = 1
 APP_NAME={slug}
 APP_ENV=local
 APP_DEBUG=true
+APP_WELCOME_PAGE=true
 # REQUIRED: Generate with `openssl rand -base64 32` and set before deploying.
 APP_KEY=
 APP_HOST=127.0.0.1
@@ -212,6 +213,31 @@ use syathir::prelude::*;
 async fn main() -> Result<()> {
     // 1-liner framework boot: auto-wires .env, database, cache, queue, events, views & health checks
     let app = syathir::boot().await?;
+
+    // Full-stack Inertia pages matching `resources/js/Pages/`:
+    let app = app
+        .route(
+            "/login",
+            get(|inertia: Inertia| async move {
+                inertia.render("Auth/Login", serde_json::json!({ "canResetPassword": true }))
+            }),
+        )
+        .route(
+            "/dashboard",
+            get(|AuthUser(user): AuthUser, inertia: Inertia| async move {
+                inertia.render(
+                    "Dashboard",
+                    serde_json::json!({
+                        "user": {
+                            "id": user.id,
+                            "name": user.name,
+                            "email": user.email,
+                            "role": user.role,
+                        }
+                    }),
+                )
+            }),
+        );
 
     // Mount additional custom routes or bounded contexts:
     // let app = app.module(&modules::orders::OrdersModule);
@@ -581,8 +607,17 @@ createInertiaApp({
             r#"<script>
   let { user = { name: "Developer", email: "admin@example.com" } } = $props();
 
+  function csrfHeaders() {
+    const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
+    return match ? { 'X-CSRF-Token': decodeURIComponent(match[1]) } : {};
+  }
+
   async function logout() {
-    await fetch('/auth/logout', { method: 'POST' });
+    await fetch('/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: csrfHeaders(),
+    });
     window.location.href = '/login';
   }
 </script>
@@ -664,16 +699,20 @@ createInertiaApp({
     e.preventDefault();
     submitting = true;
     try {
+      const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
+      const headers = { 'Content-Type': 'application/json' };
+      if (match) headers['X-CSRF-Token'] = decodeURIComponent(match[1]);
       const response = await fetch('/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers,
         body: JSON.stringify({ email, password, remember_me: remember }),
       });
       if (response.ok) {
         window.location.href = '/dashboard';
       } else {
         const data = await response.json().catch(() => ({}));
-        alert(data.message || 'Login failed.');
+        alert(data.detail || data.error || data.message || 'Login failed.');
       }
     } finally {
       submitting = false;
@@ -821,25 +860,54 @@ import { Head } from '@inertiajs/react';
 export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (match) headers['X-CSRF-Token'] = decodeURIComponent(match[1]);
+      const response = await fetch('/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({ email, password }),
+      });
+      if (response.ok) {
+        window.location.href = '/dashboard';
+      } else {
+        const data = await response.json().catch(() => ({}));
+        alert(data.detail || data.error || data.message || 'Login failed.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   return (
     <>
       <Head title="Login — Syathir Auth" />
       <div className="min-h-screen bg-slate-950 flex flex-col justify-center py-12 sm:px-6 lg:px-8 text-slate-100">
-        <form className="max-w-md mx-auto space-y-6 bg-slate-900 p-8 rounded-2xl border border-slate-800">
+        <form onSubmit={handleSubmit} className="max-w-md mx-auto space-y-6 bg-slate-900 p-8 rounded-2xl border border-slate-800">
           <input
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="Email address"
+            required
           />
           <input
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Password"
+            required
           />
-          <button type="submit">Sign in</button>
+          <button type="submit" disabled={submitting}>
+            {submitting ? 'Signing in...' : 'Sign in'}
+          </button>
         </form>
       </div>
     </>
@@ -939,7 +1007,9 @@ defineProps({
 });
 
 async function logout() {
-  await fetch('/auth/logout', { method: 'POST' });
+  const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
+  const headers = match ? { 'X-CSRF-Token': decodeURIComponent(match[1]) } : {};
+  await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin', headers });
   window.location.href = '/login';
 }
 </script>
@@ -1024,16 +1094,20 @@ const submitting = ref(false);
 async function submit() {
   submitting.value = true;
   try {
+    const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
+    const headers = { 'Content-Type': 'application/json' };
+    if (match) headers['X-CSRF-Token'] = decodeURIComponent(match[1]);
     const response = await fetch('/auth/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers,
       body: JSON.stringify({ email: email.value, password: password.value, remember_me: remember.value }),
     });
     if (response.ok) {
       window.location.href = '/dashboard';
     } else {
       const data = await response.json().catch(() => ({}));
-      alert(data.message || 'Login failed.');
+      alert(data.detail || data.error || data.message || 'Login failed.');
     }
   } finally {
     submitting.value = false;
