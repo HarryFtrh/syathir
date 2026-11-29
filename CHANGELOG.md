@@ -37,6 +37,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Unified `Storage` abstraction (Local, Memory, S3/MinIO/R2) with streaming downloads, spooled uploads, presigned GET & PUT upload URLs, and Windows 8.3 short-name path hardening.
   - Locale negotiation middleware and JSON/nested translation catalogs (`syathir-i18n`).
 - **Observability, Testing & CLI (`syathir-telemetry`, `syathir-test`, `syathir-cli`)**:
-  - Structured JSON/Pretty logs, W3C `traceparent` & `baggage` propagation, Prometheus `/metrics`, OpenTelemetry OTLP/HTTP JSON trace exporter (`OtlpConfig` / `OtlpLayer`), and `/telescope` request dashboard.
+  - Structured JSON/Pretty logs, W3C `traceparent` & `baggage` propagation, Prometheus `/metrics`, OpenTelemetry OTLP/HTTP JSON trace exporter (`OtlpConfig` / `OtlpLayer`), and `/__syathir/telescope` request dashboard.
   - Declarative `.syathir` Schema DSL compiler with LSP server, reversible migration diffing, OpenAPI 3.1 codegen, and Svelte/Vue/React/Flutter client generation.
   - Full `syathir` / `cargo-syathir` CLI (`new`, `work`, `tinker`, `docs`, `check`, `split`, `env:encrypt`, `down`/`up`, queue & schedule management, Docker/Systemd/Reverse-Proxy scaffolding).

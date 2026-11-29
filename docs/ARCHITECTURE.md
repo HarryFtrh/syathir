@@ -126,9 +126,9 @@ scope organization
 scope branch parent organization
 
 model Order {
-    id: uuid primary
-    name: string
-    @scope(branch)
+    id uuid @primary
+    branch_id id @scope(branch)
+    name string
 }
 ```
 
@@ -138,8 +138,8 @@ model Order {
 #### 6. Modular App Extension Traits
 To prevent `AppFramework` from becoming a monolithic "god trait", Syathir splits application capabilities into fine-grained, feature-gated extension traits implemented on `App`:
 
-- `AppCoreExt`: Core lifecycle, module registration (`app.module(...)`), and service container access (`app.services()`).
-- `AppDatabaseExt`: Database connection pooling (`app.db()`, `app.migrate()`). Feature: `database`.
+- `AppCoreExt`: Shared extension registration (`app.with_extension(...)`); module mounting is provided by `AppModules` (`app.module(...)`) and container access via `app.services()`.
+- `AppDatabaseExt`: Database connection pool registration (`app.with_database(db)`). Feature: `orm`.
 - `AppAuthExt`: Authentication engine and service container integration. Feature: `auth`.
 - `AppInertiaExt`: Inertia.js configuration and SSR assets. Feature: `inertia`.
 - `AppViewExt`: Template rendering and view engine. Feature: `view`.
@@ -153,7 +153,7 @@ Developers can import specific traits or use `syathir::prelude::*` for seamless 
 #### 7. Dependency Injection (DI) & Contract Boundaries
 Syathir establishes a clear boundary between application-level dependency injection and HTTP request-scoped extraction:
 
-1. **Application-Level DI (`syathir_module::ServiceContainer`)**:
+1. **Application-Level DI (`syathir_core::ServiceContainer`)**:
    - Manages singleton, transient, and in-process service instances.
    - Configured in `Module::register(app: &mut App)` and accessed via `app.services()` or `app.resolve::<T>()`.
    - Used for background workers, command-line jobs, event listeners, and inter-module contracts.
@@ -288,9 +288,9 @@ scope organization
 scope branch parent organization
 
 model Order {
-    id: uuid primary
-    name: string
-    @scope(branch)
+    id uuid @primary
+    branch_id id @scope(branch)
+    name string
 }
 ```
 
@@ -300,8 +300,8 @@ model Order {
 #### 6. Modular App Extension Traits
 Untuk mencegah `AppFramework` menjadi "god trait" monolitik, Syathir memecah kemampuan framework menjadi trait ekstensi modular yang diaktifkan melalui Cargo features pada `App`:
 
-- `AppCoreExt`: Lifecycle inti, registrasi modul (`app.module(...)`), dan akses service container (`app.services()`).
-- `AppDatabaseExt`: Pool koneksi database (`app.db()`, `app.migrate()`). Feature: `database`.
+- `AppCoreExt`: Registrasi extension bersama (`app.with_extension(...)`); pemasangan modul disediakan `AppModules` (`app.module(...)`) dan akses container via `app.services()`.
+- `AppDatabaseExt`: Registrasi pool koneksi database (`app.with_database(db)`). Feature: `orm`.
 - `AppAuthExt`: Integrasi engine autentikasi dan service auth. Feature: `auth`.
 - `AppInertiaExt`: Konfigurasi Inertia.js dan rendering SSR. Feature: `inertia`.
 - `AppViewExt`: Template engine dan rendering view HTML. Feature: `view`.
@@ -315,7 +315,7 @@ Developer dapat mengimpor trait spesifik yang dibutuhkan atau mengimpor `syathir
 #### 7. Batasan Dependency Injection (DI) & Kontrak Antar-Modul
 Syathir menegakkan pemisahan yang jelas antara Dependency Injection tingkat aplikasi dan ekstraksi request HTTP:
 
-1. **Application-Level DI (`syathir_module::ServiceContainer`)**:
+1. **Application-Level DI (`syathir_core::ServiceContainer`)**:
    - Mengelola instans singleton, transient, dan in-process service.
    - Didaftarkan pada siklus hidup `Module::register(app: &mut App)` dan diakses via `app.services()` atau `app.resolve::<T>()`.
    - Digunakan oleh worker background, runner CLI, event listener, dan penyedia kontrak antar-modul.

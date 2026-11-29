@@ -31,12 +31,10 @@ Our architectural default is the **Modular Monolith**: a single deployment artif
 ```text
 src/
   main.rs             # Application composition root (boot, register modules, serve)
-  lib.rs              # Application shared state context & service wiring
   config.rs           # Strongly typed configuration loaded from .env
-  shared/             # Shared Kernel / cross-cutting logic used across all modules
-    middleware.rs     # Global middleware (Auth guards, Rate limiter, CSRF)
-    errors.rs         # Unified application error types
+  bin/                # Worker / scheduler / CLI helper binaries
   modules/            # Bounded Contexts (Pure Modular Monolith slices)
+    mod.rs
     <module_name>/
       mod.rs          # Module lifecycle implementation (implements Module)
       api.rs          # ONLY permitted cross-module public contract & events
@@ -67,9 +65,10 @@ App::new()
 ### FormRequest Validation & Authorization
 
 ```rust
+use async_trait::async_trait;
 use serde::Deserialize;
 use validator::Validate;
-use syathir::validation::{async_trait, FormReq, FormRequest};
+use syathir::validation::{FormReq, FormRequest};
 
 #[derive(Deserialize, Validate)]
 pub struct StorePostRequest {
@@ -87,9 +86,11 @@ impl FormRequest for StorePostRequest {
     }
 }
 
-async fn store(FormReq(req): FormReq<StorePostRequest>) -> HttpResult<serde_json::Value> {
+async fn store(
+    FormReq(req): FormReq<StorePostRequest>,
+) -> HttpResult<ApiResponse<serde_json::Value>> {
     // Process strictly validated and authorized payload
-    ApiResponse::ok(serde_json::json!({ "status": "created" }))
+    Ok(ApiResponse::ok(serde_json::json!({ "status": "created" })))
 }
 ```
 
@@ -133,12 +134,10 @@ Arsitektur default Syathir adalah **Modular Monolith**: satu unit deployment man
 ```text
 src/
   main.rs             # Titik masuk komposisi aplikasi (boot, register modul, serve)
-  lib.rs              # Konteks state aplikasi & wiring dependensi bersama
   config.rs           # Konfigurasi strongly-typed dari berkas .env
-  shared/             # Shared Kernel / logika lintas domain untuk semua modul
-    middleware.rs     # Middleware global (Auth guard, Rate limiter, CSRF)
-    errors.rs         # Tipe error terpadu aplikasi
+  bin/                # Binary bantu worker / scheduler / CLI
   modules/            # Bounded Contexts (Vertical Slice Modular Monolith)
+    mod.rs
     <nama_modul>/
       mod.rs          # Implementasi siklus hidup modul (implements Module)
       api.rs          # SATU-SATUNYA kontrak publik yang boleh diakses modul lain
@@ -169,9 +168,10 @@ App::new()
 ### Validasi & Otorisasi FormRequest
 
 ```rust
+use async_trait::async_trait;
 use serde::Deserialize;
 use validator::Validate;
-use syathir::validation::{async_trait, FormReq, FormRequest};
+use syathir::validation::{FormReq, FormRequest};
 
 #[derive(Deserialize, Validate)]
 pub struct StorePostRequest {
@@ -189,9 +189,11 @@ impl FormRequest for StorePostRequest {
     }
 }
 
-async fn store(FormReq(req): FormReq<StorePostRequest>) -> HttpResult<serde_json::Value> {
+async fn store(
+    FormReq(req): FormReq<StorePostRequest>,
+) -> HttpResult<ApiResponse<serde_json::Value>> {
     // Memproses data yang telah lolos otorisasi dan validasi secara penuh
-    ApiResponse::ok(serde_json::json!({ "status": "created" }))
+    Ok(ApiResponse::ok(serde_json::json!({ "status": "created" })))
 }
 ```
 

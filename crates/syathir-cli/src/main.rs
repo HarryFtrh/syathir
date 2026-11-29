@@ -2722,11 +2722,29 @@ fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) -> Result<boo
     }
     let mut src = fs::read_to_string(&main_path)?;
     let mount = format!(".module(&modules::{slug}::{type_name})");
-    if src.contains(&mount) {
+    // Only treat the module as already wired if it appears on a non-comment line.
+    if src.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.starts_with("//") && trimmed.contains(&mount)
+    }) {
         return Ok(true);
     }
 
-    // Prefer uncommenting scaffold before inserting a new line.
+    // Prefer uncommenting the `syathir new` scaffold placeholder cleanly.
+    let scaffold_let_comment = format!("// let app = app.module(&modules::{slug}::{type_name});");
+    let generic_let_comment = "// let app = app.module(&modules::orders::OrdersModule);";
+    let live_let = format!("let app = app.module(&modules::{slug}::{type_name});");
+    if src.contains(&scaffold_let_comment) {
+        src = src.replace(&scaffold_let_comment, &live_let);
+        fs::write(&main_path, src)?;
+        return Ok(true);
+    }
+    if src.contains(generic_let_comment) {
+        src = src.replace(generic_let_comment, &live_let);
+        fs::write(&main_path, src)?;
+        return Ok(true);
+    }
+
     let commented = format!("// .module(&modules::{slug}::{type_name})");
     let generic_comment = "// .module(&modules::orders::OrdersModule)";
     let live = format!(".module(&modules::{slug}::{type_name})");
@@ -2737,6 +2755,13 @@ fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) -> Result<boo
     }
     if src.contains(generic_comment) {
         src = src.replace(generic_comment, &live);
+        fs::write(&main_path, src)?;
+        return Ok(true);
+    }
+
+    if let Some(pos) = src.find("    app.serve()") {
+        let insert = format!("    let app = app.module(&modules::{slug}::{type_name});\n");
+        src.insert_str(pos, &insert);
         fs::write(&main_path, src)?;
         return Ok(true);
     }

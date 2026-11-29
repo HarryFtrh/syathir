@@ -16,13 +16,13 @@ cargo run -p syathir-cli -- new myapp
 cd myapp && cargo run
 ```
 The bootstrapped application provides pre-wired authentication endpoints:
-- `POST /auth/login` with body `{"email":"dev@localhost","password":"password"}`
+- `POST /auth/login`
 - `GET  /auth/me` with header `Authorization: Bearer <token>`
 - `POST /auth/logout` with header `Authorization: Bearer <token>`
 
 Calling `with_auth(auth)` automatically mounts `/auth/login`, `/auth/me`, and `/auth/logout`.
 
-Tokens are opaque secure strings. The default `MemoryTokenStore` stores user subjects (identifiers) in-memory for single-instance applications. For multi-node distributed deployments, implement `TokenStore` (e.g., Redis or SQL-backed) and supply it using `Auth::with_store`.
+Tokens are opaque secure strings. When `DATABASE_URL` is configured, `syathir::boot()` automatically wires persistent database-backed auth (`Auth::from_database_ready` using `DatabaseUserProvider` + `DatabaseTokenStore`) so users and hashed tokens persist across restarts and share across multiple instances. When running locally without `DATABASE_URL` (or with `AUTH_DRIVER=memory`), `boot()` falls back to an ephemeral dev user (`dev@localhost` / `password`) backed by `MemoryTokenStore`. You can also plug in any custom `UserProvider` or `TokenStore` via `Auth::with_store`.
 
 ### 2. Adding a Domain Module
 Generate a new bounded context using the CLI:
@@ -59,8 +59,8 @@ impl Module for OrdersModule {
 
 | What You Write | What the Framework Provides |
 |---|---|
-| `Auth::memory_user(...)` or custom `UserProvider` | Bearer token handling, `AuthUser` extractor |
-| `Auth::with_store(users, tokens)` | Swappable `TokenStore` (in-memory, Redis, or SQL) |
+| `Auth::from_database_ready(db)` or custom `UserProvider` | Persistent DB auth, bearer tokens, `AuthUser` extractor |
+| `Auth::with_store(users, tokens)` | Swappable `TokenStore` (SQL database, Redis, or memory) |
 | `.with_auth(auth)` | Automatic bearer authentication middleware + routes |
 | `.layer(...)` / `.with_request_log()` | Tower middleware integration, structured request logging |
 | `.module(&OrdersModule)` | Module lifecycle: `register` → route mount → `boot` |
@@ -75,7 +75,7 @@ impl Module for OrdersModule {
 ### 4. Canonical `src/main.rs` Layout
 
 #### Option A: Full-Stack Convention Boot (Recommended)
-Automatically loads `.env`, configures database connection pool, Redis/memory queues, cache, event bus, storage disks, rate limiters, full-text search (Scout), i18n, and readiness/liveness probes (`/healthz`, `/livez`, `/readyz`):
+Automatically loads `.env`, configures database connection pool, DB/Redis/memory queues, cache, event bus, storage disks, rate limiters, distributed scheduler locks, full-text search (Scout), i18n, and readiness/liveness probes (`/healthz`, `/health/live`, `/readyz`, `/health/ready`):
 ```rust
 use syathir::prelude::*;
 
@@ -105,8 +105,8 @@ async fn main() -> Result<()> {
     app.serve().await
 }
 
-async fn home() -> HttpResult<serde_json::Value> {
-    ApiResponse::ok(serde_json::json!({ "message": "Welcome to Syathir" }))
+async fn home() -> HttpResult<ApiResponse<serde_json::Value>> {
+    Ok(ApiResponse::ok(serde_json::json!({ "message": "Welcome to Syathir" })))
 }
 ```
 
@@ -134,10 +134,13 @@ q.drain(32).await?;
 ### 6. In-Process Domain Events
 ```rust
 let bus = EventBus::new();
-bus.listen(|e: Arc<OrderPaid>| async move {
-    tracing::info!(order_id = e.id, "Order payment recorded");
-    Ok(())
-}).await;
+bus.listen_fn(|e: &OrderPaid| {
+    let order_id = e.id;
+    async move {
+        tracing::info!(order_id, "Order payment recorded");
+        Ok(())
+    }
+});
 
 bus.dispatch(OrderPaid { id: 101 }).await?;
 ```
@@ -405,7 +408,7 @@ Scrape application throughput and latency histograms via OpenMetrics:
 ```bash
 curl http://localhost:8080/metrics
 ```
-Outputs `http_requests_total`, `http_request_duration_seconds_bucket`, `http_requests_in_flight`, and `process_uptime_seconds`.
+Outputs `http_requests_total`, `http_request_duration_seconds_bucket`, and `http_requests_in_flight`.
 
 #### K. Tiered Dynamic Rate Limiting & Abuse Prevention
 Differentiate request quotas dynamically within a single route based on user tiers (e.g. Guest vs Standard vs Premium API):
@@ -532,10 +535,10 @@ Evaluate global, tenant/user-scoped, or deterministic percentage rollouts (`Feat
 ```rust
 use syathir::prelude::*;
 
-let features = FeatureManager::memory();
-features.enable_percentage("new_checkout", 25).await?; // 25% deterministic hash rollout
+let features = FeatureManager::new();
+features.define_percentage("new_checkout", 25).await; // 25% deterministic hash rollout
 
-if features.active_for("new_checkout", "user:42").await? {
+if features.active_for("new_checkout", "user:42").await {
     // Serve new checkout flow
 }
 ```
@@ -560,7 +563,7 @@ if features.active_for("new_checkout", "user:42").await? {
 
 ### 12. Golden Rules
 
-1. **Module Boundary**: Cross-module communication must only go through `contract.rs` traits — never import internal structs across modules.
+1. **Module Boundary**: Cross-module communication must only go through public module boundaries (`api.rs` / `contract.rs`) — never import internal domain structs across modules.
 2. **Zero-Field Modules**: Never store `db`/`cache`/`event_bus` in Module struct fields — use `app.require::<T>()` in `register()`.
 3. **Single Service Instance**: Call `app.provide(service)` once in `register()` — the same `Arc<Service>` is automatically available to HTTP handlers via Axum `Extension`.
 4. **Parameterized Queries Always**: Use SeaORM typed queries or `Statement::from_sql_and_values`. Never format SQL strings with user input.
@@ -578,13 +581,13 @@ cargo run -p syathir-cli -- new myapp
 cd myapp && cargo run
 ```
 Aplikasi yang di-scaffold langsung menyediakan endpoint autentikasi siap pakai:
-- `POST /auth/login` dengan data `{"email":"dev@localhost","password":"password"}`
+- `POST /auth/login`
 - `GET  /auth/me` dengan header `Authorization: Bearer <token>`
 - `POST /auth/logout` dengan header `Authorization: Bearer <token>`
 
 Memanggil `with_auth(auth)` secara otomatis memasang rute `/auth/login`, `/auth/me`, dan `/auth/logout`.
 
-Token bersifat string opaq yang aman. Secara default, `MemoryTokenStore` menyimpan subject (identitas user) di memori lokal untuk aplikasi instance tunggal. Untuk deployment multi-instance terdistribusi, implementasikan `TokenStore` (misal berbasis Redis atau database SQL) dan gunakan `Auth::with_store`.
+Token bersifat string opaq yang aman. Ketika `DATABASE_URL` dikonfigurasi, `syathir::boot()` secara otomatis memasang auth persisten berbasis database (`Auth::from_database_ready` dengan `DatabaseUserProvider` + `DatabaseTokenStore`) sehingga user dan token ter-hash tetap tersimpan setelah restart dan bisa dibagi antar-instance. Saat berjalan lokal tanpa `DATABASE_URL` (atau `AUTH_DRIVER=memory`), `boot()` memakai user dev sementara (`dev@localhost` / `password`) dengan `MemoryTokenStore`. Anda juga dapat memasang `UserProvider` atau `TokenStore` kustom melalui `Auth::with_store`.
 
 ### 2. Menambahkan Modul Domain
 Buat bounded context domain baru menggunakan CLI:
@@ -621,8 +624,8 @@ impl Module for OrdersModule {
 
 | Kode yang Anda Tulis | Yang Disediakan oleh Framework |
 |---|---|
-| `Auth::memory_user(...)` atau custom `UserProvider` | Manajemen token bearer, extractor `AuthUser` |
-| `Auth::with_store(users, tokens)` | Fleksibilitas `TokenStore` (memory, Redis, atau SQL) |
+| `Auth::from_database_ready(db)` atau custom `UserProvider` | Auth persisten DB, token bearer, extractor `AuthUser` |
+| `Auth::with_store(users, tokens)` | Fleksibilitas `TokenStore` (database SQL, Redis, atau memory) |
 | `.with_auth(auth)` | Middleware bearer auth otomatis + rute autentikasi |
 | `.layer(...)` / `.with_request_log()` | Integrasi middleware Tower, logging request terstruktur |
 | `.module(&OrdersModule)` | Siklus hidup modul: `register` → pasang rute → `boot` |
@@ -637,7 +640,7 @@ impl Module for OrdersModule {
 ### 4. Struktur Standar `src/main.rs`
 
 #### Opsi A: Boot Otomatis Full-Stack Konvensional (Direkomendasikan)
-Secara otomatis memuat `.env`, mengonfigurasi pool koneksi database, antrean Redis/memory, cache, event bus, disk penyimpanan, rate limiter, pencarian teks lengkap (Scout), i18n, serta probe kesiapan/kesehatan (`/healthz`, `/livez`, `/readyz`):
+Secara otomatis memuat `.env`, mengonfigurasi pool koneksi database, antrean DB/Redis/memory, cache, event bus, disk penyimpanan, rate limiter, lock scheduler terdistribusi, pencarian teks lengkap (Scout), i18n, serta probe kesiapan/kesehatan (`/healthz`, `/health/live`, `/readyz`, `/health/ready`):
 ```rust
 use syathir::prelude::*;
 
@@ -667,8 +670,8 @@ async fn main() -> Result<()> {
     app.serve().await
 }
 
-async fn home() -> HttpResult<serde_json::Value> {
-    ApiResponse::ok(serde_json::json!({ "message": "Selamat datang di Syathir" }))
+async fn home() -> HttpResult<ApiResponse<serde_json::Value>> {
+    Ok(ApiResponse::ok(serde_json::json!({ "message": "Selamat datang di Syathir" })))
 }
 ```
 
@@ -696,10 +699,13 @@ q.drain(32).await?;
 ### 6. Domain Event In-Process
 ```rust
 let bus = EventBus::new();
-bus.listen(|e: Arc<OrderPaid>| async move {
-    tracing::info!(order_id = e.id, "Pembayaran order berhasil dicatat");
-    Ok(())
-}).await;
+bus.listen_fn(|e: &OrderPaid| {
+    let order_id = e.id;
+    async move {
+        tracing::info!(order_id, "Pembayaran order berhasil dicatat");
+        Ok(())
+    }
+});
 
 bus.dispatch(OrderPaid { id: 101 }).await?;
 ```
@@ -844,7 +850,7 @@ Scraping metrik throughput, gauge in-flight, dan histogram latensi via endpoint 
 ```bash
 curl http://localhost:8080/metrics
 ```
-Menghasilkan metrik `http_requests_total`, `http_request_duration_seconds_bucket`, `http_requests_in_flight`, dan `process_uptime_seconds`.
+Menghasilkan metrik `http_requests_total`, `http_request_duration_seconds_bucket`, dan `http_requests_in_flight`.
 
 #### K. Pembatasan Laju Bertingkat (Tiered Rate Limiting)
 Menerapkan batas kuota permintaan yang berbeda secara dinamis pada route yang sama (misal: Tamu vs Pengguna Terotentikasi vs Akun Premium):
@@ -961,10 +967,10 @@ Mengelola fitur bertahap global, per-user/tenant, maupun persentase deterministi
 ```rust
 use syathir::prelude::*;
 
-let features = FeatureManager::memory();
-features.enable_percentage("checkout_baru", 25).await?; // Rollout ke 25% user secara konsisten
+let features = FeatureManager::new();
+features.define_percentage("checkout_baru", 25).await; // Rollout ke 25% user secara konsisten
 
-if features.active_for("checkout_baru", "user:42").await? {
+if features.active_for("checkout_baru", "user:42").await {
     // Tampilkan alur checkout baru
 }
 ```
@@ -988,16 +994,16 @@ if features.active_for("checkout_baru", "user:42").await? {
 ```
 
 ### 8. Aturan Emas Arsitektur
-1. **Batasan Modul**: Komunikasi antar modul hanya boleh melalui trait `contract.rs` — jangan pernah mengimpor struct internal lintas modul.
+1. **Batasan Modul**: Komunikasi antar modul hanya boleh melalui batas publik modul (`api.rs` / `contract.rs`) — jangan pernah mengimpor struct domain internal lintas modul.
 2. **Modul Tanpa Field State**: Jangan menyimpan `db`/`cache`/`event_bus` di dalam struct Module — gunakan `app.require::<T>()` di dalam `register()`.
 3. **Aplikasi Referensi**: Pelajari `examples/sample_app` untuk contoh implementasi produksi berskala penuh.
 
 ### 9. Tiering Cargo Features (`default` vs `full`)
-Secara default (`syathir = "0.1"`), seluruh fitur inti framework sudah aktif dengan driver lokal/in-memory dan SQLite/PostgreSQL tanpa menarik SDK cloud pihak ketiga yang berat (`rust-s3`, `lettre`, `redis`, `reqwest`). Anda dapat mengaktifkan driver eksternal sesuai kebutuhan:
+Secara default (`syathir = "0.1"`), seluruh fitur inti framework sudah aktif dengan driver lokal/in-memory dan SQLite/PostgreSQL tanpa menarik SDK cloud eksternal yang berat (`rust-s3`, `lettre`, `redis`). Anda dapat mengaktifkan driver eksternal sesuai kebutuhan:
 - `features = ["s3"]` — Driver Amazon S3 / MinIO / R2 (`syathir-storage`)
 - `features = ["smtp"]` — Transport email SMTP (`syathir-mail`)
 - `features = ["redis"]` — Driver Redis untuk Queue, Cache, dan Rate Limiter
 - `features = ["meilisearch"]` — Engine pencarian Meilisearch (`syathir-scout`)
 - `features = ["socialite"]` — Klien OAuth2 Google & GitHub (`syathir-auth`)
-- `features = ["mysql"]` — Driver database MySQL (`syathir-orm`)
-- `features = ["full"]` — Mengaktifkan seluruh fitur dan semua driver eksternal produksi di atas sekaligus.
+- `features = ["mysql"]` — Driver database MySQL (`syathir-orm`, opt-in terpisah)
+- `features = ["full"]` — Mengaktifkan seluruh fitur dan driver cloud/produksi (`s3`, `smtp`, `redis`, `meilisearch`, `socialite`, `redis-schedule`). Tambahkan `"mysql"` bila menargetkan MySQL/MariaDB.

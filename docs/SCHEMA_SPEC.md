@@ -20,7 +20,7 @@ The `.syathir` schema definition file serves as the definitive Single Source of 
 2. **Domain Models**: Generates strongly-typed SeaORM models implementing `syathir::orm::Model`.
 3. **HTTP Input DTOs**: Generates split `Create<Model>Request` and `Update<Model>Request` structs implementing `FormRequest`.
 4. **API Resources**: Generates JSON API serialization transformers implementing `Resource`.
-5. **Frontend Pages**: Generates responsive Inertia.js components supporting Svelte 5 (`.svelte`, default), Vue 3 (`.vue`, `--frontend vue`), or React TypeScript (`.tsx`, `--frontend react`).
+5. **Frontend Pages**: Generates responsive Inertia.js components for the project's configured frontend stack — Svelte 5 (`.svelte`, default), Vue 3 (`.vue`), or React TypeScript (`.tsx`), chosen via `syathir new <app> --frontend svelte|vue|react`.
 6. **OpenAPI Specification**: Exports standards-compliant OpenAPI v3.1 schemas.
 
 ### 2. Multi-Stage Compiler Pipeline
@@ -129,7 +129,7 @@ File definisi skema `.syathir` berfungsi sebagai Sumber Kebenaran Tunggal (*Sing
 2. **Model Domain**: Menghasilkan model SeaORM bertipe aman yang mengimplementasikan `syathir::orm::Model`.
 3. **DTO Input HTTP**: Menghasilkan struct terpisah `Create<Model>Request` dan `Update<Model>Request` yang mengimplementasikan `FormRequest`.
 4. **API Resource**: Menghasilkan transformer serialisasi respons JSON yang mengimplementasikan `Resource`.
-5. **Halaman Frontend**: Menghasilkan komponen halaman Inertia.js responsif mendukung Svelte 5 (`.svelte`, default), Vue 3 (`.vue`, `--frontend vue`), atau React TypeScript (`.tsx`, `--frontend react`).
+5. **Halaman Frontend**: Menghasilkan komponen halaman Inertia.js responsif sesuai stack frontend proyek — Svelte 5 (`.svelte`, default), Vue 3 (`.vue`), atau React TypeScript (`.tsx`), yang dipilih saat inisialisasi dengan `syathir new <app> --frontend svelte|vue|react`.
 6. **Spesifikasi OpenAPI**: Mengekspor skema OpenAPI v3.1 standar industri.
 
 ### 2. Pipeline Kompilator Multi-Tahap

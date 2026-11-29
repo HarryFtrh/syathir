@@ -26,7 +26,7 @@ Syathir enforces strict compile-time and runtime protections out of the box:
 1. **100% Memory-Safe Workspace (`#![forbid(unsafe_code)]`)**
    - Every single one of Syathir's 29 crates enforces `unsafe_code = "forbid"` at the workspace lint level and crate root. Zero raw pointer dereferences or manual `unsafe` blocks exist in framework code.
 2. **Pre-Auth Payload Limits & Bomb Mitigation**
-   - `App` enforces `axum::extract::DefaultBodyLimit` (default 2 MiB) prior to JSON parsing or authentication handlers, preventing memory exhaustion and pre-auth decompression/JSON bombs.
+   - `App` enforces `axum::extract::DefaultBodyLimit` (default 10 MiB, configurable via `HTTP_BODY_LIMIT_BYTES`) prior to JSON parsing or authentication handlers, preventing memory exhaustion and pre-auth decompression/JSON bombs.
 3. **Constant-Time Cryptographic Verification**
    - Signed URLs, temporary storage download/upload URLs, CSRF tokens, and webhook verifiers (Stripe, GitHub, Midtrans, generic HMAC-SHA256) use constant-time byte comparisons (`hmac::Mac::verify_slice` / `subtle::ConstantTimeEq`) to prevent timing side-channels.
 4. **Password Hashing & Envelope Secret Encryption**

@@ -73,6 +73,7 @@ default-run = "{crate_name}"
 [dependencies]
 {syathir_dep}
 async-trait = "0.1"
+chrono = {{ version = "0.4", features = ["serde"] }}
 serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
 tokio = {{ version = "1", features = ["full"] }}
@@ -1263,9 +1264,11 @@ enum Role {
 model User {
     id
     @tenant
-    email string @unique @email
-    name  string(100)
-    role  Role   @default("User")
+    email     string @unique @email
+    name      string(100)
+    password  string
+    role      Role   @default("User")
+    is_active bool   @default(true)
 
     @timestamps
     @soft_deletes
@@ -2025,9 +2028,10 @@ spec:
     println!("Next steps:");
     println!("  1. cd {}", slug);
     println!("  2. syathir schema generate   # Compile schema into models, DTOs & migrations");
-    println!("  3. cargo run                 # Launch HTTP server");
+    println!("  3. syathir migrate           # Apply SQL migrations to DATABASE_URL");
+    println!("  4. cargo run                 # Launch HTTP server");
     println!(
-        "  4. syathir kiri up           # Launch stack via Kiri (`kiri compose up -d`, or Docker fallback)\n"
+        "  5. syathir kiri up           # Launch stack via Kiri (`kiri compose up -d`, or Docker fallback)\n"
     );
     Ok(())
 }

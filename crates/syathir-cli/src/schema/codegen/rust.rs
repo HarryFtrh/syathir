@@ -241,7 +241,10 @@ pub fn generate_resource_rs(model: &Model, manager: &StubManager, modular: bool)
 
     let mut puts = Vec::new();
     for f in &model.fields {
-        if f.name == "deleted_at" {
+        if matches!(
+            f.name.as_str(),
+            "deleted_at" | "password" | "password_hash" | "remember_token"
+        ) {
             continue;
         }
         let f_name = &f.name;
@@ -270,6 +273,7 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
     let ctrl_name = format!("{name}Controller");
     let res_name = format!("{name}Resource");
     let model_module = to_snake(name);
+    let table_name = to_snake_plural(name);
 
     let (model_import, create_import, update_import, resource_import) = if modular {
         (
@@ -292,6 +296,159 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
     };
 
     let (primary_field, primary_type, _) = resolve_primary_key(model);
+    let has_soft_deletes = model.fields.iter().any(|f| f.name == "deleted_at");
+
+    let mut select_cols: Vec<String> = Vec::new();
+    let mut row_to_json_lines: Vec<String> = Vec::new();
+    let mut insert_lines: Vec<String> = Vec::new();
+    let mut update_lines: Vec<String> = Vec::new();
+
+    for f in &model.fields {
+        let col = &f.name;
+        let is_hidden = matches!(
+            col.as_str(),
+            "deleted_at" | "password" | "password_hash" | "remember_token"
+        );
+
+        if !is_hidden {
+            select_cols.push(col.clone());
+            let getter = match &f.field_type {
+                ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt => {
+                    format!(
+                        r#"        if let Ok(v) = row.try_get::<Option<i64>>("", "{col}") {{ map.insert("{col}".to_string(), serde_json::json!(v)); }}"#
+                    )
+                }
+                ResolvedType::Decimal(_) | ResolvedType::Double => {
+                    format!(
+                        r#"        if let Ok(v) = row.try_get::<Option<f64>>("", "{col}") {{ map.insert("{col}".to_string(), serde_json::json!(v)); }}"#
+                    )
+                }
+                ResolvedType::Boolean => {
+                    format!(
+                        r#"        if let Ok(v) = row.try_get::<Option<bool>>("", "{col}").or_else(|_| row.try_get::<Option<i64>>("", "{col}").map(|o| o.map(|n| n != 0))) {{ map.insert("{col}".to_string(), serde_json::json!(v)); }}"#
+                    )
+                }
+                ResolvedType::Json => {
+                    format!(
+                        r#"        if let Ok(v) = row.try_get::<Option<serde_json::Value>>("", "{col}") {{ map.insert("{col}".to_string(), v.unwrap_or(serde_json::Value::Null)); }}"#
+                    )
+                }
+                _ => {
+                    format!(
+                        r#"        if let Ok(v) = row.try_get::<Option<String>>("", "{col}") {{ map.insert("{col}".to_string(), serde_json::json!(v)); }}"#
+                    )
+                }
+            };
+            row_to_json_lines.push(getter);
+        }
+
+        // Insert & Update bindings
+        if f.is_primary || col == "created_at" || col == "updated_at" || col == "deleted_at" {
+            continue;
+        }
+        if f.scope.is_some() || col == "tenant_id" || col == "location_id" {
+            // Default scope columns to 1 unless overridden by middleware/RLS
+            insert_lines.push(format!(
+                r#"        cols.push("{col}"); values.push(Value::from(1i64));"#
+            ));
+            continue;
+        }
+
+        let is_password = matches!(col.as_str(), "password" | "password_hash");
+        let is_enum = matches!(&f.field_type, ResolvedType::Enum { .. });
+
+        // Insert expression from `payload.<col>`
+        if is_password {
+            if f.optional {
+                insert_lines.push(format!(
+                    r#"        if let Some(raw_pw) = payload.{col} {{ let hashed = syathir::auth::hash_password(&raw_pw).map_err(|e| ApiError::internal(e.to_string()))?; cols.push("{col}"); values.push(Value::from(hashed)); }}"#
+                ));
+            } else {
+                insert_lines.push(format!(
+                    r#"        let hashed_{col} = syathir::auth::hash_password(&payload.{col}).map_err(|e| ApiError::internal(e.to_string()))?; cols.push("{col}"); values.push(Value::from(hashed_{col}));"#
+                ));
+            }
+        } else if is_enum {
+            if f.optional {
+                insert_lines.push(format!(
+                    r#"        if let Some(v) = payload.{col} {{ let s = serde_json::to_value(&v).ok().and_then(|j| j.as_str().map(str::to_string)).unwrap_or_else(|| format!("{{v:?}}")); cols.push("{col}"); values.push(Value::from(s)); }}"#
+                ));
+            } else {
+                insert_lines.push(format!(
+                    r#"        let enum_{col} = serde_json::to_value(&payload.{col}).ok().and_then(|j| j.as_str().map(str::to_string)).unwrap_or_else(|| format!("{{:?}}", payload.{col})); cols.push("{col}"); values.push(Value::from(enum_{col}));"#
+                ));
+            }
+        } else if matches!(&f.field_type, ResolvedType::DateTime) {
+            if f.optional {
+                insert_lines.push(format!(
+                    r#"        if let Some(v) = payload.{col} {{ cols.push("{col}"); values.push(Value::from(v.to_rfc3339())); }}"#
+                ));
+            } else {
+                insert_lines.push(format!(
+                    r#"        cols.push("{col}"); values.push(Value::from(payload.{col}.to_rfc3339()));"#
+                ));
+            }
+        } else if matches!(&f.field_type, ResolvedType::Uuid) {
+            if f.optional {
+                insert_lines.push(format!(
+                    r#"        if let Some(v) = payload.{col} {{ cols.push("{col}"); values.push(Value::from(v.to_string())); }}"#
+                ));
+            } else {
+                insert_lines.push(format!(
+                    r#"        cols.push("{col}"); values.push(Value::from(payload.{col}.to_string()));"#
+                ));
+            }
+        } else if f.optional {
+            insert_lines.push(format!(
+                r#"        if let Some(v) = payload.{col} {{ cols.push("{col}"); values.push(Value::from(v)); }}"#
+            ));
+        } else {
+            insert_lines.push(format!(
+                r#"        cols.push("{col}"); values.push(Value::from(payload.{col}));"#
+            ));
+        }
+
+        // Update expression from `payload.<col>` (always Option<T> in UpdateRequest)
+        if is_password {
+            update_lines.push(format!(
+                r#"        if let Some(raw_pw) = payload.{col} {{ let hashed = syathir::auth::hash_password(&raw_pw).map_err(|e| ApiError::internal(e.to_string()))?; let ph = Self::placeholder(backend, values.len() + 1); sets.push(format!("{col} = {{ph}}")); values.push(Value::from(hashed)); }}"#
+            ));
+        } else if is_enum {
+            update_lines.push(format!(
+                r#"        if let Some(v) = payload.{col} {{ let s = serde_json::to_value(&v).ok().and_then(|j| j.as_str().map(str::to_string)).unwrap_or_else(|| format!("{{v:?}}")); let ph = Self::placeholder(backend, values.len() + 1); sets.push(format!("{col} = {{ph}}")); values.push(Value::from(s)); }}"#
+            ));
+        } else if matches!(&f.field_type, ResolvedType::DateTime) {
+            update_lines.push(format!(
+                r#"        if let Some(v) = payload.{col} {{ let ph = Self::placeholder(backend, values.len() + 1); sets.push(format!("{col} = {{ph}}")); values.push(Value::from(v.to_rfc3339())); }}"#
+            ));
+        } else if matches!(&f.field_type, ResolvedType::Uuid) {
+            update_lines.push(format!(
+                r#"        if let Some(v) = payload.{col} {{ let ph = Self::placeholder(backend, values.len() + 1); sets.push(format!("{col} = {{ph}}")); values.push(Value::from(v.to_string())); }}"#
+            ));
+        } else {
+            update_lines.push(format!(
+                r#"        if let Some(v) = payload.{col} {{ let ph = Self::placeholder(backend, values.len() + 1); sets.push(format!("{col} = {{ph}}")); values.push(Value::from(v)); }}"#
+            ));
+        }
+    }
+
+    let soft_delete_where = if has_soft_deletes {
+        " WHERE deleted_at IS NULL"
+    } else {
+        ""
+    };
+    let soft_delete_and = if has_soft_deletes {
+        " AND deleted_at IS NULL"
+    } else {
+        ""
+    };
+    let delete_sql_template = if has_soft_deletes {
+        format!(
+            "UPDATE {table_name} SET deleted_at = CURRENT_TIMESTAMP WHERE {primary_field} = {{ph}} AND deleted_at IS NULL"
+        )
+    } else {
+        format!("DELETE FROM {table_name} WHERE {primary_field} = {{ph}}")
+    };
 
     let stub = manager.load_stub("rust/controller.rs.stub");
     let mut vars = HashMap::new();
@@ -306,6 +463,14 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
     vars.insert("PrimaryKeyType", primary_type);
     vars.insert("PkField", primary_field.clone());
     vars.insert("PrimaryKeyField", primary_field);
+    vars.insert("TableName", table_name.clone());
+    vars.insert("SelectColumns", select_cols.join(", "));
+    vars.insert("RowToJsonFields", row_to_json_lines.join("\n"));
+    vars.insert("InsertBindBlock", insert_lines.join("\n"));
+    vars.insert("UpdateBindBlock", update_lines.join("\n"));
+    vars.insert("SoftDeleteWhere", soft_delete_where.to_string());
+    vars.insert("SoftDeleteAnd", soft_delete_and.to_string());
+    vars.insert("DeleteSqlTemplate", delete_sql_template);
 
     StubManager::render(&stub, &vars)
 }

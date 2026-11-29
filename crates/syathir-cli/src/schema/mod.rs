@@ -460,6 +460,13 @@ pub fn generate_from_schema(
     )?;
     generated.push(controllers_mod_path);
 
+    let http_mod_path = project_root.join("src/http/mod.rs");
+    fs::write(
+        &http_mod_path,
+        "//! Auto-generated HTTP controllers and FormRequest DTOs.\n\npub mod controllers;\npub mod requests;\n",
+    )?;
+    generated.push(http_mod_path);
+
     if options.factories && !factory_mod_lines.is_empty() {
         let factories_mod_path = factories_dir.join("mod.rs");
         fs::write(

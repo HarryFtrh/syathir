@@ -47,7 +47,7 @@ let db = Db::connect_with(
         .max_connections(20)
         .min_connections(5)
         .connect_timeout(Duration::from_secs(5))
-        .idle_timeout(Duration::from_secs(300)),
+        .sqlx_logging(false),
 ).await?;
 
 // Active health check:
@@ -57,11 +57,13 @@ db.ping().await?;
 ### Multi-Tenant & Multi-Branch Transaction Isolation
 For multi-tenant applications using PostgreSQL Fail-Closed Row Level Security (RLS), Syathir provides atomic transaction-local configuration setters:
 ```rust
-// Sets PostgreSQL transaction-local configuration parameters using parameterized queries:
-db.set_tenant_context(1001, 201).await?;
-// Internally executes:
-// SELECT set_config('app.current_tenant_id', '1001', true);
-// SELECT set_config('app.current_location_id', '201', true);
+// Executes a PostgreSQL transaction with tenant + location RLS context via parameterized set_config:
+db.with_tenant_location_transaction("1001", Some("201"), |_txn| Box::pin(async move {
+    // Internally executes:
+    // SELECT set_config('app.current_tenant_id', '1001', true);
+    // SELECT set_config('app.current_location_id', '201', true);
+    Ok(())
+})).await?;
 ```
 
 ### SQL Migrations
@@ -113,7 +115,7 @@ let db = Db::connect_with(
         .max_connections(20)
         .min_connections(5)
         .connect_timeout(Duration::from_secs(5))
-        .idle_timeout(Duration::from_secs(300)),
+        .sqlx_logging(false),
 ).await?;
 
 // Pemeriksaan kesehatan koneksi aktif:
@@ -121,13 +123,15 @@ db.ping().await?;
 ```
 
 ### Isolasi Transaksi Multi-Tenant & Multi-Branch
-Untuk aplikasi multi-tenant yang menggunakan PostgreSQL Fail-Closed Row Level Security (RLS), Syathir menyediakan setter konteks transaksi lokal yang aman:
+Untuk aplikasi multi-tenant yang menggunakan PostgreSQL Fail-Closed Row Level Security (RLS), Syathir menyediakan eksekusi transaksi dengan konteks RLS lokal yang aman:
 ```rust
-// Menetapkan parameter konfigurasi lokal transaksi PostgreSQL menggunakan parameterized query:
-db.set_tenant_context(1001, 201).await?;
-// Secara internal mengeksekusi:
-// SELECT set_config('app.current_tenant_id', '1001', true);
-// SELECT set_config('app.current_location_id', '201', true);
+// Menjalankan transaksi PostgreSQL dengan konteks RLS tenant + lokasi menggunakan parameterized set_config:
+db.with_tenant_location_transaction("1001", Some("201"), |_txn| Box::pin(async move {
+    // Secara internal mengeksekusi:
+    // SELECT set_config('app.current_tenant_id', '1001', true);
+    // SELECT set_config('app.current_location_id', '201', true);
+    Ok(())
+})).await?;
 ```
 
 ### Migrasi Database SQL
