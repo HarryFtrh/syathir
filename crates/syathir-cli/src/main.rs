@@ -2798,6 +2798,16 @@ fn split_module(name: &str, root: &Path) -> Result<()> {
     }
     fs::create_dir_all(svc.join("src"))?;
 
+    let syathir_dep_line = fs::read_to_string(root.join("Cargo.toml"))
+        .ok()
+        .and_then(|toml| {
+            toml.lines()
+                .map(str::trim)
+                .find(|l| l.starts_with("syathir =") || l.starts_with("syathir="))
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| r#"syathir = "0.1""#.to_string());
+
     let crate_name = format!("{slug}_service");
     fs::write(
         svc.join("Cargo.toml"),
@@ -2809,9 +2819,8 @@ edition = "2021"
 publish = false
 
 # Standalone binary for the `{slug}` module.
-# Point syathir path at your workspace / published crate as needed.
 [dependencies]
-syathir = {{ path = "../../crates/syathir" }}
+{syathir_dep_line}
 async-trait = "0.1"
 serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
@@ -2831,7 +2840,7 @@ tokio = {{ version = "1", features = ["full"] }}
 //!    that keeps the same function names (facade).
 //! 3. Deploy this binary on its own port/host.
 //!
-//! See docs/MODULAR_MONOLITH.md
+//! See docs/ARCHITECTURE.md
 
 use syathir::prelude::*;
 
