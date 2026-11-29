@@ -90,11 +90,13 @@ use syathir::prelude::*;
 
 #[syathir::main]
 async fn main() -> Result<()> {
-    let auth = Auth::memory_user("dev@localhost", "Dev", "password");
-
-    App::new()
-        .route("/", get(|| async { Json(serde_json::json!({ "status": "ok" })) }))
-        .with_auth(auth)   // Mounts POST /auth/login · GET /auth/me · POST /auth/logout
+    // Auto-wires .env, DB, Cache, Queue, Rate Limiter, Scheduler, and DB-backed Auth
+    // (DatabaseUserProvider + DatabaseTokenStore when DATABASE_URL is set).
+    syathir::boot()
+        .await?
+        .route("/api/profile", get(|AuthUser(user): AuthUser| async move {
+            Json(serde_json::json!({ "id": user.id, "email": user.email, "name": user.name }))
+        }))
         .serve()
         .await
 }
@@ -177,11 +179,13 @@ use syathir::prelude::*;
 
 #[syathir::main]
 async fn main() -> Result<()> {
-    let auth = Auth::memory_user("dev@localhost", "Dev", "password");
-
-    App::new()
-        .route("/", get(|| async { Json(serde_json::json!({ "status": "ok" })) }))
-        .with_auth(auth)   // Memasang POST /auth/login · GET /auth/me · POST /auth/logout
+    // Otomatis memasang .env, DB, Cache, Queue, Rate Limiter, Scheduler, dan Auth berbasis DB
+    // (DatabaseUserProvider + DatabaseTokenStore saat DATABASE_URL dikonfigurasi).
+    syathir::boot()
+        .await?
+        .route("/api/profile", get(|AuthUser(user): AuthUser| async move {
+            Json(serde_json::json!({ "id": user.id, "email": user.email, "name": user.name }))
+        }))
         .serve()
         .await
 }

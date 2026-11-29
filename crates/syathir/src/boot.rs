@@ -531,7 +531,32 @@ impl AppBootExt for App {
             // 3. Cache
             #[cfg(feature = "cache")]
             {
-                let cache = syathir_cache::Cache::from_config(&config.cache)?;
+                let cache_driver = config.cache.driver.trim().to_ascii_lowercase();
+                let cache = match cache_driver.as_str() {
+                    "database" | "db" => {
+                        #[cfg(all(feature = "database-cache", feature = "orm"))]
+                        {
+                            let Some(ref db) = maybe_db else {
+                                return Err(syathir_core::SyathirError::Config(
+                                    "CACHE_DRIVER=database requires DATABASE_URL to be configured"
+                                        .into(),
+                                ));
+                            };
+                            let driver = syathir_cache::DatabaseDriver::new(db.conn.clone());
+                            driver.ensure_table().await?;
+                            syathir_cache::Cache::new(std::sync::Arc::new(driver))
+                                .with_prefix(&config.cache.prefix)
+                        }
+                        #[cfg(not(all(feature = "database-cache", feature = "orm")))]
+                        {
+                            return Err(syathir_core::SyathirError::Config(
+                                "CACHE_DRIVER=database requires the `database-cache` and `orm` features to be enabled"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    _ => syathir_cache::Cache::from_config(&config.cache)?,
+                };
                 app = app.with_cache(cache);
             }
 
@@ -678,17 +703,46 @@ impl AppBootExt for App {
                 app = app.with_i18n(translator);
             }
 
-            // 8. Auth
+            // 8. Auth (auto-wires persistent database auth when DATABASE_URL is configured)
             #[cfg(feature = "auth")]
             {
                 let is_prod =
                     config.server.env.is_production() || syathir_core::is_production();
-                if !is_prod {
-                    let auth = syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password")
+                let auth_driver = std::env::var("AUTH_DRIVER")
+                    .ok()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_default();
+
+                let mut auth_wired = false;
+
+                #[cfg(all(feature = "database-auth", feature = "orm"))]
+                if auth_driver != "memory" {
+                    if let Some(ref db) = maybe_db {
+                        let auth = syathir_auth::Auth::from_database_ready(
+                            std::sync::Arc::new(db.conn.clone()),
+                        )
+                        .await?
                         .with_config(config.auth.clone());
-                    app = app.with_auth(auth);
-                } else {
-                    tracing::warn!("Production environment detected: skipping ephemeral dev memory_user in boot(). Wire a production UserProvider via with_auth().");
+                        app = app.with_auth(auth);
+                        auth_wired = true;
+                    } else if auth_driver == "database" || auth_driver == "db" {
+                        return Err(syathir_core::SyathirError::Config(
+                            "AUTH_DRIVER=database requires DATABASE_URL to be configured".into(),
+                        ));
+                    }
+                }
+
+                if !auth_wired {
+                    if !is_prod {
+                        tracing::info!(
+                            "No DATABASE_URL configured (or AUTH_DRIVER=memory): booting dev Auth::memory_user(dev@localhost). Set DATABASE_URL for persistent DB-backed auth."
+                        );
+                        let auth = syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password")
+                            .with_config(config.auth.clone());
+                        app = app.with_auth(auth);
+                    } else {
+                        tracing::warn!("Production environment detected without DATABASE_URL: skipping ephemeral dev memory_user in boot(). Configure DATABASE_URL or wire a production UserProvider via with_auth().");
+                    }
                 }
             }
 
@@ -701,10 +755,69 @@ impl AppBootExt for App {
                 app = app.with_mail(mail);
             }
 
-            // 10. Rate Limiter
+            // 10. Rate Limiter (supports memory, database, and redis drivers via LIMITER_DRIVER)
             #[cfg(feature = "limiter")]
             {
-                let limiter = syathir_limiter::Limiter::from_config(&config.limiter);
+                let limiter_driver = std::env::var("LIMITER_DRIVER")
+                    .or_else(|_| std::env::var("RATE_LIMIT_DRIVER"))
+                    .ok()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_default();
+
+                let mut limiter = syathir_limiter::Limiter::from_config(&config.limiter);
+                match limiter_driver.as_str() {
+                    "" | "memory" => {}
+                    "database" | "db" => {
+                        #[cfg(all(feature = "database-limiter", feature = "orm"))]
+                        {
+                            let Some(ref db) = maybe_db else {
+                                return Err(syathir_core::SyathirError::Config(
+                                    "LIMITER_DRIVER=database requires DATABASE_URL to be configured"
+                                        .into(),
+                                ));
+                            };
+                            let driver = syathir_limiter::DatabaseLimiter::new(db.conn.clone());
+                            driver.ensure_table().await?;
+                            limiter = limiter.with_driver(std::sync::Arc::new(driver));
+                        }
+                        #[cfg(not(all(feature = "database-limiter", feature = "orm")))]
+                        {
+                            return Err(syathir_core::SyathirError::Config(
+                                "LIMITER_DRIVER=database requires the `database-limiter` and `orm` features to be enabled"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    "redis" => {
+                        #[cfg(feature = "redis-limiter")]
+                        {
+                            let redis_url = config
+                                .cache
+                                .redis_url
+                                .as_deref()
+                                .ok_or_else(|| {
+                                    syathir_core::SyathirError::Config(
+                                        "LIMITER_DRIVER=redis requires REDIS_URL to be configured"
+                                            .into(),
+                                    )
+                                })?;
+                            let driver = syathir_limiter::RedisLimiter::new(redis_url)?;
+                            limiter = limiter.with_driver(std::sync::Arc::new(driver));
+                        }
+                        #[cfg(not(feature = "redis-limiter"))]
+                        {
+                            return Err(syathir_core::SyathirError::Config(
+                                "LIMITER_DRIVER=redis requires the `redis-limiter` feature to be enabled"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(syathir_core::SyathirError::Config(format!(
+                            "Unsupported limiter driver '{other}'. Valid values are 'memory', 'database', or 'redis'."
+                        )));
+                    }
+                }
                 app = app.with_limiter(limiter);
             }
 
@@ -722,10 +835,76 @@ impl AppBootExt for App {
                 }
             }
 
-            // 12. Task Scheduler
+            // 12. Task Scheduler (auto-wires distributed DB/Redis lock driver when configured)
             #[cfg(feature = "schedule")]
             {
-                let scheduler = syathir_schedule::Schedule::new();
+                let lock_driver = std::env::var("SCHEDULE_LOCK_DRIVER")
+                    .ok()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_default();
+
+                let mut scheduler = syathir_schedule::Schedule::new();
+                match lock_driver.as_str() {
+                    "memory" => {}
+                    "redis" => {
+                        #[cfg(feature = "redis-schedule")]
+                        {
+                            let redis_url = config
+                                .cache
+                                .redis_url
+                                .as_deref()
+                                .ok_or_else(|| {
+                                    syathir_core::SyathirError::Config(
+                                        "SCHEDULE_LOCK_DRIVER=redis requires REDIS_URL to be configured"
+                                            .into(),
+                                    )
+                                })?;
+                            let driver = syathir_schedule::RedisScheduleLockDriver::from_url(redis_url)?;
+                            scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
+                        }
+                        #[cfg(not(feature = "redis-schedule"))]
+                        {
+                            return Err(syathir_core::SyathirError::Config(
+                                "SCHEDULE_LOCK_DRIVER=redis requires the `redis-schedule` feature to be enabled"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    "database" | "db" => {
+                        #[cfg(all(feature = "database-schedule", feature = "orm"))]
+                        {
+                            let Some(ref db) = maybe_db else {
+                                return Err(syathir_core::SyathirError::Config(
+                                    "SCHEDULE_LOCK_DRIVER=database requires DATABASE_URL to be configured"
+                                        .into(),
+                                ));
+                            };
+                            let driver = syathir_schedule::DatabaseScheduleLockDriver::new(db.conn.clone());
+                            driver.ensure_table().await?;
+                            scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
+                        }
+                        #[cfg(not(all(feature = "database-schedule", feature = "orm")))]
+                        {
+                            return Err(syathir_core::SyathirError::Config(
+                                "SCHEDULE_LOCK_DRIVER=database requires the `database-schedule` and `orm` features to be enabled"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    "" => {
+                        #[cfg(all(feature = "database-schedule", feature = "orm"))]
+                        if let Some(ref db) = maybe_db {
+                            let driver = syathir_schedule::DatabaseScheduleLockDriver::new(db.conn.clone());
+                            driver.ensure_table().await?;
+                            scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
+                        }
+                    }
+                    other => {
+                        return Err(syathir_core::SyathirError::Config(format!(
+                            "Unsupported schedule lock driver '{other}'. Valid values are 'memory', 'database', or 'redis'."
+                        )));
+                    }
+                }
                 app = app.with_scheduler(scheduler);
             }
 

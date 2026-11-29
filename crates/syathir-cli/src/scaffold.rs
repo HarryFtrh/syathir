@@ -113,9 +113,10 @@ LOG_LEVEL=info,syathir=debug
 # Security & CORS (includes automatic Kiri `*.kiri.local` HTTPS domains)
 # TODO: Replace with your actual frontend origins before deploying to production.
 CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173,https://*.kiri.local,http://*.kiri.local
-CSRF_COOKIE_NAME=_csrf_token
+CSRF_COOKIE_NAME=_syathir_csrf
 CSRF_HEADER_NAME=X-CSRF-Token
 TRUST_PROXY_HEADERS=false
+LIMITER_DRIVER=memory
 RATE_LIMIT_MAX=60
 RATE_LIMIT_WINDOW_SECS=60
 

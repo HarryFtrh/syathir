@@ -83,6 +83,13 @@ impl RedisScheduleLockDriver {
         }
     }
 
+    /// Connect a Redis distributed schedule lock driver directly from a Redis URL.
+    pub fn from_url(url: &str) -> Result<Self> {
+        let client = redis::Client::open(url)
+            .map_err(|e| SyathirError::Config(format!("Invalid Redis schedule lock URL: {e}")))?;
+        Ok(Self::new(client))
+    }
+
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();
         self

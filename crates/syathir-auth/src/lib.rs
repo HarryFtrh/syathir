@@ -519,7 +519,19 @@ impl Auth {
     }
 
     #[cfg(feature = "database")]
-    /// Create an auth service backed by a relational database token store.
+    /// Resolve the HMAC signing secret from `APP_KEY` when configured, falling back to an
+    /// ephemeral CSPRNG secret so multi-instance / restart persistence works automatically when
+    /// `APP_KEY` is set.
+    fn resolve_database_secret() -> String {
+        std::env::var("APP_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(crate::token::generate_secure_token)
+    }
+
+    #[cfg(feature = "database")]
+    /// Create an auth service backed by a relational database token store with a custom [`UserProvider`].
     pub fn database(
         db: Arc<sea_orm::DatabaseConnection>,
         users: Arc<dyn UserProvider>,
@@ -528,8 +540,44 @@ impl Auth {
             users,
             Arc::new(DatabaseTokenStore::new(db)),
             Arc::new(LoginThrottler::default()),
-            crate::token::generate_secure_token(),
+            Self::resolve_database_secret(),
         )
+    }
+
+    #[cfg(feature = "database")]
+    /// Create a full database-backed auth service using both [`DatabaseUserProvider`] and
+    /// [`DatabaseTokenStore`].
+    ///
+    /// Persists users and hashed opaque tokens across restarts and shares sessions across
+    /// multiple horizontally-scaled instances. Call [`Auth::from_database_ready`] if you also
+    /// want the `users` and `auth_tokens` tables ensured automatically at startup.
+    pub fn from_database(db: Arc<sea_orm::DatabaseConnection>) -> Self {
+        let users = Arc::new(DatabaseUserProvider::new((*db).clone()));
+        let tokens = Arc::new(DatabaseTokenStore::new(db));
+        Self::with_all(
+            users,
+            tokens,
+            Arc::new(LoginThrottler::default()),
+            Self::resolve_database_secret(),
+        )
+    }
+
+    #[cfg(feature = "database")]
+    /// Create a full database-backed auth service and ensure the `users` and `auth_tokens`
+    /// tables exist in the database.
+    pub async fn from_database_ready(db: Arc<sea_orm::DatabaseConnection>) -> Result<Self> {
+        let users = DatabaseUserProvider::new((*db).clone());
+        users.ensure_table().await?;
+
+        let tokens = DatabaseTokenStore::new(db);
+        tokens.ensure_table().await?;
+
+        Ok(Self::with_all(
+            Arc::new(users),
+            Arc::new(tokens),
+            Arc::new(LoginThrottler::default()),
+            Self::resolve_database_secret(),
+        ))
     }
 
     pub fn tokens(&self) -> &dyn TokenStore {
