@@ -257,7 +257,7 @@ pub mod prelude {
 
     #[cfg(feature = "auth")]
     pub use syathir_auth::{
-        auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie,
+        auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie, require_auth,
         extract_session_token, generate_reset_token, hash_password, verify_password,
         verify_reset_token, Argon2Hasher, Auth, AuthUser, Credentials, CurrentUser, Hasher,
         LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, SocialProvider,

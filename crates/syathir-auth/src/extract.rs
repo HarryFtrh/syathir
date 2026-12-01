@@ -57,6 +57,20 @@ fn unauthorized_response() -> Response {
         .into_response()
 }
 
+/// Route-group middleware that rejects unauthenticated requests with HTTP 401 Unauthorized.
+///
+/// Apply to any Axum `Router` (e.g. `.layer(axum::middleware::from_fn(require_auth))`)
+/// to protect all nested routes in one line without adding `AuthUser` to every handler.
+pub async fn require_auth(req: Request, next: Next) -> Response {
+    if matches!(
+        req.extensions().get::<CurrentUser>(),
+        Some(CurrentUser(Some(_)))
+    ) {
+        return next.run(req).await;
+    }
+    unauthorized_response()
+}
+
 /// Resolve `Authorization: Bearer <token>` or `_syathir_session` cookie into [`CurrentUser`].
 ///
 /// Requires `Extension<Auth>` on the router (outer layer).
