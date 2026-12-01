@@ -199,7 +199,7 @@ pub fn generate_migration_sql(model: &Model, dialect: &dyn SqlDialect) -> String
             let action = fk
                 .on_delete
                 .as_deref()
-                .map(|a| format!(" ON DELETE {}", a.to_ascii_uppercase()))
+                .map(|a| format!(" ON DELETE {}", a.replace('_', " ").to_ascii_uppercase()))
                 .unwrap_or_default();
             fks.push(format!(
                 "    FOREIGN KEY ({}) REFERENCES {}({}){}",

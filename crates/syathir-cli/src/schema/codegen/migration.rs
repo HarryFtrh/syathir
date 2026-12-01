@@ -35,7 +35,7 @@ pub fn generate_diff_migration_sql(
                 let on_del = fk
                     .on_delete
                     .as_deref()
-                    .map(|a| format!(" ON DELETE {}", a.to_ascii_uppercase()))
+                    .map(|a| format!(" ON DELETE {}", a.replace('_', " ").to_ascii_uppercase()))
                     .unwrap_or_default();
                 col_defs.push(format!(
                     "    FOREIGN KEY ({}) REFERENCES {}({}){on_del}",
@@ -136,7 +136,7 @@ pub fn generate_diff_migration_sql(
                 let on_del = fk
                     .on_delete
                     .as_deref()
-                    .map(|a| format!(" ON DELETE {}", a.to_ascii_uppercase()))
+                    .map(|a| format!(" ON DELETE {}", a.replace('_', " ").to_ascii_uppercase()))
                     .unwrap_or_default();
                 col_defs.push(format!(
                     "    FOREIGN KEY ({}) REFERENCES {}({}){on_del}",

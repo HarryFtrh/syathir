@@ -1,4 +1,4 @@
-//! `{{ ModuleName }}` domain bounded context module.
+// `{{ ModuleName }}` domain bounded context module.
 
 use syathir::http::{App, Router};
 use syathir::module::Module;
