@@ -353,6 +353,7 @@ export default defineConfig({
       '@': path.resolve(__dirname, './resources/js'),
     },
   },
+  publicDir: false,
   build: {
     outDir: 'public/build',
     manifest: true,
@@ -421,6 +422,7 @@ export default defineConfig({
       '@': path.resolve(__dirname, './resources/js'),
     },
   },
+  publicDir: false,
   build: {
     outDir: 'public/build',
     manifest: true,
@@ -485,6 +487,7 @@ export default defineConfig({
       '@': path.resolve(__dirname, './resources/js'),
     },
   },
+  publicDir: false,
   build: {
     outDir: 'public/build',
     manifest: true,
