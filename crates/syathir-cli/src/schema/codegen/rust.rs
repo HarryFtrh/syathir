@@ -42,12 +42,12 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
     let mut fields = Vec::new();
 
     for f in &model.fields {
-        let rust_type = field_to_rust_type(f);
+        let rust_type = field_to_rust_type(f, modular);
         fields.push(format!("    pub {}: {},", f.name, rust_type));
     }
 
     let fields_str = fields.join("\n");
-    let (primary_field, primary_type, pk_is_copy) = resolve_primary_key(model);
+    let (primary_field, primary_type, pk_is_copy) = resolve_primary_key(model, modular);
     let primary_field_expr = if pk_is_copy {
         primary_field.clone()
     } else {
@@ -62,7 +62,7 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
             let rel_fn = to_snake(target);
             let target_mod = to_snake(target);
             let fk_field = &f.name;
-            let fk_type = field_to_rust_type(f);
+            let fk_type = field_to_rust_type(f, modular);
             let fk_expr = if is_field_copy(f) {
                 format!("self.{fk_field}")
             } else {
@@ -121,23 +121,26 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
 }
 
 pub fn generate_create_request_rs(model: &Model, manager: &StubManager) -> String {
-    let name = &model.name;
-    let req_name = format!("Create{name}Request");
-    let (fields, regex_statics) = build_request_fields_and_statics(model, false);
-
-    let stub = manager.load_stub("rust/request.rs.stub");
-    let mut vars = HashMap::new();
-    vars.insert("RequestName", req_name);
-    vars.insert("RequestFields", fields.join("\n"));
-
-    let rendered = StubManager::render(&stub, &vars);
-    inject_regex_statics(rendered, &regex_statics)
+    generate_request_rs_inner(model, manager, false, false)
 }
 
 pub fn generate_update_request_rs(model: &Model, manager: &StubManager) -> String {
+    generate_request_rs_inner(model, manager, true, false)
+}
+
+fn generate_request_rs_inner(
+    model: &Model,
+    manager: &StubManager,
+    is_update: bool,
+    modular: bool,
+) -> String {
     let name = &model.name;
-    let req_name = format!("Update{name}Request");
-    let (fields, regex_statics) = build_request_fields_and_statics(model, true);
+    let req_name = if is_update {
+        format!("Update{name}Request")
+    } else {
+        format!("Create{name}Request")
+    };
+    let (fields, regex_statics) = build_request_fields_and_statics(model, is_update, modular);
 
     let stub = manager.load_stub("rust/request.rs.stub");
     let mut vars = HashMap::new();
@@ -151,8 +154,8 @@ pub fn generate_update_request_rs(model: &Model, manager: &StubManager) -> Strin
 /// Generate a combined `requests.rs` module containing both `Create<Model>Request` and
 /// `Update<Model>Request` without duplicate inner doc comments, imports, or regex statics.
 pub fn generate_combined_requests_rs(model: &Model, manager: &StubManager) -> String {
-    let create_rs = generate_create_request_rs(model, manager);
-    let update_rs = generate_update_request_rs(model, manager);
+    let create_rs = generate_request_rs_inner(model, manager, false, true);
+    let update_rs = generate_request_rs_inner(model, manager, true, true);
 
     let stripped_update: Vec<&str> = update_rs
         .lines()
@@ -170,7 +173,11 @@ pub fn generate_combined_requests_rs(model: &Model, manager: &StubManager) -> St
     format!("{}\n\n{}\n", create_rs.trim_end(), update_body)
 }
 
-fn build_request_fields_and_statics(model: &Model, is_update: bool) -> (Vec<String>, Vec<String>) {
+fn build_request_fields_and_statics(
+    model: &Model,
+    is_update: bool,
+    modular: bool,
+) -> (Vec<String>, Vec<String>) {
     let mut fields = Vec::new();
     let mut regex_statics = Vec::new();
 
@@ -199,10 +206,10 @@ fn build_request_fields_and_statics(model: &Model, is_update: bool) -> (Vec<Stri
         }
 
         let rust_type = if is_update {
-            let base_type = field_base_rust_type(f);
+            let base_type = field_base_rust_type(f, modular);
             format!("Option<{base_type}>")
         } else {
-            field_to_rust_type(f)
+            field_to_rust_type(f, modular)
         };
         let validates = build_validation_attributes(f, is_update);
 
@@ -295,7 +302,7 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
         )
     };
 
-    let (primary_field, primary_type, _) = resolve_primary_key(model);
+    let (primary_field, primary_type, _) = resolve_primary_key(model, modular);
     let has_soft_deletes = model.fields.iter().any(|f| f.name == "deleted_at");
 
     let mut select_cols: Vec<String> = Vec::new();
@@ -530,7 +537,7 @@ fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
     validates
 }
 
-fn resolve_primary_key(model: &Model) -> (String, String, bool) {
+fn resolve_primary_key(model: &Model, modular: bool) -> (String, String, bool) {
     let pk_field = model.primary_field().or_else(|| {
         model
             .primary_keys
@@ -538,7 +545,11 @@ fn resolve_primary_key(model: &Model) -> (String, String, bool) {
             .and_then(|pk_name| model.fields.iter().find(|f| &f.name == pk_name))
     });
     if let Some(f) = pk_field {
-        (f.name.clone(), field_base_rust_type(f), is_field_copy(f))
+        (
+            f.name.clone(),
+            field_base_rust_type(f, modular),
+            is_field_copy(f),
+        )
     } else {
         ("id".to_string(), "i64".to_string(), true)
     }
@@ -588,8 +599,8 @@ pub fn to_snake(s: &str) -> String {
     out
 }
 
-fn field_to_rust_type(f: &Field) -> String {
-    let base = field_base_rust_type(f);
+fn field_to_rust_type(f: &Field, modular: bool) -> String {
+    let base = field_base_rust_type(f, modular);
     if f.optional {
         format!("Option<{base}>")
     } else {
@@ -597,7 +608,7 @@ fn field_to_rust_type(f: &Field) -> String {
     }
 }
 
-fn field_base_rust_type(f: &Field) -> String {
+fn field_base_rust_type(f: &Field, modular: bool) -> String {
     match &f.field_type {
         ResolvedType::Id => "i64".to_string(),
         ResolvedType::String(_) | ResolvedType::Text => "String".to_string(),
@@ -608,6 +619,12 @@ fn field_base_rust_type(f: &Field) -> String {
         ResolvedType::Uuid => "uuid::Uuid".to_string(),
         ResolvedType::Json => "serde_json::Value".to_string(),
         ResolvedType::Bytes => "Vec<u8>".to_string(),
-        ResolvedType::Enum { name, .. } => format!("crate::models::enums::{name}"),
+        ResolvedType::Enum { name, .. } => {
+            if modular {
+                format!("crate::modules::enums::{name}")
+            } else {
+                format!("crate::models::enums::{name}")
+            }
+        }
     }
 }

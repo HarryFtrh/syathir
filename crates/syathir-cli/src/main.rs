@@ -321,9 +321,12 @@ enum Commands {
         /// Generate backend only (Headless mode: skips frontend pages & TypeScript types)
         #[arg(long)]
         api: bool,
-        /// Generate domain-driven modular layout (src/modules/<domain>/)
+        /// Generate domain-driven modular layout (src/modules/<domain>/, default)
         #[arg(long)]
         modular: bool,
+        /// Generate legacy flat MVC layout (src/models/, src/http/, src/resources/) instead of modular
+        #[arg(long)]
+        flat: bool,
         /// Generate Flutter / Dart models, services, and screens
         #[arg(long)]
         flutter: bool,
@@ -679,9 +682,12 @@ enum SchemaCmd {
         /// Generate backend only (Headless mode: skips frontend pages & TypeScript types)
         #[arg(long)]
         api: bool,
-        /// Generate domain-driven modular layout (src/modules/<domain>/)
+        /// Generate domain-driven modular layout (src/modules/<domain>/, default)
         #[arg(long)]
         modular: bool,
+        /// Generate legacy flat MVC layout (src/models/, src/http/, src/resources/) instead of modular
+        #[arg(long)]
+        flat: bool,
         /// Generate Flutter / Dart models, services, and screens
         #[arg(long)]
         flutter: bool,
@@ -1003,10 +1009,11 @@ pub fn main() -> Result<()> {
             dialect,
             inertia,
             api,
-            modular,
+            modular: _modular,
+            flat,
             flutter,
             stubs,
-        } => generate_cmd(&schema, &path, &dialect, inertia, api, modular, flutter, stubs)?,
+        } => generate_cmd(&schema, &path, &dialect, inertia, api, !flat, flutter, stubs)?,
         Commands::StubPublish { path, force } => stub_publish_cmd(&path, force)?,
         Commands::OpenApiExport {
             schema,
@@ -1023,10 +1030,11 @@ pub fn main() -> Result<()> {
                 dialect,
                 inertia,
                 api,
-                modular,
+                modular: _modular,
+                flat,
                 flutter,
                 stubs,
-            } => generate_cmd(&schema, &path, &dialect, inertia, api, modular, flutter, stubs)?,
+            } => generate_cmd(&schema, &path, &dialect, inertia, api, !flat, flutter, stubs)?,
             SchemaCmd::ExportOpenApi {
                 schema,
                 output,
@@ -1856,15 +1864,6 @@ fn generate_cmd(
     }
     println!("\nDone! Your models, validation DTOs, resources, factories, and SQL migrations are in sync.");
     if modular {
-        // Ensure `mod models;` is declared in src/main.rs if shared enum models were generated
-        let main_path = root.join("src/main.rs");
-        if root.join("src/models/mod.rs").exists() && main_path.exists() {
-            let mut main_src = fs::read_to_string(&main_path)?;
-            if !main_src.lines().any(|l| l.trim() == "mod models;") {
-                main_src = format!("mod models;\n{main_src}");
-                fs::write(&main_path, main_src)?;
-            }
-        }
         if let Ok(ir) = schema::check_schema(&schema_file) {
             for model in &ir.models {
                 let slug = to_snake(&model.name);
@@ -1875,7 +1874,7 @@ fn generate_cmd(
             }
         }
         println!(
-            "  ✓ Domain-driven modular mode: generated bounded contexts in src/modules/<domain>/"
+            "  ✓ Modular monolith mode: generated bounded contexts in src/modules/<domain>/"
         );
     }
     if opts.inertia {
@@ -3463,9 +3462,10 @@ mod tests {
         assert!(app_dir.join("Cargo.toml").exists());
         assert!(app_dir.join("src/main.rs").exists());
         assert!(app_dir.join("src/config.rs").exists());
-        assert!(app_dir.join("src/bin/worker.rs").exists());
-        assert!(app_dir.join("src/bin/schedule.rs").exists());
-        assert!(app_dir.join("src/bin/seed.rs").exists());
+        assert!(app_dir.join("src/modules/mod.rs").exists());
+        assert!(app_dir.join("migrations/.gitkeep").exists());
+        assert!(app_dir.join("public/.gitkeep").exists());
+        assert!(app_dir.join("schema.syathir").exists());
         assert!(app_dir.join("package.json").exists());
         assert!(app_dir.join("vite.config.js").exists());
         assert!(app_dir.join("tailwind.config.js").exists());
@@ -3475,20 +3475,47 @@ mod tests {
         assert!(app_dir.join("resources/js/Pages/Dashboard.svelte").exists());
         assert!(app_dir.join("resources/js/Pages/Auth/Login.svelte").exists());
         assert!(app_dir.join("resources/css/app.css").exists());
-        assert!(app_dir.join("deploy/proxies/traefik/docker-compose.traefik.yml").exists());
-        assert!(app_dir.join("deploy/proxies/haproxy/docker-compose.haproxy.yml").exists());
-        assert!(app_dir.join("deploy/proxies/nginx/docker-compose.nginx.yml").exists());
-        assert!(app_dir.join("deploy/proxies/pingora/docker-compose.pingora.yml").exists());
-        assert!(app_dir.join("deploy/proxies/pingora/pingora.toml").exists());
-        assert!(app_dir.join("deploy/proxies/pingora/src/main.rs").exists());
+        // Clean modular monolith: no bloat bins or proxy dumps by default
+        assert!(!app_dir.join("src/bin").exists());
+        assert!(!app_dir.join("deploy").exists());
+        assert!(!app_dir.join("Dockerfile").exists());
 
-        // Also test Vue scaffolding
+        // Also test API-only preset
+        let api_res = new_app("api-app", &temp_dir, "api", "pingora");
+        assert!(api_res.is_ok(), "new_app api failed: {:?}", api_res.err());
+        let api_dir = temp_dir.join("api_app");
+        assert!(api_dir.join("src/main.rs").exists());
+        assert!(api_dir.join("src/modules/mod.rs").exists());
+        assert!(!api_dir.join("package.json").exists());
+        assert!(!api_dir.join("public").exists());
+
+        // Also test Vue scaffolding + default modular schema generate
         let vue_res = new_app("vue-app", &temp_dir, "vue", "caddy");
         assert!(vue_res.is_ok(), "new_app vue failed: {:?}", vue_res.err());
         let vue_dir = temp_dir.join("vue_app");
         assert!(vue_dir.join("resources/js/Pages/Welcome.vue").exists());
         assert!(vue_dir.join("resources/js/Pages/Dashboard.vue").exists());
         assert!(vue_dir.join("resources/js/Pages/Auth/Login.vue").exists());
+
+        generate_cmd(
+            &vue_dir.join("schema.syathir"),
+            &vue_dir,
+            "sqlite",
+            false,
+            false,
+            true,
+            false,
+            None,
+        )
+        .expect("modular schema generate should succeed");
+        assert!(vue_dir.join("src/modules/enums.rs").exists());
+        assert!(vue_dir.join("src/modules/user/mod.rs").exists());
+        assert!(vue_dir.join("src/modules/user/models.rs").exists());
+        assert!(vue_dir.join("src/modules/user/controllers.rs").exists());
+        assert!(!vue_dir.join("src/models").exists());
+        assert!(!vue_dir.join("src/http").exists());
+        assert!(!vue_dir.join("src/resources").exists());
+        assert!(!vue_dir.join("src/factories").exists());
 
         // Also test React scaffolding
         let react_res = new_app("react-app", &temp_dir, "react", "pingora");

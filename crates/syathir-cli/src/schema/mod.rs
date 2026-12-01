@@ -101,46 +101,9 @@ pub fn generate_from_schema(
 
     let mut generated = Vec::new();
     let migrations_dir = project_root.join("migrations");
-    let models_dir = project_root.join("src/models");
-    let requests_dir = project_root.join("src/http/requests");
-    let resources_dir = project_root.join("src/resources");
-    let controllers_dir = project_root.join("src/http/controllers");
-    let factories_dir = project_root.join("src/factories");
-
     fs::create_dir_all(&migrations_dir)?;
-    fs::create_dir_all(&models_dir)?;
-    fs::create_dir_all(&requests_dir)?;
-    fs::create_dir_all(&resources_dir)?;
-    fs::create_dir_all(&controllers_dir)?;
-    if options.factories {
-        fs::create_dir_all(&factories_dir)?;
-    }
 
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
-
-    let mut model_mod_lines = Vec::new();
-    let mut request_mod_lines = Vec::new();
-    let mut resource_mod_lines = Vec::new();
-    let mut controller_mod_lines = Vec::new();
-    let mut factory_mod_lines = Vec::new();
-
-    let mut enum_reexports = Vec::new();
-    for enum_def in &schema.enums {
-        let snake = codegen::rust::to_snake(&enum_def.name);
-        let enum_rs = codegen::rust::generate_enum_rs(enum_def);
-        let enum_path = models_dir.join(format!("{snake}.rs"));
-        fs::write(&enum_path, enum_rs)?;
-        generated.push(enum_path);
-
-        model_mod_lines.push(format!("pub mod {snake};\npub use {snake}::*;"));
-        enum_reexports.push(format!("    pub use super::{snake}::*;"));
-    }
-    if !enum_reexports.is_empty() {
-        model_mod_lines.push(format!(
-            "pub mod enums {{\n{}\n}}",
-            enum_reexports.join("\n")
-        ));
-    }
 
     let stub_manager = StubManager::new(project_root, options.stubs_dir.clone());
     let should_generate_frontend = options.inertia && !options.api_only;
@@ -151,6 +114,32 @@ pub fn generate_from_schema(
         let modules_dir = project_root.join("src/modules");
         fs::create_dir_all(&modules_dir)?;
         let mut module_mod_lines = Vec::new();
+
+        if !schema.enums.is_empty() {
+            let mut enum_blocks = Vec::new();
+            for enum_def in &schema.enums {
+                let variants = enum_def
+                    .variants
+                    .iter()
+                    .map(|v| format!("    {v},"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                enum_blocks.push(format!(
+                    "#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]\npub enum {} {{\n{variants}\n}}",
+                    enum_def.name
+                ));
+            }
+            let enums_path = modules_dir.join("enums.rs");
+            fs::write(
+                &enums_path,
+                format!(
+                    "//! Shared domain enums generated from `schema.syathir`.\n#![allow(dead_code)]\n\nuse serde::{{Deserialize, Serialize}};\n\n{}\n",
+                    enum_blocks.join("\n\n")
+                ),
+            )?;
+            generated.push(enums_path);
+            module_mod_lines.push("pub mod enums;".to_string());
+        }
 
         for model in &schema.models {
             let snake = codegen::rust::to_snake(&model.name);
@@ -264,18 +253,6 @@ pub fn generate_from_schema(
             }
         }
 
-        if !model_mod_lines.is_empty() {
-            let models_mod_path = models_dir.join("mod.rs");
-            fs::write(
-                &models_mod_path,
-                format!(
-                    "//! Auto-generated domain models and enums.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
-                    model_mod_lines.join("\n\n")
-                ),
-            )?;
-            generated.push(models_mod_path);
-        }
-
         let modules_mod_path = modules_dir.join("mod.rs");
         let existing_mod = fs::read_to_string(&modules_mod_path).unwrap_or_default();
         let mut merged_lines: Vec<String> = existing_mod
@@ -300,6 +277,45 @@ pub fn generate_from_schema(
         generated.push(modules_mod_path);
 
         return Ok(generated);
+    }
+
+    // Legacy flat MVC layout (`--flat`)
+    let models_dir = project_root.join("src/models");
+    let requests_dir = project_root.join("src/http/requests");
+    let resources_dir = project_root.join("src/resources");
+    let controllers_dir = project_root.join("src/http/controllers");
+    let factories_dir = project_root.join("src/factories");
+
+    fs::create_dir_all(&models_dir)?;
+    fs::create_dir_all(&requests_dir)?;
+    fs::create_dir_all(&resources_dir)?;
+    fs::create_dir_all(&controllers_dir)?;
+    if options.factories {
+        fs::create_dir_all(&factories_dir)?;
+    }
+
+    let mut model_mod_lines = Vec::new();
+    let mut request_mod_lines = Vec::new();
+    let mut resource_mod_lines = Vec::new();
+    let mut controller_mod_lines = Vec::new();
+    let mut factory_mod_lines = Vec::new();
+
+    let mut enum_reexports = Vec::new();
+    for enum_def in &schema.enums {
+        let snake = codegen::rust::to_snake(&enum_def.name);
+        let enum_rs = codegen::rust::generate_enum_rs(enum_def);
+        let enum_path = models_dir.join(format!("{snake}.rs"));
+        fs::write(&enum_path, enum_rs)?;
+        generated.push(enum_path);
+
+        model_mod_lines.push(format!("pub mod {snake};\npub use {snake}::*;"));
+        enum_reexports.push(format!("    pub use super::{snake}::*;"));
+    }
+    if !enum_reexports.is_empty() {
+        model_mod_lines.push(format!(
+            "pub mod enums {{\n{}\n}}",
+            enum_reexports.join("\n")
+        ));
     }
 
     for model in &schema.models {
