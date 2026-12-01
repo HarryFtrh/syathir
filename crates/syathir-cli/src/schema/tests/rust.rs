@@ -59,12 +59,13 @@ fn test_rust_code_generation() {
     // 5. Controller
     let ctrl_code = generate_controller_rs(model, &mgr, true);
     assert!(ctrl_code.contains("pub struct ProductController;"));
-    assert!(ctrl_code.contains("use super::resources::ProductResource;"));
+    assert!(ctrl_code.contains("use super::requests::CreateProductRequest;"));
+    assert!(ctrl_code.contains("Extension(db): Extension<Db>"));
     assert!(!ctrl_code.contains("use use "));
     assert!(ctrl_code.contains("HttpResult<ApiResponse<serde_json::Value>>"));
     assert!(ctrl_code.contains("pub fn router<S>() -> Router<S>"));
     // axum 0.8 panics at router construction on legacy `/:param` captures.
-    assert!(ctrl_code.contains(r#".route("/{id}","#));
+    assert!(ctrl_code.contains(r#""/{id}""#));
     assert!(!ctrl_code.contains(r#""/:"#), "generated controller uses axum<0.8 `/:param` syntax");
 
     // 6. Module
@@ -118,8 +119,9 @@ fn test_rust_pk_types_and_deduplicated_regex_requests() {
     assert!(model_rs.contains("self.key_id"));
 
     let ctrl_rs = generate_controller_rs(model, &mgr, false);
-    assert!(ctrl_rs.contains("Path(_id): Path<uuid::Uuid>"));
-    assert!(ctrl_rs.contains(".put(Self::update).patch(Self::update)"));
+    assert!(ctrl_rs.contains("Path(id): Path<uuid::Uuid>"));
+    assert!(ctrl_rs.contains(".put(Self::update)"));
+    assert!(ctrl_rs.contains(".patch(Self::update)"));
 
     let combined_req = generate_combined_requests_rs(model, &mgr);
     assert!(combined_req.contains("static RE_CODE:"));

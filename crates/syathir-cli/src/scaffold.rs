@@ -2163,11 +2163,15 @@ spec:
     println!(" [✓] Scaffolded modular architecture skeleton\n");
     println!("Next steps:");
     println!("  1. cd {}", slug);
-    println!("  2. syathir schema generate   # Compile schema into models, DTOs & migrations");
-    println!("  3. syathir migrate           # Apply SQL migrations to DATABASE_URL");
-    println!("  4. cargo run                 # Launch HTTP server");
+    if is_api {
+        println!("  2. syathir schema generate --modular  # Compile schema into wired domain modules & migrations");
+    } else {
+        println!("  2. syathir schema generate            # Compile schema into models, DTOs & migrations");
+    }
+    println!("  3. syathir migrate                    # Apply SQL migrations to DATABASE_URL");
+    println!("  4. cargo run                          # Launch HTTP server");
     println!(
-        "  5. syathir kiri up           # Launch stack via Kiri (`kiri compose up -d`, or Docker fallback)\n"
+        "  5. syathir kiri up                    # Launch stack via Kiri (`kiri compose up -d`, or Docker fallback)\n"
     );
     Ok(())
 }

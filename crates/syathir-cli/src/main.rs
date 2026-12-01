@@ -1856,6 +1856,24 @@ fn generate_cmd(
     }
     println!("\nDone! Your models, validation DTOs, resources, factories, and SQL migrations are in sync.");
     if modular {
+        // Ensure `mod models;` is declared in src/main.rs if shared enum models were generated
+        let main_path = root.join("src/main.rs");
+        if root.join("src/models/mod.rs").exists() && main_path.exists() {
+            let mut main_src = fs::read_to_string(&main_path)?;
+            if !main_src.lines().any(|l| l.trim() == "mod models;") {
+                main_src = format!("mod models;\n{main_src}");
+                fs::write(&main_path, main_src)?;
+            }
+        }
+        if let Ok(ir) = schema::check_schema(&schema_file) {
+            for model in &ir.models {
+                let slug = to_snake(&model.name);
+                let type_name = format!("{}Module", model.name);
+                if wire_module_into_main(&root, &slug, &type_name)? {
+                    println!("  ✓ Wired module into src/main.rs (.module(&modules::{slug}::{type_name}))");
+                }
+            }
+        }
         println!(
             "  ✓ Domain-driven modular mode: generated bounded contexts in src/modules/<domain>/"
         );
