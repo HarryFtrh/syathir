@@ -67,6 +67,11 @@ pub async fn maintenance_middleware(
     req: Request,
     next: Next,
 ) -> Response {
+    // Always keep Kubernetes/proxy liveness probes responsive during maintenance.
+    if matches!(req.uri().path(), "/healthz" | "/health/live") {
+        return next.run(req).await;
+    }
+
     if !config.down_file.exists() {
         return next.run(req).await;
     }

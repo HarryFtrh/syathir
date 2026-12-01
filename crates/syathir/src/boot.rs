@@ -928,8 +928,8 @@ impl AppBootExt for App {
                 app = app.with_scout(scout);
             }
 
-            // 14. Standard Defaults: Security Headers + CORS + HTTP tracing + Body Limit
-            app = app.with_defaults();
+            // 14. Standard Defaults: Security Headers + CORS + HTTP tracing + Body Limit + Maintenance Mode
+            app = app.with_defaults().with_default_maintenance();
 
             // 15. Public static assets auto-serving (public/ mounted to /public and root assets fallback)
             app = app.with_public_dir();
