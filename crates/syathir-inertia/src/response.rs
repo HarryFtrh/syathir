@@ -303,10 +303,16 @@ impl IntoResponse for InertiaResponse {
                 r#"<div id="app" data-page='{}'></div>"#,
                 escape_html_attribute(&json_str)
             );
-            let html_content = if self.root_template.contains("@inertia") {
-                self.root_template.replace("@inertia", &app_element)
+            let mut html_content = if self.root_template.contains("@vite") {
+                self.root_template
+                    .replace("@vite", &super::config::resolve_vite_assets())
             } else {
-                format!("{}\n{}", self.root_template, app_element)
+                self.root_template.clone()
+            };
+            html_content = if html_content.contains("@inertia") {
+                html_content.replace("@inertia", &app_element)
+            } else {
+                format!("{}\n{}", html_content, app_element)
             };
 
             Html(html_content).into_response()

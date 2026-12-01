@@ -64,7 +64,83 @@ impl InertiaConfig {
     }
 }
 
-/// Default clean, modern HTML bootstrap template.
+/// Resolve Vite `<link>` and `<script type="module">` tags automatically.
+///
+/// 1. Production / built assets: reads `public/build/.vite/manifest.json` (or `public/build/manifest.json`)
+///    and emits `<link rel="stylesheet" href="/build/...">` + `<script type="module" src="/build/...">`.
+/// 2. Development fallback (when no manifest is built yet): emits Vite HMR dev server tags pointing to
+///    `VITE_DEV_SERVER_URL` (default `http://localhost:5173`) for `resources/js/app.tsx` or `resources/js/app.js`.
+pub fn resolve_vite_assets() -> String {
+    let manifest_paths = [
+        std::path::Path::new("public/build/.vite/manifest.json"),
+        std::path::Path::new("public/build/manifest.json"),
+    ];
+
+    for path in manifest_paths {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Some(tags) = render_tags_from_manifest(&raw) {
+                return tags;
+            }
+        }
+    }
+
+    let dev_url = std::env::var("VITE_DEV_SERVER_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://localhost:5173".to_string());
+
+    let entry = if std::path::Path::new("resources/js/app.tsx").exists() {
+        "resources/js/app.tsx"
+    } else {
+        "resources/js/app.js"
+    };
+
+    format!(
+        r#"<script type="module" src="{dev_url}/@vite/client"></script>
+    <script type="module" src="{dev_url}/{entry}"></script>"#
+    )
+}
+
+/// Parse a Vite manifest JSON string and render `<link>` + `<script>` tags for the entry chunk.
+pub fn render_tags_from_manifest(manifest_json: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(manifest_json).ok()?;
+    let obj = parsed.as_object()?;
+
+    let entry = obj
+        .get("resources/js/app.js")
+        .or_else(|| obj.get("resources/js/app.tsx"))
+        .or_else(|| {
+            obj.values()
+                .find(|v| v.get("isEntry").and_then(|b| b.as_bool()) == Some(true))
+        })?;
+
+    let mut tags = Vec::new();
+    if let Some(css_list) = entry.get("css").and_then(|c| c.as_array()) {
+        for css in css_list {
+            if let Some(href) = css.as_str() {
+                tags.push(format!(
+                    r#"<link rel="stylesheet" href="/build/{}">"#,
+                    href.trim_start_matches('/')
+                ));
+            }
+        }
+    }
+    if let Some(file) = entry.get("file").and_then(|f| f.as_str()) {
+        tags.push(format!(
+            r#"<script type="module" src="/build/{}"></script>"#,
+            file.trim_start_matches('/')
+        ));
+    }
+
+    if tags.is_empty() {
+        None
+    } else {
+        Some(tags.join("\n    "))
+    }
+}
+
+/// Default clean, modern HTML bootstrap template with automatic `@vite` asset injection.
 pub fn default_root_template() -> String {
     r#"<!DOCTYPE html>
 <html lang="en">
@@ -72,10 +148,32 @@ pub fn default_root_template() -> String {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Syathir App</title>
+    @vite
 </head>
-<body class="font-sans antialiased bg-gray-50 text-gray-900">
+<body class="font-sans antialiased bg-slate-950 text-slate-100">
     @inertia
 </body>
 </html>"#
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_render_tags_from_vite_manifest() {
+        let manifest = r#"{
+            "resources/js/app.js": {
+                "file": "assets/app-abc123.js",
+                "src": "resources/js/app.js",
+                "isEntry": true,
+                "css": ["assets/app-def456.css"]
+            }
+        }"#;
+
+        let html = render_tags_from_manifest(manifest).expect("manifest should render tags");
+        assert!(html.contains(r#"<link rel="stylesheet" href="/build/assets/app-def456.css">"#));
+        assert!(html.contains(r#"<script type="module" src="/build/assets/app-abc123.js"></script>"#));
+    }
 }
