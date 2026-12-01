@@ -935,6 +935,57 @@ impl App {
         serve_router(name, addr, router).await
     }
 
+    /// Run built-in runtime CLI subcommands directly from the compiled application binary.
+    ///
+    /// Supports:
+    /// - `<app>` / `<app> serve` — Start the HTTP server (default)
+    /// - `<app> down` — Enable maintenance mode (`storage/down.json`, HTTP 503)
+    /// - `<app> up` — Disable maintenance mode
+    /// - `<app> help` — Show runtime commands
+    pub async fn run_cli(self) -> Result<()> {
+        match std::env::args().nth(1).as_deref() {
+            None | Some("serve") => self.serve().await,
+            Some("down") => {
+                let dir = std::path::Path::new("storage");
+                std::fs::create_dir_all(dir)?;
+                let payload = serde_json::json!({
+                    "time": std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0),
+                    "message": "Application is under maintenance. Please check back shortly.",
+                    "retry": 60,
+                    "secret": serde_json::Value::Null,
+                });
+                let serialized = serde_json::to_string_pretty(&payload)
+                    .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
+                std::fs::write(dir.join("down.json"), serialized)?;
+                println!("Application is now in maintenance mode (HTTP 503).");
+                Ok(())
+            }
+            Some("up") => {
+                let path = std::path::Path::new("storage/down.json");
+                if path.exists() {
+                    std::fs::remove_file(path)?;
+                    println!("Application is now live.");
+                } else {
+                    println!("Application was not in maintenance mode.");
+                }
+                Ok(())
+            }
+            Some("help" | "--help" | "-h") => {
+                println!("Syathir Runtime CLI ({})", self.state.config.app_name);
+                println!("  serve   Start the HTTP server (default)");
+                println!("  down    Put the application into maintenance mode (HTTP 503)");
+                println!("  up      Bring the application out of maintenance mode");
+                Ok(())
+            }
+            Some(other) => Err(syathir_core::SyathirError::Config(format!(
+                "Unknown runtime command '{other}'. Valid commands: serve, down, up, help."
+            ))),
+        }
+    }
+
     /// Bind and serve HTTP on custom address (e.g. `"127.0.0.1:3000"` or `SocketAddr`).
     pub async fn serve_on<A>(self, addr: A) -> Result<()>
     where

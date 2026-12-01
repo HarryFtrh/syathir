@@ -192,7 +192,7 @@ pub fn generate_from_schema(
             let mod_rs = codegen::rust::generate_module_rs(model, &stub_manager);
             let mod_path = domain_dir.join("mod.rs");
             let mod_content = format!(
-                "pub mod controllers;\npub mod models;\npub mod requests;\npub mod resources;\n\n{mod_rs}\n"
+                "#![allow(unused_imports, dead_code)]\n\npub mod controllers;\npub mod models;\npub mod requests;\npub mod resources;\n\n{mod_rs}\n"
             );
             fs::write(&mod_path, mod_content)?;
             generated.push(mod_path);
@@ -269,7 +269,7 @@ pub fn generate_from_schema(
             fs::write(
                 &models_mod_path,
                 format!(
-                    "//! Auto-generated domain models and enums.\n\n{}\n",
+                    "//! Auto-generated domain models and enums.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
                     model_mod_lines.join("\n\n")
                 ),
             )?;
@@ -277,11 +277,24 @@ pub fn generate_from_schema(
         }
 
         let modules_mod_path = modules_dir.join("mod.rs");
+        let existing_mod = fs::read_to_string(&modules_mod_path).unwrap_or_default();
+        let mut merged_lines: Vec<String> = existing_mod
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !t.is_empty()
+                    && !t.starts_with("//!")
+                    && !t.starts_with("#![allow(")
+                    && !module_mod_lines.iter().any(|m| m.lines().any(|ml| ml.trim() == t))
+            })
+            .map(str::to_string)
+            .collect();
+        merged_lines.extend(module_mod_lines);
         fs::write(
             &modules_mod_path,
             format!(
-                "//! Auto-generated domain modules.\n\n{}\n",
-                module_mod_lines.join("\n")
+                "//! Auto-generated domain modules.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
+                merged_lines.join("\n")
             ),
         )?;
         generated.push(modules_mod_path);
@@ -424,7 +437,7 @@ pub fn generate_from_schema(
     fs::write(
         &models_mod_path,
         format!(
-            "//! Auto-generated domain models and enums.\n\n{}\n",
+            "//! Auto-generated domain models and enums.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
             model_mod_lines.join("\n\n")
         ),
     )?;
@@ -434,7 +447,7 @@ pub fn generate_from_schema(
     fs::write(
         &requests_mod_path,
         format!(
-            "//! Auto-generated FormRequest DTOs.\n\n{}\n",
+            "//! Auto-generated FormRequest DTOs.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
             request_mod_lines.join("\n\n")
         ),
     )?;
@@ -444,7 +457,7 @@ pub fn generate_from_schema(
     fs::write(
         &resources_mod_path,
         format!(
-            "//! Auto-generated API resources.\n\n{}\n",
+            "//! Auto-generated API resources.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
             resource_mod_lines.join("\n\n")
         ),
     )?;
@@ -454,7 +467,7 @@ pub fn generate_from_schema(
     fs::write(
         &controllers_mod_path,
         format!(
-            "//! Auto-generated RESTful controllers.\n\n{}\n",
+            "//! Auto-generated RESTful controllers.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
             controller_mod_lines.join("\n\n")
         ),
     )?;
@@ -463,7 +476,7 @@ pub fn generate_from_schema(
     let http_mod_path = project_root.join("src/http/mod.rs");
     fs::write(
         &http_mod_path,
-        "//! Auto-generated HTTP controllers and FormRequest DTOs.\n\npub mod controllers;\npub mod requests;\n",
+        "//! Auto-generated HTTP controllers and FormRequest DTOs.\n#![allow(unused_imports, dead_code)]\n\npub mod controllers;\npub mod requests;\n",
     )?;
     generated.push(http_mod_path);
 
@@ -472,7 +485,7 @@ pub fn generate_from_schema(
         fs::write(
             &factories_mod_path,
             format!(
-                "//! Auto-generated Model factories.\n\n{}\n",
+                "//! Auto-generated Model factories.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
                 factory_mod_lines.join("\n\n")
             ),
         )?;

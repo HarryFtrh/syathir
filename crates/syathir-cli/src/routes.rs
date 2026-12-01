@@ -50,6 +50,29 @@ pub fn scan_routes(app_root: &Path) -> Result<Vec<RouteEntry>> {
         scope: "Internal".into(),
     });
 
+    // Include auto-mounted Auth routes when `syathir::boot` or `with_auth` is present in main.rs
+    let main_src = fs::read_to_string(app_root.join("src/main.rs")).unwrap_or_default();
+    if main_src.contains("syathir::boot") || main_src.contains("with_auth") {
+        routes.push(RouteEntry {
+            method: "POST".into(),
+            path: "/auth/login".into(),
+            handler: "syathir_auth::login".into(),
+            scope: "Public".into(),
+        });
+        routes.push(RouteEntry {
+            method: "GET".into(),
+            path: "/auth/me".into(),
+            handler: "syathir_auth::me".into(),
+            scope: "Authenticated".into(),
+        });
+        routes.push(RouteEntry {
+            method: "POST".into(),
+            path: "/auth/logout".into(),
+            handler: "syathir_auth::logout".into(),
+            scope: "Authenticated".into(),
+        });
+    }
+
     let src = app_root.join("src");
     let modules_dir = src.join("modules");
 

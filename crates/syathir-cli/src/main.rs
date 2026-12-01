@@ -118,9 +118,12 @@ enum Commands {
         /// Parent directory (default: current dir)
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Frontend framework: svelte (default), vue, or react
+        /// Frontend framework: svelte (default), vue, react, or api (lean REST API without frontend)
         #[arg(long, default_value = "svelte")]
         frontend: String,
+        /// Scaffold a lean JSON REST API without Vite/Inertia/View frontend files
+        #[arg(long)]
+        api: bool,
         /// Reverse proxy profile: pingora (default), caddy, traefik, haproxy, or nginx
         #[arg(long, default_value = "pingora")]
         proxy: String,
@@ -916,12 +919,14 @@ pub fn main() -> Result<()> {
             name,
             path,
             frontend,
+            api,
             proxy,
             interactive,
         } => {
+            let effective_frontend = if api { "api" } else { frontend.as_str() };
             match (interactive, name) {
                 (false, Some(app_name)) => {
-                    new_app(&app_name, &path, &frontend, &proxy)?;
+                    new_app(&app_name, &path, effective_frontend, &proxy)?;
                 }
                 (_, maybe_name) => {
                     let conf = wizard::prompt_wizard(maybe_name.as_deref(), &path)?;
@@ -2759,7 +2764,10 @@ fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) -> Result<boo
         return Ok(true);
     }
 
-    if let Some(pos) = src.find("    app.serve()") {
+    if let Some(pos) = src
+        .find("    app.run_cli()")
+        .or_else(|| src.find("    app.serve()"))
+    {
         let insert = format!("    let app = app.module(&modules::{slug}::{type_name});\n");
         src.insert_str(pos, &insert);
         fs::write(&main_path, src)?;
@@ -2772,7 +2780,7 @@ fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) -> Result<boo
         fs::write(&main_path, src)?;
         return Ok(true);
     }
-    if let Some(pos) = src.find(".serve()") {
+    if let Some(pos) = src.find(".run_cli()").or_else(|| src.find(".serve()")) {
         src.insert_str(pos, &insert);
         fs::write(&main_path, src)?;
         return Ok(true);

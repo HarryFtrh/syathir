@@ -30,6 +30,8 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str, proxy: &str) -> Result
     let src = root.join("src");
     fs::create_dir_all(&src).with_context(|| format!("create {}", src.display()))?;
 
+    let is_api = frontend.eq_ignore_ascii_case("api") || frontend.eq_ignore_ascii_case("none");
+
     let syathir_dep = {
         let mut cur = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let mut found = None;
@@ -47,11 +49,26 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str, proxy: &str) -> Result
             let abs = path.canonicalize().unwrap_or(path);
             let s = abs.to_string_lossy();
             let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
-            format!(
-                r#"syathir = {{ path = "{clean}" }}
+            if is_api {
+                format!(
+                    r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Scout/Storage)
+syathir = {{ path = "{clean}", default-features = false, features = ["http", "auth", "database-auth", "orm", "validation", "module", "resource", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
+# Switch to full web stack when needed:
+# syathir = {{ path = "{clean}" }}"#
+                )
+            } else {
+                format!(
+                    r#"syathir = {{ path = "{clean}" }}
 # Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, Socialite) when needed:
 # syathir = {{ path = "{clean}", features = ["full"] }}"#
-            )
+                )
+            }
+        } else if is_api {
+            r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Scout/Storage)
+syathir = { version = "0.1", default-features = false, features = ["http", "auth", "database-auth", "orm", "validation", "module", "resource", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }
+# Switch to full web stack when needed:
+# syathir = "0.1""#
+                .to_string()
         } else {
             r#"syathir = "0.1"
 # Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, Socialite) when needed:
@@ -100,12 +117,13 @@ codegen-units = 1
         ),
     )?;
 
+    let welcome_env = if is_api { "false" } else { "true" };
     let env_content = format!(
         r#"# Application & Runtime
 APP_NAME={slug}
 APP_ENV=local
 APP_DEBUG=true
-APP_WELCOME_PAGE=true
+APP_WELCOME_PAGE={welcome_env}
 # REQUIRED: Generate with `openssl rand -base64 32` and set before deploying.
 APP_KEY=
 APP_HOST=127.0.0.1
@@ -202,17 +220,51 @@ impl Config {
 "#,
     )?;
 
-    fs::write(
-        src.join("main.rs"),
-        r#"mod config;
+    if is_api {
+        fs::write(
+            src.join("main.rs"),
+            r#"mod config;
 mod modules;
 
 use syathir::prelude::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // 1-liner framework boot: auto-wires .env, database, cache, queue, events, views & health checks
-    let app = syathir::boot().await?;
+    // Load typed configuration (.env) and auto-wire DB, DB Auth, Cache, Limiter & Health probes
+    let cfg = config::Config::load()?;
+    let app = syathir::boot_with_config(cfg.app).await?;
+
+    let app = app.route(
+        "/",
+        get(|| async {
+            Json(serde_json::json!({
+                "framework": "Syathir",
+                "mode": "api",
+                "status": "ok"
+            }))
+        }),
+    );
+
+    // Mount bounded contexts (`syathir add module <name>` or `syathir schema generate --modular`):
+    // let app = app.module(&modules::orders::OrdersModule);
+
+    app.run_cli().await
+}
+"#,
+        )?;
+    } else {
+        fs::write(
+            src.join("main.rs"),
+            r#"mod config;
+mod modules;
+
+use syathir::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // Load typed configuration (.env) and auto-wire DB, Auth, Cache, Queue, Events, Views & Health probes
+    let cfg = config::Config::load()?;
+    let app = syathir::boot_with_config(cfg.app).await?;
 
     // Full-stack Inertia pages matching `resources/js/Pages/`:
     let app = app
@@ -242,26 +294,28 @@ async fn main() -> Result<()> {
     // Mount additional custom routes or bounded contexts:
     // let app = app.module(&modules::orders::OrdersModule);
 
-    app.serve().await
+    app.run_cli().await
 }
 "#,
-    )?;
+        )?;
+    }
 
-    // Views Directory & Welcome Landing Page
-    let views_dir = root.join("views");
-    fs::create_dir_all(&views_dir)?;
-    fs::write(
-        views_dir.join("welcome.html"),
-        include_str!("../../syathir-view/src/templates/welcome.html"),
-    )?;
+    if !is_api {
+        // Views Directory & Welcome Landing Page
+        let views_dir = root.join("views");
+        fs::create_dir_all(&views_dir)?;
+        fs::write(
+            views_dir.join("welcome.html"),
+            include_str!("../../syathir-view/src/templates/welcome.html"),
+        )?;
 
-    // Public Assets Directory (auto-served at /public and root assets fallback)
-    let public_dir = root.join("public");
-    fs::create_dir_all(public_dir.join("css"))?;
-    fs::create_dir_all(public_dir.join("js"))?;
-    fs::write(
-        public_dir.join("favicon.svg"),
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+        // Public Assets Directory (auto-served at /public and root assets fallback)
+        let public_dir = root.join("public");
+        fs::create_dir_all(public_dir.join("css"))?;
+        fs::create_dir_all(public_dir.join("js"))?;
+        fs::write(
+            public_dir.join("favicon.svg"),
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
   <defs>
     <linearGradient id="syathir-grad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#38bdf8" />
@@ -273,14 +327,14 @@ async fn main() -> Result<()> {
   <circle cx="16" cy="14" r="2.5" fill="#ffffff" />
 </svg>
 "##,
-    )?;
-    fs::write(
-        public_dir.join("robots.txt"),
-        "User-agent: *\nAllow: /\n",
-    )?;
-    fs::write(
-        public_dir.join("css/app.css"),
-        r#"/* Syathir Framework Global App Styles */
+        )?;
+        fs::write(
+            public_dir.join("robots.txt"),
+            "User-agent: *\nAllow: /\n",
+        )?;
+        fs::write(
+            public_dir.join("css/app.css"),
+            r#"/* Syathir Framework Global App Styles */
 :root {
   --bg: #090d16;
   --card-bg: rgba(17, 24, 39, 0.7);
@@ -306,16 +360,19 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 "#,
-    )?;
-    fs::write(
-        public_dir.join("js/app.js"),
-        "// Syathir Framework Frontend Runtime Helper\nconsole.log(\"[Syathir] Assets loaded.\");\n",
-    )?;
+        )?;
+        fs::write(
+            public_dir.join("js/app.js"),
+            "// Syathir Framework Frontend Runtime Helper\nconsole.log(\"[Syathir] Assets loaded.\");\n",
+        )?;
+    }
 
-    let is_svelte = frontend.eq_ignore_ascii_case("svelte");
-    let is_react = frontend.eq_ignore_ascii_case("react");
+    let is_svelte = !is_api && frontend.eq_ignore_ascii_case("svelte");
+    let is_react = !is_api && frontend.eq_ignore_ascii_case("react");
 
-    if is_svelte {
+    if is_api {
+        // API-only preset: skip Vite, Tailwind, and Inertia frontend scaffolding.
+    } else if is_svelte {
         fs::write(
             root.join("package.json"),
             format!(
@@ -1164,11 +1221,12 @@ async function submit() {
         )?;
     }
 
-    let bin = src.join("bin");
-    fs::create_dir_all(&bin)?;
+    if !is_api {
+        let bin = src.join("bin");
+        fs::create_dir_all(&bin)?;
 
-    fs::write(
-        bin.join("worker.rs"),
+        fs::write(
+            bin.join("worker.rs"),
         r#"use std::env;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1302,10 +1360,11 @@ async fn main() -> Result<()> {
     } else {
         println!("No DATABASE_URL configured in environment. Skipping database seeding.");
     }
-    Ok(())
+        Ok(())
 }
 "#,
-    )?;
+        )?;
+    }
 
     fs::create_dir_all(src.join("modules"))?;
     fs::write(
