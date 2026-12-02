@@ -309,10 +309,9 @@ async fn main() -> Result<()> {
             include_str!("../../syathir-view/src/templates/welcome.html"),
         )?;
 
-        // Public Assets Directory (auto-served at /public and root assets fallback)
+        // Public Assets Directory (Vite builds into public/build/)
         let public_dir = root.join("public");
-        fs::create_dir_all(public_dir.join("css"))?;
-        fs::create_dir_all(public_dir.join("js"))?;
+        fs::create_dir_all(&public_dir)?;
         fs::write(
             public_dir.join("favicon.svg"),
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
@@ -331,39 +330,6 @@ async fn main() -> Result<()> {
         fs::write(
             public_dir.join("robots.txt"),
             "User-agent: *\nAllow: /\n",
-        )?;
-        fs::write(
-            public_dir.join("css/app.css"),
-            r#"/* Syathir Framework Global App Styles */
-:root {
-  --bg: #090d16;
-  --card-bg: rgba(17, 24, 39, 0.7);
-  --card-border: rgba(255, 255, 255, 0.08);
-  --accent-primary: #38bdf8;
-  --accent-glow: rgba(56, 189, 248, 0.25);
-  --accent-secondary: #818cf8;
-  --success: #34d399;
-  --warning: #fbbf24;
-  --danger: #f87171;
-  --text: #f1f5f9;
-  --text-muted: #94a3b8;
-  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', monospace;
-}
-
-body {
-  margin: 0;
-  padding: 0;
-  font-family: var(--font-sans);
-  background-color: var(--bg);
-  color: var(--text);
-  -webkit-font-smoothing: antialiased;
-}
-"#,
-        )?;
-        fs::write(
-            public_dir.join("js/app.js"),
-            "// Syathir Framework Frontend Runtime Helper\nconsole.log(\"[Syathir] Assets loaded.\");\n",
         )?;
     }
 
