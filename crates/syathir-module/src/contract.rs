@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use axum::Extension;
-pub use syathir_contracts::{Contract, ContractRejection, DomainEvent, ServiceContract};
+pub use syathir_core::contract::{Contract, ContractRejection, DomainEvent, ServiceContract};
 use syathir_core::{Result, SyathirError};
 use syathir_http::App;
 

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use syathir_core::Result;
 use syathir_macros::{job, ApiResource};
 use syathir_queue::{Job, MemoryQueue, Queue, Worker};
-use syathir_resource::Resource;
+use syathir_http::resource::Resource;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SendReceiptEmail {
@@ -40,7 +40,7 @@ impl SendReceiptEmail {
 }
 
 #[derive(Debug, Clone, ApiResource)]
-#[resource(crate_path = "syathir_resource")]
+#[resource(crate_path = "syathir_http::resource")]
 struct UserModel {
     pub id: u64,
     #[resource(rename = "fullName")]

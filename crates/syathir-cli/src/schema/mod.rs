@@ -100,7 +100,7 @@ pub fn generate_from_schema(
     };
 
     let mut generated = Vec::new();
-    let migrations_dir = project_root.join("migrations");
+    let migrations_dir = project_root.join("database/migrations");
     fs::create_dir_all(&migrations_dir)?;
 
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
@@ -657,7 +657,7 @@ pub fn generate_migration_diff(
         _ => Box::new(SqliteDialect),
     };
 
-    let migrations_dir = project_root.join("migrations");
+    let migrations_dir = project_root.join("database/migrations");
     fs::create_dir_all(&migrations_dir)?;
 
     let name = migration_name

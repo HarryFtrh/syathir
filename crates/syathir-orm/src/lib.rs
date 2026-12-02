@@ -17,8 +17,8 @@ pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
 pub use clickhouse::{ClickHouseClient, ClickHouseConfig, ClickHouseDdl};
 pub use db::{is_retryable_tx_error, Backend, Db, DbOptions};
 pub use migrate::{
-    boot_database, boot_database_url, boot_sqlite, resolve_database_url, MigrationFile,
-    MigrationStatus, Migrator,
+    boot_database, boot_database_url, boot_sqlite, default_migrator, resolve_database_url,
+    MigrationFile, MigrationStatus, Migrator,
 };
 pub use replicated::{classify_statement, QueryIntent, ReplicatedDb};
 // Full SeaORM re-export for batteries-included query and model capabilities
@@ -170,12 +170,12 @@ pub fn next_id() -> i64 {
     SEQ.fetch_add(1, Ordering::SeqCst)
 }
 
-/// Run pending migrations from `migrations/` under `app_root`.
+/// Run pending migrations from `database/migrations/` (with fallback to `migrations/`) under `app_root`.
 pub async fn migrate(app_root: impl AsRef<std::path::Path>) -> Result<Vec<String>> {
     let root = app_root.as_ref();
     let url = resolve_database_url(root)?;
     let db = Db::connect(&url).await?;
-    Migrator::new(root.join("migrations")).up(&db).await
+    default_migrator(root).up(&db).await
 }
 
 /// Roll back last migration batch.
@@ -183,19 +183,17 @@ pub async fn rollback(app_root: impl AsRef<std::path::Path>, steps: u32) -> Resu
     let root = app_root.as_ref();
     let url = resolve_database_url(root)?;
     let db = Db::connect(&url).await?;
-    Migrator::new(root.join("migrations"))
-        .down(&db, steps)
-        .await
+    default_migrator(root).down(&db, steps).await
 }
 
-/// Query status of all migration files under `migrations/` against database state.
+/// Query status of all migration files under `database/migrations/` against database state.
 pub async fn migration_status(
     app_root: impl AsRef<std::path::Path>,
 ) -> Result<Vec<MigrationStatus>> {
     let root = app_root.as_ref();
     let url = resolve_database_url(root)?;
     let db = Db::connect(&url).await?;
-    Migrator::new(root.join("migrations")).status(&db).await
+    default_migrator(root).status(&db).await
 }
 
 pub fn missing(entity: &str) -> SyathirError {

@@ -23,15 +23,15 @@ reqwest = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
-base64 = "0.22"
-futures-util = "0.3"
-hex = "0.4"
-hmac = "0.12"
+base64 = { workspace = true }
+futures-util = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha1 = "0.10"
-sha2 = "0.10"
-subtle = "2.6"
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tower = { workspace = true }

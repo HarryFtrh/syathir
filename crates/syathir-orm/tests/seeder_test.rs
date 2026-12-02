@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use sea_orm::{Database, DatabaseConnection};
 use syathir_core::Result;
-use syathir_seeder::{DatabaseSeeder, Seeder};
+use syathir_orm::seeder::{DatabaseSeeder, Seeder};
 
 #[derive(Default)]
 struct RoleSeeder;

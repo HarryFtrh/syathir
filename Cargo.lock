@@ -3082,7 +3082,6 @@ dependencies = [
  "serde_json",
  "syathir-auth",
  "syathir-cache",
- "syathir-contracts",
  "syathir-core",
  "syathir-event",
  "syathir-feature",
@@ -3095,13 +3094,9 @@ dependencies = [
  "syathir-module",
  "syathir-notify",
  "syathir-orm",
- "syathir-pipeline",
  "syathir-queue",
- "syathir-resource",
  "syathir-schedule",
  "syathir-scout",
- "syathir-seeder",
- "syathir-sign",
  "syathir-storage",
  "syathir-telemetry",
  "syathir-test",
@@ -3181,20 +3176,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "syathir-contracts"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "serde",
- "serde_json",
- "syathir-core",
- "thiserror 2.0.20",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "syathir-core"
 version = "0.1.0"
 dependencies = [
@@ -3218,7 +3199,6 @@ dependencies = [
  "async-trait",
  "serde",
  "serde_json",
- "syathir-contracts",
  "syathir-core",
  "syathir-queue",
  "tokio",
@@ -3329,8 +3309,8 @@ dependencies = [
  "serde",
  "serde_json",
  "syathir-core",
+ "syathir-http",
  "syathir-queue",
- "syathir-resource",
  "syn 2.0.119",
  "tokio",
 ]
@@ -3356,7 +3336,6 @@ dependencies = [
  "async-trait",
  "axum",
  "serde_json",
- "syathir-contracts",
  "syathir-core",
  "syathir-http",
  "tokio",
@@ -3398,15 +3377,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "syathir-pipeline"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "syathir-core",
- "tokio",
-]
-
-[[package]]
 name = "syathir-queue"
 version = "0.1.0"
 dependencies = [
@@ -3419,16 +3389,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "syathir-resource"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "syathir-http",
- "tracing",
 ]
 
 [[package]]
@@ -3455,7 +3415,6 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
- "syathir-contracts",
  "syathir-core",
  "syathir-orm",
  "syathir-queue",
@@ -3463,33 +3422,6 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
-]
-
-[[package]]
-name = "syathir-seeder"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "sea-orm",
- "serde",
- "serde_json",
- "syathir-core",
- "syathir-orm",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "syathir-sign"
-version = "0.1.0"
-dependencies = [
- "hex",
- "hmac",
- "sha2",
- "subtle",
- "syathir-core",
- "syathir-http",
- "urlencoding",
 ]
 
 [[package]]

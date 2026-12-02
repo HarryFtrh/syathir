@@ -56,7 +56,7 @@ telemetry = ["dep:syathir-telemetry"]
 limiter = ["dep:syathir-limiter"]
 database-limiter = ["limiter", "syathir-limiter/database-driver", "orm"]
 event = ["dep:syathir-event"]
-seeder = ["dep:syathir-seeder"]
+seeder = ["orm"]
 i18n = ["dep:syathir-i18n"]
 feature = ["dep:syathir-feature"]
 macros = ["dep:syathir-macros"]
@@ -77,11 +77,11 @@ schedule = ["dep:syathir-schedule"]
 database-schedule = ["schedule", "syathir-schedule/database-lock", "orm"]
 redis-schedule = ["schedule", "syathir-schedule/redis-lock"]
 storage = ["dep:syathir-storage"]
-sign = ["dep:syathir-sign"]
+sign = ["http"]
 view = ["dep:syathir-view"]
 inertia = ["dep:syathir-inertia", "view"]
-resource = ["dep:syathir-resource"]
-pipeline = ["dep:syathir-pipeline"]
+resource = ["http"]
+pipeline = []
 
 # Production external drivers (opt-in or via `features = ["full"]`)
 production-drivers = ["smtp", "s3", "redis", "meilisearch", "database-queue", "database-notification"]
@@ -96,8 +96,7 @@ database-queue = ["queue", "orm", "syathir-queue/database-driver"]
 database-notification = ["notify", "orm", "syathir-notify/database-channel"]
 
 [dependencies]
-syathir-contracts = { workspace = true, features = ["http"] }
-syathir-core = { workspace = true }
+syathir-core = { workspace = true, features = ["http"] }
 syathir-http = { workspace = true, optional = true }
 syathir-validation = { workspace = true, optional = true }
 syathir-orm = { workspace = true, optional = true }
@@ -106,10 +105,7 @@ syathir-inertia = { workspace = true, optional = true }
 
 syathir-auth = { workspace = true, optional = true }
 syathir-queue = { workspace = true, optional = true }
-syathir-resource = { workspace = true, optional = true }
-syathir-pipeline = { workspace = true, optional = true }
 syathir-storage = { workspace = true, optional = true }
-syathir-sign = { workspace = true, optional = true }
 syathir-schedule = { workspace = true, optional = true }
 syathir-mail = { workspace = true, optional = true }
 syathir-notify = { workspace = true, optional = true }
@@ -119,7 +115,6 @@ syathir-cache = { workspace = true, optional = true }
 syathir-telemetry = { workspace = true, optional = true }
 syathir-limiter = { workspace = true, optional = true }
 syathir-event = { workspace = true, optional = true }
-syathir-seeder = { workspace = true, optional = true }
 syathir-i18n = { workspace = true, optional = true }
 syathir-feature = { workspace = true, optional = true }
 syathir-macros = { workspace = true, optional = true }

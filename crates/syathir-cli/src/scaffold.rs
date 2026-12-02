@@ -573,6 +573,7 @@ export default {
         )?;
     }
 
+    if !is_api {
     fs::write(
         root.join("postcss.config.js"),
         r#"export default {
@@ -1220,6 +1221,7 @@ async function submit() {
 "#,
         )?;
     }
+    } // end if !is_api
 
     fs::create_dir_all(src.join("modules"))?;
     fs::write(
@@ -1227,8 +1229,10 @@ async function submit() {
         "// Bounded contexts — `syathir schema generate` or `syathir add module <name>`\n// Cross-module imports: only `crate::modules::<name>::api`.\n",
     )?;
 
-    fs::create_dir_all(root.join("migrations"))?;
-    fs::write(root.join("migrations/.gitkeep"), "")?;
+    fs::create_dir_all(root.join("database/migrations"))?;
+    fs::write(root.join("database/migrations/.gitkeep"), "")?;
+    fs::create_dir_all(root.join("database/seeders"))?;
+    fs::write(root.join("database/seeders/.gitkeep"), "")?;
     if !is_api {
         fs::create_dir_all(root.join("public"))?;
         fs::write(root.join("public/.gitkeep"), "")?;

@@ -43,15 +43,15 @@ pub use syathir_notify as notify;
 #[cfg(feature = "orm")]
 pub use syathir_orm as orm;
 #[cfg(feature = "pipeline")]
-pub use syathir_pipeline as pipeline;
+pub use syathir_core::pipeline;
 #[cfg(feature = "queue")]
 pub use syathir_queue as queue;
 #[cfg(feature = "resource")]
-pub use syathir_resource as resource;
+pub use syathir_http::resource;
 #[cfg(feature = "schedule")]
 pub use syathir_schedule as schedule;
 #[cfg(feature = "sign")]
-pub use syathir_sign as sign;
+pub use syathir_http::sign;
 #[cfg(feature = "storage")]
 pub use syathir_storage as storage;
 #[cfg(feature = "validation")]
@@ -128,7 +128,7 @@ pub use syathir_cache::{
     Cache, CacheDriver, CacheEntry, CacheFake, MemoryDriver, SingleFlight, TaggedCache,
 };
 
-pub use syathir_contracts::{Contract, DomainEvent, ServiceContract};
+pub use syathir_core::contract::{Contract, DomainEvent, ServiceContract};
 pub use syathir_core::{
     current_timestamp_ms, env_bool, env_or, env_parse, env_required, AppConfig, AppState,
     AuthConfig, CacheConfig, Config, CorsConfig, DatabaseConfig, I18nConfig, IsolationScopes,
@@ -197,9 +197,9 @@ pub use syathir_event::{
 };
 
 #[cfg(feature = "seeder")]
-pub use syathir_seeder as seeder;
+pub use syathir_orm::seeder;
 #[cfg(feature = "seeder")]
-pub use syathir_seeder::{
+pub use syathir_orm::seeder::{
     DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Faker, Seeder as DatabaseSeederContract,
 };
 
@@ -530,7 +530,7 @@ pub mod prelude {
     };
     pub use tracing;
     #[cfg(feature = "pipeline")]
-    pub use syathir_pipeline::{Pipe, Pipeline};
+    pub use syathir_core::pipeline::{Pipe, Pipeline};
     #[cfg(all(feature = "queue", feature = "database-queue"))]
     pub use syathir_queue::DatabaseQueue;
     #[cfg(all(feature = "queue", feature = "redis-queue"))]
@@ -542,7 +542,7 @@ pub mod prelude {
     };
 
     #[cfg(feature = "resource")]
-    pub use syathir_resource::{
+    pub use syathir_http::resource::{
         PaginatedResponse, PaginationMeta, PaginationQuery, Resource, ResourceObject,
     };
     #[cfg(feature = "macros")]
@@ -564,11 +564,11 @@ pub mod prelude {
         SearchResult, Searchable,
     };
     #[cfg(feature = "seeder")]
-    pub use syathir_seeder::{
+    pub use syathir_orm::seeder::{
         DatabaseSeeder, Factory as ModelFactory, FactoryInsert, Faker, Seeder as DatabaseSeederContract,
     };
     #[cfg(feature = "sign")]
-    pub use syathir_sign::{UrlSigner, WebhookVerifier};
+    pub use syathir_http::sign::{UrlSigner, WebhookVerifier};
     #[cfg(all(feature = "storage", feature = "s3"))]
     pub use syathir_storage::S3Driver;
     #[cfg(feature = "storage")]

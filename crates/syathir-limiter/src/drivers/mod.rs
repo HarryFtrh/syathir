@@ -1,12 +1,11 @@
 //! Limiter storage drivers.
 
-pub mod memory;
 #[cfg(feature = "redis-driver")]
 pub mod redis;
 #[cfg(feature = "database-driver")]
 pub mod database;
 
-pub use memory::MemoryLimiter;
+pub use syathir_http::limiter::MemoryLimiter;
 #[cfg(feature = "redis-driver")]
 pub use redis::RedisLimiter;
 #[cfg(feature = "database-driver")]

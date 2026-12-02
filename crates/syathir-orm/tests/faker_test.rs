@@ -1,4 +1,4 @@
-use syathir_seeder::faker::{self, Faker};
+use syathir_orm::seeder::faker::{self, Faker};
 
 #[test]
 fn test_faker_deterministic_with_seed() {

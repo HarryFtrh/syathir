@@ -5,7 +5,7 @@
 //! Azure Event Grid, Apache Kafka, and Knative).
 
 use serde::{Deserialize, Serialize};
-use syathir_contracts::DomainEvent;
+use syathir_core::contract::DomainEvent;
 
 /// CloudEvents version string constant.
 pub const CLOUDEVENTS_SPEC_VERSION: &str = "1.0";

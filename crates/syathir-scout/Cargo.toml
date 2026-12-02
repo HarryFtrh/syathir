@@ -23,7 +23,6 @@ queue = ["dep:syathir-queue"]
 
 [dependencies]
 syathir-core = { workspace = true }
-syathir-contracts = { workspace = true }
 syathir-orm = { workspace = true, optional = true }
 syathir-queue = { workspace = true, optional = true }
 serde = { workspace = true }

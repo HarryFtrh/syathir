@@ -15,10 +15,10 @@ s3 = ["dep:rust-s3", "dep:tokio-stream"]
 
 [dependencies]
 async-trait = { workspace = true }
-bytes = "1"
-hex = "0.4"
-hmac = "0.12"
-sha2 = "0.10"
+bytes = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
 syathir-core = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { version = "0.1", optional = true }

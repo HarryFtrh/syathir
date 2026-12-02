@@ -414,11 +414,36 @@ pub async fn boot_sqlite(app_root: impl AsRef<Path>) -> Result<crate::Db> {
     boot_database_url(root, &url).await
 }
 
+/// Build the standard Syathir [`Migrator`] for `app_root`.
+///
+/// Primary convention: `database/migrations/` (Laravel-style).
+/// Backward-compatible fallbacks: legacy root `migrations/` and optional `src/modules/*/migrations/`.
+pub fn default_migrator(app_root: impl AsRef<Path>) -> Migrator {
+    let root = app_root.as_ref();
+    let mut migrator = Migrator::new(root.join("database/migrations"));
+    let legacy = root.join("migrations");
+    if legacy.is_dir() {
+        migrator.add_dir(legacy);
+    }
+    let modules_dir = root.join("src/modules");
+    if modules_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&modules_dir) {
+            for entry in entries.flatten() {
+                let mod_mig = entry.path().join("migrations");
+                if mod_mig.is_dir() {
+                    migrator.add_dir(mod_mig);
+                }
+            }
+        }
+    }
+    migrator
+}
+
 /// Connect database using an explicit URL and run pending migrations — ideal for isolated test databases and explicit config.
 pub async fn boot_database_url(app_root: impl AsRef<Path>, url: &str) -> Result<crate::Db> {
     let root = app_root.as_ref();
     let db = Db::connect(url).await?;
-    let ran = Migrator::new(root.join("migrations")).up(&db).await?;
+    let ran = default_migrator(root).up(&db).await?;
     if ran.is_empty() {
         tracing::info!("migrations: up to date");
     } else {
@@ -435,7 +460,7 @@ pub async fn boot_database(app_root: impl AsRef<Path>) -> Result<crate::Db> {
     let url = resolve_database_url(root)?;
     let db = Db::connect(&url).await?;
     tracing::info!(backend = ?db.backend(), "connected to database");
-    let ran = Migrator::new(root.join("migrations")).up(&db).await?;
+    let ran = default_migrator(root).up(&db).await?;
     if ran.is_empty() {
         tracing::info!("migrations: up to date");
     } else {

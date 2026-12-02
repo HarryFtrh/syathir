@@ -155,11 +155,35 @@ enum Commands {
     },
 
     #[command(name = "make:controller")]
-    MakeController { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    MakeController {
+        name: String,
+        /// Target module under src/modules/<module>/ (modular monolith)
+        #[arg(long, short = 'm')]
+        module: Option<String>,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
     #[command(name = "make:model")]
-    MakeModel { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    MakeModel {
+        name: String,
+        /// Target module under src/modules/<module>/ (modular monolith)
+        #[arg(long, short = 'm')]
+        module: Option<String>,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
     #[command(name = "make:migration")]
-    MakeMigration { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    MakeMigration {
+        name: String,
+        /// Target module under src/modules/<module>/migrations (modular monolith)
+        #[arg(long, short = 'm')]
+        module: Option<String>,
+        /// SQL dialect (postgres | sqlite). Auto-detected from .env DATABASE_URL if omitted.
+        #[arg(long)]
+        dialect: Option<String>,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
     #[command(name = "make:job")]
     MakeJob { name: String, #[arg(long, default_value = ".")] path: PathBuf },
     #[command(name = "make:event")]
@@ -173,11 +197,25 @@ enum Commands {
     #[command(name = "make:middleware")]
     MakeMiddleware { name: String, #[arg(long, default_value = ".")] path: PathBuf },
     #[command(name = "make:request")]
-    MakeRequest { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    MakeRequest {
+        name: String,
+        /// Target module under src/modules/<module>/ (modular monolith)
+        #[arg(long, short = 'm')]
+        module: Option<String>,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
     #[command(name = "make:policy")]
     MakePolicy { name: String, #[arg(long, default_value = ".")] path: PathBuf },
     #[command(name = "make:resource")]
-    MakeResource { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    MakeResource {
+        name: String,
+        /// Target module under src/modules/<module>/ (modular monolith)
+        #[arg(long, short = 'm')]
+        module: Option<String>,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
     #[command(name = "make:factory")]
     MakeFactory { name: String, #[arg(long, default_value = ".")] path: PathBuf },
     #[command(name = "make:seeder")]
@@ -959,18 +997,35 @@ pub fn main() -> Result<()> {
         }
         Commands::Add { kind, name, path } => add(kind, &name, &path)?,
         Commands::Make { kind, name, path } => add(kind, &name, &path)?,
-        Commands::MakeController { name, path } => add(AddKind::Controller, &name, &path)?,
-        Commands::MakeModel { name, path } => add(AddKind::Model, &name, &path)?,
-        Commands::MakeMigration { name, path } => add(AddKind::Migration, &name, &path)?,
+        Commands::MakeController { name, module, path } => {
+            let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
+            add(AddKind::Controller, &scoped, &path)?
+        }
+        Commands::MakeModel { name, module, path } => {
+            let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
+            add(AddKind::Model, &scoped, &path)?
+        }
+        Commands::MakeMigration {
+            name,
+            module,
+            dialect,
+            path,
+        } => add_migration_with_opts(&name, &path, module.as_deref(), dialect.as_deref())?,
         Commands::MakeJob { name, path } => add(AddKind::Job, &name, &path)?,
         Commands::MakeEvent { name, path } => add(AddKind::Event, &name, &path)?,
         Commands::MakeListener { name, path } => add(AddKind::Listener, &name, &path)?,
         Commands::MakeMail { name, path } => add(AddKind::Mail, &name, &path)?,
         Commands::MakeNotification { name, path } => add(AddKind::Notification, &name, &path)?,
         Commands::MakeMiddleware { name, path } => add(AddKind::Middleware, &name, &path)?,
-        Commands::MakeRequest { name, path } => add(AddKind::Request, &name, &path)?,
+        Commands::MakeRequest { name, module, path } => {
+            let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
+            add(AddKind::Request, &scoped, &path)?
+        }
         Commands::MakePolicy { name, path } => add(AddKind::Policy, &name, &path)?,
-        Commands::MakeResource { name, path } => add(AddKind::Resource, &name, &path)?,
+        Commands::MakeResource { name, module, path } => {
+            let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
+            add(AddKind::Resource, &scoped, &path)?
+        }
         Commands::MakeFactory { name, path } => add(AddKind::Factory, &name, &path)?,
         Commands::MakeSeeder { name, path } => add(AddKind::Seeder, &name, &path)?,
         Commands::MakeCommand { name, path } => add(AddKind::Command, &name, &path)?,
@@ -1665,21 +1720,80 @@ impl ActiveModelBehavior for ActiveModel {{}}
     Ok(())
 }
 
+fn detect_migration_dialect(root: &Path, explicit: Option<&str>) -> &'static str {
+    if let Some(d) = explicit {
+        let lower = d.trim().to_ascii_lowercase();
+        if lower == "postgres" || lower == "postgresql" || lower == "pg" {
+            return "postgres";
+        }
+        return "sqlite";
+    }
+    if let Ok(env_text) = fs::read_to_string(root.join(".env")) {
+        for line in env_text.lines() {
+            let trimmed = line.trim();
+            if let Some(val) = trimmed.strip_prefix("DATABASE_URL=") {
+                let v = val.trim().trim_matches('"').trim_matches('\'');
+                if v.starts_with("postgres://") || v.starts_with("postgresql://") {
+                    return "postgres";
+                }
+            }
+        }
+    }
+    "sqlite"
+}
+
 fn add_migration(name: &str, root: &Path) -> Result<()> {
+    add_migration_with_opts(name, root, None, None)
+}
+
+fn add_migration_with_opts(
+    name: &str,
+    root: &Path,
+    module: Option<&str>,
+    dialect: Option<&str>,
+) -> Result<()> {
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
     let slug = to_snake(name);
-    let dir = root.join("migrations");
+    let dir = match module {
+        Some(m) if !m.trim().is_empty() => root
+            .join("src")
+            .join("modules")
+            .join(to_snake(m))
+            .join("migrations"),
+        _ => root.join("database").join("migrations"),
+    };
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{stamp}_{slug}.sql"));
+    let sql_dialect = detect_migration_dialect(root, dialect);
 
     let table_name = slug
         .strip_prefix("create_")
-        .and_then(|s| s.strip_suffix("_table"))
+        .and_then(|s| s.strip_suffix("_tables").or_else(|| s.strip_suffix("_table")))
         .unwrap_or(&slug);
 
-    let template = if slug.starts_with("create_") && slug.ends_with("_table") {
+    let is_create = slug.starts_with("create_")
+        && (slug.ends_with("_table") || slug.ends_with("_tables"));
+
+    let template = if is_create && sql_dialect == "postgres" {
         format!(
             r#"-- migration: {slug}
+-- dialect: postgres
+-- migrate:up
+CREATE TABLE IF NOT EXISTS {table_name} (
+    id BIGSERIAL PRIMARY KEY,
+    uuid UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- migrate:down
+DROP TABLE IF EXISTS {table_name};
+"#
+        )
+    } else if is_create {
+        format!(
+            r#"-- migration: {slug}
+-- dialect: sqlite
 -- migrate:up
 CREATE TABLE IF NOT EXISTS {table_name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1693,8 +1807,9 @@ DROP TABLE IF EXISTS {table_name};
     } else {
         format!(
             r#"-- migration: {slug}
+-- dialect: {sql_dialect}
 -- migrate:up
--- Write DDL statements here (e.g. ALTER TABLE ... ADD COLUMN ...)
+-- Write DDL statements here
 
 -- migrate:down
 -- Write rollback DDL statements here
@@ -1703,24 +1818,12 @@ DROP TABLE IF EXISTS {table_name};
     };
 
     fs::write(&path, template)?;
-    println!("Added migration {}", path.display());
+    println!("Added migration {} ({})", path.display(), sql_dialect);
     Ok(())
 }
 
 fn build_migrator(root: &Path) -> syathir_orm::Migrator {
-    let mut migrator = syathir_orm::Migrator::new(root.join("migrations"));
-    let modules_dir = root.join("src/modules");
-    if modules_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&modules_dir) {
-            for entry in entries.flatten() {
-                let mod_mig = entry.path().join("migrations");
-                if mod_mig.is_dir() {
-                    migrator.add_dir(mod_mig);
-                }
-            }
-        }
-    }
-    migrator
+    syathir_orm::default_migrator(root)
 }
 
 async fn migrate_cmd(path: PathBuf) -> Result<()> {
@@ -2566,7 +2669,7 @@ impl {type_name} {{
 }
 
 fn add_seeder(name: &str, root: &Path) -> Result<()> {
-    let (dir, clean_name) = resolve_target_dir(name, "src/database/seeders", root);
+    let (dir, clean_name) = resolve_target_dir(name, "database/seeders", root);
     let mut type_name: String = to_pascal(&clean_name);
     if !type_name.ends_with("Seeder") {
         type_name.push_str("Seeder");
@@ -3463,7 +3566,8 @@ mod tests {
         assert!(app_dir.join("src/main.rs").exists());
         assert!(app_dir.join("src/config.rs").exists());
         assert!(app_dir.join("src/modules/mod.rs").exists());
-        assert!(app_dir.join("migrations/.gitkeep").exists());
+        assert!(app_dir.join("database/migrations/.gitkeep").exists());
+        assert!(app_dir.join("database/seeders/.gitkeep").exists());
         assert!(app_dir.join("public/.gitkeep").exists());
         assert!(app_dir.join("schema.syathir").exists());
         assert!(app_dir.join("package.json").exists());
@@ -3821,6 +3925,45 @@ mod tests {
             } => assert_eq!(name.as_deref(), Some("demo")),
             _ => panic!("expected KiriAction::Share"),
         }
+    }
+
+    #[test]
+    fn test_make_migration_modular_postgres_autodetect() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(".env"),
+            "DATABASE_URL=postgres://postgres:pass@localhost:5432/erp\n",
+        )
+        .unwrap();
+
+        add_migration_with_opts("create_invoices_table", dir.path(), Some("sales"), None).unwrap();
+
+        let mod_mig = dir.path().join("src/modules/sales/migrations");
+        let entries: Vec<_> = fs::read_dir(&mod_mig).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1);
+        let content = fs::read_to_string(entries[0].path()).unwrap();
+        assert!(content.contains("-- dialect: postgres"));
+        assert!(content.contains("id BIGSERIAL PRIMARY KEY"));
+        assert!(content.contains("uuid UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE"));
+        assert!(content.contains("CREATE TABLE IF NOT EXISTS invoices"));
+    }
+
+    #[test]
+    fn test_new_api_app_has_no_inertia_or_postcss_junk() {
+        let dir = tempfile::tempdir().unwrap();
+        scaffold::new_app("clean_api_app", dir.path(), "api", "none").unwrap();
+        let app_dir = dir.path().join("clean_api_app");
+
+        assert!(app_dir.join("Cargo.toml").exists());
+        assert!(app_dir.join("src/main.rs").exists());
+        assert!(app_dir.join("src/config.rs").exists());
+        assert!(app_dir.join("src/modules/mod.rs").exists());
+        assert!(app_dir.join("database/migrations/.gitkeep").exists());
+        assert!(app_dir.join("database/seeders/.gitkeep").exists());
+        assert!(!app_dir.join("resources").exists(), "--api must not create resources/");
+        assert!(!app_dir.join("postcss.config.js").exists(), "--api must not create postcss.config.js");
+        assert!(!app_dir.join("package.json").exists(), "--api must not create package.json");
+        assert!(!app_dir.join("vite.config.js").exists(), "--api must not create vite.config.js");
     }
 }
 

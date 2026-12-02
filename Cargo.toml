@@ -9,16 +9,12 @@ members = [
     "crates/syathir-auth",
     "crates/syathir-queue",
     "crates/syathir-validation",
-    "crates/syathir-resource",
-    "crates/syathir-pipeline",
     "crates/syathir-storage",
-    "crates/syathir-sign",
     "crates/syathir-test",
     "crates/syathir-schedule",
     "crates/syathir-mail",
     "crates/syathir-notify",
     "crates/syathir-module",
-    "crates/syathir-contracts",
     "crates/syathir-cli",
     "crates/syathir-inertia",
     "crates/syathir-scout",
@@ -26,7 +22,6 @@ members = [
     "crates/syathir-telemetry",
     "crates/syathir-limiter",
     "crates/syathir-event",
-    "crates/syathir-seeder",
     "crates/syathir-i18n",
     "crates/syathir-feature",
     "crates/syathir-macros",
@@ -41,16 +36,12 @@ default-members = [
     "crates/syathir-auth",
     "crates/syathir-queue",
     "crates/syathir-validation",
-    "crates/syathir-resource",
-    "crates/syathir-pipeline",
     "crates/syathir-storage",
-    "crates/syathir-sign",
     "crates/syathir-test",
     "crates/syathir-schedule",
     "crates/syathir-mail",
     "crates/syathir-notify",
     "crates/syathir-module",
-    "crates/syathir-contracts",
     "crates/syathir-cli",
     "crates/syathir-inertia",
     "crates/syathir-scout",
@@ -58,7 +49,6 @@ default-members = [
     "crates/syathir-telemetry",
     "crates/syathir-limiter",
     "crates/syathir-event",
-    "crates/syathir-seeder",
     "crates/syathir-i18n",
     "crates/syathir-feature",
     "crates/syathir-macros",
@@ -86,7 +76,6 @@ all = "warn"
 [workspace.dependencies]
 syathir = { version = "0.1.0", path = "crates/syathir" }
 syathir-core = { version = "0.1.0", path = "crates/syathir-core" }
-syathir-contracts = { version = "0.1.0", path = "crates/syathir-contracts" }
 syathir-http = { version = "0.1.0", path = "crates/syathir-http" }
 syathir-orm = { version = "0.1.0", path = "crates/syathir-orm" }
 syathir-view = { version = "0.1.0", path = "crates/syathir-view" }
@@ -95,10 +84,7 @@ syathir-auth = { version = "0.1.0", path = "crates/syathir-auth" }
 
 syathir-queue = { version = "0.1.0", path = "crates/syathir-queue" }
 syathir-validation = { version = "0.1.0", path = "crates/syathir-validation" }
-syathir-resource = { version = "0.1.0", path = "crates/syathir-resource" }
-syathir-pipeline = { version = "0.1.0", path = "crates/syathir-pipeline" }
 syathir-storage = { version = "0.1.0", path = "crates/syathir-storage" }
-syathir-sign = { version = "0.1.0", path = "crates/syathir-sign" }
 syathir-test = { version = "0.1.0", path = "crates/syathir-test" }
 syathir-schedule = { version = "0.1.0", path = "crates/syathir-schedule" }
 syathir-mail = { version = "0.1.0", path = "crates/syathir-mail" }
@@ -109,7 +95,6 @@ syathir-cache = { version = "0.1.0", path = "crates/syathir-cache" }
 syathir-telemetry = { version = "0.1.0", path = "crates/syathir-telemetry" }
 syathir-limiter = { version = "0.1.0", path = "crates/syathir-limiter" }
 syathir-event = { version = "0.1.0", path = "crates/syathir-event" }
-syathir-seeder = { version = "0.1.0", path = "crates/syathir-seeder" }
 syathir-i18n = { version = "0.1.0", path = "crates/syathir-i18n" }
 syathir-feature = { version = "0.1.0", path = "crates/syathir-feature" }
 syathir-macros = { version = "0.1.0", path = "crates/syathir-macros" }
@@ -118,9 +103,17 @@ anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
+bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
+futures-util = "0.3"
+getrandom = "0.2"
+hex = "0.4"
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+subtle = "2.6"
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "builder", "smtp-transport"] }
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "aio", "script"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
