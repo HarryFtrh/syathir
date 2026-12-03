@@ -102,13 +102,13 @@ syathir-macros = { version = "0.1.0", path = "crates/syathir-macros" }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
 futures-util = "0.3"
-getrandom = "0.2"
+getrandom = "0.4"
 hex = "0.4"
 hmac = "0.12"
 sha1 = "0.10"

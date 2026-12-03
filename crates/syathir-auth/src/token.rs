@@ -12,7 +12,7 @@ use tokio::sync::RwLock;
 /// Generate a 256-bit cryptographically secure random bearer token (64 hex characters).
 pub fn generate_secure_token() -> String {
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).expect("Failed to sample OS CSPRNG entropy for bearer token");
+    getrandom::fill(&mut bytes).expect("Failed to sample OS CSPRNG entropy for bearer token");
     hex::encode(bytes)
 }
 

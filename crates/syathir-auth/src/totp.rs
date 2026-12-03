@@ -96,7 +96,7 @@ impl Totp {
     pub fn generate_secret_with_bytes(num_bytes: usize) -> String {
         let target_len = num_bytes.max(20);
         let mut bytes = vec![0u8; target_len];
-        getrandom::getrandom(&mut bytes)
+        getrandom::fill(&mut bytes)
             .expect("Failed to sample OS CSPRNG entropy for TOTP secret");
         base32_encode(&bytes)
     }
