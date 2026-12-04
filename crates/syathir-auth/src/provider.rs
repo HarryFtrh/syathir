@@ -315,7 +315,7 @@ impl UserProvider for DatabaseUserProvider {
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         let role: String = row
             .try_get("", &self.role_column)
-            .unwrap_or_else(|_| "user".to_string());
+            .unwrap_or_default();
 
         let is_active = if let Ok(b) = row.try_get::<bool>("", &self.is_active_column) {
             b
@@ -386,7 +386,7 @@ impl UserProvider for DatabaseUserProvider {
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         let role: String = row
             .try_get("", &self.role_column)
-            .unwrap_or_else(|_| "user".to_string());
+            .unwrap_or_default();
 
         let is_active = if let Ok(b) = row.try_get::<bool>("", &self.is_active_column) {
             b

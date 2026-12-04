@@ -2551,11 +2551,11 @@ impl {type_name} {{
     }}
 
     pub fn update(user: Option<&User>) -> bool {{
-        user.map(|u| u.role == "admin").unwrap_or(false)
+        user.map(|u| u.has_permission("{resource}:update")).unwrap_or(false)
     }}
 
     pub fn delete(user: Option<&User>) -> bool {{
-        user.map(|u| u.role == "admin").unwrap_or(false)
+        user.map(|u| u.has_permission("{resource}:delete")).unwrap_or(false)
     }}
 }}
 "#

@@ -56,7 +56,7 @@ use serde::{Deserialize, Serialize};
 use syathir_core::{Result, SyathirError};
 
 fn default_role() -> String {
-    "user".to_string()
+    String::new()
 }
 
 fn default_true() -> bool {
@@ -93,7 +93,7 @@ impl Default for User {
 }
 
 impl User {
-    /// Create a new user with standard defaults (`role = "user"`, `is_active = true`).
+    /// Create a new user with empty default role (`role = ""`, `is_active = true`).
     pub fn new(id: i64, email: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             id,
