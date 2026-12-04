@@ -107,9 +107,9 @@ mod tests {
     fn test_csv_builder_escaping_and_formula_neutralization() {
         let mut csv = CsvBuilder::new();
         csv.headers(&["Invoice", "Customer", "Formula"]);
-        csv.push_row(&["INV-001", "PT \"Lakban\", Tbk", "=CMD|' /C calc'!A0"]);
+        csv.push_row(&["INV-001", "Acme \"Quoted\", Corp", "=CMD|' /C calc'!A0"]);
         let out = csv.finish();
-        assert!(out.contains("\"PT \"\"Lakban\"\", Tbk\""));
+        assert!(out.contains("\"Acme \"\"Quoted\"\", Corp\""));
         assert!(out.contains("\"'=CMD|' /C calc'!A0\""));
     }
 }

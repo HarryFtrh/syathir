@@ -1582,12 +1582,10 @@ fn clickhouse_ddl_cmd(db: &str, host: &str, port: u16, pg_db: &str, user: &str, 
     println!("-- 3. High-Throughput Analytics Table (for async application batch ingestion):");
     let cols = [
         ("id", "UInt64"),
-        ("tenant_id", "UInt64"),
-        ("location_id", "UInt64"),
         ("event", "String"),
         ("payload", "String"),
     ];
-    let order_by = ["tenant_id", "location_id", "id"];
+    let order_by = ["id"];
     let mt_ddl = ClickHouseDdl::create_analytics_mergetree_table(
         &format!("{db}.audit_logs"),
         cols.as_slice(),

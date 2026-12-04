@@ -374,35 +374,6 @@ impl Db {
         self.with_scope_transaction(&[("tenant", tenant_id)], f)
             .await
     }
-
-    /// Execute closure inside a tenant- and location-scoped transaction.
-    /// Sets `set_config('app.current_tenant_id', $1, true)` and optionally `set_config('app.current_location_id', $1, true)`
-    /// on PostgreSQL to enforce Fail-Closed RLS across tenant and branch boundaries.
-    pub async fn with_tenant_location_transaction<F, T>(
-        &self,
-        tenant_id: &str,
-        location_id: Option<&str>,
-        f: F,
-    ) -> Result<T>
-    where
-        F: for<'c> FnOnce(
-            &'c sea_orm::DatabaseTransaction,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
-        >,
-    {
-        let mut scopes = vec![("tenant", tenant_id)];
-        if let Some(loc) = location_id {
-            let loc_trimmed = loc.trim();
-            if loc_trimmed.is_empty() {
-                return Err(SyathirError::Validation(
-                    "Empty location_id passed to with_tenant_location_transaction".into(),
-                ));
-            }
-            scopes.push(("location", loc_trimmed));
-        }
-        self.with_scope_transaction(&scopes, f).await
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,25 +627,4 @@ mod tests {
         assert!(err.to_string().contains("simulated failure"));
     }
 
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn tenant_location_transaction_fails_closed_on_empty_location() {
-        let db = Db::memory().await.unwrap();
-        let err = db
-            .with_tenant_location_transaction("tenant_1", Some("   "), |_txn| {
-                Box::pin(async { Ok(()) })
-            })
-            .await
-            .unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("Empty location_id passed to with_tenant_location_transaction")
-        );
-
-        let ok = db
-            .with_tenant_location_transaction("tenant_1", None, |_txn| Box::pin(async { Ok(7) }))
-            .await
-            .unwrap();
-        assert_eq!(ok, 7);
-    }
 }
