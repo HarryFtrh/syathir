@@ -199,7 +199,7 @@ pub const DEFAULT_TOKEN_TABLE: &str = "_syathir_auth_tokens";
 /// Persistent bearer token storage backed by a relational database via SeaORM.
 ///
 /// Supports SQLite, PostgreSQL, and MySQL with hashed token storage at rest
-/// and multi-server session sharing across horizontally scaled nodes.
+/// and multi-server session sharing across queue_monitortally scaled nodes.
 #[derive(Clone)]
 pub struct DatabaseTokenStore {
     db: Arc<sea_orm::DatabaseConnection>,

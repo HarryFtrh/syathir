@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Trait implemented by models or entities that can be indexed and searched by Scout.
+/// Trait implemented by models or entities that can be indexed and searched by Search.
 pub trait Searchable: Send + Sync + 'static {
     /// The unique index or collection name for this searchable entity (e.g. `"products"`).
     fn index_name() -> &'static str;

@@ -29,7 +29,7 @@ pub use w3c::{
 pub use config::{
     env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, CacheConfig, Config,
     CorsConfig, DatabaseConfig, Env, I18nConfig, LimiterConfig, MailConfig, QueueConfig,
-    ScoutConfig, SecurityConfig, ServerConfig, StorageConfig, DEFAULT_APP_NAME,
+    SearchConfig, SecurityConfig, ServerConfig, StorageConfig, DEFAULT_APP_NAME,
     DEFAULT_AUTH_COOKIE_PATH, DEFAULT_AUTH_COOKIE_SAME_SITE,
     DEFAULT_AUTH_THROTTLE_LOCKOUT_SECS, DEFAULT_AUTH_THROTTLE_MAX_ATTEMPTS,
     DEFAULT_AUTH_THROTTLE_WINDOW_SECS, DEFAULT_BODY_LIMIT_BYTES, DEFAULT_CACHE_DRIVER,
@@ -45,7 +45,7 @@ pub use config::{
     DEFAULT_QUEUE_MAX_RETRIES, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PREFIX,
     DEFAULT_QUEUE_TABLE_NAME, DEFAULT_RATE_LIMIT_FALLBACK_KEY, DEFAULT_RATE_LIMIT_MAX,
     DEFAULT_RATE_LIMIT_WINDOW_SECS, DEFAULT_REFERRER_POLICY, DEFAULT_REMEMBER_ME_MAX_AGE_SECS,
-    DEFAULT_REQUEST_ID_HEADER, DEFAULT_SCOUT_DRIVER, DEFAULT_SESSION_COOKIE_NAME,
+    DEFAULT_REQUEST_ID_HEADER, DEFAULT_SEARCH_DRIVER, DEFAULT_SESSION_COOKIE_NAME,
     DEFAULT_SESSION_TTL_SECS, DEFAULT_SIGNED_URL_EXPIRES_PARAM,
     DEFAULT_SIGNED_URL_SIGNATURE_PARAM, DEFAULT_SQLITE_FILENAME, DEFAULT_STORAGE_DIR,
     DEFAULT_STORAGE_DISK, DEFAULT_STORAGE_ROOT, DEFAULT_TOKEN_TTL_SECS,
@@ -100,7 +100,7 @@ impl AppState {
         services.set(app_config.limiter.clone());
         services.set(app_config.i18n.clone());
         services.set(app_config.cors.clone());
-        services.set(app_config.scout.clone());
+        services.set(app_config.search.clone());
         services.set(app_config.security.clone());
         Self {
             config: Arc::new(legacy),

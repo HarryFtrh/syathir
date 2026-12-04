@@ -50,7 +50,7 @@ CRATES=(
   "syathir-mail"
   "syathir-notify"
   "syathir-schedule"
-  "syathir-scout"
+  "syathir-search"
   "syathir-cli"
   "syathir-seeder"
   "syathir-storage"

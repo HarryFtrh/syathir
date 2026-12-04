@@ -52,8 +52,8 @@ use syathir_i18n::Translator;
 #[cfg(feature = "telemetry")]
 use syathir_telemetry::{metrics_handler, metrics_middleware, MetricsRegistry};
 
-#[cfg(feature = "scout")]
-use syathir_scout::Scout;
+#[cfg(feature = "search")]
+use syathir_search::Search;
 
 #[cfg(feature = "schedule")]
 use syathir_schedule::Schedule;
@@ -350,13 +350,13 @@ pub trait AppTelemetryExt {
     /// mounts `GET /metrics` Prometheus exposition endpoint, and attaches metrics recording middleware.
     fn with_telemetry(self, registry: Arc<MetricsRegistry>) -> Self;
 
-    /// Register Syathir Telescope DevTools profiler and inspection dashboard.
+    /// Register Syathir Inspector DevTools profiler and inspection dashboard.
     ///
     /// Mounts:
-    /// - `GET /__syathir/telescope` (Interactive DevTools Dashboard)
-    /// - `GET /__syathir/telescope/api/entries`
-    /// - `DELETE /__syathir/telescope/api/clear`
-    fn with_telescope(self, telescope: Arc<syathir_telemetry::Telescope>) -> Self;
+    /// - `GET /__syathir/inspector` (Interactive DevTools Dashboard)
+    /// - `GET /__syathir/inspector/api/entries`
+    /// - `DELETE /__syathir/inspector/api/clear`
+    fn with_inspector(self, inspector: Arc<syathir_telemetry::Inspector>) -> Self;
 }
 
 #[cfg(feature = "telemetry")]
@@ -381,28 +381,28 @@ impl AppTelemetryExt for App {
             ))
     }
 
-    fn with_telescope(self, telescope: Arc<syathir_telemetry::Telescope>) -> Self {
-        self.set_service(telescope.clone())
-            .with_extension(telescope.clone())
-            .merge(syathir_telemetry::telescope_routes(telescope.clone()))
+    fn with_inspector(self, inspector: Arc<syathir_telemetry::Inspector>) -> Self {
+        self.set_service(inspector.clone())
+            .with_extension(inspector.clone())
+            .merge(syathir_telemetry::inspector_routes(inspector.clone()))
             .layer(axum::middleware::from_fn_with_state(
-                telescope,
-                syathir_telemetry::telescope_middleware,
+                inspector,
+                syathir_telemetry::inspector_middleware,
             ))
     }
 }
 
-#[cfg(feature = "scout")]
+#[cfg(feature = "search")]
 /// Full-text search engine extension methods on [`App`].
-pub trait AppScoutExt {
-    /// Wire Scout search engine: registers [`Scout`] in container & extensions.
-    fn with_scout(self, scout: Scout) -> Self;
+pub trait AppSearchExt {
+    /// Wire Search search engine: registers [`Search`] in container & extensions.
+    fn with_search(self, search: Search) -> Self;
 }
 
-#[cfg(feature = "scout")]
-impl AppScoutExt for App {
-    fn with_scout(self, scout: Scout) -> Self {
-        self.set_service(scout.clone()).with_extension(scout)
+#[cfg(feature = "search")]
+impl AppSearchExt for App {
+    fn with_search(self, search: Search) -> Self {
+        self.set_service(search.clone()).with_extension(search)
     }
 }
 
@@ -821,7 +821,7 @@ impl AppBootExt for App {
                 app = app.with_limiter(limiter);
             }
 
-            // 11. Telemetry & Metrics (/metrics) and Telescope Profiler (/__syathir/telescope)
+            // 11. Telemetry & Metrics (/metrics) and Inspector Profiler (/__syathir/inspector)
             #[cfg(feature = "telemetry")]
             {
                 let registry = std::sync::Arc::new(syathir_telemetry::MetricsRegistry::new());
@@ -829,9 +829,9 @@ impl AppBootExt for App {
 
                 let is_prod =
                     config.server.env.is_production() || syathir_core::is_production();
-                if !is_prod || syathir_core::env_bool("TELESCOPE_ENABLED", false) {
-                    let telescope = std::sync::Arc::new(syathir_telemetry::Telescope::default());
-                    app = app.with_telescope(telescope);
+                if !is_prod || syathir_core::env_bool("INSPECTOR_ENABLED", false) {
+                    let inspector = std::sync::Arc::new(syathir_telemetry::Inspector::default());
+                    app = app.with_inspector(inspector);
                 }
             }
 
@@ -908,24 +908,24 @@ impl AppBootExt for App {
                 app = app.with_scheduler(scheduler);
             }
 
-            // 13. Full-text Search (Scout)
-            #[cfg(feature = "scout")]
+            // 13. Full-text Search (Search)
+            #[cfg(feature = "search")]
             {
                 #[cfg(feature = "orm")]
-                let scout = if config.scout.driver.eq_ignore_ascii_case("database") {
+                let search = if config.search.driver.eq_ignore_ascii_case("database") {
                     if let Some(ref db) = maybe_db {
-                        syathir_scout::Scout::database(db.conn.clone())
+                        syathir_search::Search::database(db.conn.clone())
                     } else {
-                        syathir_scout::Scout::from_config(&config.scout)
+                        syathir_search::Search::from_config(&config.search)
                     }
                 } else {
-                    syathir_scout::Scout::from_config(&config.scout)
+                    syathir_search::Search::from_config(&config.search)
                 };
 
                 #[cfg(not(feature = "orm"))]
-                let scout = syathir_scout::Scout::from_config(&config.scout);
+                let search = syathir_search::Search::from_config(&config.search);
 
-                app = app.with_scout(scout);
+                app = app.with_search(search);
             }
 
             // 14. Standard Defaults: Security Headers + CORS + HTTP tracing + Body Limit + Maintenance Mode

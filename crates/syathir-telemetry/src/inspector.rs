@@ -1,7 +1,7 @@
-//! Syathir Telescope — Developer Insight, Profiling, and Real-Time Introspection Dashboard.
+//! Syathir Inspector — Developer Insight, Profiling, and Real-Time Introspection Dashboard.
 //!
 //! Provides a zero-overhead, in-memory ring-buffer logger and an interactive dark-mode
-//! dashboard mounted at `/__syathir/telescope` for inspecting HTTP traffic, latencies,
+//! dashboard mounted at `/__syathir/inspector` for inspecting HTTP traffic, latencies,
 //! memory RSS, status codes, and request headers.
 
 use std::collections::{HashMap, VecDeque};
@@ -15,9 +15,9 @@ use axum::Router;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
-/// A recorded HTTP request entry in Telescope.
+/// A recorded HTTP request entry in Inspector.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TelescopeEntry {
+pub struct InspectorEntry {
     /// Unique identifier for this request trace.
     pub id: String,
     /// ISO 8601 / RFC 3339 timestamp.
@@ -38,9 +38,9 @@ pub struct TelescopeEntry {
     pub headers: HashMap<String, String>,
 }
 
-/// Telescope aggregated statistics summary.
+/// Inspector aggregated statistics summary.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct TelescopeSummary {
+pub struct InspectorSummary {
     pub total_requests: usize,
     pub avg_duration_ms: f64,
     pub p95_duration_ms: f64,
@@ -49,21 +49,21 @@ pub struct TelescopeSummary {
     pub memory_rss_bytes: Option<u64>,
 }
 
-/// Configuration settings for Telescope.
+/// Configuration settings for Inspector.
 #[derive(Debug, Clone)]
-pub struct TelescopeConfig {
+pub struct InspectorConfig {
     /// Maximum number of requests kept in the ring buffer.
     pub capacity: usize,
     /// Ignored path prefixes that should not be recorded.
     pub ignore_paths: Vec<String>,
 }
 
-impl Default for TelescopeConfig {
+impl Default for InspectorConfig {
     fn default() -> Self {
         Self {
             capacity: 250,
             ignore_paths: vec![
-                "/__syathir/telescope".to_string(),
+                "/__syathir/inspector".to_string(),
                 "/metrics".to_string(),
                 "/healthz".to_string(),
                 "/readyz".to_string(),
@@ -73,21 +73,21 @@ impl Default for TelescopeConfig {
     }
 }
 
-/// Syathir Telescope in-memory recorder and inspector.
-pub struct Telescope {
-    config: TelescopeConfig,
-    entries: RwLock<VecDeque<TelescopeEntry>>,
+/// Syathir Inspector in-memory recorder and inspector.
+pub struct Inspector {
+    config: InspectorConfig,
+    entries: RwLock<VecDeque<InspectorEntry>>,
 }
 
-impl Default for Telescope {
+impl Default for Inspector {
     fn default() -> Self {
-        Self::new(TelescopeConfig::default())
+        Self::new(InspectorConfig::default())
     }
 }
 
-impl Telescope {
-    /// Create a new Telescope instance with custom configuration.
-    pub fn new(config: TelescopeConfig) -> Self {
+impl Inspector {
+    /// Create a new Inspector instance with custom configuration.
+    pub fn new(config: InspectorConfig) -> Self {
         Self {
             config,
             entries: RwLock::new(VecDeque::new()),
@@ -95,7 +95,7 @@ impl Telescope {
     }
 
     /// Record a new request entry into the ring buffer.
-    pub async fn record(&self, entry: TelescopeEntry) {
+    pub async fn record(&self, entry: InspectorEntry) {
         if self.config.capacity == 0 {
             return;
         }
@@ -107,7 +107,7 @@ impl Telescope {
     }
 
     /// Fetch all recorded entries in reverse chronological order (newest first).
-    pub async fn entries(&self) -> Vec<TelescopeEntry> {
+    pub async fn entries(&self) -> Vec<InspectorEntry> {
         let lock = self.entries.read().await;
         lock.iter().rev().cloned().collect()
     }
@@ -129,11 +129,11 @@ impl Telescope {
     }
 
     /// Compute summary statistics across all recorded entries.
-    pub async fn summary(&self) -> TelescopeSummary {
+    pub async fn summary(&self) -> InspectorSummary {
         let lock = self.entries.read().await;
         let total = lock.len();
         if total == 0 {
-            return TelescopeSummary {
+            return InspectorSummary {
                 memory_rss_bytes: current_memory_rss(),
                 ..Default::default()
             };
@@ -151,7 +151,7 @@ impl Telescope {
         let error_count = lock.iter().filter(|e| e.status >= 400).count();
         let error_rate = ((error_count as f64) / (total as f64)) * 100.0;
 
-        TelescopeSummary {
+        InspectorSummary {
             total_requests: total,
             avg_duration_ms: (avg * 100.0).round() / 100.0,
             p95_duration_ms: (p95 * 100.0).round() / 100.0,
@@ -256,16 +256,16 @@ fn sanitize_uri(uri_str: &str) -> String {
     }
 }
 
-/// Telescope middleware that captures request & response execution metrics.
-pub async fn telescope_middleware(
-    State(telescope): State<Arc<Telescope>>,
+/// Inspector middleware that captures request & response execution metrics.
+pub async fn inspector_middleware(
+    State(inspector): State<Arc<Inspector>>,
     req: axum::extract::Request,
     next: Next,
 ) -> Response {
     let path = req.uri().path();
 
     // Skip ignored paths
-    if telescope
+    if inspector
         .config
         .ignore_paths
         .iter()
@@ -331,7 +331,7 @@ pub async fn telescope_middleware(
 
     let memory_bytes = current_memory_rss();
 
-    let entry = TelescopeEntry {
+    let entry = InspectorEntry {
         id,
         timestamp,
         method,
@@ -343,7 +343,7 @@ pub async fn telescope_middleware(
         headers,
     };
 
-    let recorder = telescope.clone();
+    let recorder = inspector.clone();
     tokio::spawn(async move {
         recorder.record(entry).await;
     });
@@ -351,7 +351,7 @@ pub async fn telescope_middleware(
     response
 }
 
-/// Query parameters for filtering Telescope API entries.
+/// Query parameters for filtering Inspector API entries.
 #[derive(Debug, Deserialize)]
 pub struct EntriesQuery {
     pub method: Option<String>,
@@ -361,19 +361,19 @@ pub struct EntriesQuery {
 
 #[derive(Serialize)]
 pub struct EntriesResponse {
-    pub entries: Vec<TelescopeEntry>,
-    pub summary: TelescopeSummary,
+    pub entries: Vec<InspectorEntry>,
+    pub summary: InspectorSummary,
 }
 
-/// Returns Telescope API entries matching query parameters.
-pub async fn telescope_api_entries(
-    State(telescope): State<Arc<Telescope>>,
+/// Returns Inspector API entries matching query parameters.
+pub async fn inspector_api_entries(
+    State(inspector): State<Arc<Inspector>>,
     Query(query): Query<EntriesQuery>,
 ) -> Json<EntriesResponse> {
-    let all = telescope.entries().await;
-    let summary = telescope.summary().await;
+    let all = inspector.entries().await;
+    let summary = inspector.summary().await;
 
-    let filtered: Vec<TelescopeEntry> = all
+    let filtered: Vec<InspectorEntry> = all
         .into_iter()
         .filter(|e| {
             if let Some(ref m) = query.method {
@@ -406,20 +406,20 @@ pub async fn telescope_api_entries(
     })
 }
 
-/// Clears all entries from the Telescope recorder.
-pub async fn telescope_api_clear(State(telescope): State<Arc<Telescope>>) -> impl IntoResponse {
-    telescope.clear().await;
+/// Clears all entries from the Inspector recorder.
+pub async fn inspector_api_clear(State(inspector): State<Arc<Inspector>>) -> impl IntoResponse {
+    inspector.clear().await;
     (StatusCode::OK, Json(serde_json::json!({ "cleared": true })))
 }
 
-/// Serves the standalone, zero-dependency dark-mode Telescope HTML dashboard.
-pub async fn telescope_dashboard() -> impl IntoResponse {
+/// Serves the standalone, zero-dependency dark-mode Inspector HTML dashboard.
+pub async fn inspector_dashboard() -> impl IntoResponse {
     let html = r##"<!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Syathir Telescope — Profiler & DevTools</title>
+  <title>Syathir Inspector — Profiler & DevTools</title>
   <style>
     :root {
       --bg: #090d16;
@@ -670,7 +670,7 @@ pub async fn telescope_dashboard() -> impl IntoResponse {
       <div class="logo">S</div>
       <div>
         <div style="display:flex; align-items:center; gap:0.5rem;">
-          <span class="title">Syathir Telescope</span>
+          <span class="title">Syathir Inspector</span>
           <span class="badge badge-dev">v1.0 Profiler</span>
         </div>
         <p style="font-size: 11px; color: var(--text-muted);">Real-Time Monolith Introspection Engine</p>
@@ -778,7 +778,7 @@ pub async fn telescope_dashboard() -> impl IntoResponse {
       const method = document.getElementById('method-select').value;
       const status = document.getElementById('status-select').value;
 
-      let url = '/__syathir/telescope/api/entries?';
+      let url = '/__syathir/inspector/api/entries?';
       if (search) url += `search=${encodeURIComponent(search)}&`;
       if (method) url += `method=${encodeURIComponent(method)}&`;
       if (status) url += `status=${encodeURIComponent(status)}&`;
@@ -799,7 +799,7 @@ pub async fn telescope_dashboard() -> impl IntoResponse {
 
         renderTable(data.entries);
       } catch (e) {
-        console.error("Failed to load telescope entries:", e);
+        console.error("Failed to load inspector entries:", e);
       }
     }
 
@@ -865,7 +865,7 @@ pub async fn telescope_dashboard() -> impl IntoResponse {
 
     async function clearEntries() {
       if (!confirm("Clear all recorded request logs?")) return;
-      await fetch('/__syathir/telescope/api/clear', { method: 'DELETE' });
+      await fetch('/__syathir/inspector/api/clear', { method: 'DELETE' });
       fetchEntries();
     }
 
@@ -893,13 +893,13 @@ pub async fn telescope_dashboard() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], Html(html))
 }
 
-/// Mounts the Syathir Telescope dashboard and API endpoints into an Axum router.
-pub fn telescope_routes(telescope: Arc<Telescope>) -> Router {
+/// Mounts the Syathir Inspector dashboard and API endpoints into an Axum router.
+pub fn inspector_routes(inspector: Arc<Inspector>) -> Router {
     Router::new()
-        .route("/__syathir/telescope", get(telescope_dashboard))
-        .route("/__syathir/telescope/api/entries", get(telescope_api_entries))
-        .route("/__syathir/telescope/api/clear", delete(telescope_api_clear))
-        .with_state(telescope)
+        .route("/__syathir/inspector", get(inspector_dashboard))
+        .route("/__syathir/inspector/api/entries", get(inspector_api_entries))
+        .route("/__syathir/inspector/api/clear", delete(inspector_api_clear))
+        .with_state(inspector)
 }
 
 #[cfg(test)]
@@ -907,18 +907,18 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn test_telescope_ring_buffer() {
-        let telescope = Telescope::new(TelescopeConfig {
+    async fn test_inspector_ring_buffer() {
+        let inspector = Inspector::new(InspectorConfig {
             capacity: 3,
             ignore_paths: vec![],
         });
 
-        assert_eq!(telescope.len().await, 0);
-        assert!(telescope.is_empty().await);
+        assert_eq!(inspector.len().await, 0);
+        assert!(inspector.is_empty().await);
 
         for i in 1..=5 {
-            telescope
-                .record(TelescopeEntry {
+            inspector
+                .record(InspectorEntry {
                     id: format!("req-{}", i),
                     timestamp: "2026-10-26T00:00:00Z".to_string(),
                     method: "GET".to_string(),
@@ -932,28 +932,28 @@ mod tests {
                 .await;
         }
 
-        assert_eq!(telescope.len().await, 3);
-        let entries = telescope.entries().await;
+        assert_eq!(inspector.len().await, 3);
+        let entries = inspector.entries().await;
         assert_eq!(entries[0].id, "req-5");
         assert_eq!(entries[1].id, "req-4");
         assert_eq!(entries[2].id, "req-3");
 
-        let summary = telescope.summary().await;
+        let summary = inspector.summary().await;
         assert_eq!(summary.total_requests, 3);
         assert_eq!(summary.error_count, 0);
 
-        telescope.clear().await;
-        assert_eq!(telescope.len().await, 0);
+        inspector.clear().await;
+        assert_eq!(inspector.len().await, 0);
     }
 
     #[tokio::test]
-    async fn test_telescope_zero_capacity_is_noop() {
-        let telescope = Telescope::new(TelescopeConfig {
+    async fn test_inspector_zero_capacity_is_noop() {
+        let inspector = Inspector::new(InspectorConfig {
             capacity: 0,
             ignore_paths: vec![],
         });
-        telescope
-            .record(TelescopeEntry {
+        inspector
+            .record(InspectorEntry {
                 id: "req-1".to_string(),
                 timestamp: "2026-10-26T00:00:00Z".to_string(),
                 method: "GET".to_string(),
@@ -965,7 +965,7 @@ mod tests {
                 headers: HashMap::new(),
             })
             .await;
-        assert_eq!(telescope.len().await, 0);
+        assert_eq!(inspector.len().await, 0);
     }
 
     #[test]

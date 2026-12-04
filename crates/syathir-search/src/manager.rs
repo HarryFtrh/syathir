@@ -1,4 +1,4 @@
-//! Scout manager coordinating search engine drivers and queries.
+//! Search manager coordinating search engine drivers and queries.
 
 use std::sync::Arc;
 use syathir_core::Result;
@@ -14,42 +14,42 @@ use crate::query::{RawSearchResult, SearchQuery};
 
 /// Main entrypoint for full-text search operations in Syathir.
 #[derive(Clone)]
-pub struct Scout {
+pub struct Search {
     engine: Arc<dyn SearchEngine>,
 }
 
-impl Scout {
-    /// Create a new `Scout` manager with a custom search engine.
+impl Search {
+    /// Create a new `Search` manager with a custom search engine.
     pub fn new(engine: Arc<dyn SearchEngine>) -> Self {
         Self { engine }
     }
 
     /// Create an isolated testing fake with recording and assertion capabilities.
-    pub fn fake() -> (Self, Arc<crate::fake::ScoutFake>) {
-        let fake = Arc::new(crate::fake::ScoutFake::new());
-        let scout = Self::new(fake.clone());
-        (scout, fake)
+    pub fn fake() -> (Self, Arc<crate::fake::SearchFake>) {
+        let fake = Arc::new(crate::fake::SearchFake::new());
+        let search = Self::new(fake.clone());
+        (search, fake)
     }
 
-    /// Create a Scout manager with the in-memory engine (zero external dependencies).
+    /// Create a Search manager with the in-memory engine (zero external dependencies).
     pub fn memory() -> Self {
         Self::new(Arc::new(MemoryEngine::new()))
     }
 
-    /// Create a Scout manager with the database-backed engine.
+    /// Create a Search manager with the database-backed engine.
     #[cfg(feature = "database")]
     pub fn database(db: sea_orm::DatabaseConnection) -> Self {
         Self::new(Arc::new(DatabaseEngine::new(db)))
     }
 
-    /// Create a Scout manager with the Meilisearch HTTP REST engine.
+    /// Create a Search manager with the Meilisearch HTTP REST engine.
     #[cfg(feature = "meilisearch")]
     pub fn meilisearch(host: impl Into<String>, api_key: Option<String>) -> Self {
         Self::new(Arc::new(MeilisearchEngine::new(host, api_key)))
     }
 
-    /// Create a Scout manager automatically configured from [`syathir_core::config::ScoutConfig`].
-    pub fn from_config(config: &syathir_core::config::ScoutConfig) -> Self {
+    /// Create a Search manager automatically configured from [`syathir_core::config::SearchConfig`].
+    pub fn from_config(config: &syathir_core::config::SearchConfig) -> Self {
         #[cfg(feature = "meilisearch")]
         if config.driver.eq_ignore_ascii_case("meilisearch") {
             return Self::meilisearch(&config.meilisearch_host, config.meilisearch_api_key.clone());
@@ -58,7 +58,7 @@ impl Scout {
         #[cfg(not(feature = "meilisearch"))]
         if config.driver.eq_ignore_ascii_case("meilisearch") {
             tracing::warn!(
-                "SCOUT_DRIVER is configured as 'meilisearch' but the 'meilisearch' Cargo feature is disabled. Falling back to in-memory search."
+                "SEARCH_DRIVER is configured as 'meilisearch' but the 'meilisearch' Cargo feature is disabled. Falling back to in-memory search."
             );
         }
 

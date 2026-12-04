@@ -11,7 +11,7 @@ description = "Auth for Syathir — bearer tokens, extractors, Gate/Policy"
 
 [features]
 default = []
-socialite = ["dep:reqwest"]
+oauth = ["dep:reqwest"]
 database = ["dep:sea-orm"]
 
 [dependencies]

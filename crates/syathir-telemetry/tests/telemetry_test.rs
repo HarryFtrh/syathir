@@ -5,8 +5,8 @@ use axum::routing::get;
 use axum::Router;
 use std::sync::Arc;
 use syathir_telemetry::{
-    metrics_handler, metrics_middleware, request_id_middleware, telescope_middleware,
-    telescope_routes, MetricsRegistry, Telescope, REQUEST_ID_HEADER,
+    metrics_handler, metrics_middleware, request_id_middleware, inspector_middleware,
+    inspector_routes, MetricsRegistry, Inspector, REQUEST_ID_HEADER,
 };
 use tower::ServiceExt;
 
@@ -130,13 +130,13 @@ async fn test_prometheus_metrics_and_endpoint() {
 }
 
 #[tokio::test]
-async fn test_telescope_dashboard_and_middleware() {
-    let telescope = Arc::new(Telescope::default());
+async fn test_inspector_dashboard_and_middleware() {
+    let inspector = Arc::new(Inspector::default());
 
     let app = Router::new()
         .route("/api/users", get(|| async { "user-list" }))
-        .merge(telescope_routes(telescope.clone()))
-        .layer(from_fn_with_state(telescope.clone(), telescope_middleware));
+        .merge(inspector_routes(inspector.clone()))
+        .layer(from_fn_with_state(inspector.clone(), inspector_middleware));
 
     // Hit the user endpoint
     let req = Request::builder()
@@ -150,21 +150,21 @@ async fn test_telescope_dashboard_and_middleware() {
     // Yield to allow background recorder task to record
     tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
 
-    // Hit /__syathir/telescope dashboard HTML
+    // Hit /__syathir/inspector dashboard HTML
     let dash_req = Request::builder()
-        .uri("/__syathir/telescope")
+        .uri("/__syathir/inspector")
         .body(Body::empty())
         .unwrap();
     let dash_res = app.clone().oneshot(dash_req).await.unwrap();
     assert_eq!(dash_res.status(), StatusCode::OK);
     let html_bytes = axum::body::to_bytes(dash_res.into_body(), 50000).await.unwrap();
     let html_str = String::from_utf8(html_bytes.to_vec()).unwrap();
-    assert!(html_str.contains("Syathir Telescope"));
+    assert!(html_str.contains("Syathir Inspector"));
     assert!(html_str.contains("Real-Time Monolith Introspection Engine"));
 
-    // Hit /__syathir/telescope/api/entries
+    // Hit /__syathir/inspector/api/entries
     let api_req = Request::builder()
-        .uri("/__syathir/telescope/api/entries")
+        .uri("/__syathir/inspector/api/entries")
         .body(Body::empty())
         .unwrap();
     let api_res = app.clone().oneshot(api_req).await.unwrap();

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use syathir_scout::{
-    DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob, Scout, SearchEngine, SearchQuery,
+use syathir_search::{
+    DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob, Search, SearchEngine, SearchQuery,
     SearchResult, Searchable,
 };
 
@@ -36,8 +36,8 @@ impl Searchable for Product {
 }
 
 #[tokio::test]
-async fn test_scout_memory_engine_crud_and_search() {
-    let scout = Scout::memory();
+async fn test_search_memory_engine_crud_and_search() {
+    let search = Search::memory();
 
     let p1 = Product {
         id: 1,
@@ -66,29 +66,29 @@ async fn test_scout_memory_engine_crud_and_search() {
 
     // Index documents with explicit tenant scopes attached
     let docs = vec![
-        syathir_scout::SearchDocument::from_searchable(&p1).with_scope("tenant", "tenant-alpha"),
-        syathir_scout::SearchDocument::from_searchable(&p2).with_scope("tenant", "tenant-alpha"),
-        syathir_scout::SearchDocument::from_searchable(&p3).with_scope("tenant", "tenant-beta"),
+        syathir_search::SearchDocument::from_searchable(&p1).with_scope("tenant", "tenant-alpha"),
+        syathir_search::SearchDocument::from_searchable(&p2).with_scope("tenant", "tenant-alpha"),
+        syathir_search::SearchDocument::from_searchable(&p3).with_scope("tenant", "tenant-beta"),
     ];
 
-    scout.index_documents("products", &docs).await.unwrap();
+    search.index_documents("products", &docs).await.unwrap();
 
     // 1. Search without tenant scope: finds both Mechanical Keyboards (id 1 and 3)
     let q_all = SearchQuery::for_entity::<Product>("Mechanical Keyboard");
-    let res_all = scout.search(&q_all).await.unwrap();
+    let res_all = search.search(&q_all).await.unwrap();
     assert_eq!(res_all.total, 2);
     assert_eq!(res_all.ids, vec!["1", "3"]);
 
     // 1b. Multi-word tokenized search ("Mechanical Pro") matches "Mechanical Keyboard Pro" (id 1)
     let q_tokenized = SearchQuery::for_entity::<Product>("Mechanical Pro");
-    let res_tokenized = scout.search(&q_tokenized).await.unwrap();
+    let res_tokenized = search.search(&q_tokenized).await.unwrap();
     assert_eq!(res_tokenized.total, 1);
     assert_eq!(res_tokenized.ids, vec!["1"]);
 
     // 2. Strict multi-tenant scoped search: only tenant-alpha
     let q_tenant_a =
         SearchQuery::for_entity::<Product>("Mechanical Keyboard").with_scope("tenant", "tenant-alpha");
-    let res_tenant_a = scout.search(&q_tenant_a).await.unwrap();
+    let res_tenant_a = search.search(&q_tenant_a).await.unwrap();
     assert_eq!(res_tenant_a.total, 1);
     assert_eq!(res_tenant_a.ids, vec!["1"]);
 
@@ -112,7 +112,7 @@ async fn test_scout_memory_engine_crud_and_search() {
 
     // 3. Filter check (category_id = 12)
     let q_filter = SearchQuery::for_entity::<Product>("").filter("category_id", 12);
-    let res_filter = scout.search(&q_filter).await.unwrap();
+    let res_filter = search.search(&q_filter).await.unwrap();
     assert_eq!(res_filter.total, 1);
     assert_eq!(res_filter.ids, vec!["3"]);
 
@@ -121,7 +121,7 @@ async fn test_scout_memory_engine_crud_and_search() {
         .with_scope("tenant", "tenant-alpha")
         .sort_asc("price")
         .paginate(1, 1);
-    let res_sort = scout.search(&q_sort).await.unwrap();
+    let res_sort = search.search(&q_sort).await.unwrap();
     assert_eq!(res_sort.total, 2);
     assert_eq!(res_sort.documents.len(), 1);
     assert_eq!(res_sort.ids, vec!["1"]); // 15000 is cheaper than 25000
@@ -131,23 +131,23 @@ async fn test_scout_memory_engine_crud_and_search() {
         .with_scope("tenant", "tenant-alpha")
         .sort_asc("price")
         .paginate(2, 1);
-    let res_sort_p2 = scout.search(&q_sort_p2).await.unwrap();
+    let res_sort_p2 = search.search(&q_sort_p2).await.unwrap();
     assert_eq!(res_sort_p2.documents.len(), 1);
     assert_eq!(res_sort_p2.ids, vec!["2"]);
 
     // 5. Delete document
-    scout.delete::<Product>(&["1".to_string()]).await.unwrap();
-    let res_after_del = scout.search(&q_tenant_a).await.unwrap();
+    search.delete::<Product>(&["1".to_string()]).await.unwrap();
+    let res_after_del = search.search(&q_tenant_a).await.unwrap();
     assert_eq!(res_after_del.total, 0);
 
     // 6. Flush index
-    scout.flush::<Product>().await.unwrap();
-    let res_after_flush = scout.search(&q_all).await.unwrap();
+    search.flush::<Product>().await.unwrap();
+    let res_after_flush = search.search(&q_all).await.unwrap();
     assert_eq!(res_after_flush.total, 0);
 }
 
 #[tokio::test]
-async fn test_scout_background_jobs_serialization() {
+async fn test_search_background_jobs_serialization() {
     let p = Product {
         id: 101,
         name: "Ibuprofen 400mg".into(),
@@ -157,7 +157,7 @@ async fn test_scout_background_jobs_serialization() {
         tenant_id: "tenant-alpha".into(),
     };
     let doc =
-        syathir_scout::SearchDocument::from_searchable(&p).with_scope("tenant", "tenant-alpha");
+        syathir_search::SearchDocument::from_searchable(&p).with_scope("tenant", "tenant-alpha");
 
     let job = IndexDocumentsJob::new("products", vec![doc]);
     let json_bytes = serde_json::to_string(&job).unwrap();
@@ -167,10 +167,10 @@ async fn test_scout_background_jobs_serialization() {
     assert_eq!(deserialized.index, "products");
     assert_eq!(deserialized.documents.len(), 1);
 
-    let scout = Scout::memory();
-    deserialized.handle(&scout).await.unwrap();
+    let search = Search::memory();
+    deserialized.handle(&search).await.unwrap();
 
-    let res = scout
+    let res = search
         .search(&SearchQuery::new("products", "Ibuprofen"))
         .await
         .unwrap();
@@ -178,8 +178,8 @@ async fn test_scout_background_jobs_serialization() {
 
     // Delete job
     let del_job = DeleteDocumentsJob::new("products", vec!["101".to_string()]);
-    del_job.handle(&scout).await.unwrap();
-    let res2 = scout
+    del_job.handle(&search).await.unwrap();
+    let res2 = search
         .search(&SearchQuery::new("products", "Ibuprofen"))
         .await
         .unwrap();
@@ -187,21 +187,21 @@ async fn test_scout_background_jobs_serialization() {
 
     // Flush job
     let flush_job = FlushIndexJob::new("products");
-    flush_job.handle(&scout).await.unwrap();
+    flush_job.handle(&search).await.unwrap();
 }
 
 #[cfg(feature = "database")]
 #[tokio::test]
-async fn test_scout_database_engine_sqlite() {
+async fn test_search_database_engine_sqlite() {
     use sea_orm::{ConnectOptions, Database};
 
     let mut opts = ConnectOptions::new("sqlite::memory:");
     opts.max_connections(1).min_connections(1).sqlx_logging(false);
     let db = Database::connect(opts).await.unwrap();
-    let engine = syathir_scout::DatabaseEngine::new(db);
+    let engine = syathir_search::DatabaseEngine::new(db);
     engine.ensure_table().await.unwrap();
 
-    let doc = syathir_scout::SearchDocument::new(
+    let doc = syathir_search::SearchDocument::new(
         "10",
         json!({
             "name": "Vitamin C 1000mg",
@@ -236,7 +236,7 @@ async fn test_scout_database_engine_sqlite() {
 }
 
 #[tokio::test]
-async fn test_scout_query_offset_underflow_overflow_safety() {
+async fn test_search_query_offset_underflow_overflow_safety() {
     // 1. page = 0 must not panic from underflow
     let q_zero = SearchQuery {
         index: "items".into(),

@@ -97,8 +97,8 @@ pub use boot::AppEventExt;
 pub use boot::AppI18nExt;
 #[cfg(all(feature = "http", feature = "telemetry"))]
 pub use boot::AppTelemetryExt;
-#[cfg(all(feature = "http", feature = "scout"))]
-pub use boot::AppScoutExt;
+#[cfg(all(feature = "http", feature = "search"))]
+pub use boot::AppSearchExt;
 #[cfg(all(feature = "http", feature = "schedule"))]
 pub use boot::AppScheduleExt;
 #[cfg(feature = "http")]
@@ -138,7 +138,7 @@ pub use syathir_core::contract::{Contract, DomainEvent, ServiceContract};
 pub use syathir_core::{
     current_timestamp_ms, env_bool, env_or, env_parse, env_required, AppConfig, AppState,
     AuthConfig, CacheConfig, Config, CorsConfig, DatabaseConfig, I18nConfig, IsolationScopes,
-    LimiterConfig, MailConfig, QueueConfig, Result, ScoutConfig, ServerConfig, ServiceContainer,
+    LimiterConfig, MailConfig, QueueConfig, Result, SearchConfig, ServerConfig, ServiceContainer,
     StorageConfig, SyathirError, UuidV7,
 };
 #[cfg(feature = "http")]
@@ -161,14 +161,14 @@ pub use syathir_http::{
 };
 #[cfg(feature = "module")]
 pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
-#[cfg(feature = "scout")]
-pub use syathir_scout as scout;
-#[cfg(all(feature = "scout", feature = "meilisearch"))]
-pub use syathir_scout::MeilisearchEngine;
-#[cfg(feature = "scout")]
-pub use syathir_scout::{
+#[cfg(feature = "search")]
+pub use syathir_search as search;
+#[cfg(all(feature = "search", feature = "meilisearch"))]
+pub use syathir_search::MeilisearchEngine;
+#[cfg(feature = "search")]
+pub use syathir_search::{
     DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob,
-    MemoryEngine, RawSearchResult, Scout, ScoutFake, SearchDocument, SearchEngine, SearchHit, SearchQuery,
+    MemoryEngine, RawSearchResult, Search, SearchFake, SearchDocument, SearchEngine, SearchHit, SearchQuery,
     SearchResult, Searchable,
 };
 
@@ -177,9 +177,9 @@ pub use syathir_telemetry as telemetry;
 #[cfg(feature = "telemetry")]
 pub use syathir_telemetry::{
     init_subscriber, metrics_handler, metrics_middleware, request_id_middleware,
-    telescope_dashboard, telescope_middleware, telescope_routes, LogFormat, MetricsRegistry,
-    MetricsRegistry as TelemetryRegistry, RequestId, Telescope, TelescopeConfig, TelescopeEntry,
-    TelescopeSummary, TelemetryConfig, REQUEST_ID_HEADER,
+    inspector_dashboard, inspector_middleware, inspector_routes, LogFormat, MetricsRegistry,
+    MetricsRegistry as TelemetryRegistry, RequestId, Inspector, InspectorConfig, InspectorEntry,
+    InspectorSummary, TelemetryConfig, REQUEST_ID_HEADER,
 };
 
 #[cfg(feature = "limiter")]
@@ -244,14 +244,14 @@ pub mod prelude {
     pub use crate::AppI18nExt;
     #[cfg(all(feature = "http", feature = "telemetry"))]
     pub use crate::AppTelemetryExt;
-    #[cfg(all(feature = "http", feature = "scout"))]
-    pub use crate::AppScoutExt;
+    #[cfg(all(feature = "http", feature = "search"))]
+    pub use crate::AppSearchExt;
     #[cfg(all(feature = "http", feature = "schedule"))]
     pub use crate::AppScheduleExt;
     pub use crate::{
         env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, CacheConfig, Config,
         CorsConfig, DatabaseConfig, I18nConfig, LimiterConfig, MailConfig, QueueConfig, Result,
-        ScoutConfig, ServerConfig, ServiceContainer, StorageConfig, SyathirError, UuidV7,
+        SearchConfig, ServerConfig, ServiceContainer, StorageConfig, SyathirError, UuidV7,
     };
     #[cfg(feature = "http")]
     pub use crate::{AppCoreExt, AppFramework};
@@ -267,7 +267,7 @@ pub mod prelude {
         extract_session_token, generate_reset_token, hash_password, verify_password,
         verify_reset_token, Argon2Hasher, Auth, AuthUser, Credentials, CurrentUser, Hasher,
         LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, SocialProvider,
-        SocialUser, Socialite, ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord,
+        SocialUser, OAuth, ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord,
         JwksKey, JwksSet,
         SESSION_COOKIE_NAME,
     };
@@ -561,12 +561,12 @@ pub mod prelude {
     pub use syathir_schedule::{DatabaseScheduleLockDriver, DEFAULT_SCHEDULE_LOCKS_TABLE};
     #[cfg(all(feature = "schedule", feature = "redis-schedule"))]
     pub use syathir_schedule::RedisScheduleLockDriver;
-    #[cfg(all(feature = "scout", feature = "meilisearch"))]
-    pub use syathir_scout::MeilisearchEngine;
-    #[cfg(feature = "scout")]
-    pub use syathir_scout::{
+    #[cfg(all(feature = "search", feature = "meilisearch"))]
+    pub use syathir_search::MeilisearchEngine;
+    #[cfg(feature = "search")]
+    pub use syathir_search::{
         DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob,
-        MemoryEngine, RawSearchResult, Scout, ScoutFake, SearchDocument, SearchEngine, SearchHit, SearchQuery,
+        MemoryEngine, RawSearchResult, Search, SearchFake, SearchDocument, SearchEngine, SearchHit, SearchQuery,
         SearchResult, Searchable,
     };
     #[cfg(feature = "seeder")]
@@ -582,10 +582,10 @@ pub mod prelude {
     #[cfg(feature = "telemetry")]
     pub use syathir_telemetry::{
         build_otlp_json_payload, init_subscriber, metrics_handler, metrics_middleware,
-        request_id_middleware, telescope_dashboard, telescope_middleware, telescope_routes,
+        request_id_middleware, inspector_dashboard, inspector_middleware, inspector_routes,
         LogFormat, MetricsRegistry, MetricsRegistry as TelemetryRegistry, OtlpConfig,
-        OtlpExporterHandle, OtlpLayer, OtlpSpanBuffer, OtlpSpanData, RequestId, Telescope,
-        TelescopeConfig, TelescopeEntry, TelescopeSummary, TelemetryConfig, REQUEST_ID_HEADER,
+        OtlpExporterHandle, OtlpLayer, OtlpSpanBuffer, OtlpSpanData, RequestId, Inspector,
+        InspectorConfig, InspectorEntry, InspectorSummary, TelemetryConfig, REQUEST_ID_HEADER,
     };
     #[cfg(feature = "validation")]
     pub use syathir_validation::{

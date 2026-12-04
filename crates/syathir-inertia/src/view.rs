@@ -914,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn test_view_blade_layout_inheritance() {
+    fn test_view_template_layout_inheritance() {
         let engine = ViewEngine::new();
         engine.register(
             "layouts.master",

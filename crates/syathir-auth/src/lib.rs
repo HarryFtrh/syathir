@@ -11,7 +11,7 @@ pub mod rbac;
 pub mod reset;
 pub mod routes;
 pub mod session;
-pub mod socialite;
+pub mod oauth;
 pub mod throttle;
 pub mod token;
 pub mod totp;
@@ -41,7 +41,7 @@ pub use routes::{
 pub use session::{
     build_clear_session_cookie, build_session_cookie, extract_session_token, SESSION_COOKIE_NAME,
 };
-pub use socialite::{SocialProvider, SocialUser, Socialite};
+pub use oauth::{SocialProvider, SocialUser, OAuth};
 pub use throttle::{LoginThrottler, ThrottleConfig};
 pub use token::{MemoryTokenStore, TokenStore};
 #[cfg(feature = "database")]
@@ -551,7 +551,7 @@ impl Auth {
     /// [`DatabaseTokenStore`].
     ///
     /// Persists users and hashed opaque tokens across restarts and shares sessions across
-    /// multiple horizontally-scaled instances. Call [`Auth::from_database_ready`] if you also
+    /// multiple queue_monitortally-scaled instances. Call [`Auth::from_database_ready`] if you also
     /// want the `users` and `auth_tokens` tables ensured automatically at startup.
     pub fn from_database(db: Arc<sea_orm::DatabaseConnection>) -> Self {
         let users = Arc::new(DatabaseUserProvider::new((*db).clone()));

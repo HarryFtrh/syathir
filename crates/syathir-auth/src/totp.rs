@@ -31,7 +31,7 @@ pub const MAX_GLOBAL_TOTP_CACHE_SIZE: usize = 10_000;
 /// instantiates `Totp::new(secret)` per HTTP request, replayed time-steps within the same
 /// process are automatically rejected (RFC 6238 §5.2).
 ///
-/// For multi-node horizontal deployments, use [`Totp::verify_with_step_tracker`] backed by
+/// For multi-node queue_monitortal deployments, use [`Totp::verify_with_step_tracker`] backed by
 /// your database or Redis cache.
 static GLOBAL_TOTP_STEPS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, u64>>,

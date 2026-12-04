@@ -149,8 +149,8 @@ pub const DEFAULT_AUTH_THROTTLE_WINDOW_SECS: u64 = 60;
 pub const DEFAULT_AUTH_THROTTLE_LOCKOUT_SECS: u64 = 900;
 /// Default database notification table name.
 pub const DEFAULT_NOTIFICATIONS_TABLE_NAME: &str = "_syathir_notifications";
-/// Default Scout full-text search driver.
-pub const DEFAULT_SCOUT_DRIVER: &str = "memory";
+/// Default Search full-text search driver.
+pub const DEFAULT_SEARCH_DRIVER: &str = "memory";
 /// Default Meilisearch HTTP host.
 pub const DEFAULT_MEILISEARCH_HOST: &str = "http://localhost:7700";
 
@@ -618,15 +618,15 @@ impl CorsConfig {
     }
 }
 
-/// Full-text search (Scout) configuration.
+/// Full-text search (Search) configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ScoutConfig {
+pub struct SearchConfig {
     pub driver: String,
     pub meilisearch_host: String,
     pub meilisearch_api_key: Option<String>,
 }
 
-impl Default for ScoutConfig {
+impl Default for SearchConfig {
     fn default() -> Self {
         let meilisearch_host = env::var("MEILISEARCH_HOST")
             .or_else(|_| env::var("MEILISEARCH_URL"))
@@ -636,7 +636,7 @@ impl Default for ScoutConfig {
             .ok()
             .filter(|s| !s.trim().is_empty());
         Self {
-            driver: env_or("SCOUT_DRIVER", DEFAULT_SCOUT_DRIVER),
+            driver: env_or("SEARCH_DRIVER", DEFAULT_SEARCH_DRIVER),
             meilisearch_host,
             meilisearch_api_key,
         }
@@ -700,7 +700,7 @@ pub struct AppConfig {
     pub limiter: LimiterConfig,
     pub i18n: I18nConfig,
     pub cors: CorsConfig,
-    pub scout: ScoutConfig,
+    pub search: SearchConfig,
     pub security: SecurityConfig,
 }
 
@@ -795,7 +795,7 @@ impl AppConfig {
         };
         let i18n = I18nConfig::default();
         let cors = CorsConfig::from_env();
-        let scout = ScoutConfig::default();
+        let search = SearchConfig::default();
         let security = SecurityConfig {
             body_limit_bytes: env_parse("APP_BODY_LIMIT_BYTES", DEFAULT_BODY_LIMIT_BYTES)?,
             hsts_max_age_secs: env_parse("SECURITY_HSTS_MAX_AGE", DEFAULT_HSTS_MAX_AGE_SECS)?,
@@ -813,7 +813,7 @@ impl AppConfig {
             limiter,
             i18n,
             cors,
-            scout,
+            search,
             security,
         })
     }
@@ -868,7 +868,7 @@ mod tests {
         assert_eq!(cfg.queue.default_queue, "default");
         assert_eq!(cfg.storage.default_disk, "local");
         assert_eq!(cfg.mail.driver, "log");
-        assert_eq!(cfg.scout.driver, "memory");
+        assert_eq!(cfg.search.driver, "memory");
     }
 
     #[test]

@@ -35,7 +35,7 @@ pub trait SoftDeleteQuery<E: EntityTrait> {
     /// Filter to include ONLY soft-deleted records (`deleted_at IS NOT NULL`).
     fn filter_trashed<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self;
 
-    /// Alias for `filter_active`, matching Laravel Eloquent `withoutTrashed()`.
+    /// Alias for `filter_active`, matching Laravel ActiveRecord `withoutTrashed()`.
     fn without_trashed<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self
     where
         Self: Sized,
@@ -43,7 +43,7 @@ pub trait SoftDeleteQuery<E: EntityTrait> {
         self.filter_active(deleted_at_col)
     }
 
-    /// Alias for `filter_trashed`, matching Laravel Eloquent `onlyTrashed()`.
+    /// Alias for `filter_trashed`, matching Laravel ActiveRecord `onlyTrashed()`.
     fn only_trashed<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self
     where
         Self: Sized,
@@ -51,7 +51,7 @@ pub trait SoftDeleteQuery<E: EntityTrait> {
         self.filter_trashed(deleted_at_col)
     }
 
-    /// Include both active and trashed records without additional filtering, matching Laravel Eloquent `withTrashed()`.
+    /// Include both active and trashed records without additional filtering, matching Laravel ActiveRecord `withTrashed()`.
     fn with_trashed(self) -> Self
     where
         Self: Sized,

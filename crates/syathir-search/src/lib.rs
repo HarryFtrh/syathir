@@ -1,4 +1,4 @@
-//! Syathir Scout — full-text search driver abstraction for Rust (inspired by Laravel Scout).
+//! Syathir Search — full-text search driver abstraction for Rust (inspired by Laravel Search).
 //!
 //! Provides a clean, driver-based solution for adding full-text search to your entities and models.
 //!
@@ -28,7 +28,7 @@ pub use engines::DatabaseEngine;
 #[cfg(feature = "meilisearch")]
 pub use engines::MeilisearchEngine;
 pub use engines::MemoryEngine;
-pub use fake::ScoutFake;
+pub use fake::SearchFake;
 pub use jobs::{DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob};
-pub use manager::Scout;
+pub use manager::Search;
 pub use query::{RawSearchResult, SearchHit, SearchQuery, SearchResult};

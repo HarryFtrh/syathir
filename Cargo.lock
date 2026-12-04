@@ -3073,7 +3073,7 @@ dependencies = [
  "syathir-orm",
  "syathir-queue",
  "syathir-schedule",
- "syathir-scout",
+ "syathir-search",
  "syathir-storage",
  "syathir-telemetry",
  "syathir-test",
@@ -3146,7 +3146,7 @@ dependencies = [
  "syathir-orm",
  "syathir-queue",
  "syathir-schedule",
- "syathir-scout",
+ "syathir-search",
  "tempfile",
  "tokio",
  "uuid",
@@ -3384,7 +3384,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "syathir-scout"
+name = "syathir-search"
 version = "0.1.0"
 dependencies = [
  "async-trait",

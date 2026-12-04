@@ -12,7 +12,7 @@ pub mod metrics;
 pub mod otlp;
 pub mod request_id;
 pub mod subscriber;
-pub mod telescope;
+pub mod inspector;
 
 pub use handler::{metrics_handler, metrics_middleware};
 pub use metrics::MetricsRegistry;
@@ -26,7 +26,7 @@ pub use request_id::{
 };
 pub use subscriber::{init_subscriber, LogFormat, TelemetryConfig};
 pub use syathir_core::{W3cBaggage, W3cTraceContext};
-pub use telescope::{
-    telescope_dashboard, telescope_middleware, telescope_routes, Telescope, TelescopeConfig,
-    TelescopeEntry, TelescopeSummary,
+pub use inspector::{
+    inspector_dashboard, inspector_middleware, inspector_routes, Inspector, InspectorConfig,
+    InspectorEntry, InspectorSummary,
 };

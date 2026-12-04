@@ -28,7 +28,7 @@ impl QueueDashboardState {
     }
 }
 
-/// Create an Axum router mounted with the complete Horizon-style Queue Dashboard and APIs.
+/// Create an Axum router mounted with the complete Queue Monitor Queue Dashboard and APIs.
 pub fn queue_dashboard_routes(state: QueueDashboardState) -> Router {
     Router::new()
         .route("/dashboard", get(dashboard_html_handler))
@@ -109,7 +109,7 @@ async fn api_retry_handler(
     }
 }
 
-/// Render modern self-contained HTML for Syathir Horizon Queue Dashboard.
+/// Render modern self-contained HTML for Syathir QueueMonitor Queue Dashboard.
 pub fn render_queue_dashboard_html(
     app_name: &str,
     stats: &QueueStats,

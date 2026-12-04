@@ -17,7 +17,7 @@ members = [
     "crates/syathir-module",
     "crates/syathir-cli",
     "crates/syathir-inertia",
-    "crates/syathir-scout",
+    "crates/syathir-search",
     "crates/syathir-cache",
     "crates/syathir-telemetry",
     "crates/syathir-limiter",
@@ -44,7 +44,7 @@ default-members = [
     "crates/syathir-module",
     "crates/syathir-cli",
     "crates/syathir-inertia",
-    "crates/syathir-scout",
+    "crates/syathir-search",
     "crates/syathir-cache",
     "crates/syathir-telemetry",
     "crates/syathir-limiter",
@@ -90,7 +90,7 @@ syathir-schedule = { version = "0.1.0", path = "crates/syathir-schedule" }
 syathir-mail = { version = "0.1.0", path = "crates/syathir-mail" }
 syathir-notify = { version = "0.1.0", path = "crates/syathir-notify" }
 syathir-module = { version = "0.1.0", path = "crates/syathir-module" }
-syathir-scout = { version = "0.1.0", path = "crates/syathir-scout" }
+syathir-search = { version = "0.1.0", path = "crates/syathir-search" }
 syathir-cache = { version = "0.1.0", path = "crates/syathir-cache" }
 syathir-telemetry = { version = "0.1.0", path = "crates/syathir-telemetry" }
 syathir-limiter = { version = "0.1.0", path = "crates/syathir-limiter" }

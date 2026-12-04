@@ -51,7 +51,7 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str, _proxy: &str) -> Resul
             let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
             if is_api {
                 format!(
-                    r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Scout/Storage)
+                    r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
 syathir = {{ path = "{clean}", default-features = false, features = ["http", "auth", "database-auth", "orm", "validation", "module", "resource", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
 # Switch to full web stack when needed:
 # syathir = {{ path = "{clean}" }}"#
@@ -59,19 +59,19 @@ syathir = {{ path = "{clean}", default-features = false, features = ["http", "au
             } else {
                 format!(
                     r#"syathir = {{ path = "{clean}" }}
-# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, Socialite) when needed:
+# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, OAuth) when needed:
 # syathir = {{ path = "{clean}", features = ["full"] }}"#
                 )
             }
         } else if is_api {
-            r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Scout/Storage)
+            r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
 syathir = { version = "0.1", default-features = false, features = ["http", "auth", "database-auth", "orm", "validation", "module", "resource", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }
 # Switch to full web stack when needed:
 # syathir = "0.1""#
                 .to_string()
         } else {
             r#"syathir = "0.1"
-# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, Socialite) when needed:
+# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, OAuth) when needed:
 # syathir = { version = "0.1", features = ["full"] }"#
                 .to_string()
         }

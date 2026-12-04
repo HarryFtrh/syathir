@@ -29,7 +29,7 @@ default = [
     "storage",
     "sign",
     "pipeline",
-    "scout",
+    "search",
     "cache",
     "telemetry",
     "limiter",
@@ -46,10 +46,10 @@ default = [
     "database-cache",
     "database-limiter",
 ]
-full = ["default", "production-drivers", "socialite", "redis-schedule"]
+full = ["default", "production-drivers", "oauth", "redis-schedule"]
 
 http = ["dep:syathir-http", "dep:axum"]
-scout = ["dep:syathir-scout"]
+search = ["dep:syathir-search"]
 cache = ["dep:syathir-cache"]
 database-cache = ["cache", "syathir-cache/database-driver", "orm"]
 telemetry = ["dep:syathir-telemetry"]
@@ -63,7 +63,7 @@ macros = ["dep:syathir-macros"]
 database-feature = ["feature", "syathir-feature/database", "orm"]
 auth = ["dep:syathir-auth", "http"]
 database-auth = ["auth", "syathir-auth/database", "orm"]
-socialite = ["auth", "syathir-auth/socialite"]
+oauth = ["auth", "syathir-auth/oauth"]
 orm = ["dep:syathir-orm"]
 sqlite = ["orm", "syathir-orm/sqlite"]
 postgres = ["orm", "syathir-orm/postgres"]
@@ -91,7 +91,7 @@ redis = ["redis-queue", "redis-cache", "redis-limiter"]
 redis-queue = ["queue", "syathir-queue/redis-driver"]
 redis-cache = ["cache", "syathir-cache/redis-driver"]
 redis-limiter = ["limiter", "syathir-limiter/redis-driver"]
-meilisearch = ["scout", "syathir-scout/meilisearch"]
+meilisearch = ["search", "syathir-search/meilisearch"]
 database-queue = ["queue", "orm", "syathir-queue/database-driver"]
 database-notification = ["notify", "orm", "syathir-notify/database-channel"]
 
@@ -110,7 +110,7 @@ syathir-schedule = { workspace = true, optional = true }
 syathir-mail = { workspace = true, optional = true }
 syathir-notify = { workspace = true, optional = true }
 syathir-module = { workspace = true, optional = true }
-syathir-scout = { workspace = true, optional = true }
+syathir-search = { workspace = true, optional = true }
 syathir-cache = { workspace = true, optional = true }
 syathir-telemetry = { workspace = true, optional = true }
 syathir-limiter = { workspace = true, optional = true }

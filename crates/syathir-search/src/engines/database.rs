@@ -35,14 +35,14 @@ impl DatabaseEngine {
         }
     }
 
-    /// Ensure the internal `scout_documents` table exists.
+    /// Ensure the internal `search_documents` table exists.
     pub async fn ensure_table(&self) -> Result<()> {
         let backend = self.db.get_database_backend();
 
         let ddl = match backend {
             DatabaseBackend::Postgres => {
                 r#"
-                CREATE TABLE IF NOT EXISTS scout_documents (
+                CREATE TABLE IF NOT EXISTS search_documents (
                     index_name VARCHAR(128) NOT NULL,
                     document_id VARCHAR(128) NOT NULL,
                     tenant_id VARCHAR(128) NOT NULL DEFAULT '',
@@ -52,13 +52,13 @@ impl DatabaseEngine {
                     search_text TEXT NOT NULL,
                     PRIMARY KEY (index_name, tenant_id, document_id)
                 );
-                CREATE INDEX IF NOT EXISTS idx_scout_search_text ON scout_documents USING gin(to_tsvector('simple', search_text));
-                CREATE INDEX IF NOT EXISTS idx_scout_scopes ON scout_documents (index_name, tenant_id, location_id);
+                CREATE INDEX IF NOT EXISTS idx_search_search_text ON search_documents USING gin(to_tsvector('simple', search_text));
+                CREATE INDEX IF NOT EXISTS idx_search_scopes ON search_documents (index_name, tenant_id, location_id);
                 "#
             }
             DatabaseBackend::MySql => {
                 r#"
-                CREATE TABLE IF NOT EXISTS scout_documents (
+                CREATE TABLE IF NOT EXISTS search_documents (
                     index_name VARCHAR(128) NOT NULL,
                     document_id VARCHAR(128) NOT NULL,
                     tenant_id VARCHAR(128) NOT NULL DEFAULT '',
@@ -67,13 +67,13 @@ impl DatabaseEngine {
                     fields_json TEXT NOT NULL,
                     search_text TEXT NOT NULL,
                     PRIMARY KEY (index_name, tenant_id, document_id),
-                    INDEX idx_scout_scopes (index_name, tenant_id, location_id)
+                    INDEX idx_search_scopes (index_name, tenant_id, location_id)
                 );
                 "#
             }
             DatabaseBackend::Sqlite => {
                 r#"
-                CREATE TABLE IF NOT EXISTS scout_documents (
+                CREATE TABLE IF NOT EXISTS search_documents (
                     index_name VARCHAR(128) NOT NULL,
                     document_id VARCHAR(128) NOT NULL,
                     tenant_id VARCHAR(128) NOT NULL DEFAULT '',
@@ -83,7 +83,7 @@ impl DatabaseEngine {
                     search_text TEXT NOT NULL,
                     PRIMARY KEY (index_name, tenant_id, document_id)
                 );
-                CREATE INDEX IF NOT EXISTS idx_scout_scopes ON scout_documents (index_name, tenant_id, location_id);
+                CREATE INDEX IF NOT EXISTS idx_search_scopes ON search_documents (index_name, tenant_id, location_id);
                 "#
             }
         };
@@ -172,7 +172,7 @@ impl SearchEngine for DatabaseEngine {
 
         if !needs_in_memory_refinement {
             let count_sql =
-                format!("SELECT COUNT(*) AS total FROM scout_documents WHERE {where_clause}");
+                format!("SELECT COUNT(*) AS total FROM search_documents WHERE {where_clause}");
             let count_stmt = Statement::from_sql_and_values(backend, &count_sql, values.clone());
 
             let count_res = self
@@ -189,7 +189,7 @@ impl SearchEngine for DatabaseEngine {
             let limit = query.per_page;
 
             let query_sql = format!(
-                "SELECT document_id, scopes_json, fields_json FROM scout_documents WHERE {where_clause} ORDER BY document_id ASC LIMIT {} OFFSET {}",
+                "SELECT document_id, scopes_json, fields_json FROM search_documents WHERE {where_clause} ORDER BY document_id ASC LIMIT {} OFFSET {}",
                 Self::placeholder(backend, param_idx),
                 Self::placeholder(backend, param_idx + 1)
             );
@@ -235,7 +235,7 @@ impl SearchEngine for DatabaseEngine {
         // fetch candidate rows with a safe upper limit to prevent volumetric memory exhaustion.
         let candidate_limit = ((query.page + 5) * query.per_page).clamp(1000, 5000);
         let query_sql = format!(
-            "SELECT document_id, scopes_json, fields_json FROM scout_documents WHERE {where_clause} ORDER BY document_id ASC LIMIT {candidate_limit}"
+            "SELECT document_id, scopes_json, fields_json FROM search_documents WHERE {where_clause} ORDER BY document_id ASC LIMIT {candidate_limit}"
         );
         let select_stmt = Statement::from_sql_and_values(backend, &query_sql, values);
         let rows = self
@@ -352,7 +352,7 @@ impl SearchEngine for DatabaseEngine {
             let sql = match backend {
                 DatabaseBackend::Postgres => {
                     r#"
-                    INSERT INTO scout_documents (index_name, document_id, tenant_id, location_id, scopes_json, fields_json, search_text)
+                    INSERT INTO search_documents (index_name, document_id, tenant_id, location_id, scopes_json, fields_json, search_text)
                     VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7)
                     ON CONFLICT (index_name, tenant_id, document_id) DO UPDATE SET
                         location_id = EXCLUDED.location_id,
@@ -363,7 +363,7 @@ impl SearchEngine for DatabaseEngine {
                 }
                 DatabaseBackend::MySql => {
                     r#"
-                    INSERT INTO scout_documents (index_name, document_id, tenant_id, location_id, scopes_json, fields_json, search_text)
+                    INSERT INTO search_documents (index_name, document_id, tenant_id, location_id, scopes_json, fields_json, search_text)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON DUPLICATE KEY UPDATE
                         location_id = VALUES(location_id),
@@ -374,7 +374,7 @@ impl SearchEngine for DatabaseEngine {
                 }
                 DatabaseBackend::Sqlite => {
                     r#"
-                    INSERT OR REPLACE INTO scout_documents (index_name, document_id, tenant_id, location_id, scopes_json, fields_json, search_text)
+                    INSERT OR REPLACE INTO search_documents (index_name, document_id, tenant_id, location_id, scopes_json, fields_json, search_text)
                     VALUES ($1, $2, $3, $4, $5, $6, $7)
                     "#
                 }
@@ -416,13 +416,13 @@ impl SearchEngine for DatabaseEngine {
         let backend = self.db.get_database_backend();
         let sql = match tenant_id {
             Some(_) => format!(
-                "DELETE FROM scout_documents WHERE index_name = {} AND document_id = {} AND tenant_id = {}",
+                "DELETE FROM search_documents WHERE index_name = {} AND document_id = {} AND tenant_id = {}",
                 Self::placeholder(backend, 1),
                 Self::placeholder(backend, 2),
                 Self::placeholder(backend, 3)
             ),
             None => format!(
-                "DELETE FROM scout_documents WHERE index_name = {} AND document_id = {}",
+                "DELETE FROM search_documents WHERE index_name = {} AND document_id = {}",
                 Self::placeholder(backend, 1),
                 Self::placeholder(backend, 2)
             ),
@@ -453,7 +453,7 @@ impl SearchEngine for DatabaseEngine {
     async fn flush_index(&self, index: &str) -> Result<()> {
         let backend = self.db.get_database_backend();
         let sql = format!(
-            "DELETE FROM scout_documents WHERE index_name = {}",
+            "DELETE FROM search_documents WHERE index_name = {}",
             Self::placeholder(backend, 1)
         );
         let stmt = Statement::from_sql_and_values(backend, &sql, [index.into()]);

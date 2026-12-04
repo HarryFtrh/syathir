@@ -35,7 +35,7 @@ pub struct BrowserReport {
 
 /// Standard HTTP handler for receiving W3C `application/reports+json` payloads.
 ///
-/// Logs reports to tracing / Telescope and returns HTTP 204 No Content.
+/// Logs reports to tracing / Inspector and returns HTTP 204 No Content.
 pub async fn browser_reports_handler(body: Bytes) -> Response {
     if let Ok(reports) = serde_json::from_slice::<Vec<BrowserReport>>(&body) {
         for report in &reports {

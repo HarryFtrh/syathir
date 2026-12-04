@@ -1,4 +1,4 @@
-//! Testing fake for Syathir Scout search operations.
+//! Testing fake for Syathir Search search operations.
 
 use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
@@ -15,13 +15,13 @@ struct FakeState {
     flushed: Vec<String>,
 }
 
-/// Testing fake for Scout full-text search.
+/// Testing fake for Search full-text search.
 #[derive(Clone, Default)]
-pub struct ScoutFake {
+pub struct SearchFake {
     state: Arc<RwLock<FakeState>>,
 }
 
-impl ScoutFake {
+impl SearchFake {
     pub fn new() -> Self {
         Self::default()
     }
@@ -123,7 +123,7 @@ impl ScoutFake {
 }
 
 #[async_trait]
-impl SearchEngine for ScoutFake {
+impl SearchEngine for SearchFake {
     fn name(&self) -> &'static str {
         "fake"
     }
@@ -175,7 +175,7 @@ impl SearchEngine for ScoutFake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manager::Scout;
+    use crate::manager::Search;
 
     struct Product {
         id: String,
@@ -199,22 +199,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_scout_fake_assertions() {
-        let (scout, fake) = Scout::fake();
+    async fn test_search_fake_assertions() {
+        let (search, fake) = Search::fake();
 
         fake.assert_nothing_indexed();
         fake.assert_nothing_deleted();
 
         let p1 = Product { id: "p1".to_string(), name: "Rust Book".to_string() };
-        scout.index(&[p1]).await.unwrap();
+        search.index(&[p1]).await.unwrap();
 
         fake.assert_indexed::<Product>("p1");
         fake.assert_not_indexed::<Product>("p2");
 
-        scout.delete::<Product>(&["p1".to_string()]).await.unwrap();
+        search.delete::<Product>(&["p1".to_string()]).await.unwrap();
         fake.assert_deleted::<Product>("p1");
 
-        scout.flush_index("products").await.unwrap();
+        search.flush_index("products").await.unwrap();
         fake.assert_flushed::<Product>();
     }
 }

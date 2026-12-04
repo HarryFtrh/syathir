@@ -1,6 +1,6 @@
-//! Socialite: OAuth2 social authentication client (Google & GitHub).
+//! OAuth: OAuth2 social authentication client (Google & GitHub).
 //!
-//! Provides Laravel Socialite-inspired API for OAuth2 login flows with state verification.
+//! Provides Laravel OAuth-inspired API for OAuth2 login flows with state verification.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,21 +29,21 @@ pub enum SocialProvider {
     },
 }
 
-/// Socialite OAuth2 coordinator.
+/// OAuth OAuth2 coordinator.
 #[derive(Clone)]
-pub struct Socialite {
+pub struct OAuth {
     provider: SocialProvider,
     client_id: String,
     client_secret: String,
     redirect_uri: String,
     scopes: Vec<String>,
-    #[cfg(feature = "socialite")]
+    #[cfg(feature = "oauth")]
     client: reqwest::Client,
 }
 
-impl std::fmt::Debug for Socialite {
+impl std::fmt::Debug for OAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Socialite")
+        f.debug_struct("OAuth")
             .field("provider", &self.provider)
             .field("client_id", &self.client_id)
             .field("client_secret", &"[REDACTED]")
@@ -53,8 +53,8 @@ impl std::fmt::Debug for Socialite {
     }
 }
 
-impl Socialite {
-    /// Construct a new `Socialite` instance for the given provider.
+impl OAuth {
+    /// Construct a new `OAuth` instance for the given provider.
     pub fn new(
         provider: SocialProvider,
         client_id: impl Into<String>,
@@ -62,7 +62,7 @@ impl Socialite {
         redirect_uri: impl Into<String>,
         scopes: Vec<String>,
     ) -> Self {
-        #[cfg(feature = "socialite")]
+        #[cfg(feature = "oauth")]
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
             .build()
@@ -74,7 +74,7 @@ impl Socialite {
             client_secret: client_secret.into(),
             redirect_uri: redirect_uri.into(),
             scopes,
-            #[cfg(feature = "socialite")]
+            #[cfg(feature = "oauth")]
             client,
         }
     }
@@ -212,7 +212,7 @@ impl Socialite {
     }
 
     /// Exchange authorization `code` for an access token and fetch user profile.
-    #[cfg(feature = "socialite")]
+    #[cfg(feature = "oauth")]
     pub async fn user_from_code(&self, code: &str) -> Result<SocialUser> {
         let http = &self.client;
 
@@ -227,7 +227,7 @@ impl Socialite {
         }
     }
 
-    #[cfg(feature = "socialite")]
+    #[cfg(feature = "oauth")]
     async fn fetch_custom_user(
         &self,
         http: &reqwest::Client,
@@ -286,7 +286,7 @@ impl Socialite {
         })
     }
 
-    #[cfg(feature = "socialite")]
+    #[cfg(feature = "oauth")]
     async fn fetch_google_user(&self, http: &reqwest::Client, code: &str) -> Result<SocialUser> {
         let params = [
             ("code", code),
@@ -341,7 +341,7 @@ impl Socialite {
         })
     }
 
-    #[cfg(feature = "socialite")]
+    #[cfg(feature = "oauth")]
     async fn fetch_github_user(&self, http: &reqwest::Client, code: &str) -> Result<SocialUser> {
         let params = [
             ("code", code),
@@ -368,7 +368,7 @@ impl Socialite {
 
         let profile = http
             .get("https://api.github.com/user")
-            .header("User-Agent", "Syathir-Socialite")
+            .header("User-Agent", "Syathir-OAuth")
             .bearer_auth(&access_token)
             .send()
             .await
@@ -387,7 +387,7 @@ impl Socialite {
         if email.is_none() {
             if let Ok(resp) = http
                 .get("https://api.github.com/user/emails")
-                .header("User-Agent", "Syathir-Socialite")
+                .header("User-Agent", "Syathir-OAuth")
                 .header("Accept", "application/json")
                 .bearer_auth(&access_token)
                 .send()
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn test_google_redirect_url() {
-        let social = Socialite::google("client-123", "secret", "https://app.com/auth/google/callback");
+        let social = OAuth::google("client-123", "secret", "https://app.com/auth/google/callback");
         let url = social.redirect_url("state-xyz");
         assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth"));
         assert!(url.contains("client_id=client-123"));
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn test_github_redirect_url() {
-        let social = Socialite::github("gh-client", "gh-sec", "https://app.com/auth/github/callback");
+        let social = OAuth::github("gh-client", "gh-sec", "https://app.com/auth/github/callback");
         let url = social.redirect_url("random-state-token");
         assert!(url.starts_with("https://github.com/login/oauth/authorize"));
         assert!(url.contains("client_id=gh-client"));
@@ -473,7 +473,7 @@ mod tests {
 
     #[test]
     fn test_custom_redirect_url() {
-        let social = Socialite::custom(
+        let social = OAuth::custom(
             "keycloak-client",
             "keycloak-sec",
             "https://app.com/callback",
@@ -488,17 +488,17 @@ mod tests {
     }
 
     #[test]
-    fn test_socialite_debug_redacts_secret_and_state_verification() {
-        let social = Socialite::github("gh-id", "top-secret-client-secret", "https://app.com/cb");
+    fn test_oauth_debug_redacts_secret_and_state_verification() {
+        let social = OAuth::github("gh-id", "top-secret-client-secret", "https://app.com/cb");
         let debug_str = format!("{social:?}");
         assert!(debug_str.contains("[REDACTED]"));
         assert!(!debug_str.contains("top-secret-client-secret"));
 
-        let state = Socialite::generate_state();
+        let state = OAuth::generate_state();
         assert_eq!(state.len(), 64);
-        assert!(Socialite::verify_state(&state, &state).is_ok());
-        assert!(Socialite::verify_state(&state, "wrong").is_err());
-        assert!(Socialite::verify_state("", "").is_err());
+        assert!(OAuth::verify_state(&state, &state).is_ok());
+        assert!(OAuth::verify_state(&state, "wrong").is_err());
+        assert!(OAuth::verify_state("", "").is_err());
     }
 
     #[test]

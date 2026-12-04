@@ -1,4 +1,4 @@
-//! Syathir Tinker — interactive runtime inspection console & REPL.
+//! Syathir Repl — interactive runtime inspection console & REPL.
 //!
 //! Provides interactive command-line access to introspect models, schemas,
 //! database tables, raw SQL queries, application routes, and compliance audit logs.
@@ -19,7 +19,7 @@ use super::schema::check_schema;
 /// Maximum rows rendered for an ad-hoc query.
 const MAX_ROWS: usize = 50;
 
-/// One Tinker session: holds a lazily-opened, reused database connection pool.
+/// One Repl session: holds a lazily-opened, reused database connection pool.
 struct Session {
     app_root: PathBuf,
     db: Option<Db>,
@@ -40,8 +40,8 @@ impl Session {
     }
 }
 
-/// Run the Tinker console either interactively or by executing a one-shot command.
-pub async fn run_tinker(app_root: &Path, execute: Option<String>, allow_write: bool) -> Result<()> {
+/// Run the Repl console either interactively or by executing a one-shot command.
+pub async fn run_repl(app_root: &Path, execute: Option<String>, allow_write: bool) -> Result<()> {
     // Attempt to load .env from project root if present
     let env_file = app_root.join(".env");
     if env_file.exists() {
@@ -105,7 +105,7 @@ fn print_banner() {
  _\ \/ // / _ `/ __// _  / _ \/ // __/
 /___/\_, /\_,_/\__/ \_,_/_//_/_//_/   
     /___/ 
- Syathir Tinker REPL — precision in motion
+ Syathir Repl REPL — precision in motion
  Type 'help' for available commands, or 'exit' to quit.
 "#
     );
@@ -182,7 +182,7 @@ async fn handle_command(session: &mut Session, input: &str) -> Result<()> {
 }
 
 fn print_help() {
-    println!("Available Tinker Commands:");
+    println!("Available Repl Commands:");
     println!("  schema           Inspect defined models and fields from schema.syathir");
     println!("  routes           Scan and list application routes, handlers & security scopes");
     println!("  check            Run static pre-flight diagnostics (RLS, schema, modules)");
@@ -191,7 +191,7 @@ fn print_help() {
     println!("  audit [limit]    Inspect recent security & compliance audit log entries");
     println!("  health           Inspect database connectivity and environment health");
     println!("  clear            Clear the console screen");
-    println!("  exit / quit      Exit the Tinker console");
+    println!("  exit / quit      Exit the Repl console");
     println!("\nDirect SQL execution: type any SELECT / SHOW / EXPLAIN query directly.");
 }
 

@@ -29,8 +29,8 @@ With Syathir, you get a unified developer experience:
 - **Built on Axum & Tokio**: Asynchronous HTTP handling with compile-time type safety.
 - **Modular Monolith by Default**: Single binary deployment with modular domain contexts and optional service extraction tooling (`syathir split`).
 - **Security & Multi-Tenancy**: 100% `#![forbid(unsafe_code)]` across all 29 workspace crates, PostgreSQL Row Level Security (RLS) integration, multi-tenant scoped transactions, Passkey/WebAuthn & TOTP two-factor authentication, audit trails, sliding-window rate limiting, token & session management, presigned S3 upload/download URLs, and constant-time signed URLs.
-- **Integrated Tooling, Macros & Runtime REPL**: Ergonomic procedural macros (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`), Pennant-style feature flags & gradual rollouts (`syathir-feature`), declarative Schema DSL compiler (`.syathir`), interactive console (`syathir tinker`), reversible SQL migrations, persistent queues with `JobChain`, batches, unique job deduplication, and full CLI worker lifecycle flags (`--max-jobs`, `--max-time`, `--memory`, `--timeout`, `--drain-timeout`), maintenance mode (`syathir down` / `syathir up`), environment envelope encryption (`syathir env:encrypt`), database fixtures & seeders with `Faker`, FormRequest DTO & `Password` rule validation, server-rendered views (`@extends`, `@if`/`@else`, `@foreach`), and Svelte 5 / Vue 3 / React (TypeScript) Inertia.js adapters.
-- **Web APIs & Observability**: Interactive OpenAPI v3.1 documentation (`/docs` Scalar & Swagger UI + programmatic `OpenApiBuilder`), OpenTelemetry OTLP/HTTP JSON trace exporter (`OtlpConfig`), request inspection dashboard (`/__syathir/telescope`), end-to-end W3C `traceparent` & `X-Request-ID` distributed tracing, chunked streaming downloads (`get_stream`), Real-time Broadcast (SSE & WebSocket Hub), Prometheus metrics (`/metrics`), Socialite OAuth2, and webhook signature verification (Stripe, GitHub, Midtrans).
+- **Integrated Tooling, Macros & Runtime REPL**: Ergonomic procedural macros (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`), Feature-flag feature flags & gradual rollouts (`syathir-feature`), declarative Schema DSL compiler (`.syathir`), interactive console (`syathir repl`), reversible SQL migrations, persistent queues with `JobChain`, batches, unique job deduplication, and full CLI worker lifecycle flags (`--max-jobs`, `--max-time`, `--memory`, `--timeout`, `--drain-timeout`), maintenance mode (`syathir down` / `syathir up`), environment envelope encryption (`syathir env:encrypt`), database fixtures & seeders with `Faker`, FormRequest DTO & `Password` rule validation, server-rendered views (`@extends`, `@if`/`@else`, `@foreach`), and Svelte 5 / Vue 3 / React (TypeScript) Inertia.js adapters.
+- **Web APIs & Observability**: Interactive OpenAPI v3.1 documentation (`/docs` Scalar & Swagger UI + programmatic `OpenApiBuilder`), OpenTelemetry OTLP/HTTP JSON trace exporter (`OtlpConfig`), request inspection dashboard (`/__syathir/inspector`), end-to-end W3C `traceparent` & `X-Request-ID` distributed tracing, chunked streaming downloads (`get_stream`), Real-time Broadcast (SSE & WebSocket Hub), Prometheus metrics (`/metrics`), OAuth OAuth2, and webhook signature verification (Stripe, GitHub, Midtrans).
 
 ### Documentation Map
 
@@ -70,10 +70,10 @@ cargo add syathir
 From a local repository or monorepo:
 ```toml
 [dependencies]
-# Default: Full web stack (Axum, Auth, ORM, Queue, Cache, Storage, Mail, Scout, etc.) without heavy external cloud SDKs
+# Default: Full web stack (Axum, Auth, ORM, Queue, Cache, Storage, Mail, Search, etc.) without heavy external cloud SDKs
 syathir = { path = "../syathir/crates/syathir" }
 
-# Opt-in external cloud drivers individually (s3, smtp, redis, meilisearch, socialite, mysql):
+# Opt-in external cloud drivers individually (s3, smtp, redis, meilisearch, oauth, mysql):
 # syathir = { path = "../syathir/crates/syathir", features = ["s3", "redis", "smtp"] }
 
 # Or enable all cloud/production drivers at once (add "mysql" if targeting MySQL/MariaDB):
@@ -118,8 +118,8 @@ Keunggulan utama Syathir:
 - **Dibangun di atas Axum & Tokio**: Penanganan HTTP asynchronous dengan keamanan tipe pada saat kompilasi (*compile-time type safety*).
 - **Monolit Modular Default**: Deployment satu file binary dengan batasan domain yang modular dan utilitas ekstraksi service (`syathir split`).
 - **Keamanan & Multi-Tenancy**: 100% `#![forbid(unsafe_code)]` di seluruh 29 crate workspace, integrasi PostgreSQL Row Level Security (RLS), transaksi dengan scope tenant, autentikasi Passkey/WebAuthn & 2FA TOTP, jejak audit, rate limiting sliding-window, presigned URL upload/download S3, dan signed URLs constant-time.
-- **Tooling Terpadu, Macro & Runtime REPL**: Procedural macro ergonomis (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`), feature flags & rollout bertahap (`syathir-feature`), kompilator Schema DSL (`.syathir`), konsol interaktif (`syathir tinker`), migrasi SQL yang dapat di-rollback, antrean dengan `JobChain`, batch, deduplikasi job unik, serta flag siklus hidup worker penuh (`--max-jobs`, `--max-time`, `--memory`, `--timeout`, `--drain-timeout`), mode pemeliharaan (`syathir down` / `syathir up`), enkripsi amplop env (`syathir env:encrypt`), seeder & fixtures database dengan `Faker`, validasi FormRequest DTO & aturan `Password`, template view (`@extends`, `@if`/`@else`, `@foreach`), serta adapter Inertia.js untuk Svelte 5, Vue 3, dan React (TypeScript).
-- **Ekosistem API & Observabilitas**: Dokumentasi interaktif OpenAPI v3.1 (`/docs` Scalar & Swagger UI + `OpenApiBuilder` terprogram), exporter trace OpenTelemetry OTLP/HTTP JSON (`OtlpConfig`), dashboard inspeksi request Telescope (`/__syathir/telescope`), W3C `traceparent` & `X-Request-ID`, download streaming chunked (`get_stream`), Broadcast Real-Time (SSE & WebSocket Hub), metrik Prometheus (`/metrics`), Socialite OAuth2, serta verifikasi webhook signature (Stripe, GitHub, Midtrans).
+- **Tooling Terpadu, Macro & Runtime REPL**: Procedural macro ergonomis (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`), feature flags & rollout bertahap (`syathir-feature`), kompilator Schema DSL (`.syathir`), konsol interaktif (`syathir repl`), migrasi SQL yang dapat di-rollback, antrean dengan `JobChain`, batch, deduplikasi job unik, serta flag siklus hidup worker penuh (`--max-jobs`, `--max-time`, `--memory`, `--timeout`, `--drain-timeout`), mode pemeliharaan (`syathir down` / `syathir up`), enkripsi amplop env (`syathir env:encrypt`), seeder & fixtures database dengan `Faker`, validasi FormRequest DTO & aturan `Password`, template view (`@extends`, `@if`/`@else`, `@foreach`), serta adapter Inertia.js untuk Svelte 5, Vue 3, dan React (TypeScript).
+- **Ekosistem API & Observabilitas**: Dokumentasi interaktif OpenAPI v3.1 (`/docs` Scalar & Swagger UI + `OpenApiBuilder` terprogram), exporter trace OpenTelemetry OTLP/HTTP JSON (`OtlpConfig`), dashboard inspeksi request Inspector (`/__syathir/inspector`), W3C `traceparent` & `X-Request-ID`, download streaming chunked (`get_stream`), Broadcast Real-Time (SSE & WebSocket Hub), metrik Prometheus (`/metrics`), OAuth OAuth2, serta verifikasi webhook signature (Stripe, GitHub, Midtrans).
 
 ### Peta Dokumentasi
 
@@ -159,10 +159,10 @@ cargo add syathir
 Dari repositori lokal atau monorepo:
 ```toml
 [dependencies]
-# Default: Full web stack (Axum, Auth, ORM, Queue, Cache, Storage, Mail, Scout, dll.) tanpa SDK cloud eksternal berat
+# Default: Full web stack (Axum, Auth, ORM, Queue, Cache, Storage, Mail, Search, dll.) tanpa SDK cloud eksternal berat
 syathir = { path = "../syathir/crates/syathir" }
 
-# Aktifkan driver cloud eksternal sesuai kebutuhan (s3, smtp, redis, meilisearch, socialite, mysql):
+# Aktifkan driver cloud eksternal sesuai kebutuhan (s3, smtp, redis, meilisearch, oauth, mysql):
 # syathir = { path = "../syathir/crates/syathir", features = ["s3", "redis", "smtp"] }
 
 # Atau aktifkan seluruh driver cloud/produksi sekaligus (tambahkan "mysql" jika pakai MySQL/MariaDB):

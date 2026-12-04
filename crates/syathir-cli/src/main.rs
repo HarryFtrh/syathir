@@ -22,7 +22,7 @@ mod env_crypto;
 mod lsp;
 mod routes;
 mod schema;
-mod tinker;
+mod repl;
 mod wizard;
 
 #[derive(Parser)]
@@ -655,9 +655,9 @@ enum Commands {
         path: PathBuf,
     },
 
-    /// Flush all documents from a Scout search index
-    #[command(name = "scout:flush")]
-    ScoutFlush {
+    /// Flush all documents from a Search search index
+    #[command(name = "search:flush")]
+    SearchFlush {
         /// The index name to flush
         index: String,
         /// Target app root (default: .)
@@ -665,9 +665,9 @@ enum Commands {
         path: PathBuf,
     },
 
-    /// Trigger re-indexing of documents into Scout
-    #[command(name = "scout:index")]
-    ScoutIndex {
+    /// Trigger re-indexing of documents into Search
+    #[command(name = "search:index")]
+    SearchIndex {
         /// The model or index name to index
         index: String,
         /// Target app root (default: .)
@@ -676,8 +676,8 @@ enum Commands {
     },
 
     /// Interactive CLI REPL / inspection console (database, routes, schema, health)
-    #[command(name = "tinker")]
-    Tinker {
+    #[command(name = "repl")]
+    Repl {
         /// Project app root (default: .)
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -1189,13 +1189,13 @@ pub fn main() -> Result<()> {
         } => {
             clickhouse_ddl_cmd(&database, &pg_host, pg_port, &pg_db, &pg_user, &pg_password);
         }
-        Commands::ScoutFlush { index, path } => pollster_run(scout_flush_cmd(path, index))?,
-        Commands::ScoutIndex { index, path } => scout_index_cmd(&path, &index)?,
-        Commands::Tinker {
+        Commands::SearchFlush { index, path } => pollster_run(search_flush_cmd(path, index))?,
+        Commands::SearchIndex { index, path } => search_index_cmd(&path, &index)?,
+        Commands::Repl {
             path,
             execute,
             allow_write,
-        } => pollster_run(tinker::run_tinker(&path, execute, allow_write))?,
+        } => pollster_run(repl::run_repl(&path, execute, allow_write))?,
     }
     Ok(())
 }
@@ -1476,15 +1476,15 @@ fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()> {
 }
 
 
-/// `scout:flush <index>` — really remove every document from the configured search engine.
-async fn scout_flush_cmd(path: PathBuf, index: String) -> Result<()> {
+/// `search:flush <index>` — really remove every document from the configured search engine.
+async fn search_flush_cmd(path: PathBuf, index: String) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
-    let driver = std::env::var("SCOUT_DRIVER")
+    let driver = std::env::var("SEARCH_DRIVER")
         .unwrap_or_else(|_| "database".to_string())
         .to_ascii_lowercase();
 
-    let scout = match driver.as_str() {
+    let search = match driver.as_str() {
         "meilisearch" => {
             let host = std::env::var("MEILISEARCH_HOST")
                 .or_else(|_| std::env::var("MEILISEARCH_URL"))
@@ -1493,23 +1493,23 @@ async fn scout_flush_cmd(path: PathBuf, index: String) -> Result<()> {
                 .or_else(|_| std::env::var("MEILISEARCH_API_KEY"))
                 .ok()
                 .filter(|s| !s.trim().is_empty());
-            syathir_scout::Scout::meilisearch(host, api_key)
+            syathir_search::Search::meilisearch(host, api_key)
         }
         "database" => {
             let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
             let db = syathir_orm::Db::connect(&url)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            syathir_scout::Scout::database(db.conn)
+            syathir_search::Search::database(db.conn)
         }
         "memory" => bail!(
-            "SCOUT_DRIVER=memory keeps the index inside the running app process; there is nothing to flush from the CLI"
+            "SEARCH_DRIVER=memory keeps the index inside the running app process; there is nothing to flush from the CLI"
         ),
-        other => bail!("unsupported SCOUT_DRIVER '{other}' (expected meilisearch, database or memory)"),
+        other => bail!("unsupported SEARCH_DRIVER '{other}' (expected meilisearch, database or memory)"),
     };
 
-    println!("syathir scout:flush — clearing index '{index}' on driver '{driver}'");
-    scout
+    println!("syathir search:flush — clearing index '{index}' on driver '{driver}'");
+    search
         .flush_index(&index)
         .await
         .map_err(|e| anyhow::anyhow!("failed to flush index '{index}': {e}"))?;
@@ -1517,25 +1517,25 @@ async fn scout_flush_cmd(path: PathBuf, index: String) -> Result<()> {
     Ok(())
 }
 
-/// `scout:index <index>` — re-indexing needs the app's `Searchable` models, so it is delegated
-/// to an app-provided `scout_index` binary instead of pretending to succeed.
-fn scout_index_cmd(path: &Path, index: &str) -> Result<()> {
+/// `search:index <index>` — re-indexing needs the app's `Searchable` models, so it is delegated
+/// to an app-provided `search_index` binary instead of pretending to succeed.
+fn search_index_cmd(path: &Path, index: &str) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let bin = ["scout_index", "scout-index"]
+    let bin = ["search_index", "search-index"]
         .into_iter()
         .find(|b| root.join(format!("src/bin/{b}.rs")).exists());
     let Some(bin) = bin else {
         bail!(
-            "re-indexing '{index}' requires application models. Add `src/bin/scout_index.rs` that calls \
-             `scout.index(&models)` (or dispatches `IndexDocumentsJob`), then re-run this command."
+            "re-indexing '{index}' requires application models. Add `src/bin/search_index.rs` that calls \
+             `search.index(&models)` (or dispatches `IndexDocumentsJob`), then re-run this command."
         );
     };
-    println!("syathir scout:index — spawning cargo run --bin {bin} -- {index}");
+    println!("syathir search:index — spawning cargo run --bin {bin} -- {index}");
     let status = std::process::Command::new("cargo")
         .args(["run", "--bin", bin, "--", index])
         .current_dir(&root)
         .status()
-        .context("spawn scout index binary")?;
+        .context("spawn search index binary")?;
     if !status.success() {
         bail!("{bin} exited with status {status}");
     }

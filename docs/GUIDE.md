@@ -75,7 +75,7 @@ impl Module for OrdersModule {
 ### 4. Canonical `src/main.rs` Layout
 
 #### Option A: Full-Stack Convention Boot (Recommended)
-Automatically loads `.env`, configures database connection pool, DB/Redis/memory queues, cache, event bus, storage disks, rate limiters, distributed scheduler locks, full-text search (Scout), i18n, and readiness/liveness probes (`/healthz`, `/health/live`, `/readyz`, `/health/ready`):
+Automatically loads `.env`, configures database connection pool, DB/Redis/memory queues, cache, event bus, storage disks, rate limiters, distributed scheduler locks, full-text search (Search), i18n, and readiness/liveness probes (`/healthz`, `/health/live`, `/readyz`, `/health/ready`):
 ```rust
 use syathir::prelude::*;
 
@@ -97,7 +97,7 @@ use syathir::prelude::*;
 async fn main() -> Result<()> {
     let mut config = AppConfig::from_env()?;
     config.server.port = 8080;
-    config.scout.driver = "database".into();
+    config.search.driver = "database".into();
 
     let app = syathir::boot_with_config(config).await?
         .route("/", get(home));
@@ -258,18 +258,18 @@ async fn handler(Contract(orders): Contract<dyn OrdersContract>) -> impl IntoRes
 
 ### 11. Enterprise Capabilities
 
-#### A. Interactive Runtime Console (`syathir tinker`)
+#### A. Interactive Runtime Console (`syathir repl`)
 Introspect schemas, check routes, inspect database tables, and run live SQL queries:
 ```bash
 # Interactive REPL mode
-cargo syathir tinker
+cargo syathir repl
 
 # One-shot command execution (ideal for scripts & CI)
-cargo syathir tinker -e "schema"
-cargo syathir tinker -e "routes"
-cargo syathir tinker -e "tables"
-cargo syathir tinker -e "SELECT id, name FROM users LIMIT 5"
-cargo syathir tinker -e "audit 10"
+cargo syathir repl -e "schema"
+cargo syathir repl -e "routes"
+cargo syathir repl -e "tables"
+cargo syathir repl -e "SELECT id, name FROM users LIMIT 5"
+cargo syathir repl -e "audit 10"
 ```
 
 #### B. RFC 6238 TOTP Two-Factor Authentication
@@ -640,7 +640,7 @@ impl Module for OrdersModule {
 ### 4. Struktur Standar `src/main.rs`
 
 #### Opsi A: Boot Otomatis Full-Stack Konvensional (Direkomendasikan)
-Secara otomatis memuat `.env`, mengonfigurasi pool koneksi database, antrean DB/Redis/memory, cache, event bus, disk penyimpanan, rate limiter, lock scheduler terdistribusi, pencarian teks lengkap (Scout), i18n, serta probe kesiapan/kesehatan (`/healthz`, `/health/live`, `/readyz`, `/health/ready`):
+Secara otomatis memuat `.env`, mengonfigurasi pool koneksi database, antrean DB/Redis/memory, cache, event bus, disk penyimpanan, rate limiter, lock scheduler terdistribusi, pencarian teks lengkap (Search), i18n, serta probe kesiapan/kesehatan (`/healthz`, `/health/live`, `/readyz`, `/health/ready`):
 ```rust
 use syathir::prelude::*;
 
@@ -662,7 +662,7 @@ use syathir::prelude::*;
 async fn main() -> Result<()> {
     let mut config = AppConfig::from_env()?;
     config.server.port = 8080;
-    config.scout.driver = "database".into();
+    config.search.driver = "database".into();
 
     let app = syathir::boot_with_config(config).await?
         .route("/", get(home));
@@ -712,18 +712,18 @@ bus.dispatch(OrderPaid { id: 101 }).await?;
 
 ### 7. Fitur Enterprise Lanjutan
 
-#### A. Interactive Runtime Console (`syathir tinker`)
+#### A. Interactive Runtime Console (`syathir repl`)
 Inspeksi skema, rute, tabel basis data, dan eksekusi SQL secara interaktif:
 ```bash
 # Mode interaktif REPL
-cargo syathir tinker
+cargo syathir repl
 
 # Eksekusi langsung tanpa REPL (cocok untuk skrip CI/CD)
-cargo syathir tinker -e "schema"
-cargo syathir tinker -e "routes"
-cargo syathir tinker -e "tables"
-cargo syathir tinker -e "SELECT id, name FROM users LIMIT 5"
-cargo syathir tinker -e "audit 10"
+cargo syathir repl -e "schema"
+cargo syathir repl -e "routes"
+cargo syathir repl -e "tables"
+cargo syathir repl -e "SELECT id, name FROM users LIMIT 5"
+cargo syathir repl -e "audit 10"
 ```
 
 #### B. Autentikasi Dua Faktor (2FA) TOTP RFC 6238
@@ -1003,7 +1003,7 @@ Secara default (`syathir = "0.1"`), seluruh fitur inti framework sudah aktif den
 - `features = ["s3"]` — Driver Amazon S3 / MinIO / R2 (`syathir-storage`)
 - `features = ["smtp"]` — Transport email SMTP (`syathir-mail`)
 - `features = ["redis"]` — Driver Redis untuk Queue, Cache, dan Rate Limiter
-- `features = ["meilisearch"]` — Engine pencarian Meilisearch (`syathir-scout`)
-- `features = ["socialite"]` — Klien OAuth2 Google & GitHub (`syathir-auth`)
+- `features = ["meilisearch"]` — Engine pencarian Meilisearch (`syathir-search`)
+- `features = ["oauth"]` — Klien OAuth2 Google & GitHub (`syathir-auth`)
 - `features = ["mysql"]` — Driver database MySQL (`syathir-orm`, opt-in terpisah)
-- `features = ["full"]` — Mengaktifkan seluruh fitur dan driver cloud/produksi (`s3`, `smtp`, `redis`, `meilisearch`, `socialite`, `redis-schedule`). Tambahkan `"mysql"` bila menargetkan MySQL/MariaDB.
+- `features = ["full"]` — Mengaktifkan seluruh fitur dan driver cloud/produksi (`s3`, `smtp`, `redis`, `meilisearch`, `oauth`, `redis-schedule`). Tambahkan `"mysql"` bila menargetkan MySQL/MariaDB.

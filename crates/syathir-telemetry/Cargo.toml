@@ -7,7 +7,7 @@ homepage.workspace = true
 documentation.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Structured tracing, W3C TraceContext, Prometheus metrics, and Telescope dashboard for Syathir"
+description = "Structured tracing, W3C TraceContext, Prometheus metrics, and Inspector dashboard for Syathir"
 
 [dependencies]
 syathir-core = { workspace = true }

@@ -168,8 +168,8 @@ Every crate in the Syathir workspace enforces `#![forbid(unsafe_code)]` at the c
 
 - **Foundation & Macros**: `syathir` (umbrella facade), `syathir-core` (config, container, contracts, pipeline), `syathir-module`, `syathir-macros` (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`).
 - **HTTP, Views & API Presentation**: `syathir-http` (Axum 0.8, WS, SSE, OpenApiBuilder, Resources, Signed URLs/Webhooks, Health, Security), `syathir-validation` (`FormRequest`, `Password`), `syathir-inertia`, `syathir-view`, `syathir-limiter` (Database & Redis drivers), `syathir-i18n`.
-- **Data, Search & Storage**: `syathir-orm` (SeaORM, migrations, seeders/factories, soft-delete, audit, RLS), `syathir-cache`, `syathir-storage` (Local, Memory, S3 presigned GET/PUT), `syathir-scout` (Postgres, SQLite, Meilisearch), `syathir-feature`.
-- **Security, Async Jobs & Observability**: `syathir-auth` (Argon2, Sessions, Tokens, TOTP, Passkey/WebAuthn, Socialite, JWKS), `syathir-queue` (Memory, Database, Redis, Batches, `JobChain`, Worker Pools), `syathir-schedule`, `syathir-event` (CloudEvents), `syathir-mail`, `syathir-notify`, `syathir-telemetry` (Prometheus, W3C TraceContext, OTLP Exporter, Telescope), `syathir-test`, `syathir-cli`.
+- **Data, Search & Storage**: `syathir-orm` (SeaORM, migrations, seeders/factories, soft-delete, audit, RLS), `syathir-cache`, `syathir-storage` (Local, Memory, S3 presigned GET/PUT), `syathir-search` (Postgres, SQLite, Meilisearch), `syathir-feature`.
+- **Security, Async Jobs & Observability**: `syathir-auth` (Argon2, Sessions, Tokens, TOTP, Passkey/WebAuthn, OAuth, JWKS), `syathir-queue` (Memory, Database, Redis, Batches, `JobChain`, Worker Pools), `syathir-schedule`, `syathir-event` (CloudEvents), `syathir-mail`, `syathir-notify`, `syathir-telemetry` (Prometheus, W3C TraceContext, OTLP Exporter, Inspector), `syathir-test`, `syathir-cli`.
 
 ---
 
@@ -330,6 +330,6 @@ Seluruh 24 crate di dalam workspace Syathir mengunci `#![forbid(unsafe_code)]` p
 
 - **Fondasi & Macro**: `syathir` (facade utama), `syathir-core` (config, container, contracts, pipeline), `syathir-module`, `syathir-macros` (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`).
 - **HTTP, View & Presentasi API**: `syathir-http` (Axum 0.8, WS, SSE, OpenApiBuilder, Resources, Signed URL/Webhook, Health, Security), `syathir-validation` (`FormRequest`, `Password`), `syathir-inertia`, `syathir-view`, `syathir-limiter` (driver Database & Redis), `syathir-i18n`.
-- **Data, Pencarian & Penyimpanan**: `syathir-orm` (SeaORM, migrasi, seeder/factory, soft-delete, audit, RLS), `syathir-cache`, `syathir-storage` (Local, Memory, S3 presigned GET/PUT), `syathir-scout` (Postgres, SQLite, Meilisearch), `syathir-feature`.
-- **Keamanan, Job Asinkron & Observabilitas**: `syathir-auth` (Argon2, Sesi, Token, TOTP, Passkey/WebAuthn, Socialite, JWKS), `syathir-queue` (Memory, Database, Redis, Batch, `JobChain`, Worker Pool), `syathir-schedule`, `syathir-event` (CloudEvents), `syathir-mail`, `syathir-notify`, `syathir-telemetry` (Prometheus, W3C TraceContext, OTLP Exporter, Telescope), `syathir-test`, `syathir-cli`.
+- **Data, Pencarian & Penyimpanan**: `syathir-orm` (SeaORM, migrasi, seeder/factory, soft-delete, audit, RLS), `syathir-cache`, `syathir-storage` (Local, Memory, S3 presigned GET/PUT), `syathir-search` (Postgres, SQLite, Meilisearch), `syathir-feature`.
+- **Keamanan, Job Asinkron & Observabilitas**: `syathir-auth` (Argon2, Sesi, Token, TOTP, Passkey/WebAuthn, OAuth, JWKS), `syathir-queue` (Memory, Database, Redis, Batch, `JobChain`, Worker Pool), `syathir-schedule`, `syathir-event` (CloudEvents), `syathir-mail`, `syathir-notify`, `syathir-telemetry` (Prometheus, W3C TraceContext, OTLP Exporter, Inspector), `syathir-test`, `syathir-cli`.
 

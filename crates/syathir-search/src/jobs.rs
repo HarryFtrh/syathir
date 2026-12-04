@@ -4,46 +4,46 @@ use serde::{Deserialize, Serialize};
 use syathir_core::Result;
 
 use crate::document::SearchDocument;
-use crate::manager::Scout;
+use crate::manager::Search;
 
 #[cfg(feature = "queue")]
 use syathir_queue::{Job, JobRegistry};
 
 #[cfg(feature = "queue")]
-static SCOUT_INSTANCE: std::sync::RwLock<Option<std::sync::Arc<Scout>>> =
+static SEARCH_INSTANCE: std::sync::RwLock<Option<std::sync::Arc<Search>>> =
     std::sync::RwLock::new(None);
 
 #[cfg(feature = "queue")]
-/// Bind a global Scout instance for background queue execution.
-pub fn set_queue_scout(scout: std::sync::Arc<Scout>) {
-    *SCOUT_INSTANCE.write().unwrap_or_else(|e| e.into_inner()) = Some(scout);
+/// Bind a global Search instance for background queue execution.
+pub fn set_queue_search(search: std::sync::Arc<Search>) {
+    *SEARCH_INSTANCE.write().unwrap_or_else(|e| e.into_inner()) = Some(search);
 }
 
 #[cfg(feature = "queue")]
-/// Register Scout queue jobs into a `JobRegistry`.
-pub fn register_scout_jobs(registry: &JobRegistry, scout: std::sync::Arc<Scout>) {
-    set_queue_scout(scout.clone());
-    let scout1 = scout.clone();
-    registry.register("scout:index_documents", move |payload: String| {
-        let sc = scout1.clone();
+/// Register Search queue jobs into a `JobRegistry`.
+pub fn register_search_jobs(registry: &JobRegistry, search: std::sync::Arc<Search>) {
+    set_queue_search(search.clone());
+    let search1 = search.clone();
+    registry.register("search:index_documents", move |payload: String| {
+        let sc = search1.clone();
         async move {
             let job: IndexDocumentsJob = serde_json::from_str(&payload)
                 .map_err(|e| syathir_core::SyathirError::Internal(format!("Failed to deserialize IndexDocumentsJob: {e}")))?;
             job.handle(&sc).await
         }
     });
-    let scout2 = scout.clone();
-    registry.register("scout:delete_documents", move |payload: String| {
-        let sc = scout2.clone();
+    let search2 = search.clone();
+    registry.register("search:delete_documents", move |payload: String| {
+        let sc = search2.clone();
         async move {
             let job: DeleteDocumentsJob = serde_json::from_str(&payload)
                 .map_err(|e| syathir_core::SyathirError::Internal(format!("Failed to deserialize DeleteDocumentsJob: {e}")))?;
             job.handle(&sc).await
         }
     });
-    let scout3 = scout;
-    registry.register("scout:flush_index", move |payload: String| {
-        let sc = scout3.clone();
+    let search3 = search;
+    registry.register("search:flush_index", move |payload: String| {
+        let sc = search3.clone();
         async move {
             let job: FlushIndexJob = serde_json::from_str(&payload)
                 .map_err(|e| syathir_core::SyathirError::Internal(format!("Failed to deserialize FlushIndexJob: {e}")))?;
@@ -52,7 +52,7 @@ pub fn register_scout_jobs(registry: &JobRegistry, scout: std::sync::Arc<Scout>)
     });
 }
 
-/// Background job to index a batch of documents into Scout asynchronously.
+/// Background job to index a batch of documents into Search asynchronously.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IndexDocumentsJob {
     pub index: String,
@@ -67,9 +67,9 @@ impl IndexDocumentsJob {
         }
     }
 
-    /// Execute the indexing operation using the provided `Scout` instance.
-    pub async fn handle(&self, scout: &Scout) -> Result<()> {
-        scout.index_documents(&self.index, &self.documents).await
+    /// Execute the indexing operation using the provided `Search` instance.
+    pub async fn handle(&self, search: &Search) -> Result<()> {
+        search.index_documents(&self.index, &self.documents).await
     }
 }
 
@@ -77,20 +77,20 @@ impl IndexDocumentsJob {
 #[async_trait::async_trait]
 impl Job for IndexDocumentsJob {
     async fn handle(&self) -> Result<()> {
-        let scout = SCOUT_INSTANCE
+        let search = SEARCH_INSTANCE
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .ok_or_else(|| {
                 syathir_core::SyathirError::Internal(
-                    "Scout instance not bound for queue processing. Call syathir_scout::jobs::set_queue_scout() first.".into(),
+                    "Search instance not bound for queue processing. Call syathir_search::jobs::set_queue_search() first.".into(),
                 )
             })?;
-        self.handle(&scout).await
+        self.handle(&search).await
     }
 
     fn job_name(&self) -> &str {
-        "scout:index_documents"
+        "search:index_documents"
     }
 
     fn serialize_payload(&self) -> Result<String> {
@@ -98,7 +98,7 @@ impl Job for IndexDocumentsJob {
     }
 }
 
-/// Background job to remove documents from a Scout index asynchronously.
+/// Background job to remove documents from a Search index asynchronously.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeleteDocumentsJob {
     pub index: String,
@@ -113,9 +113,9 @@ impl DeleteDocumentsJob {
         }
     }
 
-    /// Execute the deletion operation using the provided `Scout` instance.
-    pub async fn handle(&self, scout: &Scout) -> Result<()> {
-        scout
+    /// Execute the deletion operation using the provided `Search` instance.
+    pub async fn handle(&self, search: &Search) -> Result<()> {
+        search
             .engine()
             .delete_documents(&self.index, &self.ids)
             .await
@@ -126,20 +126,20 @@ impl DeleteDocumentsJob {
 #[async_trait::async_trait]
 impl Job for DeleteDocumentsJob {
     async fn handle(&self) -> Result<()> {
-        let scout = SCOUT_INSTANCE
+        let search = SEARCH_INSTANCE
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .ok_or_else(|| {
                 syathir_core::SyathirError::Internal(
-                    "Scout instance not bound for queue processing. Call syathir_scout::jobs::set_queue_scout() first.".into(),
+                    "Search instance not bound for queue processing. Call syathir_search::jobs::set_queue_search() first.".into(),
                 )
             })?;
-        self.handle(&scout).await
+        self.handle(&search).await
     }
 
     fn job_name(&self) -> &str {
-        "scout:delete_documents"
+        "search:delete_documents"
     }
 
     fn serialize_payload(&self) -> Result<String> {
@@ -147,7 +147,7 @@ impl Job for DeleteDocumentsJob {
     }
 }
 
-/// Background job to flush an entire Scout index asynchronously.
+/// Background job to flush an entire Search index asynchronously.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FlushIndexJob {
     pub index: String,
@@ -160,9 +160,9 @@ impl FlushIndexJob {
         }
     }
 
-    /// Execute the flush operation using the provided `Scout` instance.
-    pub async fn handle(&self, scout: &Scout) -> Result<()> {
-        scout.flush_index(&self.index).await
+    /// Execute the flush operation using the provided `Search` instance.
+    pub async fn handle(&self, search: &Search) -> Result<()> {
+        search.flush_index(&self.index).await
     }
 }
 
@@ -170,20 +170,20 @@ impl FlushIndexJob {
 #[async_trait::async_trait]
 impl Job for FlushIndexJob {
     async fn handle(&self) -> Result<()> {
-        let scout = SCOUT_INSTANCE
+        let search = SEARCH_INSTANCE
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .ok_or_else(|| {
                 syathir_core::SyathirError::Internal(
-                    "Scout instance not bound for queue processing. Call syathir_scout::jobs::set_queue_scout() first.".into(),
+                    "Search instance not bound for queue processing. Call syathir_search::jobs::set_queue_search() first.".into(),
                 )
             })?;
-        self.handle(&scout).await
+        self.handle(&search).await
     }
 
     fn job_name(&self) -> &str {
-        "scout:flush_index"
+        "search:flush_index"
     }
 
     fn serialize_payload(&self) -> Result<String> {

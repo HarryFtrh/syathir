@@ -1,4 +1,4 @@
-//! Feature flags and gradual rollout engine for Syathir (Pennant-style).
+//! Feature flags and gradual rollout engine for Syathir (Feature-flag).
 //!
 //! Provides runtime feature toggles, A/B testing, deterministic percentage-based
 //! gradual rollouts, scope-based activation (e.g. per-user or per-tenant), and
