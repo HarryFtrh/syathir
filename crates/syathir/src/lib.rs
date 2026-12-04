@@ -28,6 +28,8 @@ pub use syathir_feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
 #[cfg(feature = "http")]
 pub use syathir_http as http;
 #[cfg(feature = "http")]
+pub use syathir_http::security;
+#[cfg(feature = "http")]
 pub use syathir_http::{
     Http, HttpClient, HttpFake, OpenApiBuilder, OpenApiOperation, OpenApiParam, OpenApiParamIn,
     OpenApiResponse,

@@ -34,6 +34,7 @@ pub mod response;
 pub mod robots;
 pub mod routing;
 pub mod scope;
+pub mod security;
 pub mod security_txt;
 pub mod server_timing;
 pub mod sign;
@@ -74,6 +75,9 @@ pub use reporting::{
 pub use robots::{
     render_sitemap_xml, robots_txt_router, sitemap_xml_router, RobotsConfig, RobotsGroup,
     SitemapUrl,
+};
+pub use security::{
+    escape_html, safe_upload_headers, validate_upload_bytes, LoginThrottle, ValidatedUpload,
 };
 pub use security_txt::{security_txt_router, SecurityTxtConfig};
 pub use sse::{sse, LastEventId, SseEvent, SseStream, HEADER_LAST_EVENT_ID};
