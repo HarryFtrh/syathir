@@ -9,6 +9,7 @@ pub mod cache_status;
 pub mod client;
 pub mod client_hints;
 pub mod csrf;
+pub mod csv;
 pub mod drain;
 pub mod early_data;
 pub mod etag;
@@ -59,6 +60,7 @@ pub use client_hints::{
     HEADER_SEC_CH_UA, HEADER_SEC_CH_UA_MOBILE, HEADER_SEC_CH_UA_PLATFORM,
     HEADER_SEC_CH_VIEWPORT_WIDTH,
 };
+pub use csv::{csv_response, CsvBuilder};
 pub use drain::{connection_drain_middleware, ConnectionDrainState};
 pub use early_data::{early_data_middleware, EarlyData, HEADER_EARLY_DATA};
 pub use http_signatures::{

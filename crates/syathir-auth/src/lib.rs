@@ -7,6 +7,7 @@ pub mod hasher;
 pub mod jwks;
 pub mod passkey;
 pub mod provider;
+pub mod rbac;
 pub mod reset;
 pub mod routes;
 pub mod session;
@@ -24,6 +25,7 @@ pub use passkey::{
     PasskeyRegistrationChallenge, PasskeyUser, RelyingParty, StoredPasskeyCredential,
 };
 pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
+pub use rbac::RbacPolicy;
 #[cfg(feature = "database")]
 pub use provider::{DatabaseUserProvider, DEFAULT_USER_TABLE};
 pub use reset::{

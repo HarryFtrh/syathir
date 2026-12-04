@@ -18,6 +18,8 @@ pub use syathir_macros::{job, main, ApiResource};
 
 #[cfg(feature = "auth")]
 pub use syathir_auth as auth;
+#[cfg(feature = "auth")]
+pub use syathir_auth::RbacPolicy;
 pub use syathir_core as core;
 #[cfg(feature = "feature")]
 pub use syathir_feature as feature;
@@ -31,8 +33,8 @@ pub use syathir_http as http;
 pub use syathir_http::security;
 #[cfg(feature = "http")]
 pub use syathir_http::{
-    Http, HttpClient, HttpFake, OpenApiBuilder, OpenApiOperation, OpenApiParam, OpenApiParamIn,
-    OpenApiResponse,
+    csv_response, CsvBuilder, Http, HttpClient, HttpFake, OpenApiBuilder, OpenApiOperation,
+    OpenApiParam, OpenApiParamIn, OpenApiResponse,
 };
 #[cfg(feature = "inertia")]
 pub use syathir_inertia as inertia;
@@ -44,6 +46,8 @@ pub use syathir_module as module;
 pub use syathir_notify as notify;
 #[cfg(feature = "orm")]
 pub use syathir_orm as orm;
+#[cfg(feature = "orm")]
+pub use syathir_orm::{CursorPage, CursorPoint, CursorQuery, RowExt};
 #[cfg(feature = "pipeline")]
 pub use syathir_core::pipeline;
 #[cfg(feature = "queue")]

@@ -341,6 +341,16 @@ enum Commands {
         path: PathBuf,
     },
 
+    /// Watch `src/` and `Cargo.toml`, auto-rebuilding and restarting the server on changes
+    #[command(alias = "watch")]
+    Dev {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Extra arguments passed to the app binary (default: serve)
+        #[arg(long, default_value = "serve")]
+        args: String,
+    },
+
     /// Generate migrations, models, requests, resources, and Inertia frontend pages from schema.syathir
     #[command(alias = "codegen")]
     Generate {
@@ -1058,6 +1068,7 @@ pub fn main() -> Result<()> {
         Commands::CacheClear { path } => cache_clear_cmd(&path)?,
         Commands::OptimizeClear { path } => optimize_clear_cmd(&path)?,
         Commands::Serve { path } => serve_cmd(&path)?,
+        Commands::Dev { path, args } => dev_watch_cmd(&path, &args)?,
         Commands::Generate {
             schema,
             path,
@@ -3032,6 +3043,98 @@ fn serve_cmd(path: &Path) -> Result<()> {
         bail!("cargo run failed with {status}");
     }
     Ok(())
+}
+
+fn dir_fingerprint(dir: &Path) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    fn walk(p: &Path, h: &mut DefaultHasher) {
+        let Ok(entries) = std::fs::read_dir(p) else { return };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                walk(&path, h);
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| matches!(e, "rs" | "toml" | "sql" | "env"))
+                .unwrap_or(false)
+            {
+                path.hash(h);
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    meta.len().hash(h);
+                    if let Ok(mod_t) = meta.modified() {
+                        if let Ok(dur) = mod_t.duration_since(std::time::UNIX_EPOCH) {
+                            dur.as_nanos().hash(h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut hasher = DefaultHasher::new();
+    walk(&dir.join("src"), &mut hasher);
+    if let Ok(meta) = std::fs::metadata(dir.join("Cargo.toml")) {
+        meta.len().hash(&mut hasher);
+        if let Ok(mod_t) = meta.modified() {
+            if let Ok(dur) = mod_t.duration_since(std::time::UNIX_EPOCH) {
+                dur.as_nanos().hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+fn dev_watch_cmd(path: &Path, args: &str) -> Result<()> {
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if !root.join("Cargo.toml").exists() {
+        bail!("no Cargo.toml in {}", root.display());
+    }
+    let _ = dotenvy::from_path(root.join(".env"));
+    let extra_args: Vec<&str> = args.split_whitespace().collect();
+    println!("syathir dev — watching src/ & Cargo.toml @ {}", root.display());
+
+    let mut child: Option<std::process::Child> = None;
+    let mut last_fp: u64 = 0;
+
+    loop {
+        let fp = dir_fingerprint(&root);
+        if fp != last_fp {
+            if let Some(mut c) = child.take() {
+                println!("\n[syathir dev] change detected — restarting server...");
+                let _ = c.kill();
+                let _ = c.wait();
+            } else {
+                println!("[syathir dev] building & starting server...");
+            }
+            last_fp = fp;
+
+            let build = std::process::Command::new("cargo")
+                .arg("build")
+                .current_dir(&root)
+                .status()
+                .context("spawn cargo build")?;
+
+            if build.success() {
+                let mut cmd = std::process::Command::new("cargo");
+                cmd.arg("run").arg("--");
+                for a in &extra_args {
+                    cmd.arg(a);
+                }
+                cmd.current_dir(&root);
+                match cmd.spawn() {
+                    Ok(c) => child = Some(c),
+                    Err(e) => eprintln!("[syathir dev] failed to spawn server: {e}"),
+                }
+            } else {
+                eprintln!("[syathir dev] build failed — waiting for next file change...");
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(600));
+    }
 }
 
 fn seed_cmd(path: &Path) -> Result<()> {

@@ -4,13 +4,17 @@
 
 pub mod audit;
 pub mod clickhouse;
+pub mod cursor;
 mod db;
 mod migrate;
 pub mod replicated;
+pub mod row_ext;
 pub mod seeder;
 pub mod soft_delete;
 
 pub use audit::{AuditLog, AuditLogger, Auditable};
+pub use cursor::{CursorPage, CursorPoint, CursorQuery};
+pub use row_ext::RowExt;
 pub use seeder::{DatabaseSeeder, Faker, FixtureLoader, FixtureReport, FixtureTable, Seeder};
 pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
 
