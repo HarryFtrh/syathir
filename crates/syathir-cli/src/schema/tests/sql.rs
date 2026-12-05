@@ -89,11 +89,11 @@ fn test_sql_postgres_tenant_rls_generation() {
 
     assert!(model.is_tenant_scoped);
     assert!(model.fields.iter().any(|f| f.name == "tenant_id"));
-    assert!(model.fields.iter().any(|f| f.name == "location_id"));
+    assert!(!model.fields.iter().any(|f| f.name == "location_id"));
 
     let sql = generate_migration_sql(model, &PostgresDialect);
     assert!(sql.contains("tenant_id BIGINT NOT NULL"));
-    assert!(sql.contains("location_id BIGINT NOT NULL"));
+    assert!(!sql.contains("location_id BIGINT NOT NULL"));
     assert!(sql.contains("ALTER TABLE branch_orders ENABLE ROW LEVEL SECURITY;"));
     assert!(sql.contains("ALTER TABLE branch_orders FORCE ROW LEVEL SECURITY;"));
     assert!(sql.contains("CREATE POLICY branch_orders_tenant_isolation_policy ON branch_orders"));

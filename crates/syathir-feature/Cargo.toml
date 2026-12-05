@@ -7,7 +7,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
-description = "Feature flags and gradual rollout engine for Syathir (Feature-flag)"
+description = "Feature flags and gradual rollout engine for Syathir"
 
 [features]
 default = []

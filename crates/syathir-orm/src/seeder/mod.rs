@@ -30,7 +30,7 @@ pub trait Seeder: Send + Sync + 'static {
         std::any::type_name::<Self>()
     }
 
-    /// Call a nested sub-seeder, analog to Laravel's `$this->call(SubSeeder::class)`.
+    /// Call a nested sub-seeder within this database seeding run.
     async fn call_seeder<S: Seeder + Default>(&self, db: &DatabaseConnection) -> Result<()>
     where
         Self: Sized,

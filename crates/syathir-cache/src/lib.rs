@@ -1,6 +1,6 @@
 //! Syathir Cache — generic caching engine with Stale-While-Revalidate (SWR) support.
 //!
-//! Inspired by Laravel 11's `Cache::flexible()`, providing zero-latency reads with asynchronous
+//! Provides `Cache::flexible()` for zero-latency reads with asynchronous
 //! background revalidation, SingleFlight stampede deduplication, and multi-tenant scoping.
 //!
 //! # Example

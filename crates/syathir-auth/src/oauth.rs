@@ -1,6 +1,6 @@
 //! OAuth: OAuth2 social authentication client (Google & GitHub).
 //!
-//! Provides Laravel OAuth-inspired API for OAuth2 login flows with state verification.
+//! Provides an ergonomic OAuth2 social login API with state verification.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

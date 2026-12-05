@@ -416,7 +416,7 @@ pub async fn boot_sqlite(app_root: impl AsRef<Path>) -> Result<crate::Db> {
 
 /// Build the standard Syathir [`Migrator`] for `app_root`.
 ///
-/// Primary convention: `database/migrations/` (Laravel-style).
+/// Primary convention: `database/migrations/`.
 /// Backward-compatible fallbacks: legacy root `migrations/` and optional `src/modules/*/migrations/`.
 pub fn default_migrator(app_root: impl AsRef<Path>) -> Migrator {
     let root = app_root.as_ref();

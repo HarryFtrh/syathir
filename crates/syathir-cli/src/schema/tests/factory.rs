@@ -30,7 +30,7 @@ model Invoice {
     assert!(factory_rs.contains("pub struct InvoiceFactory"));
     assert!(factory_rs.contains("impl InvoiceFactory"));
     assert!(factory_rs.contains("attributes.insert(\"tenant_id\".to_string(), json!(1))"));
-    assert!(factory_rs.contains("attributes.insert(\"location_id\".to_string(), json!(1))"));
+    assert!(!factory_rs.contains("attributes.insert(\"location_id\""));
     assert!(factory_rs
         .contains("attributes.insert(\"billing_email\".to_string(), json!(\"user@example.com\"))"));
     assert!(factory_rs.contains("attributes.insert(\"status\".to_string(), json!(\"PENDING\"))"));

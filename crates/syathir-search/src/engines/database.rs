@@ -52,7 +52,7 @@ impl DatabaseEngine {
                     search_text TEXT NOT NULL,
                     PRIMARY KEY (index_name, tenant_id, document_id)
                 );
-                CREATE INDEX IF NOT EXISTS idx_search_search_text ON search_documents USING gin(to_tsvector('simple', search_text));
+                CREATE INDEX IF NOT EXISTS idx_search_documents_text ON search_documents USING gin(to_tsvector('simple', search_text));
                 CREATE INDEX IF NOT EXISTS idx_search_scopes ON search_documents (index_name, tenant_id, location_id);
                 "#
             }

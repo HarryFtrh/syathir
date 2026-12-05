@@ -127,16 +127,6 @@ impl Parser {
                         ],
                         span: dir_span,
                     });
-                    fields.push(FieldDef {
-                        name: "location_id".to_string(),
-                        field_type: FieldType::Id,
-                        optional: false,
-                        attributes: vec![
-                            Spanned::new(Attribute::Scope("location".to_string()), dir_span),
-                            Spanned::new(Attribute::Index, dir_span),
-                        ],
-                        span: dir_span,
-                    });
                 } else if dir_name.eq_ignore_ascii_case("timestamps") {
                     has_timestamps = true;
                     fields.push(FieldDef {

@@ -299,7 +299,7 @@ pub async fn authorized_sse_channel_handler(
     sse_channel_handler(State(hub), Path(channel)).await.into_response()
 }
 
-/// Request payload for `/broadcasting/auth` (compatible with Laravel Echo / Pusher).
+/// Request payload for `/broadcasting/auth` (Pusher-compatible private/presence channel auth).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BroadcastAuthRequest {
     pub channel_name: String,

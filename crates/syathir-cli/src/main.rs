@@ -143,7 +143,7 @@ enum Commands {
         path: PathBuf,
     },
 
-    /// Scaffold a project piece (Laravel-style `make` syntax)
+    /// Scaffold a project piece (`make:<kind>` syntax)
     Make {
         /// What to scaffold (controller, model, migration, job, event, mail, middleware, request, policy, resource, seeder)
         kind: AddKind,

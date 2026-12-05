@@ -300,7 +300,7 @@ impl TestResponse {
         self
     }
 
-    /// Dump response status, headers, and body to stdout for debugging (matches Laravel `$response->dump()`).
+    /// Dump response status, headers, and body to stdout for debugging.
     pub fn dump(&self) -> &Self {
         println!("=== Response Dump ===");
         println!("Status: {}", self.status);
@@ -441,7 +441,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_laravel_style_assertions_and_dump() {
+    async fn test_fluent_assertions_and_dump() {
         let router = Router::new()
             .route("/redirect", get(|| async {
                 axum::response::Redirect::to("/dashboard")
@@ -469,7 +469,7 @@ mod tests {
             .assert_ok()
             .assert_header("content-type", "text/html; charset=utf-8")
             .assert_see("Welcome to Syathir")
-            .assert_dont_see("Laravel");
+            .assert_dont_see("Error");
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-//! Syathir Search — full-text search driver abstraction for Rust (inspired by Laravel Search).
+//! Syathir Search — full-text search driver abstraction for Rust.
 //!
 //! Provides a clean, driver-based solution for adding full-text search to your entities and models.
 //!

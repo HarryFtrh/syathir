@@ -137,7 +137,7 @@ impl Cache {
         self.driver.set(&full_key, &json, ttl).await
     }
 
-    /// Alias for `set`, matching Laravel `Cache::put()`.
+    /// Alias for `set`.
     pub async fn put<T>(&self, key: &str, value: &T, ttl: Duration) -> Result<()>
     where
         T: Serialize,

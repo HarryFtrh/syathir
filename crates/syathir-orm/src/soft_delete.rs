@@ -1,6 +1,6 @@
 //! Soft delete extensions for SeaORM models and queries.
 //!
-//! Provides Laravel-style soft delete conventions and query scopes:
+//! Provides ergonomic soft delete conventions and query scopes:
 //! - `filter_active()`: Filters out soft-deleted records (`deleted_at IS NULL`)
 //! - `filter_trashed()`: Returns only soft-deleted records (`deleted_at IS NOT NULL`)
 //! - Helper methods for checking soft-deleted status and restoring models
@@ -35,7 +35,7 @@ pub trait SoftDeleteQuery<E: EntityTrait> {
     /// Filter to include ONLY soft-deleted records (`deleted_at IS NOT NULL`).
     fn filter_trashed<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self;
 
-    /// Alias for `filter_active`, matching Laravel ActiveRecord `withoutTrashed()`.
+    /// Alias for `filter_active` (`deleted_at IS NULL`).
     fn without_trashed<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self
     where
         Self: Sized,
@@ -43,7 +43,7 @@ pub trait SoftDeleteQuery<E: EntityTrait> {
         self.filter_active(deleted_at_col)
     }
 
-    /// Alias for `filter_trashed`, matching Laravel ActiveRecord `onlyTrashed()`.
+    /// Alias for `filter_trashed` (`deleted_at IS NOT NULL`).
     fn only_trashed<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self
     where
         Self: Sized,
@@ -51,7 +51,7 @@ pub trait SoftDeleteQuery<E: EntityTrait> {
         self.filter_trashed(deleted_at_col)
     }
 
-    /// Include both active and trashed records without additional filtering, matching Laravel ActiveRecord `withTrashed()`.
+    /// Include both active and trashed records without additional filtering.
     fn with_trashed(self) -> Self
     where
         Self: Sized,
