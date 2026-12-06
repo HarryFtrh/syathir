@@ -4,6 +4,12 @@ All notable changes to the **Syathir** framework workspace are documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-06
+
+### Fixed
+- **`App::with_broadcast` SSE Route Normalization (`syathir-http`)**:
+  - Automatically appends `/{channel}` when callers pass a prefix path (e.g. `"/api/v1/realtime/stream"`) so `authorized_sse_channel_handler` (`Path<String>`) never 404s.
+
 ## [1.0.0] - 2026-12-06
 
 ### Added

@@ -692,8 +692,13 @@ impl App {
     /// Exposes a stream endpoint at `route_path` (e.g. `"/events/{channel}"`).
     /// Channel authorizations (public vs private/presence channels) are verified automatically.
     pub fn with_broadcast(mut self, hub: std::sync::Arc<broadcast::BroadcastHub>, route_path: &str) -> Self {
+        let normalized = if route_path.contains('{') {
+            route_path.to_string()
+        } else {
+            format!("{}/{{channel}}", route_path.trim_end_matches('/'))
+        };
         self.router = self.router.route(
-            route_path,
+            &normalized,
             crate::routing::get(broadcast::authorized_sse_channel_handler).with_state(hub),
         );
         self
