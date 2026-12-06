@@ -56,7 +56,7 @@ default-members = [
 
 
 [workspace.package]
-version = "1.0.1"
+version = "2.3.0"
 edition = "2021"
 license = "MIT"
 authors = ["Syathir Contributors"]
@@ -74,30 +74,30 @@ unsafe_code = "forbid"
 all = "warn"
 
 [workspace.dependencies]
-syathir = { version = "1.0.1", path = "crates/syathir" }
-syathir-core = { version = "1.0.1", path = "crates/syathir-core" }
-syathir-http = { version = "1.0.1", path = "crates/syathir-http" }
-syathir-orm = { version = "1.0.1", path = "crates/syathir-orm" }
-syathir-view = { version = "1.0.1", path = "crates/syathir-view" }
-syathir-inertia = { version = "1.0.1", path = "crates/syathir-inertia" }
-syathir-auth = { version = "1.0.1", path = "crates/syathir-auth" }
+syathir = { version = "2.3.0", path = "crates/syathir" }
+syathir-core = { version = "2.3.0", path = "crates/syathir-core" }
+syathir-http = { version = "2.3.0", path = "crates/syathir-http" }
+syathir-orm = { version = "2.3.0", path = "crates/syathir-orm" }
+syathir-view = { version = "2.3.0", path = "crates/syathir-view" }
+syathir-inertia = { version = "2.3.0", path = "crates/syathir-inertia" }
+syathir-auth = { version = "2.3.0", path = "crates/syathir-auth" }
 
-syathir-queue = { version = "1.0.1", path = "crates/syathir-queue" }
-syathir-validation = { version = "1.0.1", path = "crates/syathir-validation" }
-syathir-storage = { version = "1.0.1", path = "crates/syathir-storage" }
-syathir-test = { version = "1.0.1", path = "crates/syathir-test" }
-syathir-schedule = { version = "1.0.1", path = "crates/syathir-schedule" }
-syathir-mail = { version = "1.0.1", path = "crates/syathir-mail" }
-syathir-notify = { version = "1.0.1", path = "crates/syathir-notify" }
-syathir-module = { version = "1.0.1", path = "crates/syathir-module" }
-syathir-search = { version = "1.0.1", path = "crates/syathir-search" }
-syathir-cache = { version = "1.0.1", path = "crates/syathir-cache" }
-syathir-telemetry = { version = "1.0.1", path = "crates/syathir-telemetry" }
-syathir-limiter = { version = "1.0.1", path = "crates/syathir-limiter" }
-syathir-event = { version = "1.0.1", path = "crates/syathir-event" }
-syathir-i18n = { version = "1.0.1", path = "crates/syathir-i18n" }
-syathir-feature = { version = "1.0.1", path = "crates/syathir-feature" }
-syathir-macros = { version = "1.0.1", path = "crates/syathir-macros" }
+syathir-queue = { version = "2.3.0", path = "crates/syathir-queue" }
+syathir-validation = { version = "2.3.0", path = "crates/syathir-validation" }
+syathir-storage = { version = "2.3.0", path = "crates/syathir-storage" }
+syathir-test = { version = "2.3.0", path = "crates/syathir-test" }
+syathir-schedule = { version = "2.3.0", path = "crates/syathir-schedule" }
+syathir-mail = { version = "2.3.0", path = "crates/syathir-mail" }
+syathir-notify = { version = "2.3.0", path = "crates/syathir-notify" }
+syathir-module = { version = "2.3.0", path = "crates/syathir-module" }
+syathir-search = { version = "2.3.0", path = "crates/syathir-search" }
+syathir-cache = { version = "2.3.0", path = "crates/syathir-cache" }
+syathir-telemetry = { version = "2.3.0", path = "crates/syathir-telemetry" }
+syathir-limiter = { version = "2.3.0", path = "crates/syathir-limiter" }
+syathir-event = { version = "2.3.0", path = "crates/syathir-event" }
+syathir-i18n = { version = "2.3.0", path = "crates/syathir-i18n" }
+syathir-feature = { version = "2.3.0", path = "crates/syathir-feature" }
+syathir-macros = { version = "2.3.0", path = "crates/syathir-macros" }
 
 anyhow = "1"
 async-trait = "0.1"
@@ -118,10 +118,11 @@ lettre = { version = "0.11", default-features = false, features = ["tokio1-rustl
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "aio", "script"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rust-s3 = { version = "0.35", default-features = false, features = ["tokio-rustls-tls"] }
-sea-orm = { version = "1.1", default-features = false, features = [
-    "runtime-tokio-rustls",
-    "macros",
-    "with-chrono",
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-ring",
+    "chrono",
+    "json",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

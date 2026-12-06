@@ -220,30 +220,60 @@ impl Config {
 "#,
     )?;
 
+    // Dedicated `src/routes/` folder with Laravel/Adonis-style prefixed `RouteGroup`
+    let routes_dir = src.join("routes");
+    fs::create_dir_all(&routes_dir)?;
+    fs::write(routes_dir.join("mod.rs"), "pub mod api;\n")?;
+    fs::write(
+        routes_dir.join("api.rs"),
+        r#"//! Application API routes mounted under `/api/v1`.
+
+use syathir::prelude::*;
+
+pub fn routes() -> RouteGroup {
+    RouteGroup::prefix("/api/v1")
+        .get("/status", status)
+        // Example nested group with middleware:
+        // .group("/admin", |g| {
+        //     g.middleware(require_auth)
+        //      .get("/stats", admin_stats)
+        // })
+}
+
+async fn status() -> ApiResult {
+    ok(json!({
+        "framework": "Syathir",
+        "version": syathir::VERSION,
+        "status": "ok"
+    }))
+}
+"#,
+    )?;
+
     if is_api {
         fs::write(
             src.join("main.rs"),
             r#"mod config;
 mod modules;
+mod routes;
 
 use syathir::prelude::*;
 
-#[tokio::main]
+#[syathir::main]
 async fn main() -> Result<()> {
     // Load typed configuration (.env) and auto-wire DB, DB Auth, Cache, Limiter & Health probes
     let cfg = config::Config::load()?;
     let app = syathir::boot_with_config(cfg.app).await?;
 
-    let app = app.route(
-        "/",
-        get(|| async {
-            Json(serde_json::json!({
+    let app = app
+        .get("/", || async {
+            ok(json!({
                 "framework": "Syathir",
                 "mode": "api",
                 "status": "ok"
             }))
-        }),
-    );
+        })
+        .routes(routes::api::routes());
 
     // Mount bounded contexts (`syathir add module <name>` or `syathir schema generate --modular`):
     // let app = app.module(&modules::orders::OrdersModule);
@@ -257,41 +287,37 @@ async fn main() -> Result<()> {
             src.join("main.rs"),
             r#"mod config;
 mod modules;
+mod routes;
 
 use syathir::prelude::*;
 
-#[tokio::main]
+#[syathir::main]
 async fn main() -> Result<()> {
     // Load typed configuration (.env) and auto-wire DB, Auth, Cache, Queue, Events, Views & Health probes
     let cfg = config::Config::load()?;
     let app = syathir::boot_with_config(cfg.app).await?;
 
-    // Full-stack Inertia pages matching `resources/js/Pages/`:
+    // Full-stack Inertia pages matching `resources/js/Pages/` + `/api/v1/*` routes:
     let app = app
-        .route(
-            "/login",
-            get(|inertia: Inertia| async move {
-                inertia.render("Auth/Login", serde_json::json!({ "canResetPassword": true }))
-            }),
-        )
-        .route(
-            "/dashboard",
-            get(|AuthUser(user): AuthUser, inertia: Inertia| async move {
-                inertia.render(
-                    "Dashboard",
-                    serde_json::json!({
-                        "user": {
-                            "id": user.id,
-                            "name": user.name,
-                            "email": user.email,
-                            "role": user.role,
-                        }
-                    }),
-                )
-            }),
-        );
+        .get("/login", |inertia: Inertia| async move {
+            inertia.render("Auth/Login", json!({ "canResetPassword": true }))
+        })
+        .get("/dashboard", |AuthUser(user): AuthUser, inertia: Inertia| async move {
+            inertia.render(
+                "Dashboard",
+                json!({
+                    "user": {
+                        "id": user.id,
+                        "name": user.name,
+                        "email": user.email,
+                        "role": user.role,
+                    }
+                }),
+            )
+        })
+        .routes(routes::api::routes());
 
-    // Mount additional custom routes or bounded contexts:
+    // Mount additional bounded contexts:
     // let app = app.module(&modules::orders::OrdersModule);
 
     app.run_cli().await
@@ -999,7 +1025,7 @@ const count = ref(0);
       </div>
 
       <p class="text-slate-300 leading-relaxed">
-        {{ message }}. Running on high-performance Tokio + Axum + SeaORM with Inertia 2.0 protocol.
+        {{ message }}. Running on high-performance Tokio + Axum + Syathir ORM (sqlx) with Inertia 2.0 protocol.
       </p>
 
       <div class="pt-4 border-t border-slate-800 flex items-center justify-between">

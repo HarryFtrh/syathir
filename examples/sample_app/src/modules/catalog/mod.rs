@@ -15,8 +15,6 @@ pub mod seeder;
 
 use std::sync::Arc;
 
-use sea_orm::ActiveValue::Set;
-use sea_orm::{EntityTrait, QueryOrder};
 use syathir::module::Module;
 use syathir::prelude::*;
 
@@ -73,26 +71,21 @@ impl CatalogService {
         Self { db, cache, event_bus }
     }
 
-    /// Insert a product using SeaORM ActiveModel — fully parameterized, zero SQL injection risk.
+    /// Insert a product using Syathir Native Record — fully parameterized, zero SQL injection risk.
     pub async fn create_product(
         &self,
         req: CreateProductRequest,
     ) -> syathir::core::Result<ProductRecord> {
-        // SeaORM ActiveModel insert — driver generates parameterized SQL automatically
-        let active = entity::ActiveModel {
-            id: sea_orm::ActiveValue::NotSet, // AUTOINCREMENT
-            name: Set(req.name.clone()),
-            price: Set(req.price),
-            stock: Set(req.stock),
+        let model = entity::Model {
+            id: 0,
+            name: req.name.clone(),
+            price: req.price,
+            stock: req.stock,
         };
-
-        let inserted = entity::Entity::insert(active)
-            .exec(&self.db.conn)
-            .await
-            .map_err(|e| syathir::core::SyathirError::Database(e.to_string()))?;
+        let id = model.insert(&self.db).await?;
 
         let product = ProductRecord {
-            id: inserted.last_insert_id,
+            id,
             name: req.name.clone(),
             price: req.price,
             stock: req.stock,
@@ -122,12 +115,10 @@ impl CatalogService {
             .remember("catalog:all_products", std::time::Duration::from_secs(30), {
                 let db = self.db.clone();
                 move || async move {
-                    // SeaORM typed query — no raw SQL, no injection
-                    let rows = entity::Entity::find()
-                        .order_by_asc(entity::Column::Id)
-                        .all(&db.conn)
-                        .await
-                        .map_err(|e| syathir::core::SyathirError::Database(e.to_string()))?;
+                    let rows = entity::Model::query(&db)
+                        .order_asc("id")
+                        .get()
+                        .await?;
 
                     Ok(rows
                         .into_iter()
@@ -149,8 +140,7 @@ impl CatalogService {
 #[async_trait::async_trait]
 impl CatalogContract for CatalogService {
     async fn get_product(&self, id: i64) -> Option<ProductSummary> {
-        entity::Entity::find_by_id(id)
-            .one(&self.db.conn)
+        entity::Model::find(&self.db, id)
             .await
             .ok()
             .flatten()
@@ -163,8 +153,7 @@ impl CatalogContract for CatalogService {
     }
 
     async fn check_stock(&self, product_id: i64) -> i64 {
-        entity::Entity::find_by_id(product_id)
-            .one(&self.db.conn)
+        entity::Model::find(&self.db, product_id)
             .await
             .ok()
             .flatten()

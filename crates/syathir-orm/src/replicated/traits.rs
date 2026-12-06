@@ -1,7 +1,7 @@
 //! SeaORM ConnectionTrait implementation for automatic statement routing.
 
 use async_trait::async_trait;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, ExecResult, QueryResult, Statement};
+use crate::driver::{ConnectionTrait, DatabaseBackend, DbErr, ExecResult, QueryResult, Statement};
 
 use crate::replicated::db::ReplicatedDb;
 use crate::replicated::router::{classify_statement, QueryIntent};

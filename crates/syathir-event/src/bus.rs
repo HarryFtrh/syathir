@@ -108,6 +108,9 @@ impl EventBus {
 
     /// Dispatch a `ShouldQueue` event to the attached background queue, falling back to synchronous dispatch if no queue is configured.
     pub async fn dispatch_queued<E: Event + crate::ShouldQueue>(&self, event: E) -> Result<()> {
+        if self.is_fake() {
+            return self.dispatch(event).await;
+        }
         if let Some(ref queue) = self.queue {
             let payload = serde_json::to_string(&event).map_err(|e| {
                 syathir_core::SyathirError::Internal(format!("Event serialization failed: {e}"))

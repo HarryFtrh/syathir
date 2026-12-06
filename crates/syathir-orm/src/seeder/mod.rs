@@ -16,7 +16,7 @@ pub use fixtures::{FixtureLoader, FixtureReport, FixtureTable};
 pub use registry::DatabaseSeeder;
 
 use async_trait::async_trait;
-use sea_orm::DatabaseConnection;
+use crate::driver::DatabaseConnection;
 use syathir_core::Result;
 
 /// Contract for seeding initial or testing data into the database.

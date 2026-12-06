@@ -9,6 +9,27 @@ use syathir_core::SyathirError;
 /// Handler result type — prefer this over raw `SyathirError` in HTTP handlers.
 pub type HttpResult<T> = std::result::Result<T, ApiError>;
 
+/// Ergonomic shorthand for JSON API handler results (defaults to `serde_json::Value`).
+pub type ApiResult<T = serde_json::Value> = HttpResult<ApiResponse<T>>;
+
+/// Ergonomic shorthand for HTTP 201 Created JSON API handler results.
+pub type CreatedResult<T = serde_json::Value> = HttpResult<(StatusCode, ApiResponse<T>)>;
+
+/// Return `200 OK` wrapped in [`ApiResponse`].
+pub fn ok<T: Serialize>(data: T) -> ApiResult<T> {
+    Ok(ApiResponse::ok(data))
+}
+
+/// Return `201 Created` wrapped in [`ApiResponse`].
+pub fn created<T: Serialize>(data: T) -> CreatedResult<T> {
+    Ok(ApiResponse::created(data))
+}
+
+/// Return `204 No Content`.
+pub fn no_content() -> HttpResult<StatusCode> {
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Serialize)]
 pub struct ApiResponse<T: Serialize> {
     pub success: bool,
@@ -21,6 +42,16 @@ impl<T: Serialize> ApiResponse<T> {
             success: true,
             data,
         }
+    }
+
+    /// Return `(StatusCode::CREATED, ApiResponse::ok(data))` for HTTP 201 endpoints.
+    pub fn created(data: T) -> (StatusCode, Self) {
+        (StatusCode::CREATED, Self::ok(data))
+    }
+
+    /// Return a custom HTTP status paired with an `ApiResponse` envelope.
+    pub fn status(status: StatusCode, data: T) -> (StatusCode, Self) {
+        (status, Self::ok(data))
     }
 }
 
@@ -40,6 +71,7 @@ pub struct ApiErrorBody {
 pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
+    pub retry_after: Option<u64>,
 }
 
 impl ApiError {
@@ -47,6 +79,7 @@ impl ApiError {
         Self {
             status,
             message: message.into(),
+            retry_after: None,
         }
     }
 
@@ -87,6 +120,10 @@ impl ApiError {
         Self::new(StatusCode::FORBIDDEN, "forbidden")
     }
 
+    pub fn forbidden_with(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, message)
+    }
+
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, message)
     }
@@ -109,10 +146,14 @@ impl From<SyathirError> for ApiError {
             SyathirError::Unauthorized => Self::unauthorized(),
             SyathirError::Forbidden => Self::forbidden(),
             SyathirError::Timeout(m) => Self::new(StatusCode::GATEWAY_TIMEOUT, m),
-            SyathirError::TooManyRequests(secs) => Self::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                format!("Too many requests. Retry after {secs} seconds."),
-            ),
+            SyathirError::TooManyRequests(secs) => {
+                let mut err = Self::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    format!("Too many requests. Retry after {secs} seconds."),
+                );
+                err.retry_after = Some(secs);
+                err
+            }
             SyathirError::Config(m) | SyathirError::Database(m) => {
                 tracing::error!(error = %m, "Internal server error");
                 let msg = if syathir_core::is_production() {
@@ -143,7 +184,13 @@ impl IntoResponse for ApiError {
             .detail(self.message.clone())
             .extension("success", false)
             .extension("message", self.message);
-        problem.into_response()
+        let mut res = problem.into_response();
+        if let Some(secs) = self.retry_after {
+            if let Ok(hv) = axum::http::HeaderValue::from_str(&secs.to_string()) {
+                res.headers_mut().insert(axum::http::header::RETRY_AFTER, hv);
+            }
+        }
+        res
     }
 }
 

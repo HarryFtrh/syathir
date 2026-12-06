@@ -1704,24 +1704,21 @@ fn add_model(name: &str, root: &Path) -> Result<()> {
     fs::write(
         &path,
         format!(
-            r#"//! {type_name} model (SeaORM ActiveModel)
+            r#"//! {type_name} model (Syathir Native Record)
 
-use syathir::orm::sea_orm::entity::prelude::*;
-use serde::{{Deserialize, Serialize}};
+use syathir::prelude::*;
 
-#[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize)]
-#[sea_orm(table_name = "{table_name}")]
-pub struct Model {{
-    #[sea_orm(primary_key)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Record)]
+#[table("{table_name}")]
+pub struct {type_name} {{
+    #[pk]
     pub id: i64,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    #[skip_insert]
+    #[skip_update]
+    pub created_at: String,
+    #[skip_insert]
+    pub updated_at: String,
 }}
-
-#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {{}}
-
-impl ActiveModelBehavior for ActiveModel {{}}
 "#
         ),
     )?;
@@ -2693,7 +2690,7 @@ fn add_seeder(name: &str, root: &Path) -> Result<()> {
         &path,
         format!(
             r#"use async_trait::async_trait;
-use syathir::orm::sea_orm::DatabaseConnection;
+use syathir::orm::DatabaseConnection;
 use syathir::prelude::*;
 use syathir::seeder::Seeder;
 

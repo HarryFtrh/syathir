@@ -535,7 +535,7 @@ impl Auth {
     #[cfg(feature = "database")]
     /// Create an auth service backed by a relational database token store with a custom [`UserProvider`].
     pub fn database(
-        db: Arc<sea_orm::DatabaseConnection>,
+        db: Arc<syathir_orm::DatabaseConnection>,
         users: Arc<dyn UserProvider>,
     ) -> Self {
         Self::with_all(
@@ -551,9 +551,9 @@ impl Auth {
     /// [`DatabaseTokenStore`].
     ///
     /// Persists users and hashed opaque tokens across restarts and shares sessions across
-    /// multiple queue_monitortally-scaled instances. Call [`Auth::from_database_ready`] if you also
+    /// multiple horizontally-scaled instances. Call [`Auth::from_database_ready`] if you also
     /// want the `users` and `auth_tokens` tables ensured automatically at startup.
-    pub fn from_database(db: Arc<sea_orm::DatabaseConnection>) -> Self {
+    pub fn from_database(db: Arc<syathir_orm::DatabaseConnection>) -> Self {
         let users = Arc::new(DatabaseUserProvider::new((*db).clone()));
         let tokens = Arc::new(DatabaseTokenStore::new(db));
         Self::with_all(
@@ -567,7 +567,7 @@ impl Auth {
     #[cfg(feature = "database")]
     /// Create a full database-backed auth service and ensure the `users` and `auth_tokens`
     /// tables exist in the database.
-    pub async fn from_database_ready(db: Arc<sea_orm::DatabaseConnection>) -> Result<Self> {
+    pub async fn from_database_ready(db: Arc<syathir_orm::DatabaseConnection>) -> Result<Self> {
         let users = DatabaseUserProvider::new((*db).clone());
         users.ensure_table().await?;
 
@@ -580,6 +580,18 @@ impl Auth {
             Arc::new(LoginThrottler::default()),
             Self::resolve_database_secret(),
         ))
+    }
+
+    #[cfg(feature = "database")]
+    /// Ergonomic shorthand for [`Auth::from_database`] taking `&syathir_orm::Db` directly.
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::from_database(Arc::new(db.conn.clone()))
+    }
+
+    #[cfg(feature = "database")]
+    /// Ergonomic shorthand for [`Auth::from_database_ready`] taking `&syathir_orm::Db` directly.
+    pub async fn from_db_ready(db: &syathir_orm::Db) -> Result<Self> {
+        Self::from_database_ready(Arc::new(db.conn.clone())).await
     }
 
     pub fn tokens(&self) -> &dyn TokenStore {

@@ -196,25 +196,30 @@ impl TokenStore for MemoryTokenStore {
 pub const DEFAULT_TOKEN_TABLE: &str = "_syathir_auth_tokens";
 
 #[cfg(feature = "database")]
-/// Persistent bearer token storage backed by a relational database via SeaORM.
+/// Persistent bearer token storage backed by a relational database via Syathir ORM.
 ///
 /// Supports SQLite, PostgreSQL, and MySQL with hashed token storage at rest
-/// and multi-server session sharing across queue_monitortally scaled nodes.
+/// and multi-server session sharing across horizontally scaled nodes.
 #[derive(Clone)]
 pub struct DatabaseTokenStore {
-    db: Arc<sea_orm::DatabaseConnection>,
+    db: Arc<syathir_orm::DatabaseConnection>,
     table_name: String,
     ttl: Option<Duration>,
 }
 
 #[cfg(feature = "database")]
 impl DatabaseTokenStore {
-    pub fn new(db: Arc<sea_orm::DatabaseConnection>) -> Self {
+    pub fn new(db: Arc<syathir_orm::DatabaseConnection>) -> Self {
         Self {
             db,
             table_name: DEFAULT_TOKEN_TABLE.to_string(),
             ttl: Some(DEFAULT_TOKEN_LIFETIME),
         }
+    }
+
+    /// Construct directly from a [`syathir_orm::Db`] handle.
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::new(Arc::new(db.conn.clone()))
     }
 
     pub fn with_table(mut self, table: impl Into<String>) -> Self {
@@ -229,7 +234,7 @@ impl DatabaseTokenStore {
 
     /// Automatically ensure the token store table and indexes exist.
     pub async fn ensure_table(&self) -> Result<()> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
 
@@ -240,7 +245,7 @@ impl DatabaseTokenStore {
         }
 
         let statements: Vec<String> = match backend {
-            sea_orm::DatabaseBackend::MySql => vec![
+            syathir_orm::DatabaseBackend::MySql => vec![
                 format!(
                     "CREATE TABLE IF NOT EXISTS {table} (
                         token_hash VARCHAR(64) PRIMARY KEY,
@@ -285,7 +290,7 @@ impl DatabaseTokenStore {
 #[async_trait]
 impl TokenStore for DatabaseTokenStore {
     async fn issue_with_ttl(&self, subject: &str, ttl: Option<Duration>) -> Result<String> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let token = generate_secure_token();
         let hashed = hash_token(&token);
         let now_ms = chrono::Utc::now().timestamp_millis();
@@ -294,7 +299,7 @@ impl TokenStore for DatabaseTokenStore {
 
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!(
@@ -324,11 +329,11 @@ impl TokenStore for DatabaseTokenStore {
     }
 
     async fn subject(&self, token: &str) -> Result<Option<String>> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let hashed = hash_token(token);
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!("SELECT subject, expires_at FROM {table} WHERE token_hash = $1")
@@ -368,11 +373,11 @@ impl TokenStore for DatabaseTokenStore {
     }
 
     async fn revoke(&self, token: &str) -> Result<()> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let hashed = hash_token(token);
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!("DELETE FROM {table} WHERE token_hash = $1")
@@ -391,10 +396,10 @@ impl TokenStore for DatabaseTokenStore {
     }
 
     async fn revoke_all_for_subject(&self, subject: &str) -> Result<usize> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!("DELETE FROM {table} WHERE subject = $1")

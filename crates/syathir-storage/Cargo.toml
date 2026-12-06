@@ -10,11 +10,13 @@ documentation.workspace = true
 description = "Multi-disk storage for Syathir"
 
 [features]
-default = []
+default = ["http"]
+http = ["dep:axum"]
 s3 = ["dep:rust-s3", "dep:tokio-stream"]
 
 [dependencies]
 async-trait = { workspace = true }
+axum = { workspace = true, optional = true }
 bytes = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }

@@ -10,12 +10,14 @@ documentation.workspace = true
 description = "Notification DX for Syathir — multi-channel notify"
 
 [features]
-default = ["database-channel", "http-client"]
-database-channel = ["dep:sea-orm"]
+default = ["database-channel", "http-client", "http"]
+http = ["dep:axum"]
+database-channel = ["dep:syathir-orm"]
 http-client = ["dep:reqwest"]
 
 [dependencies]
 async-trait = { workspace = true }
+axum = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -24,7 +26,7 @@ syathir-mail = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
-sea-orm = { workspace = true, optional = true }
+syathir-orm = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

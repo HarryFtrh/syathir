@@ -10,12 +10,14 @@ documentation.workspace = true
 description = "Mail DX for Syathir — Mailable + Log/Memory mailers"
 
 [features]
-default = ["queue"]
+default = ["queue", "http"]
+http = ["dep:axum"]
 smtp = ["dep:lettre"]
 queue = ["dep:syathir-queue"]
 
 [dependencies]
 async-trait = { workspace = true }
+axum = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 syathir-core = { workspace = true }

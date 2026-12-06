@@ -94,20 +94,25 @@ impl FeatureDriver for MemoryFeatureDriver {
 pub const DEFAULT_FEATURE_TABLE: &str = "features";
 
 #[cfg(feature = "database")]
-/// Persistent database driver for feature flags via SeaORM.
+/// Persistent database driver for feature flags via Syathir ORM.
 #[derive(Clone)]
 pub struct DatabaseFeatureDriver {
-    db: sea_orm::DatabaseConnection,
+    db: syathir_orm::DatabaseConnection,
     table_name: String,
 }
 
 #[cfg(feature = "database")]
 impl DatabaseFeatureDriver {
-    pub fn new(db: sea_orm::DatabaseConnection) -> Self {
+    pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
         Self {
             db,
             table_name: DEFAULT_FEATURE_TABLE.to_string(),
         }
+    }
+
+    /// Construct directly from a [`syathir_orm::Db`] handle.
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::new(db.conn.clone())
     }
 
     pub fn with_table(mut self, table_name: impl Into<String>) -> Self {
@@ -117,9 +122,9 @@ impl DatabaseFeatureDriver {
 
     /// Ensure the features table exists.
     pub async fn ensure_table(&self) -> Result<(), String> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name).map_err(|e| e.to_string())?;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
         let sql = format!(
             "CREATE TABLE IF NOT EXISTS {table} (
                 name VARCHAR(255) NOT NULL,
@@ -140,11 +145,11 @@ impl DatabaseFeatureDriver {
 #[async_trait]
 impl FeatureDriver for DatabaseFeatureDriver {
     async fn get(&self, feature: &str, scope: Option<&str>) -> Option<Value> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name).ok()?;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
         let scope_str = scope.unwrap_or("global");
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!("SELECT value FROM {table} WHERE name = $1 AND scope = $2 LIMIT 1")
@@ -168,38 +173,31 @@ impl FeatureDriver for DatabaseFeatureDriver {
     }
 
     async fn set(&self, feature: &str, scope: Option<&str>, value: Value) -> Result<(), String> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name).map_err(|e| e.to_string())?;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
         let scope_str = scope.unwrap_or("global");
         let val_str = serde_json::to_string(&value).map_err(|e| e.to_string())?;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
 
-        let del_sql = if pg {
-            format!("DELETE FROM {table} WHERE name = $1 AND scope = $2")
-        } else {
-            format!("DELETE FROM {table} WHERE name = ? AND scope = ?")
-        };
-
-        let _ = self
-            .db
-            .execute(Statement::from_sql_and_values(
-                backend,
-                &del_sql,
-                [feature.to_string().into(), scope_str.to_string().into()],
-            ))
-            .await;
-
-        let ins_sql = if pg {
-            format!("INSERT INTO {table} (name, scope, value) VALUES ($1, $2, $3)")
-        } else {
-            format!("INSERT INTO {table} (name, scope, value) VALUES (?, ?, ?)")
+        let sql = match backend {
+            syathir_orm::DatabaseBackend::Postgres => format!(
+                "INSERT INTO {table} (name, scope, value) VALUES ($1, $2, $3) \
+                 ON CONFLICT (name, scope) DO UPDATE SET value = EXCLUDED.value"
+            ),
+            syathir_orm::DatabaseBackend::Sqlite => format!(
+                "INSERT INTO {table} (name, scope, value) VALUES (?, ?, ?) \
+                 ON CONFLICT (name, scope) DO UPDATE SET value = EXCLUDED.value"
+            ),
+            syathir_orm::DatabaseBackend::MySql => format!(
+                "INSERT INTO {table} (name, scope, value) VALUES (?, ?, ?) \
+                 ON DUPLICATE KEY UPDATE value = VALUES(value)"
+            ),
         };
 
         self.db
             .execute(Statement::from_sql_and_values(
                 backend,
-                &ins_sql,
+                &sql,
                 [
                     feature.to_string().into(),
                     scope_str.to_string().into(),
@@ -213,10 +211,10 @@ impl FeatureDriver for DatabaseFeatureDriver {
     }
 
     async fn purge(&self, feature: &str) -> Result<(), String> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name).map_err(|e| e.to_string())?;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!("DELETE FROM {table} WHERE name = $1")
@@ -269,8 +267,14 @@ impl FeatureManager {
 
     #[cfg(feature = "database")]
     /// Create a feature manager backed by a database connection.
-    pub fn database(db: sea_orm::DatabaseConnection) -> Self {
+    pub fn database(db: syathir_orm::DatabaseConnection) -> Self {
         Self::with_driver(Arc::new(DatabaseFeatureDriver::new(db)))
+    }
+
+    #[cfg(feature = "database")]
+    /// Create a feature manager directly from a [`syathir_orm::Db`] handle.
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::database(db.conn.clone())
     }
 
     /// Define a feature with a custom asynchronous resolver closure.
@@ -560,5 +564,20 @@ mod tests {
         // Purge
         mgr.purge("beta_editor").await;
         assert!(!mgr.active("beta_editor").await);
+    }
+}
+
+#[cfg(feature = "http")]
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for FeatureManager {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<FeatureManager>().cloned().ok_or((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "FeatureManager extension missing — call app.with_feature_flags(features)",
+        ))
     }
 }

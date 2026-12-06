@@ -38,8 +38,14 @@ impl Search {
 
     /// Create a Search manager with the database-backed engine.
     #[cfg(feature = "database")]
-    pub fn database(db: sea_orm::DatabaseConnection) -> Self {
+    pub fn database(db: syathir_orm::DatabaseConnection) -> Self {
         Self::new(Arc::new(DatabaseEngine::new(db)))
+    }
+
+    /// Create a Search manager directly from a [`syathir_orm::Db`] handle.
+    #[cfg(feature = "database")]
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::database(db.conn.clone())
     }
 
     /// Create a Search manager with the Meilisearch HTTP REST engine.

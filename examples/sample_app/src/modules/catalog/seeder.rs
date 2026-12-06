@@ -1,8 +1,6 @@
 //! Database seeder for Catalog domain products.
 
 use async_trait::async_trait;
-use sea_orm::ActiveValue::Set;
-use sea_orm::{ActiveModelTrait, DatabaseConnection};
 use syathir::prelude::*;
 use syathir::seeder::Seeder;
 
@@ -14,27 +12,42 @@ pub struct ProductSeeder;
 
 #[async_trait]
 impl Seeder for ProductSeeder {
-    async fn run(&self, db: &DatabaseConnection) -> Result<()> {
+    async fn run(&self, conn: &DatabaseConnection) -> Result<()> {
+        let db = Db { conn: conn.clone() };
         let sample_products = [
-            ("Mechanical Keyboard Pro", 1499000, 25),
-            ("Wireless Ergonomic Mouse", 699000, 40),
-            ("Ultra-Wide IPS Monitor 34\"", 6500000, 10),
-            ("Noise-Cancelling Studio Headset", 1850000, 18),
-            ("Aluminum Monitor Arm Dual", 890000, 30),
+            entity::Model {
+                id: 0,
+                name: "Mechanical Keyboard Pro".into(),
+                price: 1499000,
+                stock: 25,
+            },
+            entity::Model {
+                id: 0,
+                name: "Wireless Ergonomic Mouse".into(),
+                price: 699000,
+                stock: 40,
+            },
+            entity::Model {
+                id: 0,
+                name: "Ultra-Wide IPS Monitor 34\"".into(),
+                price: 6500000,
+                stock: 10,
+            },
+            entity::Model {
+                id: 0,
+                name: "Noise-Cancelling Studio Headset".into(),
+                price: 1850000,
+                stock: 18,
+            },
+            entity::Model {
+                id: 0,
+                name: "Aluminum Monitor Arm Dual".into(),
+                price: 890000,
+                stock: 30,
+            },
         ];
 
-        for (name, price, stock) in sample_products {
-            let item = entity::ActiveModel {
-                id: sea_orm::ActiveValue::NotSet,
-                name: Set(name.to_string()),
-                price: Set(price),
-                stock: Set(stock),
-            };
-            item.insert(db)
-                .await
-                .map_err(|e| SyathirError::Database(e.to_string()))?;
-        }
-
+        entity::Model::insert_many(&db, &sample_products).await?;
         Ok(())
     }
 

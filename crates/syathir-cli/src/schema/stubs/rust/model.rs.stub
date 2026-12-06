@@ -2,8 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 use syathir::orm::Model;
+use syathir::Record;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Record)]
+#[table("{{ TableName }}")]
 pub struct {{ ModelName }} {
 {{ ModelFields }}
 }

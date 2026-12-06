@@ -14,7 +14,7 @@ pub use tracing;
 #[cfg(feature = "macros")]
 pub use syathir_macros as macros;
 #[cfg(feature = "macros")]
-pub use syathir_macros::{job, main, ApiResource};
+pub use syathir_macros::{controller, job, main, ApiResource, FromQueryResult, Record};
 
 #[cfg(feature = "auth")]
 pub use syathir_auth as auth;
@@ -48,7 +48,12 @@ pub use syathir_notify as notify;
 #[cfg(feature = "orm")]
 pub use syathir_orm as orm;
 #[cfg(feature = "orm")]
-pub use syathir_orm::{CursorPage, CursorPoint, CursorQuery, RowExt};
+pub use syathir_orm::{
+    params, preload_belongs_to, preload_has_many, Blueprint, ColumnDef, CursorPage, CursorPoint,
+    CursorQuery, DbExec, FromRowValue, IntoParam, IntoParams, KeysetPage, Migration, ModelQuery,
+    Page, QueryBuilder, Record as RecordTrait, Row, RowExt, RustMigrator, Schema, SchemaStatement,
+    SimplePage, SqlExt, Tx, WhereGroup, MAX_PER_PAGE,
+};
 #[cfg(feature = "pipeline")]
 pub use syathir_core::pipeline;
 #[cfg(feature = "queue")]
@@ -75,7 +80,7 @@ pub use syathir_view as view;
 #[cfg(all(feature = "http", feature = "auth"))]
 pub use boot::AppAuthExt;
 #[cfg(all(feature = "http", feature = "orm"))]
-pub use boot::AppDatabaseExt;
+pub use boot::{AppDatabaseExt, RouteGroupAutoCrudExt};
 #[cfg(all(feature = "http", feature = "inertia"))]
 pub use boot::AppInertiaExt;
 #[cfg(all(feature = "http", feature = "mail"))]
@@ -102,6 +107,8 @@ pub use boot::AppTelemetryExt;
 pub use boot::AppSearchExt;
 #[cfg(all(feature = "http", feature = "schedule"))]
 pub use boot::AppScheduleExt;
+#[cfg(all(feature = "http", feature = "feature"))]
+pub use boot::AppFeatureExt;
 #[cfg(feature = "http")]
 pub use boot::{AppBootExt, AppCoreExt, AppFramework};
 
@@ -116,6 +123,19 @@ pub async fn boot() -> core::Result<syathir_http::App> {
 /// Boot framework with an explicit [`AppConfig`].
 pub async fn boot_with_config(config: core::AppConfig) -> core::Result<syathir_http::App> {
     <syathir_http::App as AppBootExt>::boot_with_config(config).await
+}
+
+#[cfg(feature = "http")]
+/// Zero-boilerplate 3-line application runner: boots the framework, mounts `routes`, and serves HTTP.
+///
+/// ```ignore
+/// #[syathir::main]
+/// async fn main() -> syathir::Result<()> {
+///     syathir::run(routes::api::routes()).await
+/// }
+/// ```
+pub async fn run(routes: impl Into<syathir_http::Router>) -> core::Result<()> {
+    boot().await?.merge(routes.into()).serve().await
 }
 
 #[cfg(all(feature = "queue", feature = "schedule"))]
@@ -151,7 +171,7 @@ pub use syathir_http::{
     FromRequest, FromRequestParts, HeaderMap, HeaderName, HeaderValue, Html, HttpMessageSigner,
     HttpResult, IntoResponse, Json, MatchedPath, MaybeClientCert, Method, MethodFilter,
     MethodRouter, MultipartForm, Next, OriginalUri, PaginationParams, Path, Query, RateLimiter,
-    RateLimiterConfig, RawQuery, Redirect, Request, RequireClientCert, Response, Route, Router,
+    RateLimiterConfig, RawQuery, Redirect, Request, RequireClientCert, Response, Route, RouteGroup, Router,
     SecurityTxtConfig, SfDictionary, SfItem, SfList, SfParser, SfValue, SortDirection, State,
     StatusCode, UploadConfig, UploadedFile, Uri, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
     HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, JSONLINES_MIME, NDJSON_MIME, ndjson, Ndjson,
@@ -222,7 +242,7 @@ pub mod prelude {
     #[cfg(all(feature = "http", feature = "auth"))]
     pub use crate::AppAuthExt;
     #[cfg(all(feature = "http", feature = "orm"))]
-    pub use crate::AppDatabaseExt;
+    pub use crate::{AppDatabaseExt, RouteGroupAutoCrudExt};
     #[cfg(all(feature = "http", feature = "inertia"))]
     pub use crate::AppInertiaExt;
     #[cfg(all(feature = "http", feature = "mail"))]
@@ -249,6 +269,8 @@ pub mod prelude {
     pub use crate::AppSearchExt;
     #[cfg(all(feature = "http", feature = "schedule"))]
     pub use crate::AppScheduleExt;
+    #[cfg(all(feature = "http", feature = "feature"))]
+    pub use crate::AppFeatureExt;
     pub use crate::{
         env_bool, env_or, env_parse, env_required, AppConfig, AuthConfig, CacheConfig, Config,
         CorsConfig, DatabaseConfig, I18nConfig, LimiterConfig, MailConfig, QueueConfig, Result,
@@ -267,7 +289,7 @@ pub mod prelude {
         auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie, require_auth,
         extract_session_token, generate_reset_token, hash_password, verify_password,
         verify_reset_token, Argon2Hasher, Auth, AuthUser, Credentials, CurrentUser, Hasher,
-        LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, SocialProvider,
+        LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, RbacPolicy, SocialProvider,
         SocialUser, OAuth, ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord,
         JwksKey, JwksSet,
         SESSION_COOKIE_NAME,
@@ -312,11 +334,16 @@ pub mod prelude {
         serve_router_on,
         trace,
         // Syathir HTTP framework helpers
+        created,
+        no_content,
+        ok,
         AcmeChallengeStore,
         AcmeConfig,
         ApiError,
         ApiResponse,
+        ApiResult,
         App,
+        CreatedResult,
         // Axum responses
         AppendHeaders,
         // Axum body & middleware
@@ -432,6 +459,7 @@ pub mod prelude {
         Request,
         Response,
         Route,
+        RouteGroup,
         Router,
         ScopeContext,
         ScopeMarker,
@@ -491,50 +519,67 @@ pub mod prelude {
         boot_sqlite,
         migration_status,
         rollback,
-        // SeaORM core re-exports
-        sea_orm,
-        sea_query,
-        ActiveModelBehavior,
-
-        ActiveModelTrait,
-        ActiveValue,
-        Backend,
-        ClickHouseClient,
-        ClickHouseConfig,
-        ClickHouseDdl,
-        ColumnTrait,
-        Condition,
-        ConnectionTrait,
-        DatabaseTransaction,
-        Db,
-        DbOptions,
-        EntityTrait,
-        Factory,
+        // Syathir Native ORM & SQL DX (pure sqlx)
+        chrono,
+        params,
+        preload_belongs_to,
+        preload_has_many,
         AuditLog,
         AuditLogger,
         Auditable,
-        IntoActiveModel,
-        JoinType,
-        LoaderTrait,
+        Backend,
+        Blueprint,
+        ClickHouseClient,
+        ClickHouseConfig,
+        ClickHouseDdl,
+        ColumnDef,
+        ConnectionTrait,
+        CursorPage,
+        CursorPoint,
+        CursorQuery,
+        DatabaseBackend,
+        DatabaseConnection,
+        DatabaseTransaction,
+        Db,
+        DbErr,
+        DbExec,
+        DbOptions,
+        ExecResult,
+        Factory,
+        FromQueryResult,
+        FromRowValue,
+        IntoParam,
+        IntoParams,
+        KeysetPage,
+        MAX_PER_PAGE,
         MemoryStore,
+        Migration,
         Migrator,
         Model,
-        ModelTrait,
-        NotSet,
-        Order,
-        PaginatorTrait,
-        PrimaryKeyTrait,
-        QueryFilter,
-        QueryOrder,
-        QuerySelect,
-        Related,
-        RelationTrait,
+        ModelQuery,
+        Page,
+        QueryBuilder,
+        QueryResult,
+        Record,
         ReplicatedDb,
-        Set,
+        Row,
+        RowExt,
+        RustMigrator,
+        Schema,
+        SchemaStatement,
+        SimplePage,
         SoftDeletable,
         SoftDeleteQuery,
+        SqlExt,
+        Statement,
         TransactionTrait,
+        TryGetable,
+        Tx,
+        Value,
+        WhereGroup,
     };
+    pub use serde::{Deserialize, Serialize};
+    pub use serde_json::json;
     pub use tracing;
     #[cfg(feature = "pipeline")]
     pub use syathir_core::pipeline::{Pipe, Pipeline};
@@ -553,7 +598,7 @@ pub mod prelude {
         PaginatedResponse, PaginationMeta, PaginationQuery, Resource, ResourceObject,
     };
     #[cfg(feature = "macros")]
-    pub use syathir_macros::ApiResource;
+    pub use syathir_macros::{controller, ApiResource, Record};
     #[cfg(feature = "schedule")]
     pub use syathir_schedule::{
         job, InMemoryScheduleLockDriver, Schedule, ScheduleLockDriver, Task, Trigger,
@@ -599,5 +644,5 @@ pub mod prelude {
     #[cfg(feature = "http")]
     pub use crate::boot::AppBootExt;
     #[cfg(feature = "http")]
-    pub use crate::{boot, boot_with_config};
+    pub use crate::{boot, boot_with_config, run};
 }

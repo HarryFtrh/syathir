@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value};
+use crate::driver::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value};
 use serde_json::Value as JsonValue;
 use syathir_core::{Result, SyathirError};
 

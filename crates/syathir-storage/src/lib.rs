@@ -1138,3 +1138,18 @@ mod tests {
         assert!(!verify_temporary_url("uploads/direct.bin", up_expires, &up_sig, "unit-test-secret"));
     }
 }
+
+#[cfg(feature = "http")]
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Storage {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<Storage>().cloned().ok_or((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "Storage extension missing — call app.with_storage(storage)",
+        ))
+    }
+}

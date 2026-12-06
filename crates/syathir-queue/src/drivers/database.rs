@@ -1,11 +1,11 @@
-//! Database-backed persistent queue driver via SeaORM.
+//! Database-backed persistent queue driver via Syathir ORM.
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use sea_orm::ConnectionTrait;
+use syathir_orm::ConnectionTrait;
 use syathir_core::{Result, SyathirError};
 use uuid::Uuid;
 
@@ -17,7 +17,7 @@ use crate::traits::{FailedJob, Job, Queue, QueueStats};
 
 #[derive(Clone)]
 pub struct DatabaseQueue {
-    pub(crate) db: sea_orm::DatabaseConnection,
+    pub(crate) db: syathir_orm::DatabaseConnection,
     pub(crate) queue_name: String,
     pub(crate) table_name: String,
     pub(crate) registry: Arc<JobRegistry>,
@@ -27,7 +27,7 @@ pub struct DatabaseQueue {
 
 #[cfg(feature = "database-driver")]
 impl DatabaseQueue {
-    pub fn new(db: sea_orm::DatabaseConnection) -> Self {
+    pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
         Self {
             db,
             queue_name: syathir_core::config::DEFAULT_QUEUE_NAME.into(),
@@ -38,8 +38,13 @@ impl DatabaseQueue {
         }
     }
 
+    /// Construct a `DatabaseQueue` directly from a [`syathir_orm::Db`] handle.
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::new(db.conn.clone())
+    }
+
     /// Try to initialize DatabaseQueue from environment (`QUEUE_NAME`, `QUEUE_TABLE`).
-    pub fn try_from_env(db: sea_orm::DatabaseConnection) -> Result<Self> {
+    pub fn try_from_env(db: syathir_orm::DatabaseConnection) -> Result<Self> {
         let queue_name = syathir_core::env_or("QUEUE_NAME", syathir_core::config::DEFAULT_QUEUE_NAME);
         let table_name = syathir_core::env_or("QUEUE_TABLE", syathir_core::config::DEFAULT_QUEUE_TABLE_NAME);
         Ok(Self::new(db).with_queue(queue_name).with_table(table_name))
@@ -79,7 +84,7 @@ impl DatabaseQueue {
 
     /// Automatically ensure the job queue table and indexes exist.
     pub async fn ensure_table(&self) -> Result<()> {
-        use sea_orm::Statement;
+        use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
 
@@ -90,7 +95,7 @@ impl DatabaseQueue {
         }
 
         let int_type = match backend {
-            sea_orm::DatabaseBackend::Postgres => "BIGINT",
+            syathir_orm::DatabaseBackend::Postgres => "BIGINT",
             _ => "INTEGER",
         };
         // Executed as separate statements: Postgres rejects multiple commands inside a
@@ -110,7 +115,7 @@ impl DatabaseQueue {
         );
 
         let statements: Vec<String> = match backend {
-            sea_orm::DatabaseBackend::MySql => vec![
+            syathir_orm::DatabaseBackend::MySql => vec![
                 format!(
                     "CREATE TABLE IF NOT EXISTS {table} (
                         id VARCHAR(64) PRIMARY KEY,
@@ -166,7 +171,7 @@ impl DatabaseQueue {
     ///
     /// Essential for the **Transactional Outbox Pattern**, ensuring business mutations
     /// and background job dispatches succeed or roll back atomically together.
-    pub async fn push_payload_conn<C: sea_orm::ConnectionTrait>(
+    pub async fn push_payload_conn<C: syathir_orm::ConnectionTrait>(
         &self,
         conn: &C,
         name: &str,
@@ -178,7 +183,7 @@ impl DatabaseQueue {
     }
 
     /// Push a job payload with an optional delay in milliseconds within an active connection/transaction.
-    pub async fn push_payload_delay_conn<C: sea_orm::ConnectionTrait>(
+    pub async fn push_payload_delay_conn<C: syathir_orm::ConnectionTrait>(
         &self,
         conn: &C,
         name: &str,
@@ -186,7 +191,7 @@ impl DatabaseQueue {
         max_retries: u32,
         delay_ms: u64,
     ) -> Result<String> {
-        use sea_orm::Statement;
+        use syathir_orm::Statement;
         let now = current_timestamp_ms() as i64;
         let available_at = (current_timestamp_ms().saturating_add(delay_ms)) as i64;
         // Lexicographically sortable id (`job-<ms>-<seq>-<rand>`) so `ORDER BY available_at, id`
@@ -197,7 +202,7 @@ impl DatabaseQueue {
         let table = &self.table_name;
 
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => {
+            syathir_orm::DatabaseBackend::Postgres => {
                 format!("INSERT INTO {table} (id, queue, name, payload, attempts, max_attempts, available_at) VALUES ($1, $2, $3, $4, $5, $6, $7)")
             }
             _ => {
@@ -233,8 +238,8 @@ impl DatabaseQueue {
     ///
     /// ```no_run
     /// # use syathir_queue::{DatabaseQueue, Job};
-    /// # use sea_orm::TransactionTrait;
-    /// # async fn demo(db: sea_orm::DatabaseConnection, job: Box<dyn Job>) -> syathir_core::Result<()> {
+    /// # use syathir_orm::TransactionTrait;
+    /// # async fn demo(db: syathir_orm::DatabaseConnection, job: Box<dyn Job>) -> syathir_core::Result<()> {
     /// let queue = DatabaseQueue::new(db.clone());
     /// let tx = db.begin().await.map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
     /// // ... business writes through `&tx` ...
@@ -244,7 +249,7 @@ impl DatabaseQueue {
     /// ```
     pub async fn push_in_tx(
         &self,
-        tx: &sea_orm::DatabaseTransaction,
+        tx: &syathir_orm::DatabaseTransaction,
         job: Box<dyn Job>,
     ) -> Result<String> {
         let name = job.job_name();
@@ -268,7 +273,7 @@ impl DatabaseQueue {
     }
 
     pub async fn pop_payload(&self) -> Result<Option<JobPayload>> {
-        use sea_orm::{Statement, TransactionTrait};
+        use syathir_orm::{Statement, TransactionTrait};
         let now = current_timestamp_ms() as i64;
         let cutoff = now.saturating_sub(self.visibility_timeout.as_millis() as i64);
         let table = &self.table_name;
@@ -276,9 +281,9 @@ impl DatabaseQueue {
 
         // MySQL does not support `UPDATE ... RETURNING` or target-table subqueries inside UPDATE;
         // use an explicit transaction with `SELECT ... FOR UPDATE SKIP LOCKED` + `UPDATE`.
-        if backend == sea_orm::DatabaseBackend::MySql {
+        if backend == syathir_orm::DatabaseBackend::MySql {
             let map_err =
-                |e: sea_orm::DbErr| SyathirError::Database(format!("Failed to pop MySQL job: {e}"));
+                |e: syathir_orm::DbErr| SyathirError::Database(format!("Failed to pop MySQL job: {e}"));
             let txn = self.db.begin().await.map_err(map_err)?;
             let select_sql = format!(
                 "SELECT id, queue, name, payload, attempts, max_attempts, available_at
@@ -339,7 +344,7 @@ impl DatabaseQueue {
         }
 
         let select_sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => {
+            syathir_orm::DatabaseBackend::Postgres => {
                 format!(
                     "UPDATE {table} SET reserved_at = $1, attempts = attempts + 1
                     WHERE id = (
@@ -420,11 +425,11 @@ impl DatabaseQueue {
 
     /// Acknowledge that a job was processed successfully by removing it from the queue table.
     pub async fn ack(&self, id: &str) -> Result<()> {
-        use sea_orm::Statement;
+        use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => format!("DELETE FROM {table} WHERE id = $1"),
+            syathir_orm::DatabaseBackend::Postgres => format!("DELETE FROM {table} WHERE id = $1"),
             _ => format!("DELETE FROM {table} WHERE id = ?"),
         };
         let stmt = Statement::from_sql_and_values(backend, &sql, [id.into()]);
@@ -432,18 +437,22 @@ impl DatabaseQueue {
             .execute(stmt)
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to ack database job '{id}': {e}")))?;
+        self.job_backoffs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
         Ok(())
     }
 
     /// Mark a job as failed, releasing the reservation with exponential backoff or evicting if attempts are exhausted.
     pub async fn fail(&self, id: &str, error: &str, delay_ms: Option<u64>) -> Result<()> {
-        use sea_orm::Statement;
+        use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
 
         // Check if max_attempts is exceeded
         let query_sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => {
+            syathir_orm::DatabaseBackend::Postgres => {
                 format!("SELECT attempts, max_attempts FROM {table} WHERE id = $1")
             }
             _ => format!("SELECT attempts, max_attempts FROM {table} WHERE id = ?"),
@@ -464,7 +473,7 @@ impl DatabaseQueue {
                             "failed to move exhausted job to dead-letter table; releasing reservation without dropping job"
                         );
                         let unreserve_sql = match backend {
-                            sea_orm::DatabaseBackend::Postgres => {
+                            syathir_orm::DatabaseBackend::Postgres => {
                                 format!("UPDATE {table} SET reserved_at = NULL WHERE id = $1")
                             }
                             _ => format!("UPDATE {table} SET reserved_at = NULL WHERE id = ?"),
@@ -486,7 +495,7 @@ impl DatabaseQueue {
         let delay = delay_ms.unwrap_or(1000) as i64;
         let next_available = (current_timestamp_ms() as i64) + delay;
         let release_sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => {
+            syathir_orm::DatabaseBackend::Postgres => {
                 format!("UPDATE {table} SET reserved_at = NULL, available_at = $1 WHERE id = $2")
             }
             _ => format!("UPDATE {table} SET reserved_at = NULL, available_at = ? WHERE id = ?"),
@@ -501,10 +510,10 @@ impl DatabaseQueue {
 
     /// Atomically move a job from the active table into `{table}_failed`, recording `error`.
     async fn move_to_failed(&self, id: &str, error: &str) -> Result<()> {
-        use sea_orm::{Statement, TransactionTrait};
+        use syathir_orm::{Statement, TransactionTrait};
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let insert_sql = if pg {
             format!(
@@ -523,7 +532,7 @@ impl DatabaseQueue {
             format!("DELETE FROM {table} WHERE id = ?")
         };
 
-        let map_err = |e: sea_orm::DbErr| {
+        let map_err = |e: syathir_orm::DbErr| {
             SyathirError::Database(format!("Failed to dead-letter job '{id}': {e}"))
         };
         let txn = self.db.begin().await.map_err(map_err)?;
@@ -538,16 +547,20 @@ impl DatabaseQueue {
             .await
             .map_err(map_err)?;
         txn.commit().await.map_err(map_err)?;
+        self.job_backoffs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
         tracing::warn!(job_id = %id, error = %error, "job exhausted retries; moved to dead-letter table");
         Ok(())
     }
 
     /// List dead-lettered jobs for this queue (most recent first).
     pub async fn failed_jobs(&self, limit: u64) -> Result<Vec<FailedJob>> {
-        use sea_orm::Statement;
+        use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let sql = if backend == sea_orm::DatabaseBackend::Postgres {
+        let sql = if backend == syathir_orm::DatabaseBackend::Postgres {
             format!(
                 "SELECT id, queue, name, payload, attempts, max_attempts, error, failed_at FROM {table}_failed
                  WHERE queue = $1 ORDER BY failed_at DESC, id DESC LIMIT $2"
@@ -568,7 +581,7 @@ impl DatabaseQueue {
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to list failed jobs: {e}")))?;
 
-        let get_err = |e: sea_orm::DbErr| SyathirError::Database(e.to_string());
+        let get_err = |e: syathir_orm::DbErr| SyathirError::Database(e.to_string());
         rows.into_iter()
             .map(|row| {
                 let id: String = row.try_get("", "id").map_err(get_err)?;
@@ -604,10 +617,10 @@ impl DatabaseQueue {
     /// Re-enqueue a dead-lettered job with its attempt counter reset.
     /// Returns `false` if no failed job with this id exists.
     pub async fn retry_failed(&self, id: &str) -> Result<bool> {
-        use sea_orm::{Statement, TransactionTrait};
+        use syathir_orm::{Statement, TransactionTrait};
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let insert_sql = if pg {
             format!(
@@ -626,7 +639,7 @@ impl DatabaseQueue {
             format!("DELETE FROM {table}_failed WHERE id = ?")
         };
 
-        let map_err = |e: sea_orm::DbErr| {
+        let map_err = |e: syathir_orm::DbErr| {
             SyathirError::Database(format!("Failed to retry failed job '{id}': {e}"))
         };
         let txn = self.db.begin().await.map_err(map_err)?;
@@ -650,17 +663,17 @@ impl DatabaseQueue {
         Ok(true)
     }
 
-    pub fn db(&self) -> &sea_orm::DatabaseConnection {
+    pub fn db(&self) -> &syathir_orm::DatabaseConnection {
         &self.db
     }
 
     /// Flush all permanently failed jobs from the dead-letter table and return the number of removed jobs.
     pub async fn flush_failed(&self) -> Result<u64> {
-        use sea_orm::Statement;
+        use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => {
+            syathir_orm::DatabaseBackend::Postgres => {
                 format!("DELETE FROM {table}_failed WHERE queue = $1")
             }
             _ => {
@@ -682,15 +695,15 @@ impl DatabaseQueue {
     /// Prune failed jobs from the dead-letter table older than `older_than_ms`.
     /// Returns the number of pruned jobs.
     pub async fn prune_failed(&self, older_than_ms: u64) -> Result<u64> {
-        use sea_orm::Statement;
+        use syathir_orm::Statement;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => {
-                format!("DELETE FROM {table}_failed WHERE queue = $1 AND failed_at_ms <= $2")
+            syathir_orm::DatabaseBackend::Postgres => {
+                format!("DELETE FROM {table}_failed WHERE queue = $1 AND failed_at <= $2")
             }
             _ => {
-                format!("DELETE FROM {table}_failed WHERE queue = ? AND failed_at_ms <= ?")
+                format!("DELETE FROM {table}_failed WHERE queue = ? AND failed_at <= ?")
             }
         };
         let res = self
@@ -709,11 +722,11 @@ impl DatabaseQueue {
     }
 
     pub async fn count(&self) -> Result<usize> {
-        use sea_orm::Statement;
+        use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => {
+            syathir_orm::DatabaseBackend::Postgres => {
                 format!("SELECT COUNT(*) AS total FROM {table} WHERE queue = $1")
             }
             _ => {
@@ -760,7 +773,7 @@ impl Queue for DatabaseQueue {
         if jobs.is_empty() {
             return Ok(());
         }
-        use sea_orm::TransactionTrait;
+        use syathir_orm::TransactionTrait;
         let txn = self
             .db
             .begin()
@@ -787,11 +800,11 @@ impl Queue for DatabaseQueue {
     }
 
     async fn stats(&self) -> Result<QueueStats> {
-        use sea_orm::Statement;
+        use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
         let now = current_timestamp_ms() as i64;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let pending_sql = if pg {
             format!("SELECT COUNT(*) AS c FROM {table} WHERE queue = $1 AND reserved_at IS NULL AND available_at <= $2")

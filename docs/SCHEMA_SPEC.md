@@ -17,7 +17,7 @@
 ### 1. Architectural Philosophy & Single Source of Truth
 The `.syathir` schema definition file serves as the definitive Single Source of Truth across the entire stack:
 1. **Database DDL Migrations**: Generates deterministic, reversible SQL migrations for PostgreSQL and SQLite.
-2. **Domain Models**: Generates strongly-typed SeaORM models implementing `syathir::orm::Model`.
+2. **Domain Models**: Generates strongly-typed Syathir Native `#[derive(Record)]` models implementing `syathir::orm::Model`.
 3. **HTTP Input DTOs**: Generates split `Create<Model>Request` and `Update<Model>Request` structs implementing `FormRequest`.
 4. **API Resources**: Generates JSON API serialization transformers implementing `Resource`.
 5. **Frontend Pages**: Generates responsive Inertia.js components for the project's configured frontend stack — Svelte 5 (`.svelte`, default), Vue 3 (`.vue`), or React TypeScript (`.tsx`), chosen via `syathir new <app> --frontend svelte|vue|react`.
@@ -41,7 +41,7 @@ Source Text (.syathir)
          ↓
   Semantic Intermediate Representation (ir::Schema)
          ├── SQL Codegen (PostgreSQL & SQLite Dialects)
-         ├── Rust Codegen (SeaORM Models, FormRequests, Resources)
+         ├── Rust Codegen (Syathir Record Models, FormRequests, Resources)
          ├── Inertia Pages (Svelte 5, Vue 3 SFCs, or React TSX)
          └── OpenAPI v3.1 Specification JSON
 ```
@@ -126,7 +126,7 @@ syathir generate
 ### 1. Filosofi Arsitektur & Single Source of Truth
 File definisi skema `.syathir` berfungsi sebagai Sumber Kebenaran Tunggal (*Single Source of Truth*) di seluruh lapisan:
 1. **Migrasi Database DDL**: Menghasilkan migrasi SQL deterministik dan dapat di-rollback untuk PostgreSQL dan SQLite.
-2. **Model Domain**: Menghasilkan model SeaORM bertipe aman yang mengimplementasikan `syathir::orm::Model`.
+2. **Model Domain**: Menghasilkan model Syathir Native `#[derive(Record)]` bertipe aman yang mengimplementasikan `syathir::orm::Model`.
 3. **DTO Input HTTP**: Menghasilkan struct terpisah `Create<Model>Request` dan `Update<Model>Request` yang mengimplementasikan `FormRequest`.
 4. **API Resource**: Menghasilkan transformer serialisasi respons JSON yang mengimplementasikan `Resource`.
 5. **Halaman Frontend**: Menghasilkan komponen halaman Inertia.js responsif sesuai stack frontend proyek — Svelte 5 (`.svelte`, default), Vue 3 (`.vue`), atau React TypeScript (`.tsx`), yang dipilih saat inisialisasi dengan `syathir new <app> --frontend svelte|vue|react`.
@@ -150,7 +150,7 @@ Teks Sumber (.syathir)
          ↓
   Representasi Menengah Semantik / IR (ir::Schema)
          ├── Codegen SQL (Dialek PostgreSQL & SQLite)
-         ├── Codegen Rust (Model SeaORM, FormRequest, Resource DTO)
+         ├── Codegen Rust (Model Syathir Record, FormRequest, Resource DTO)
          ├── Halaman Inertia (Svelte 5, Vue 3 SFC, atau React TSX)
          └── Spesifikasi OpenAPI v3.1 JSON
 ```

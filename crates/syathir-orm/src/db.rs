@@ -15,13 +15,31 @@
 
 use std::time::Duration;
 
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, TransactionTrait};
+use crate::driver::{
+    ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, Statement,
+    TransactionTrait,
+};
 use syathir_core::{Result, SyathirError};
 
 /// Thin wrapper around [`DatabaseConnection`].
 #[derive(Clone)]
 pub struct Db {
     pub conn: DatabaseConnection,
+}
+
+#[cfg(feature = "http")]
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Db {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<Db>().cloned().ok_or((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "Db extension missing — call app.with_database(db)",
+        ))
+    }
 }
 
 /// Pool / timeout knobs.
@@ -101,21 +119,7 @@ impl Db {
             opts.max_connections = 1;
             opts.min_connections = 1;
         }
-        let mut connect = ConnectOptions::new(url.to_owned());
-        connect
-            .max_connections(opts.max_connections)
-            .min_connections(opts.min_connections)
-            .connect_timeout(opts.connect_timeout)
-            .acquire_timeout(opts.connect_timeout)
-            .sqlx_logging(opts.sqlx_logging);
-        if let Some(idle) = opts.idle_timeout {
-            connect.idle_timeout(idle);
-        }
-        if let Some(life) = opts.max_lifetime {
-            connect.max_lifetime(life);
-        }
-
-        let conn = Database::connect(connect)
+        let conn = DatabaseConnection::connect_sqlx(url, &opts)
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
 
@@ -185,9 +189,9 @@ impl Db {
 
     pub fn backend(&self) -> Backend {
         match self.conn.get_database_backend() {
-            sea_orm::DatabaseBackend::Sqlite => Backend::Sqlite,
-            sea_orm::DatabaseBackend::Postgres => Backend::Postgres,
-            sea_orm::DatabaseBackend::MySql => Backend::MySql,
+            DatabaseBackend::Sqlite => Backend::Sqlite,
+            DatabaseBackend::Postgres => Backend::Postgres,
+            DatabaseBackend::MySql => Backend::MySql,
         }
     }
 
@@ -200,13 +204,29 @@ impl Db {
         Ok(())
     }
 
+    /// Begin an ergonomic ACID transaction ([`crate::Tx`]) without `Box::pin` boilerplate.
+    /// Automatically rolls back if dropped before calling `tx.commit().await?`.
+    pub async fn begin(&self) -> Result<crate::Tx> {
+        let txn = self
+            .conn
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(crate::Tx(txn))
+    }
+
+    /// Start a fluent, SQL-injection-safe query builder on `table` (e.g. `db.table("users").where_eq("active", true).get()`).
+    pub fn table(&self, table: impl Into<String>) -> crate::QueryBuilder<'_> {
+        crate::QueryBuilder::new(&self.conn, table)
+    }
+
     /// Execute closure inside an ACID database transaction.
     /// If the closure returns `Err`, the transaction is automatically rolled back.
     /// If it returns `Ok`, changes are committed.
     pub async fn transaction<F, T>(&self, f: F) -> Result<T>
     where
         F: for<'c> FnOnce(
-            &'c sea_orm::DatabaseTransaction,
+            &'c DatabaseTransaction,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
@@ -250,7 +270,7 @@ impl Db {
     ) -> Result<T>
     where
         F: for<'c> Fn(
-            &'c sea_orm::DatabaseTransaction,
+            &'c DatabaseTransaction,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
@@ -286,7 +306,7 @@ impl Db {
     pub async fn with_scope_transaction<F, T>(&self, scopes: &[(&str, &str)], f: F) -> Result<T>
     where
         F: for<'c> FnOnce(
-            &'c sea_orm::DatabaseTransaction,
+            &'c DatabaseTransaction,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
@@ -306,7 +326,6 @@ impl Db {
             }
         }
 
-        use sea_orm::Statement;
         let txn = self
             .conn
             .begin()
@@ -319,7 +338,7 @@ impl Db {
                 let s_val = scope_val.trim();
                 let config_key = format!("app.current_{s_name}_id");
                 let stmt = Statement::from_sql_and_values(
-                    sea_orm::DatabaseBackend::Postgres,
+                    DatabaseBackend::Postgres,
                     "SELECT set_config($1, $2, true)",
                     [config_key.into(), (*s_val).into()],
                 );
@@ -354,7 +373,7 @@ impl Db {
     ) -> Result<T>
     where
         F: for<'c> FnOnce(
-            &'c sea_orm::DatabaseTransaction,
+            &'c DatabaseTransaction,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
@@ -367,7 +386,7 @@ impl Db {
     pub async fn with_tenant_transaction<F, T>(&self, tenant_id: &str, f: F) -> Result<T>
     where
         F: for<'c> FnOnce(
-            &'c sea_orm::DatabaseTransaction,
+            &'c DatabaseTransaction,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,

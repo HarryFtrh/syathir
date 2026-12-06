@@ -757,3 +757,18 @@ mod tests {
         assert_eq!(delivered[0].subject, "Welcome!");
     }
 }
+
+#[cfg(feature = "http")]
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Mail {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<Mail>().cloned().ok_or((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "Mail extension missing — call app.with_mail(mail)",
+        ))
+    }
+}

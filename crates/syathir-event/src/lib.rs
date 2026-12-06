@@ -23,3 +23,18 @@ pub use queued::{
     register_event_jobs, set_queued_event_dispatcher, QueuedEventDispatcher, QueuedEventJob,
     ShouldQueue,
 };
+
+#[cfg(feature = "http")]
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for EventBus {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<EventBus>().cloned().ok_or((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "EventBus extension missing — call app.with_event_bus(bus)",
+        ))
+    }
+}

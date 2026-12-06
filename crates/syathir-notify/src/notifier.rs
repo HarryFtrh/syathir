@@ -48,9 +48,15 @@ impl Notifier {
     }
 
     #[cfg(feature = "database-channel")]
-    pub fn with_sql_database(mut self, db: sea_orm::DatabaseConnection) -> Self {
+    pub fn with_sql_database(mut self, db: syathir_orm::DatabaseConnection) -> Self {
         self.database = Some(Arc::new(SqlDatabaseChannel::new(db)));
         self
+    }
+
+    #[cfg(feature = "database-channel")]
+    /// Attach a SQL database notification channel directly from a [`syathir_orm::Db`] handle.
+    pub fn with_db(self, db: &syathir_orm::Db) -> Self {
+        self.with_sql_database(db.conn.clone())
     }
 
     pub fn with_webhook(mut self, webhook: Arc<dyn WebhookChannel>) -> Self {

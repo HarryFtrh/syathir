@@ -1,32 +1,33 @@
 //! Model Factory system for generating mock records.
 
-use async_trait::async_trait;
-use sea_orm::{
-    ActiveModelBehavior, ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel,
-};
 use std::marker::PhantomData;
+
+use async_trait::async_trait;
 use syathir_core::Result;
 
+use crate::query_builder::DbExec;
+use crate::record::Record;
+
 /// Factory for generating model instances or inserting mock rows into the database.
-pub trait Factory<A>: Send + Sync + 'static
+pub trait Factory<M>: Send + Sync + 'static
 where
-    A: ActiveModelTrait + Send + Sync,
+    M: Record,
 {
-    /// Define the default attributes for the active model.
-    fn definition(&self) -> A;
+    /// Define the default attributes for the model.
+    fn definition(&self) -> M;
 
     /// Generate an in-memory instance without inserting into database.
-    fn make(&self) -> A {
+    fn make(&self) -> M {
         self.definition()
     }
 
     /// Generate multiple in-memory instances.
-    fn make_many(&self, count: usize) -> Vec<A> {
+    fn make_many(&self, count: usize) -> Vec<M> {
         (0..count).map(|_| self.definition()).collect()
     }
 
     /// Create a fluent bulk builder for creating or persisting multiple model instances.
-    fn count(&self, count: usize) -> FactoryBuilder<'_, Self, A>
+    fn count(&self, count: usize) -> FactoryBuilder<'_, Self, M>
     where
         Self: Sized,
     {
@@ -35,16 +36,16 @@ where
 }
 
 /// Fluent builder for generating or persisting a bulk batch of models.
-pub struct FactoryBuilder<'a, F, A> {
+pub struct FactoryBuilder<'a, F, M> {
     factory: &'a F,
     count: usize,
-    _marker: PhantomData<A>,
+    _marker: PhantomData<M>,
 }
 
-impl<'a, F, A> FactoryBuilder<'a, F, A>
+impl<'a, F, M> FactoryBuilder<'a, F, M>
 where
-    F: Factory<A>,
-    A: ActiveModelTrait + Send + Sync,
+    F: Factory<M>,
+    M: Record,
 {
     pub fn new(factory: &'a F, count: usize) -> Self {
         Self {
@@ -55,56 +56,41 @@ where
     }
 
     /// Generate `count` in-memory instances without inserting into the database.
-    pub fn make(&self) -> Vec<A> {
+    pub fn make(&self) -> Vec<M> {
         self.factory.make_many(self.count)
     }
-}
 
-impl<'a, F, A, E> FactoryBuilder<'a, F, A>
-where
-    F: FactoryInsert<A, E>,
-    A: ActiveModelTrait<Entity = E> + ActiveModelBehavior + Send + Sync,
-    E: EntityTrait + Send + Sync,
-    E::Model: IntoActiveModel<A> + Send + Sync,
-{
-    /// Insert `count` generated records into the database.
-    pub async fn create(&self, db: &DatabaseConnection) -> Result<Vec<E::Model>> {
-        self.factory.create_many(self.count, db).await
+    /// Insert `count` generated records into the database and return their inserted IDs.
+    pub async fn create<E: DbExec>(&self, exec: &E) -> Result<Vec<i64>> {
+        self.factory.create_many(self.count, exec).await
     }
 }
 
 /// Helper extension trait for executing factory insertions.
 #[async_trait]
-pub trait FactoryInsert<A, E>: Factory<A>
+pub trait FactoryInsert<M>: Factory<M>
 where
-    A: ActiveModelTrait<Entity = E> + ActiveModelBehavior + Send + Sync,
-    E: EntityTrait + Send + Sync,
-    E::Model: IntoActiveModel<A> + Send + Sync,
+    M: Record,
 {
-    /// Insert a single generated record into the database.
-    async fn create(&self, db: &DatabaseConnection) -> Result<E::Model> {
-        let active_model = self.definition();
-        active_model
-            .insert(db)
-            .await
-            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))
+    /// Insert a single generated record into the database and return its inserted ID.
+    async fn create<E: DbExec>(&self, exec: &E) -> Result<i64> {
+        let model = self.definition();
+        model.insert(exec).await
     }
 
-    /// Insert multiple generated records into the database.
-    async fn create_many(&self, count: usize, db: &DatabaseConnection) -> Result<Vec<E::Model>> {
+    /// Insert multiple generated records into the database and return their inserted IDs.
+    async fn create_many<E: DbExec>(&self, count: usize, exec: &E) -> Result<Vec<i64>> {
         let mut results = Vec::with_capacity(count);
         for _ in 0..count {
-            results.push(self.create(db).await?);
+            results.push(self.create(exec).await?);
         }
         Ok(results)
     }
 }
 
-impl<F, A, E> FactoryInsert<A, E> for F
+impl<F, M> FactoryInsert<M> for F
 where
-    F: Factory<A>,
-    A: ActiveModelTrait<Entity = E> + ActiveModelBehavior + Send + Sync,
-    E: EntityTrait + Send + Sync,
-    E::Model: IntoActiveModel<A> + Send + Sync,
+    F: Factory<M>,
+    M: Record,
 {
 }

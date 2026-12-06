@@ -1,4 +1,4 @@
-//! User lookup — plug SeaORM / DB behind this trait (auth never imports ORM).
+//! User lookup — plug Syathir ORM / DB behind this trait (auth never imports ORM).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -144,10 +144,10 @@ impl UserProvider for MemoryUserProvider {
 pub const DEFAULT_USER_TABLE: &str = "users";
 
 #[cfg(feature = "database")]
-/// Database user provider backed by SeaORM connection for SQL databases.
+/// Database user provider backed by Syathir ORM connection for SQL databases.
 #[derive(Clone)]
 pub struct DatabaseUserProvider {
-    db: sea_orm::DatabaseConnection,
+    db: syathir_orm::DatabaseConnection,
     table_name: String,
     id_column: String,
     email_column: String,
@@ -160,7 +160,7 @@ pub struct DatabaseUserProvider {
 #[cfg(feature = "database")]
 impl DatabaseUserProvider {
     /// Create new `DatabaseUserProvider` with default column names.
-    pub fn new(db: sea_orm::DatabaseConnection) -> Self {
+    pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
         Self {
             db,
             table_name: DEFAULT_USER_TABLE.to_string(),
@@ -177,6 +177,11 @@ impl DatabaseUserProvider {
     pub fn with_table(mut self, table_name: impl Into<String>) -> Self {
         self.table_name = table_name.into();
         self
+    }
+
+    /// Construct directly from a [`syathir_orm::Db`] handle.
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::new(db.conn.clone())
     }
 
     /// Set custom column names.
@@ -200,18 +205,18 @@ impl DatabaseUserProvider {
 
     /// Ensure users table exists in database (convenience helper for test environments).
     pub async fn ensure_table(&self) -> Result<()> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
-        let id_col = &self.id_column;
-        let email_col = &self.email_column;
-        let name_col = &self.name_column;
-        let password_col = &self.password_column;
-        let role_col = &self.role_column;
-        let is_active_col = &self.is_active_column;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let id_col = syathir_orm::validate_sql_ident(&self.id_column)?;
+        let email_col = syathir_orm::validate_sql_ident(&self.email_column)?;
+        let name_col = syathir_orm::validate_sql_ident(&self.name_column)?;
+        let password_col = syathir_orm::validate_sql_ident(&self.password_column)?;
+        let role_col = syathir_orm::validate_sql_ident(&self.role_column)?;
+        let is_active_col = syathir_orm::validate_sql_ident(&self.is_active_column)?;
 
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => format!(
+            syathir_orm::DatabaseBackend::Postgres => format!(
                 "CREATE TABLE IF NOT EXISTS {table} (
                     {id_col} BIGSERIAL PRIMARY KEY,
                     {email_col} VARCHAR(255) NOT NULL UNIQUE,
@@ -221,7 +226,7 @@ impl DatabaseUserProvider {
                     {is_active_col} BOOLEAN NOT NULL DEFAULT TRUE
                 )"
             ),
-            sea_orm::DatabaseBackend::MySql => format!(
+            syathir_orm::DatabaseBackend::MySql => format!(
                 "CREATE TABLE IF NOT EXISTS {table} (
                     {id_col} BIGINT AUTO_INCREMENT PRIMARY KEY,
                     {email_col} VARCHAR(255) NOT NULL UNIQUE,
@@ -256,10 +261,10 @@ impl DatabaseUserProvider {
 #[async_trait]
 impl UserProvider for DatabaseUserProvider {
     async fn find_by_email(&self, email: &str) -> Result<Option<UserRecord>> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!(
@@ -336,10 +341,10 @@ impl UserProvider for DatabaseUserProvider {
     }
 
     async fn find_by_id(&self, id: i64) -> Result<Option<User>> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!(
@@ -407,10 +412,10 @@ impl UserProvider for DatabaseUserProvider {
     }
 
     async fn update_password(&self, email: &str, new_password_hash: &str) -> Result<bool> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!(
@@ -449,7 +454,7 @@ mod tests {
     #[cfg(feature = "database")]
     #[tokio::test]
     async fn test_database_user_provider_lifecycle() {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let db = syathir_orm::Db::memory().await.unwrap().conn;
         let provider = DatabaseUserProvider::new(db.clone());
         provider.ensure_table().await.unwrap();

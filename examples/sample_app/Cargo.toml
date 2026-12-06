@@ -17,7 +17,6 @@ validator = { version = "0.19", features = ["derive"] }
 axum = "0.8"
 tracing = "0.1"
 tokio-util = { version = "0.7", features = ["io"] }
-sea-orm = { version = "1.1", default-features = false, features = ["macros", "sqlx-sqlite", "runtime-tokio-rustls"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -50,3 +50,18 @@ pub use manager::Cache;
 pub use singleflight::SingleFlight;
 pub use tagged::TaggedCache;
 
+#[cfg(feature = "http")]
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Cache {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<Cache>().cloned().ok_or((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "Cache extension missing — call app.with_cache(cache)",
+        ))
+    }
+}
+

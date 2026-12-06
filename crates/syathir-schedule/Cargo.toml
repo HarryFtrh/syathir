@@ -12,14 +12,14 @@ description = "Task scheduler for Syathir (cron + intervals)"
 [features]
 default = []
 redis-lock = ["dep:redis"]
-database-lock = ["dep:sea-orm"]
+database-lock = ["dep:syathir-orm"]
 
 [dependencies]
 async-trait = { workspace = true }
 chrono = { workspace = true }
 cron = "0.15"
 redis = { workspace = true, optional = true }
-sea-orm = { workspace = true, optional = true }
+syathir-orm = { workspace = true, optional = true }
 syathir-core = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

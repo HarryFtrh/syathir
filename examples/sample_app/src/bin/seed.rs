@@ -2,20 +2,21 @@ use syathir::orm::Db;
 use syathir::prelude::*;
 use syathir::seeder::DatabaseSeeder;
 
-#[tokio::main]
+#[syathir::main]
 async fn main() -> Result<()> {
     let config = AppConfig::from_env()?;
     if let Some(ref url) = config.database.url {
         let db = Db::connect(url).await?;
-        let backend = db.conn.get_database_backend();
-        let schema = sea_orm::Schema::new(backend);
-        let mut create_table =
-            schema.create_table_from_entity(sample_app::modules::catalog::entity::Entity);
-        create_table.if_not_exists();
-        db.conn
-            .execute(backend.build(&create_table))
-            .await
-            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        db.exec(
+            "CREATE TABLE IF NOT EXISTS products (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                price BIGINT NOT NULL,
+                stock BIGINT NOT NULL
+            )",
+            (),
+        )
+        .await?;
 
         let mut seeder = DatabaseSeeder::new();
         seeder.call::<sample_app::modules::catalog::seeder::ProductSeeder>();

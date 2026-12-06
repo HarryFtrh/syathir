@@ -11,11 +11,11 @@ description = "HTTP test client for Syathir — acting_as, assert_json"
 
 [features]
 default = ["database"]
-database = ["dep:sea-orm"]
+database = ["dep:syathir-orm"]
 
 [dependencies]
 axum = { workspace = true }
-sea-orm = { workspace = true, optional = true }
+syathir-orm = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 syathir-auth = { workspace = true }

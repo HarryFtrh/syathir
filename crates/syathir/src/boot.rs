@@ -420,6 +420,20 @@ impl AppScheduleExt for App {
     }
 }
 
+#[cfg(feature = "feature")]
+/// Feature flags extension methods on [`App`].
+pub trait AppFeatureExt {
+    /// Wire feature flags manager: registers [`syathir_feature::FeatureManager`] in container & extensions.
+    fn with_feature_flags(self, features: syathir_feature::FeatureManager) -> Self;
+}
+
+#[cfg(feature = "feature")]
+impl AppFeatureExt for App {
+    fn with_feature_flags(self, features: syathir_feature::FeatureManager) -> Self {
+        self.set_service(features.clone()).with_extension(features)
+    }
+}
+
 /// Unified umbrella integration trait for [`App`].
 pub trait AppFramework: AppCoreExt + Sized {}
 
@@ -971,5 +985,179 @@ mod tests {
 
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.text(), "from_with_extension:false");
+    }
+}
+
+#[cfg(all(feature = "http", feature = "orm"))]
+#[derive(serde::Deserialize)]
+struct AutoCrudQuery {
+    #[serde(default = "auto_crud_default_page")]
+    page: u64,
+    #[serde(default = "auto_crud_default_per_page")]
+    per_page: u64,
+    #[serde(default)]
+    q: Option<String>,
+}
+
+#[cfg(all(feature = "http", feature = "orm"))]
+fn auto_crud_default_page() -> u64 {
+    1
+}
+
+#[cfg(all(feature = "http", feature = "orm"))]
+fn auto_crud_default_per_page() -> u64 {
+    20
+}
+
+#[cfg(all(feature = "http", feature = "orm"))]
+/// Extension trait adding one-line [`RouteGroupAutoCrudExt::auto_crud`] for any [`syathir_orm::Record`] model.
+///
+/// Automatically mounts 5 safe, hard-capped REST endpoints under `prefix`:
+/// - `GET    {prefix}`      → paginated `Page<M>` (`?page=1&per_page=20`, capped at 100)
+/// - `POST   {prefix}`      → `201 Created { "id": <i64> }`
+/// - `GET    {prefix}/{id}` → `M::find_or_fail(&db, id)` (auto 404)
+/// - `PUT    {prefix}/{id}` → updates non-PK fields matching URL `{id}`
+/// - `DELETE {prefix}/{id}` → `M::delete_by_id(&db, id)`
+pub trait RouteGroupAutoCrudExt {
+    fn auto_crud<M>(self, prefix: &str) -> Self
+    where
+        M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static;
+
+    /// Same as [`Self::auto_crud`], plus supports `?q=...` full-text/multi-word search across `search_cols`.
+    fn auto_crud_searchable<M>(self, prefix: &str, search_cols: &'static [&'static str]) -> Self
+    where
+        M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static;
+}
+
+#[cfg(all(feature = "http", feature = "orm"))]
+impl RouteGroupAutoCrudExt for syathir_http::RouteGroup {
+    fn auto_crud<M>(self, prefix: &str) -> Self
+    where
+        M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static,
+    {
+        use syathir_http::{created, ok, ApiError, ApiResult, CreatedResult, Json, Path, Query};
+        use syathir_orm::Db;
+
+        async fn index<M: syathir_orm::Record + serde::Serialize + 'static>(
+            db: Db,
+            Query(q): Query<AutoCrudQuery>,
+        ) -> ApiResult {
+            let page = M::query(&db)
+                .order_desc(M::PK)
+                .paginate(q.page, q.per_page)
+                .await?;
+            ok(serde_json::to_value(page).map_err(|e| ApiError::internal(e.to_string()))?)
+        }
+
+        async fn show<M: syathir_orm::Record + serde::Serialize + 'static>(
+            db: Db,
+            Path(id): Path<i64>,
+        ) -> ApiResult {
+            let item = M::find_or_fail(&db, id).await?;
+            ok(serde_json::to_value(item).map_err(|e| ApiError::internal(e.to_string()))?)
+        }
+
+        async fn store<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
+            db: Db,
+            Json(body): Json<M>,
+        ) -> CreatedResult {
+            let id = body.insert(&db).await?;
+            created(serde_json::json!({ "id": id }))
+        }
+
+        async fn update<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
+            db: Db,
+            Path(id): Path<i64>,
+            Json(body): Json<M>,
+        ) -> ApiResult {
+            let fields = body.update_fields();
+            let pairs: Vec<(&str, syathir_orm::Value)> = fields.into_iter().collect();
+            let updated = db
+                .table(M::TABLE)
+                .where_eq(M::PK, id)
+                .update(&pairs)
+                .await?;
+            if updated == 0 {
+                return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
+            }
+            ok(serde_json::json!({ "updated": updated }))
+        }
+
+        async fn destroy<M: syathir_orm::Record + 'static>(
+            db: Db,
+            Path(id): Path<i64>,
+        ) -> ApiResult {
+            let deleted = M::delete_by_id(&db, id).await?;
+            if deleted == 0 {
+                return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
+            }
+            ok(serde_json::json!({ "deleted": deleted }))
+        }
+
+        self.crud(prefix, index::<M>, store::<M>, show::<M>, update::<M>, destroy::<M>)
+    }
+
+    fn auto_crud_searchable<M>(self, prefix: &str, search_cols: &'static [&'static str]) -> Self
+    where
+        M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static,
+    {
+        use syathir_http::{created, ok, ApiError, ApiResult, CreatedResult, Json, Path, Query};
+        use syathir_orm::Db;
+
+        let index = move |db: Db, Query(q): Query<AutoCrudQuery>| async move {
+            let page = M::query(&db)
+                .search(search_cols, q.q.as_deref())
+                .order_desc(M::PK)
+                .paginate(q.page, q.per_page)
+                .await?;
+            ok(serde_json::to_value(page).map_err(|e| ApiError::internal(e.to_string()))?)
+        };
+
+        async fn show<M: syathir_orm::Record + serde::Serialize + 'static>(
+            db: Db,
+            Path(id): Path<i64>,
+        ) -> ApiResult {
+            let item = M::find_or_fail(&db, id).await?;
+            ok(serde_json::to_value(item).map_err(|e| ApiError::internal(e.to_string()))?)
+        }
+
+        async fn store<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
+            db: Db,
+            Json(body): Json<M>,
+        ) -> CreatedResult {
+            let id = body.insert(&db).await?;
+            created(serde_json::json!({ "id": id }))
+        }
+
+        async fn update<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
+            db: Db,
+            Path(id): Path<i64>,
+            Json(body): Json<M>,
+        ) -> ApiResult {
+            let fields = body.update_fields();
+            let pairs: Vec<(&str, syathir_orm::Value)> = fields.into_iter().collect();
+            let updated = db
+                .table(M::TABLE)
+                .where_eq(M::PK, id)
+                .update(&pairs)
+                .await?;
+            if updated == 0 {
+                return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
+            }
+            ok(serde_json::json!({ "updated": updated }))
+        }
+
+        async fn destroy<M: syathir_orm::Record + 'static>(
+            db: Db,
+            Path(id): Path<i64>,
+        ) -> ApiResult {
+            let deleted = M::delete_by_id(&db, id).await?;
+            if deleted == 0 {
+                return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
+            }
+            ok(serde_json::json!({ "deleted": deleted }))
+        }
+
+        self.crud(prefix, index, store::<M>, show::<M>, update::<M>, destroy::<M>)
     }
 }

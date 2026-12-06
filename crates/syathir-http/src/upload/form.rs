@@ -89,6 +89,13 @@ impl MultipartForm {
         self.files.get(field_name).and_then(|v| v.first())
     }
 
+    /// Retrieve required uploaded file for given field name, returning validation error if absent.
+    pub fn require_file(&self, field_name: &str) -> Result<&UploadedFile> {
+        self.file(field_name).ok_or_else(|| {
+            SyathirError::Validation(format!("Required uploaded file '{field_name}' is missing"))
+        })
+    }
+
     /// Retrieve all uploaded files for given field name (e.g. `files[]`).
     pub fn files(&self, field_name: &str) -> &[UploadedFile] {
         self.files

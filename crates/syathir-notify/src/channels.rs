@@ -79,17 +79,17 @@ impl DatabaseChannel for LogDatabase {
     }
 }
 
-/// Production SQL-backed database notification channel via SeaORM.
+/// Production SQL-backed database notification channel via Syathir ORM.
 #[cfg(feature = "database-channel")]
 #[derive(Clone, Debug)]
 pub struct SqlDatabaseChannel {
-    db: sea_orm::DatabaseConnection,
+    db: syathir_orm::DatabaseConnection,
     table_name: String,
 }
 
 #[cfg(feature = "database-channel")]
 impl SqlDatabaseChannel {
-    pub fn new(db: sea_orm::DatabaseConnection) -> Self {
+    pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
         Self {
             db,
             table_name: syathir_core::config::DEFAULT_NOTIFICATIONS_TABLE_NAME.into(),
@@ -101,19 +101,19 @@ impl SqlDatabaseChannel {
         self
     }
 
+    /// Construct directly from a [`syathir_orm::Db`] handle.
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::new(db.conn.clone())
+    }
+
     /// Automatically ensure the notification table and indexes exist.
     pub async fn ensure_table(&self) -> Result<()> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
 
-        if !self.table_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(SyathirError::Config(format!(
-                "Invalid notification table name '{}': only ASCII alphanumeric and underscore characters are permitted.",
-                self.table_name
-            )));
-        }
+        let _ = syathir_orm::validate_sql_ident(&self.table_name)?;
 
-        if backend == sea_orm::DatabaseBackend::MySql {
+        if backend == syathir_orm::DatabaseBackend::MySql {
             let create_table_sql = format!(
                 "CREATE TABLE IF NOT EXISTS {0} (
                     id VARCHAR(64) PRIMARY KEY,
@@ -170,10 +170,10 @@ impl SqlDatabaseChannel {
         notifiable_id: &str,
         limit: u64,
     ) -> Result<Vec<DatabaseNotification>> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => format!(
+            syathir_orm::DatabaseBackend::Postgres => format!(
                 "SELECT id, notifiable_id, data, read, created_at FROM {} WHERE notifiable_id = $1 ORDER BY created_at DESC LIMIT $2",
                 self.table_name
             ),
@@ -203,10 +203,10 @@ impl SqlDatabaseChannel {
         notifiable_id: &str,
         limit: u64,
     ) -> Result<Vec<DatabaseNotification>> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => format!(
+            syathir_orm::DatabaseBackend::Postgres => format!(
                 "SELECT id, notifiable_id, data, read, created_at FROM {} WHERE notifiable_id = $1 AND read = 0 ORDER BY created_at DESC LIMIT $2",
                 self.table_name
             ),
@@ -231,10 +231,10 @@ impl SqlDatabaseChannel {
 
     /// Count unread notifications for a user.
     pub async fn unread_count(&self, notifiable_id: &str) -> Result<u64> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => format!(
+            syathir_orm::DatabaseBackend::Postgres => format!(
                 "SELECT COUNT(*) as count FROM {} WHERE notifiable_id = $1 AND read = 0",
                 self.table_name
             ),
@@ -263,10 +263,10 @@ impl SqlDatabaseChannel {
 
     /// Mark a notification as read by ID.
     pub async fn mark_as_read(&self, id: &str) -> Result<()> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => {
+            syathir_orm::DatabaseBackend::Postgres => {
                 format!("UPDATE {} SET read = 1 WHERE id = $1", self.table_name)
             }
             _ => format!("UPDATE {} SET read = 1 WHERE id = ?", self.table_name),
@@ -281,10 +281,10 @@ impl SqlDatabaseChannel {
 
     /// Mark all notifications as read for a given user.
     pub async fn mark_all_as_read(&self, notifiable_id: &str) -> Result<()> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => format!(
+            syathir_orm::DatabaseBackend::Postgres => format!(
                 "UPDATE {} SET read = 1 WHERE notifiable_id = $1 AND read = 0",
                 self.table_name
             ),
@@ -306,10 +306,10 @@ impl SqlDatabaseChannel {
 #[async_trait]
 impl DatabaseChannel for SqlDatabaseChannel {
     async fn store(&self, row: DatabaseNotification) -> Result<()> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let sql = match backend {
-            sea_orm::DatabaseBackend::Postgres => format!(
+            syathir_orm::DatabaseBackend::Postgres => format!(
                 "INSERT INTO {} (id, notifiable_id, data, read, created_at) VALUES ($1, $2, $3, $4, $5)",
                 self.table_name
             ),
@@ -344,7 +344,7 @@ impl DatabaseChannel for SqlDatabaseChannel {
 }
 
 #[cfg(feature = "database-channel")]
-fn parse_notification_rows(rows: Vec<sea_orm::QueryResult>) -> Result<Vec<DatabaseNotification>> {
+fn parse_notification_rows(rows: Vec<syathir_orm::QueryResult>) -> Result<Vec<DatabaseNotification>> {
     let mut results = Vec::with_capacity(rows.len());
     for row in rows {
         let id: String = row

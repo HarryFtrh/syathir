@@ -319,8 +319,8 @@ impl TestResponse {
 ///
 /// # Usage Patterns
 /// - **Repository / Service unit tests (`DatabaseTransactions::run`)**: Wraps the closure in a
-///   `sea_orm::DatabaseTransaction` that is automatically rolled back on drop (never committed).
-///   Pass `&tx` to any SeaORM query or repository accepting `impl ConnectionTrait`.
+///   `syathir_orm::DatabaseTransaction` that is automatically rolled back on drop (never committed).
+///   Pass `&tx` to any Syathir ORM query or repository accepting `impl ConnectionTrait`.
 /// - **Full HTTP `TestClient` integration tests (`DatabaseTransactions::in_memory_db`)**: Because
 ///   HTTP handlers extract `State<Db>` (`DatabaseConnection`) from the Axum router rather than a
 ///   borrowed transaction, use `DatabaseTransactions::in_memory_db().await` to create an isolated,
@@ -334,12 +334,12 @@ impl DatabaseTransactions {
     ///
     /// Any inserts, updates, or deletes executed on `tx` within `test_fn` will be completely
     /// discarded upon closure return, ensuring tests never pollute the shared database.
-    pub async fn run<F, Fut, T>(db: &sea_orm::DatabaseConnection, test_fn: F) -> T
+    pub async fn run<F, Fut, T>(db: &syathir_orm::DatabaseConnection, test_fn: F) -> T
     where
-        F: FnOnce(sea_orm::DatabaseTransaction) -> Fut,
+        F: FnOnce(syathir_orm::DatabaseTransaction) -> Fut,
         Fut: std::future::Future<Output = T>,
     {
-        use sea_orm::TransactionTrait;
+        use syathir_orm::TransactionTrait;
         let tx = db
             .begin()
             .await
@@ -351,14 +351,11 @@ impl DatabaseTransactions {
 
     /// Create a completely isolated, single-connection (`max_connections = 1`) in-memory SQLite
     /// `DatabaseConnection` suitable for passing into `AppState` / `TestClient` HTTP router tests.
-    pub async fn in_memory_db() -> sea_orm::DatabaseConnection {
-        let mut opts = sea_orm::ConnectOptions::new("sqlite::memory:");
-        opts.max_connections(1)
-            .min_connections(1)
-            .sqlx_logging(false);
-        sea_orm::Database::connect(opts)
+    pub async fn in_memory_db() -> syathir_orm::DatabaseConnection {
+        syathir_orm::Db::memory()
             .await
             .expect("Failed to connect isolated in-memory SQLite test database")
+            .conn
     }
 }
 

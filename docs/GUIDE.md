@@ -184,26 +184,25 @@ App::new()
 
 ### 8. Parameterized Queries — No Raw SQL Formatting
 
-**Never build SQL strings with `format!()`.** Use SeaORM ActiveModel or typed queries:
+**Never build SQL strings with `format!()`.** Use Syathir Native `#[derive(Record)]`, `QueryBuilder`, or parameterized `SqlExt` queries:
 
 ```rust
 // ❌ WRONG — SQL injection risk even with manual escaping
 let sql = format!("INSERT INTO products (name) VALUES ('{}')", req.name.replace('\'', "''"));
 
-// ✅ CORRECT — SeaORM generates parameterized SQL automatically
-use sea_orm::ActiveValue::Set;
-
-let active = product::ActiveModel {
-    id: NotSet,
-    name: Set(req.name.clone()),
-    price: Set(req.price),
+// ✅ CORRECT — Syathir Native Record generates parameterized SQL automatically
+let product = Product {
+    id: 0,
+    name: req.name.clone(),
+    price: req.price,
 };
-let result = product::Entity::insert(active).exec(&db.conn).await?;
+let id = product.insert(&db).await?;
 
-// ✅ CORRECT — typed find query, no raw SQL needed
-let products = product::Entity::find()
-    .order_by_asc(product::Column::Id)
-    .all(&db.conn)
+// ✅ CORRECT — typed query with safe pagination & search, no raw SQL needed
+let page = Product::query(&db)
+    .search(&["name"], req.q.as_deref())
+    .order_asc("id")
+    .paginate(1, 20)
     .await?;
 ```
 
@@ -309,17 +308,17 @@ logger.record(
 #### D. Transactional Outbox Pattern
 Stage asynchronous jobs in the exact same database transaction to guarantee zero message loss:
 ```rust
-use sea_orm::TransactionTrait;
+use syathir::prelude::*;
 use syathir_queue::DatabaseQueue;
 
-let queue = DatabaseQueue::new(db.conn.clone());
-let tx = db.conn.begin().await?;
+let queue = DatabaseQueue::from_db(&db);
+let tx = db.begin().await?;
 
 // 1. Perform database operations
-user::Entity::insert(user_active_model).exec(&tx).await?;
+let user_id = user.insert(&tx).await?;
 
 // 2. Stage background job in same SQL transaction
-queue.push_in_tx(&tx, Box::new(SendWelcomeEmailJob { user_id })).await?;
+queue.push_in_tx(&tx.0, Box::new(SendWelcomeEmailJob { user_id })).await?;
 
 // 3. Atomically commit both
 tx.commit().await?;
@@ -566,7 +565,7 @@ if features.active_for("new_checkout", "user:42").await {
 1. **Module Boundary**: Cross-module communication must only go through public module boundaries (`api.rs` / `contract.rs`) — never import internal domain structs across modules.
 2. **Zero-Field Modules**: Never store `db`/`cache`/`event_bus` in Module struct fields — use `app.require::<T>()` in `register()`.
 3. **Single Service Instance**: Call `app.provide(service)` once in `register()` — the same `Arc<Service>` is automatically available to HTTP handlers via Axum `Extension`.
-4. **Parameterized Queries Always**: Use SeaORM typed queries or `Statement::from_sql_and_values`. Never format SQL strings with user input.
+4. **Parameterized Queries Always**: Use Syathir `#[derive(Record)]`, `QueryBuilder`, or parameterized `SqlExt` (`db.exec`/`db.query_all`). Never format SQL strings with user input.
 5. **`HttpResult<T>` for Handlers**: Use the framework's `HttpResult<T>` and `ApiError` — never hand-roll `Result<T, (StatusCode, Json<Value>)>` error shapes.
 
 ---
@@ -762,13 +761,13 @@ logger.record(
 #### D. Pola Transactional Outbox
 Memastikan nol kehilangan pesan background queue dengan mencatat job ke dalam transaksi SQL yang sama:
 ```rust
-use sea_orm::TransactionTrait;
+use syathir::prelude::*;
 use syathir_queue::DatabaseQueue;
 
-let queue = DatabaseQueue::new(db.conn.clone());
-let tx = db.conn.begin().await?;
-user::Entity::insert(user_active_model).exec(&tx).await?;
-queue.push_in_tx(&tx, Box::new(SendWelcomeEmailJob { user_id })).await?;
+let queue = DatabaseQueue::from_db(&db);
+let tx = db.begin().await?;
+let user_id = user.insert(&tx).await?;
+queue.push_in_tx(&tx.0, Box::new(SendWelcomeEmailJob { user_id })).await?;
 tx.commit().await?;
 ```
 

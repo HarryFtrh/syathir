@@ -10,7 +10,7 @@
 ## English
 
 ### Overview
-Syathir integrates **SeaORM** (powered by `sqlx` under the hood) for robust, asynchronous database persistence. Drivers are configured via Cargo features on `syathir-orm` to keep your compiled binaries lean:
+Syathir includes its own **Native ORM (`syathir-orm`)** built directly on **pure `sqlx 0.8`** for fast compilation, lean binaries, and Laravel-style ergonomics (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` Blueprint, `SqlExt`, and `DbExec` unified for `&Db` and `&Tx`). Drivers are configured via Cargo features on `syathir-orm`:
 
 | Cargo Feature | Default | Example Connection Strings | Notes |
 |---|---|---|---|
@@ -66,11 +66,36 @@ db.with_tenant_location_transaction("1001", Some("201"), |_txn| Box::pin(async m
 })).await?;
 ```
 
-### SQL Migrations
-Migrations in Syathir are managed as deterministic SQL files (`-- migrate:up` and `-- migrate:down`) within the `migrations/` directory:
-- Executed via `syathir migrate`.
-- Tracked atomically in the internal `syathir_migrations` table.
-- If `DATABASE_URL` targets an engine without the corresponding driver compiled in, Syathir returns an actionable configuration error explicitly naming the missing Cargo feature.
+### Migrations (Rust `Schema` Blueprint, `.syathir` DSL, or SQL)
+Syathir supports three flexible migration workflows (all tracked atomically in `_syathir_migrations`):
+1. **Rust `Schema` Blueprint (`Schema::create` / `Schema::table` + `RustMigrator`)**:
+   ```rust
+   Schema::create("products", |t| {
+       t.id();
+       t.string_len("sku", 64).unique().index();
+       t.string("name");
+       t.decimal("price", 15, 2).default("0");
+       t.foreign_id("category_id").references("categories").cascade_delete();
+       t.timestamps();
+       t.soft_deletes();
+       t.fulltext_index(&["sku", "name"]);
+   })
+   .run(&db)
+   .await?;
+   ```
+2. **Declarative `.syathir` Schema DSL**: Run `syathir schema diff` to auto-generate SQL migrations.
+3. **Deterministic SQL files** (`-- migrate:up` / `-- migrate:down`) in `database/migrations/`, executed via `syathir migrate`.
+
+### ActiveRecord, Scalable Pagination & Safe Search
+```rust
+// Keyset / Infinite Scroll (O(1), zero OFFSET, zero COUNT(*)) + Full-Text Search + Time Range
+let page = Product::query(&db)
+    .where_eq("tenant_id", tid)
+    .where_fulltext(&["sku", "name"], q.search.as_deref())
+    .where_date_range("created_at", q.from, q.to)
+    .cursor_paginate("id", q.after, 20, |p| p.id)
+    .await?;
+```
 
 ---
 
@@ -78,7 +103,7 @@ Migrations in Syathir are managed as deterministic SQL files (`-- migrate:up` an
 ## Bahasa Indonesia
 
 ### Gambaran Umum
-Syathir mengintegrasikan **SeaORM** (berbasis `sqlx`) untuk persistensi data asynchronous yang tangguh dan bertipe aman. Driver database dikonfigurasi melalui Cargo features pada `syathir-orm` agar ukuran file binary tetap ramping dan efisien:
+Syathir memiliki **Native ORM sendiri (`syathir-orm`)** yang dibangun langsung di atas **pure `sqlx 0.8`** untuk kompilasi cepat, binary ringan, dan penulisan ringkas gaya Laravel (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` Blueprint, `SqlExt`, serta `DbExec` menyatu untuk `&Db` & `&Tx`). Driver database dikonfigurasi melalui Cargo features pada `syathir-orm`:
 
 | Feature Cargo | Default | Contoh Format URL Koneksi | Keterangan |
 |---|---|---|---|
@@ -134,8 +159,8 @@ db.with_tenant_location_transaction("1001", Some("201"), |_txn| Box::pin(async m
 })).await?;
 ```
 
-### Migrasi Database SQL
-Migrasi pada Syathir dikelola dalam bentuk file SQL deterministik (`-- migrate:up` dan `-- migrate:down`) di dalam direktori `migrations/`:
-- Dijalankan menggunakan perintah `syathir migrate`.
-- Dicatat secara atomik di dalam tabel penelusuran `syathir_migrations`.
-- Jika `DATABASE_URL` mengarah ke engine yang fiturnya belum dikompilasi ke dalam binary, Syathir akan menampilkan error konfigurasi yang jelas dengan menyebutkan nama fitur Cargo yang perlu diaktifkan.
+### Migrasi Database (Rust `Schema` Blueprint, `.syathir` DSL, atau SQL)
+Syathir mendukung 3 cara migrasi yang fleksibel (semua tercatat atomik di `_syathir_migrations`):
+1. **Rust `Schema` Blueprint (`Schema::create` / `Schema::table` + `RustMigrator`)** — pendek & otomatis adaptasi PostgreSQL, SQLite, dan MySQL.
+2. **Deklaratif `.syathir` Schema DSL** — jalankan `syathir schema diff` untuk generate SQL migrasi otomatis.
+3. **File SQL deterministik** (`-- migrate:up` dan `-- migrate:down`) di direktori `database/migrations/`, dijalankan dengan `syathir migrate`.

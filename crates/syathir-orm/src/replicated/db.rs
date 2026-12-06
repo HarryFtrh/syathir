@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use sea_orm::DatabaseTransaction;
+use crate::driver::DatabaseTransaction;
 use syathir_core::Result;
 
 use crate::db::{Db, DbOptions};

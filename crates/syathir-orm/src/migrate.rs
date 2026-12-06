@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use crate::driver::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 use syathir_core::{Result, SyathirError};
 
 use crate::db::{Backend, Db};

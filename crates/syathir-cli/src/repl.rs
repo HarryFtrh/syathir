@@ -355,7 +355,7 @@ async fn execute_sql(session: &mut Session, query: &str) -> Result<()> {
 }
 
 /// Render any column as text, including NULL and types that are not strings.
-fn render_cell(row: &syathir_orm::sea_orm::QueryResult, idx: usize) -> String {
+fn render_cell(row: &syathir_orm::QueryResult, idx: usize) -> String {
     macro_rules! try_type {
         ($t:ty) => {
             if let Ok(v) = row.try_get_by_index::<Option<$t>>(idx) {
@@ -426,9 +426,15 @@ async fn inspect_audit_logs(session: &mut Session, limit: u64) -> Result<()> {
         ),
     };
 
-    let results = AuditLog::find_by_statement(Statement::from_string(backend, sql))
-        .all(&db.conn)
-        .await;
+    let results = db
+        .conn
+        .query_all(Statement::from_string(backend, sql))
+        .await
+        .and_then(|rows| {
+            rows.iter()
+                .map(|r| AuditLog::from_query_result(r, ""))
+                .collect::<Result<Vec<AuditLog>, _>>()
+        });
 
     match results {
         Ok(logs) if logs.is_empty() => {

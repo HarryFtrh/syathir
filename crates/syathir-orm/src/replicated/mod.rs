@@ -11,7 +11,7 @@ pub use router::{classify_statement, QueryIntent};
 mod tests {
     use super::*;
     use crate::db::Db;
-    use sea_orm::{ConnectionTrait, Statement};
+    use crate::driver::{ConnectionTrait, DatabaseBackend, Statement};
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
@@ -49,13 +49,13 @@ mod tests {
 
         // 1. Read query via ConnectionTrait does not trigger sticky
         let select_stmt =
-            Statement::from_string(sea_orm::DatabaseBackend::Sqlite, "SELECT 1".to_string());
+            Statement::from_string(DatabaseBackend::Sqlite, "SELECT 1".to_string());
         let _ = replicated.query_all(select_stmt).await;
         assert!(!replicated.is_sticky());
 
         // 2. Write query via ConnectionTrait automatically triggers sticky!
         let insert_stmt = Statement::from_string(
-            sea_orm::DatabaseBackend::Sqlite,
+            DatabaseBackend::Sqlite,
             "CREATE TABLE dummy (id INTEGER PRIMARY KEY)".to_string(),
         );
         let _ = replicated.execute(insert_stmt).await;

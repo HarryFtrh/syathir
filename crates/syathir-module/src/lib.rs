@@ -98,7 +98,11 @@ pub fn order_modules_by_dependencies<'a>(
 
     for m in modules {
         let name = m.name();
-        module_map.insert(name, *m);
+        if module_map.insert(name, *m).is_some() {
+            return Err(syathir_core::SyathirError::Config(format!(
+                "Duplicate module name registered: '{name}'"
+            )));
+        }
         in_degree.entry(name).or_insert(0);
         adj.entry(name).or_default();
     }
@@ -112,9 +116,10 @@ pub fn order_modules_by_dependencies<'a>(
     }
 
     let mut queue: VecDeque<&'static str> = VecDeque::new();
-    for (name, deg) in &in_degree {
-        if *deg == 0 {
-            queue.push_back(*name);
+    for m in modules {
+        let name = m.name();
+        if in_degree.get(name).copied().unwrap_or(0) == 0 {
+            queue.push_back(name);
         }
     }
 

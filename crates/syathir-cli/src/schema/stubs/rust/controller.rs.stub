@@ -1,16 +1,9 @@
 //! `{{ ControllerName }}` RESTful CRUD endpoints generated from `schema.syathir`.
 //!
-//! Backed by parameterized SeaORM queries via `Extension<Db>` (PostgreSQL, SQLite, MySQL).
+//! Backed by Syathir v1.1.0 ergonomic DX (`db: Db`, `SqlExt`, `ok`/`created`/`no_content`).
 
-use syathir::axum::{
-    extract::{Extension, Path},
-    routing::get,
-    Router,
-};
-use syathir::http::{ApiError, ApiResponse, HttpResult, StatusCode};
-use syathir::orm::sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, Value};
-use syathir::orm::Db;
-use syathir::validation::FormReq;
+use syathir::orm::{QueryResult, Value};
+use syathir::prelude::*;
 {{ CreateRequestImport }}
 {{ UpdateRequestImport }}
 
@@ -31,46 +24,32 @@ impl {{ ControllerName }} {
     }
 
     /// `GET /` — List records from `{{ TableName }}`.
-    pub async fn index(
-        Extension(db): Extension<Db>,
-    ) -> HttpResult<ApiResponse<Vec<serde_json::Value>>> {
-        let backend = db.conn.get_database_backend();
+    pub async fn index(db: Db) -> ApiResult<Vec<serde_json::Value>> {
         let sql = "SELECT {{ SelectColumns }} FROM {{ TableName }}{{ SoftDeleteWhere }} ORDER BY {{ PkField }} DESC LIMIT 100";
-        let rows = db
-            .conn
-            .query_all(Statement::from_string(backend, sql.to_string()))
-            .await
-            .map_err(|e| ApiError::internal(format!("Failed to list {{ TableName }}: {e}")))?;
-
+        let rows = db.query_all(sql, ()).await?;
         let items = rows.iter().map(Self::row_to_json).collect();
-        Ok(ApiResponse::ok(items))
+        ok(items)
     }
 
     /// `GET /{id}` — Show a single record by primary key.
-    pub async fn show(
-        Extension(db): Extension<Db>,
-        Path(id): Path<{{ PkType }}>,
-    ) -> HttpResult<ApiResponse<serde_json::Value>> {
-        let backend = db.conn.get_database_backend();
-        let ph = Self::placeholder(backend, 1);
+    pub async fn show(db: Db, Path(id): Path<{{ PkType }}>) -> ApiResult {
+        let ph = Self::placeholder(db.conn.get_database_backend(), 1);
         let sql = format!(
             "SELECT {{ SelectColumns }} FROM {{ TableName }} WHERE {{ PkField }} = {ph}{{ SoftDeleteAnd }} LIMIT 1"
         );
         let row = db
-            .conn
-            .query_one(Statement::from_sql_and_values(backend, sql, [Value::from(id)]))
-            .await
-            .map_err(|e| ApiError::internal(format!("Failed to fetch {{ ModelName }}: {e}")))?
+            .query_one(&sql, vec![Value::from(id)])
+            .await?
             .ok_or_else(|| ApiError::not_found("{{ ModelName }} not found"))?;
 
-        Ok(ApiResponse::ok(Self::row_to_json(&row)))
+        ok(Self::row_to_json(&row))
     }
 
     /// `POST /` — Create a new record with validated input.
     pub async fn store(
-        Extension(db): Extension<Db>,
+        db: Db,
         FormReq(payload): FormReq<Create{{ ModelName }}Request>,
-    ) -> HttpResult<(StatusCode, ApiResponse<serde_json::Value>)> {
+    ) -> CreatedResult {
         let backend = db.conn.get_database_backend();
         let mut cols: Vec<&str> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
@@ -90,21 +69,18 @@ impl {{ ControllerName }} {
             .await
             .map_err(|e| ApiError::internal(format!("Failed to create {{ ModelName }}: {e}")))?;
 
-        Ok((
-            StatusCode::CREATED,
-            ApiResponse::ok(serde_json::json!({
-                "id": res.last_insert_id(),
-                "created": true,
-            })),
-        ))
+        created(json!({
+            "id": res.last_insert_id(),
+            "created": true,
+        }))
     }
 
     /// `PUT /{id}` / `PATCH /{id}` — Update an existing record.
     pub async fn update(
-        Extension(db): Extension<Db>,
+        db: Db,
         Path(id): Path<{{ PkType }}>,
         FormReq(payload): FormReq<Update{{ ModelName }}Request>,
-    ) -> HttpResult<ApiResponse<serde_json::Value>> {
+    ) -> ApiResult {
         let backend = db.conn.get_database_backend();
         let mut sets: Vec<String> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
@@ -120,38 +96,22 @@ impl {{ ControllerName }} {
             sets.join(", ")
         );
 
-        let res = db
-            .conn
-            .execute(Statement::from_sql_and_values(backend, sql, values))
-            .await
-            .map_err(|e| ApiError::internal(format!("Failed to update {{ ModelName }}: {e}")))?;
-
-        if res.rows_affected() == 0 {
+        if db.exec(&sql, values).await? == 0 {
             return Err(ApiError::not_found("{{ ModelName }} not found"));
         }
 
-        Ok(ApiResponse::ok(serde_json::json!({ "updated": true })))
+        ok(json!({ "updated": true }))
     }
 
     /// `DELETE /{id}` — Remove (or soft-delete) a record by primary key.
-    pub async fn destroy(
-        Extension(db): Extension<Db>,
-        Path(id): Path<{{ PkType }}>,
-    ) -> HttpResult<StatusCode> {
-        let backend = db.conn.get_database_backend();
-        let ph = Self::placeholder(backend, 1);
+    pub async fn destroy(db: Db, Path(id): Path<{{ PkType }}>) -> HttpResult<StatusCode> {
+        let ph = Self::placeholder(db.conn.get_database_backend(), 1);
         let sql = format!("{{ DeleteSqlTemplate }}");
-        let res = db
-            .conn
-            .execute(Statement::from_sql_and_values(backend, sql, [Value::from(id)]))
-            .await
-            .map_err(|e| ApiError::internal(format!("Failed to delete {{ ModelName }}: {e}")))?;
-
-        if res.rows_affected() == 0 {
+        if db.exec(&sql, vec![Value::from(id)]).await? == 0 {
             return Err(ApiError::not_found("{{ ModelName }} not found"));
         }
 
-        Ok(StatusCode::NO_CONTENT)
+        no_content()
     }
 
     /// Pre-wired Axum Router for this model's RESTful resource.

@@ -60,9 +60,11 @@ fn test_rust_code_generation() {
     let ctrl_code = generate_controller_rs(model, &mgr, true);
     assert!(ctrl_code.contains("pub struct ProductController;"));
     assert!(ctrl_code.contains("use super::requests::CreateProductRequest;"));
-    assert!(ctrl_code.contains("Extension(db): Extension<Db>"));
+    assert!(ctrl_code.contains("use syathir::prelude::*;"));
+    assert!(ctrl_code.contains("pub async fn index(db: Db)"));
     assert!(!ctrl_code.contains("use use "));
-    assert!(ctrl_code.contains("HttpResult<ApiResponse<serde_json::Value>>"));
+    assert!(ctrl_code.contains("-> ApiResult {"));
+    assert!(ctrl_code.contains("-> CreatedResult {"));
     assert!(ctrl_code.contains("pub fn router<S>() -> Router<S>"));
     // axum 0.8 panics at router construction on legacy `/:param` captures.
     assert!(ctrl_code.contains(r#""/{id}""#));

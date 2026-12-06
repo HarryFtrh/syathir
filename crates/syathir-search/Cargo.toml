@@ -16,8 +16,9 @@ description = "Full-text search abstraction with PostgreSQL, SQLite, and Meilise
 workspace = true
 
 [features]
-default = ["database", "queue"]
-database = ["dep:sea-orm", "syathir-orm"]
+default = ["database", "queue", "http"]
+http = ["dep:axum"]
+database = ["syathir-orm"]
 meilisearch = ["dep:reqwest"]
 queue = ["dep:syathir-queue"]
 
@@ -28,10 +29,10 @@ syathir-queue = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 async-trait = { workspace = true }
+axum = { workspace = true, optional = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
-sea-orm = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 
 [dev-dependencies]

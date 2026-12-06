@@ -193,11 +193,7 @@ async fn test_search_background_jobs_serialization() {
 #[cfg(feature = "database")]
 #[tokio::test]
 async fn test_search_database_engine_sqlite() {
-    use sea_orm::{ConnectOptions, Database};
-
-    let mut opts = ConnectOptions::new("sqlite::memory:");
-    opts.max_connections(1).min_connections(1).sqlx_logging(false);
-    let db = Database::connect(opts).await.unwrap();
+    let db = syathir_orm::Db::memory().await.unwrap().conn;
     let engine = syathir_search::DatabaseEngine::new(db);
     engine.ensure_table().await.unwrap();
 

@@ -12,7 +12,7 @@ description = "Auth for Syathir — bearer tokens, extractors, Gate/Policy"
 [features]
 default = []
 oauth = ["dep:reqwest"]
-database = ["dep:sea-orm"]
+database = ["dep:syathir-orm"]
 
 [dependencies]
 argon2 = { version = "0.6.0", features = ["password-hash", "rand_core"] }
@@ -24,7 +24,7 @@ getrandom = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }
 reqwest = { workspace = true, optional = true }
-sea-orm = { workspace = true, optional = true }
+syathir-orm = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true }

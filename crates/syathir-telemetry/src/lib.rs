@@ -30,3 +30,17 @@ pub use inspector::{
     inspector_dashboard, inspector_middleware, inspector_routes, Inspector, InspectorConfig,
     InspectorEntry, InspectorSummary,
 };
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for RequestId {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<RequestId>().cloned().ok_or((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "RequestId extension missing — attach request_id_middleware",
+        ))
+    }
+}

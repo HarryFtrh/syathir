@@ -2,7 +2,7 @@
 
 use crate::seeder::Seeder;
 use async_trait::async_trait;
-use sea_orm::DatabaseConnection;
+use crate::driver::DatabaseConnection;
 use syathir_core::Result;
 
 /// Main Database Seeder registry and runner.

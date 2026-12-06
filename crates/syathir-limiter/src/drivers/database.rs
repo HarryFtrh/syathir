@@ -1,26 +1,31 @@
-//! Database rate limiter driver backed by SeaORM.
+//! Database rate limiter driver backed by Syathir ORM.
 
 use std::time::Duration;
 use async_trait::async_trait;
-use sea_orm::{ConnectionTrait, Statement};
+use syathir_orm::{ConnectionTrait, Statement};
 use syathir_core::{current_timestamp_ms, Result, SyathirError};
 use crate::driver::{LimiterDriver, RateLimitStatus};
 
 pub const DEFAULT_LIMITER_TABLE: &str = "rate_limits";
 
-/// SQL database sliding window rate limiter driver via SeaORM.
+/// SQL database sliding window rate limiter driver via Syathir ORM.
 #[derive(Clone)]
 pub struct DatabaseLimiter {
-    db: sea_orm::DatabaseConnection,
+    db: syathir_orm::DatabaseConnection,
     table_name: String,
 }
 
 impl DatabaseLimiter {
-    pub fn new(db: sea_orm::DatabaseConnection) -> Self {
+    pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
         Self {
             db,
             table_name: DEFAULT_LIMITER_TABLE.to_string(),
         }
+    }
+
+    /// Construct directly from a [`syathir_orm::Db`] handle.
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::new(db.conn.clone())
     }
 
     pub fn with_table(mut self, table_name: impl Into<String>) -> Self {
@@ -30,8 +35,8 @@ impl DatabaseLimiter {
 
     /// Ensure the rate_limits table and index exist in the database.
     pub async fn ensure_table(&self) -> Result<()> {
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
         let create_table_sql = format!(
             "CREATE TABLE IF NOT EXISTS {table} (
                 key VARCHAR(255) NOT NULL,
@@ -59,12 +64,12 @@ impl DatabaseLimiter {
 #[async_trait]
 impl LimiterDriver for DatabaseLimiter {
     async fn hit(&self, key: &str, limit: u64, window: Duration) -> Result<RateLimitStatus> {
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
         let now = current_timestamp_ms();
         let window_ms = window.as_millis() as i64;
         let window_start = now.saturating_sub(window_ms);
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         // 1. Purge expired entries for this key
         let del_sql = if pg {
@@ -83,9 +88,9 @@ impl LimiterDriver for DatabaseLimiter {
 
         // 2. Count active hits within the sliding window
         let count_sql = if pg {
-            format!("SELECT COUNT(*), MIN(timestamp_ms) FROM {table} WHERE key = $1 AND timestamp_ms >= $2")
+            format!("SELECT COUNT(*) AS cnt, MIN(timestamp_ms) AS oldest_ts FROM {table} WHERE key = $1 AND timestamp_ms >= $2")
         } else {
-            format!("SELECT COUNT(*), MIN(timestamp_ms) FROM {table} WHERE key = ? AND timestamp_ms >= ?")
+            format!("SELECT COUNT(*) AS cnt, MIN(timestamp_ms) AS oldest_ts FROM {table} WHERE key = ? AND timestamp_ms >= ?")
         };
 
         let opt_row = self
@@ -100,9 +105,9 @@ impl LimiterDriver for DatabaseLimiter {
 
         let (current_count, oldest_ts) = match opt_row {
             Some(row) => {
-                let cnt: i64 = row.try_get::<i64>("", "count").or_else(|_| row.try_get::<i64>("", "COUNT(*)")).unwrap_or(0);
-                let oldest: Option<i64> = row.try_get("", "min").or_else(|_| row.try_get("", "MIN(timestamp_ms)")).ok();
-                (cnt as u64, oldest.unwrap_or(now))
+                let cnt: i64 = row.try_get::<i64>("", "cnt").unwrap_or(0);
+                let oldest: Option<i64> = row.try_get::<Option<i64>>("", "oldest_ts").ok().flatten();
+                (cnt.max(0) as u64, oldest.unwrap_or(now))
             }
             None => (0, now),
         };
@@ -125,14 +130,14 @@ impl LimiterDriver for DatabaseLimiter {
                 format!("INSERT INTO {table} (key, timestamp_ms) VALUES (?, ?)")
             };
 
-            let _ = self
-                .db
+            self.db
                 .execute(Statement::from_sql_and_values(
                     backend,
                     &ins_sql,
                     [key.to_string().into(), now.into()],
                 ))
-                .await;
+                .await
+                .map_err(|e| SyathirError::Database(format!("Database limiter insert error: {e}")))?;
 
             let remaining = limit.saturating_sub(current_count + 1);
 
@@ -146,9 +151,9 @@ impl LimiterDriver for DatabaseLimiter {
     }
 
     async fn reset(&self, key: &str) -> Result<()> {
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!("DELETE FROM {table} WHERE key = $1")

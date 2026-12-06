@@ -6,18 +6,35 @@ pub mod audit;
 pub mod clickhouse;
 pub mod cursor;
 mod db;
+pub mod driver;
 mod migrate;
+pub mod query_builder;
+pub mod record;
 pub mod replicated;
 pub mod row_ext;
+pub mod schema;
 pub mod seeder;
 pub mod soft_delete;
+pub mod sql;
 
 pub use audit::{AuditLog, AuditLogger, Auditable};
 pub use cursor::{CursorPage, CursorPoint, CursorQuery};
+pub use driver::{
+    ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, ExecResult,
+    FromQueryResult, QueryResult, Statement, TransactionTrait, TryGetable, Value,
+};
+pub use query_builder::{DbExec, KeysetPage, Page, QueryBuilder, SimplePage, WhereGroup, MAX_PER_PAGE};
+pub use record::{preload_belongs_to, preload_has_many, FromRowValue, ModelQuery, Record, Row};
 pub use row_ext::RowExt;
+pub use schema::{Blueprint, ColumnDef, Migration, RustMigrator, Schema, SchemaStatement};
+pub use driver::Value as ParamValue;
+pub use syathir_core::Result as OrmResult;
+pub use syathir_macros::FromQueryResult;
 pub use seeder::{DatabaseSeeder, Faker, FixtureLoader, FixtureReport, FixtureTable, Seeder};
 pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
+pub use sql::{IntoParam, IntoParams, SqlExt, Tx};
 
+pub use chrono;
 pub use clickhouse::{ClickHouseClient, ClickHouseConfig, ClickHouseDdl};
 pub use db::{is_retryable_tx_error, Backend, Db, DbOptions};
 pub use migrate::{
@@ -25,16 +42,6 @@ pub use migrate::{
     MigrationFile, MigrationStatus, Migrator,
 };
 pub use replicated::{classify_statement, QueryIntent, ReplicatedDb};
-// Full SeaORM re-export for batteries-included query and model capabilities
-pub use sea_orm;
-pub use sea_orm::sea_query;
-pub use sea_orm::{
-    ActiveModelBehavior, ActiveModelTrait, ActiveValue, ColumnTrait, Condition, ConnectionTrait,
-    DatabaseBackend, DatabaseConnection, DatabaseTransaction, EntityTrait, FromQueryResult,
-    IntoActiveModel, JoinType, LoaderTrait, ModelTrait, NotSet, Order, PaginatorTrait,
-    PrimaryKeyTrait, QueryFilter, QueryOrder, QuerySelect, Related, RelationTrait, Set, Statement,
-    TransactionTrait, Unchanged,
-};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -198,6 +205,21 @@ pub async fn migration_status(
     let url = resolve_database_url(root)?;
     let db = Db::connect(&url).await?;
     default_migrator(root).status(&db).await
+}
+
+/// Validate a SQL table or column identifier (`[A-Za-z0-9_]+`, non-empty).
+pub fn validate_sql_ident(name: &str) -> Result<&str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(SyathirError::Config(format!(
+            "Invalid SQL identifier '{name}': only ASCII alphanumeric and underscore characters are permitted."
+        )));
+    }
+    Ok(trimmed)
 }
 
 pub fn missing(entity: &str) -> SyathirError {

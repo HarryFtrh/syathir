@@ -103,7 +103,13 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
 
     let user = if let Some(token) = token {
         if let Some(ref auth) = auth_opt {
-            auth.user_from_token(&token).await.ok().flatten()
+            match auth.user_from_token(&token).await {
+                Ok(u) => u,
+                Err(err) => {
+                    tracing::warn!(error = %err, "Auth token lookup failed");
+                    None
+                }
+            }
         } else {
             injected
         }
@@ -135,4 +141,18 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
     //   iso.push(TenantScope::SCOPE_NAME, &tenant_id);
     //   req.extensions_mut().insert(iso);
     next.run(req).await
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for crate::Auth {
+    type Rejection = (StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<crate::Auth>().cloned().ok_or((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Auth extension missing — call app.with_auth(auth)",
+        ))
+    }
 }

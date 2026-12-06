@@ -354,7 +354,7 @@ mod memory_queue_tests {
 #[cfg(all(test, feature = "database-driver"))]
 mod database_queue_tests {
     use super::*;
-    use sea_orm::{ConnectOptions, ConnectionTrait, Database, TransactionTrait};
+    use syathir_orm::{ConnectionTrait, Db, TransactionTrait};
 
     struct EmailJob(&'static str);
 
@@ -372,10 +372,7 @@ mod database_queue_tests {
     }
 
     async fn sqlite_queue() -> DatabaseQueue {
-        let mut opts = ConnectOptions::new("sqlite::memory:");
-        // Single connection: every pooled connection to `sqlite::memory:` is a separate database.
-        opts.max_connections(1).min_connections(1).sqlx_logging(false);
-        let db = Database::connect(opts).await.unwrap();
+        let db = Db::memory().await.unwrap().conn;
         let queue = DatabaseQueue::new(db);
         queue.ensure_table().await.unwrap();
         queue

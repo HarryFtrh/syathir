@@ -75,6 +75,11 @@ impl InertiaResponse {
         let head_content = head.join("\n    ");
         let mut html = self.root_template.clone();
 
+        if html.contains("@vite") {
+            let vite_tags = crate::config::resolve_vite_assets();
+            html = html.replace("@vite", &vite_tags);
+        }
+
         if html.contains("@inertiaHead") {
             html = html.replace("@inertiaHead", &head_content);
         } else if let Some(pos) = html.find("</head>") {

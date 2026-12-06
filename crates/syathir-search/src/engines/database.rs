@@ -3,7 +3,7 @@
 #[cfg(feature = "database")]
 use async_trait::async_trait;
 #[cfg(feature = "database")]
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+use syathir_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 #[cfg(feature = "database")]
 use syathir_core::{Result, SyathirError};
 
@@ -23,9 +23,14 @@ pub struct DatabaseEngine {
 
 #[cfg(feature = "database")]
 impl DatabaseEngine {
-    /// Create a new database search engine with a Sea-ORM connection pool.
+    /// Create a new database search engine from a connection pool.
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
+    }
+
+    /// Create a new database search engine directly from a [`syathir_orm::Db`] handle.
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::new(db.conn.clone())
     }
 
     fn placeholder(backend: DatabaseBackend, idx: usize) -> String {
@@ -114,7 +119,7 @@ impl SearchEngine for DatabaseEngine {
         let backend = self.db.get_database_backend();
         let is_postgres = backend == DatabaseBackend::Postgres;
         let mut conditions = vec![format!("index_name = {}", Self::placeholder(backend, 1))];
-        let mut values: Vec<sea_orm::Value> = vec![query.index.clone().into()];
+        let mut values: Vec<syathir_orm::Value> = vec![query.index.clone().into()];
 
         let mut param_idx = 2;
 
@@ -146,9 +151,13 @@ impl SearchEngine for DatabaseEngine {
                 values.push(term_clean.to_string().into());
                 param_idx += 1;
             } else {
+                let escape_clause = match backend {
+                    DatabaseBackend::MySql => "ESCAPE '\\\\'",
+                    _ => "ESCAPE '\\'",
+                };
                 for token in term_clean.split_whitespace() {
                     conditions.push(format!(
-                        "LOWER(search_text) LIKE {} ESCAPE '\\'",
+                        "LOWER(search_text) LIKE {} {escape_clause}",
                         Self::placeholder(backend, param_idx)
                     ));
                     let escaped_term = token
@@ -208,13 +217,16 @@ impl SearchEngine for DatabaseEngine {
                 let doc_id: String = row
                     .try_get_by_index(0)
                     .map_err(|e| SyathirError::Database(e.to_string()))?;
-                let scopes_raw: String =
-                    row.try_get_by_index(1).unwrap_or_else(|_| "{}".to_string());
-                let fields_raw: String =
-                    row.try_get_by_index(2).unwrap_or_else(|_| "{}".to_string());
-
-                let scopes = serde_json::from_str(&scopes_raw).unwrap_or_default();
-                let fields = serde_json::from_str(&fields_raw).unwrap_or_default();
+                let scopes = row
+                    .try_get_by_index::<serde_json::Value>(1)
+                    .ok()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let fields = row
+                    .try_get_by_index::<serde_json::Value>(2)
+                    .ok()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
 
                 docs.push(SearchDocument {
                     id: doc_id,
@@ -249,13 +261,21 @@ impl SearchEngine for DatabaseEngine {
             let doc_id: String = row
                 .try_get_by_index(0)
                 .map_err(|e| SyathirError::Database(e.to_string()))?;
-            let scopes_raw: String = row.try_get_by_index(1).unwrap_or_else(|_| "{}".to_string());
-            let fields_raw: String = row.try_get_by_index(2).unwrap_or_else(|_| "{}".to_string());
+            let scopes = row
+                .try_get_by_index::<serde_json::Value>(1)
+                .ok()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            let fields = row
+                .try_get_by_index::<serde_json::Value>(2)
+                .ok()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
 
             let doc = SearchDocument {
                 id: doc_id,
-                scopes: serde_json::from_str(&scopes_raw).unwrap_or_default(),
-                fields: serde_json::from_str(&fields_raw).unwrap_or_default(),
+                scopes,
+                fields,
             };
 
             // 1. Fail-closed check for all scopes (including custom scopes beyond tenant/location)

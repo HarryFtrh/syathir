@@ -7,9 +7,10 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/version-2.3.0-blue.svg" alt="Version 2.3.0" />
   <img src="https://img.shields.io/badge/rust-1.75%2B-orange.svg" alt="Rust Version" />
-  <img src="https://img.shields.io/badge/engine-axum--0.8-blueviolet.svg" alt="Axum 0.8" />
-  <img src="https://img.shields.io/badge/database-PostgreSQL%20%7C%20SQLite-blue.svg" alt="Database Support" />
+  <img src="https://img.shields.io/badge/engine-axum--0.8%20%7C%20sqlx--0.8-blueviolet.svg" alt="Axum 0.8 + SQLx 0.8" />
+  <img src="https://img.shields.io/badge/database-PostgreSQL%20%7C%20SQLite%20%7C%20MySQL-blue.svg" alt="Database Support" />
   <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License" />
 </p>
 
@@ -23,10 +24,13 @@
 ## English
 
 ### Overview
-**Syathir** is a modular **Rust web framework** built on top of **Axum** and **Tokio**. It provides structured conventions for building maintainable, high-concurrency backend applications following a **Modular Monolith First** architecture.
+**Syathir** is a modular **Rust web framework** built on top of **Axum 0.8**, **Tokio**, and **pure `sqlx 0.8`**. It combines Laravel-style developer ergonomics (`#[derive(Record)]`, `RouteGroup`, `#[syathir::controller]`, `Schema::create`, `.auto_crud::<T>()`) with Rust's compile-time type safety and single-binary performance.
 
-With Syathir, you get a unified developer experience:
-- **Built on Axum & Tokio**: Asynchronous HTTP handling with compile-time type safety.
+> **Personal-First, Open for Everyone (MIT)** — Syathir is primarily built and dogfooded for my own personal/internal production applications (including full ERP & web systems), so every API is shaped by real-world usage. It is shared openly under the **[MIT License](LICENSE)** — anyone is welcome to use, fork, learn from, or build production software with it!
+
+With Syathir `v2.3.0`, you get a unified developer experience:
+- **Built on Axum 0.8, Tokio & Pure `sqlx 0.8`**: Native ActiveRecord ORM (`#[derive(Record)]`, `ModelQuery`, `QueryBuilder`, `DbExec` unified for `&Db` and `&Tx`, `has_many`/`has_one`/`belongs_to`/`belongs_to_many`, N+1-free `preload_*`, `insert_many`, cross-backend `upsert`, `for_update`, `increment`/`decrement`, `sum`/`avg`/`min`/`max`/`having`, `where_group`, `where_date_range`, `simple_paginate`, O(1) `cursor_paginate` with `MAX_PER_PAGE = 100` hard cap, `.search()`, `.where_starts_with()`, `.where_fulltext()` + `ts_rank`, and Laravel-style `Schema::create` / `RustMigrator`).
+- **Zero-Boilerplate Routing & Handlers**: `RouteGroup::prefix("/api/v1")`, `#[syathir::controller("/products")]`, 1-line `.auto_crud::<T>("/tags")` & `.auto_crud_searchable::<T>("/catalog", &["sku", "name"])`, 3-line `syathir::run(routes)`, and direct handler extractors (`db: Db`, `cache: Cache`, `auth: Auth`, `mail: Mail`, `storage: Storage`, `events: EventBus`, `search: Search`, `notifier: Notifier`, `features: FeatureManager`, `locale: Locale`, `req_id: RequestId`).
 - **Modular Monolith by Default**: Single binary deployment with modular domain contexts and optional service extraction tooling (`syathir split`).
 - **Security & Multi-Tenancy**: 100% `#![forbid(unsafe_code)]` across all 24 workspace crates, PostgreSQL Row Level Security (RLS) integration, generic N-scope transactions (`with_scope_transaction`), `syathir::security` primitives (magic-bytes upload validator, sandbox upload headers, HTML XSS escaper, `LoginThrottle`), configurable `RbacPolicy`, Passkey/WebAuthn & TOTP two-factor authentication, audit trails, sliding-window rate limiting, token & session management, presigned S3 upload/download URLs, and constant-time signed URLs.
 - **Integrated Tooling, Macros & Runtime REPL**: Ergonomic procedural macros (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`), runtime feature flags & gradual rollouts (`syathir-feature`), declarative Schema DSL compiler (`.syathir`), auto-reload watcher (`syathir dev`), interactive console (`syathir repl`), reversible SQL migrations (`database/migrations/`), `RowExt` + O(1) `CursorPage` keyset pagination, safe `CsvBuilder`, persistent queues with `JobChain`, batches, unique job deduplication, and full CLI worker lifecycle flags (`--max-jobs`, `--max-time`, `--memory`, `--timeout`, `--drain-timeout`), maintenance mode (`syathir down` / `syathir up`), environment envelope encryption (`syathir env:encrypt`), database fixtures & seeders with `Faker`, FormRequest DTO & `Password` rule validation, server-rendered views (`@extends`, `@if`/`@else`, `@foreach`), and Svelte 5 / Vue 3 / React (TypeScript) Inertia.js adapters.
@@ -88,23 +92,44 @@ syathir = { path = "../syathir/crates/syathir" }
 ```rust
 use syathir::prelude::*;
 
+#[derive(Debug, Clone, Serialize, Deserialize, Record)]
+#[table("products")]
+struct Product {
+    #[pk]
+    #[serde(default)]
+    id: i64,
+    sku: String,
+    name: String,
+    price: i64,
+}
+
+struct ProductController;
+
+#[syathir::controller("/products")]
+impl ProductController {
+    #[get("/")]
+    async fn index(db: Db, Query(q): Query<PaginationParams>) -> ApiResult<Page<Product>> {
+        ok(Product::query(&db).order_desc("id").paginate(q.page, q.per_page).await?)
+    }
+
+    #[post("/")]
+    async fn store(db: Db, Json(p): Json<Product>) -> CreatedResult {
+        created(json!({ "id": p.insert(&db).await? }))
+    }
+}
+
 #[syathir::main]
 async fn main() -> Result<()> {
-    // Auto-wires .env, DB, Cache, Queue, Rate Limiter, Scheduler, and DB-backed Auth
-    // (DatabaseUserProvider + DatabaseTokenStore when DATABASE_URL is set).
-    syathir::boot()
-        .await?
-        .route("/api/profile", get(|AuthUser(user): AuthUser| async move {
-            Json(serde_json::json!({ "id": user.id, "email": user.email, "name": user.name }))
-        }))
-        .serve()
-        .await
+    let routes = RouteGroup::prefix("/api/v1")
+        .merge(ProductController::routes())
+        .auto_crud_searchable::<Product>("/catalog", &["sku", "name"]);
+
+    syathir::run(routes).await
 }
 ```
 
-
-### License
-[MIT](LICENSE)
+### Usage & License
+This framework is maintained primarily for personal/internal production projects and shared openly under the **[MIT License](LICENSE)**. You are free to use, modify, fork, and deploy it in personal or commercial projects.
 
 ---
 
@@ -112,10 +137,13 @@ async fn main() -> Result<()> {
 ## Bahasa Indonesia
 
 ### Gambaran Umum
-**Syathir** adalah **framework web modular berbasis Rust** yang dibangun di atas **Axum** dan **Tokio**. Syathir menyediakan konvensi terstruktur untuk membangun aplikasi backend dengan performa tinggi menggunakan pendekatan **Modular Monolith First**.
+**Syathir** adalah **framework web modular berbasis Rust** yang dibangun di atas **Axum 0.8**, **Tokio**, dan **pure `sqlx 0.8`**. Syathir menggabungkan kemudahan penulisan gaya Laravel (`#[derive(Record)]`, `RouteGroup`, `#[syathir::controller]`, `Schema::create`, `.auto_crud::<T>()`) dengan keamanan tipe kompilasi dan kecepatan single-binary Rust.
 
-Keunggulan utama Syathir:
-- **Dibangun di atas Axum & Tokio**: Penanganan HTTP asynchronous dengan keamanan tipe pada saat kompilasi (*compile-time type safety*).
+> **Dibuat untuk Pemakaian Pribadi, Terbuka untuk Siapa Saja (MIT)** — Syathir dikembangkan dan dipakai langsung di aplikasi produksi pribadi/internal saya (termasuk sistem ERP & aplikasi web), sehingga desain API-nya fokus pada kebutuhan nyata di lapangan. Proyek ini dibuka penuh dengan lisensi **[MIT](LICENSE)** — siapa pun bebas memakai, belajar, mem-fork, maupun membangun aplikasi produksi dengannya!
+
+Keunggulan utama Syathir `v2.3.0`:
+- **Axum 0.8, Tokio & Pure `sqlx 0.8` Native ORM**: ActiveRecord `#[derive(Record)]`, `ModelQuery`, `QueryBuilder`, `DbExec` menyatu untuk `&Db` & `&Tx`, relasi (`has_many`/`has_one`/`belongs_to`/`belongs_to_many`), `preload_*` anti N+1, `insert_many`, `upsert`, `for_update`, `increment`/`decrement`, `sum`/`avg`/`min`/`max`/`having`, `where_group`, `where_date_range`, `simple_paginate`, `cursor_paginate` O(1) dengan hard-cap `MAX_PER_PAGE = 100`, `.search()`, `.where_starts_with()`, `.where_fulltext()` + `ts_rank`, serta migrasi Rust `Schema::create` & `RustMigrator`.
+- **Routing & Handler Ringkas**: `RouteGroup::prefix("/api/v1")`, `#[syathir::controller("/products")]`, 1-baris `.auto_crud::<T>` & `.auto_crud_searchable::<T>`, `syathir::run(routes)` 3 baris, dan extractor langsung di handler (`db: Db`, `cache: Cache`, `auth: Auth`, `mail: Mail`, `storage: Storage`, `events: EventBus`, `search: Search`, `notifier: Notifier`, `features: FeatureManager`, `locale: Locale`, `req_id: RequestId`).
 - **Monolit Modular Default**: Deployment satu file binary dengan batasan domain yang modular dan utilitas ekstraksi service (`syathir split`).
 - **Keamanan & Multi-Tenancy**: 100% `#![forbid(unsafe_code)]` di seluruh 24 crate workspace, integrasi PostgreSQL Row Level Security (RLS), transaksi dengan N-scope generik (`with_scope_transaction`), `syathir::security` (validasi upload magic-bytes, sandbox upload headers, `escape_html`, `LoginThrottle`), `RbacPolicy` yang dapat dikonfigurasi, autentikasi Passkey/WebAuthn & 2FA TOTP, jejak audit, rate limiting sliding-window, presigned URL upload/download S3, dan signed URLs constant-time.
 - **Tooling Terpadu, Macro & Runtime REPL**: Procedural macro ergonomis (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`), feature flags & rollout bertahap (`syathir-feature`), kompilator Schema DSL (`.syathir`), auto-reload watcher (`syathir dev`), konsol interaktif (`syathir repl`), migrasi SQL yang dapat di-rollback (`database/migrations/`), `RowExt` + pagination keyset O(1) `CursorPage`, `CsvBuilder` aman, antrean dengan `JobChain`, batch, deduplikasi job unik, serta flag siklus hidup worker penuh (`--max-jobs`, `--max-time`, `--memory`, `--timeout`, `--drain-timeout`), mode pemeliharaan (`syathir down` / `syathir up`), enkripsi amplop env (`syathir env:encrypt`), seeder & fixtures database dengan `Faker`, validasi FormRequest DTO & aturan `Password`, template view (`@extends`, `@if`/`@else`, `@foreach`), serta adapter Inertia.js untuk Svelte 5, Vue 3, dan React (TypeScript).
@@ -177,20 +205,41 @@ syathir = { path = "../syathir/crates/syathir" }
 ```rust
 use syathir::prelude::*;
 
+#[derive(Debug, Clone, Serialize, Deserialize, Record)]
+#[table("products")]
+struct Product {
+    #[pk]
+    #[serde(default)]
+    id: i64,
+    sku: String,
+    name: String,
+    price: i64,
+}
+
+struct ProductController;
+
+#[syathir::controller("/products")]
+impl ProductController {
+    #[get("/")]
+    async fn index(db: Db, Query(q): Query<PaginationParams>) -> ApiResult<Page<Product>> {
+        ok(Product::query(&db).order_desc("id").paginate(q.page, q.per_page).await?)
+    }
+
+    #[post("/")]
+    async fn store(db: Db, Json(p): Json<Product>) -> CreatedResult {
+        created(json!({ "id": p.insert(&db).await? }))
+    }
+}
+
 #[syathir::main]
 async fn main() -> Result<()> {
-    // Otomatis memasang .env, DB, Cache, Queue, Rate Limiter, Scheduler, dan Auth berbasis DB
-    // (DatabaseUserProvider + DatabaseTokenStore saat DATABASE_URL dikonfigurasi).
-    syathir::boot()
-        .await?
-        .route("/api/profile", get(|AuthUser(user): AuthUser| async move {
-            Json(serde_json::json!({ "id": user.id, "email": user.email, "name": user.name }))
-        }))
-        .serve()
-        .await
+    let routes = RouteGroup::prefix("/api/v1")
+        .merge(ProductController::routes())
+        .auto_crud_searchable::<Product>("/catalog", &["sku", "name"]);
+
+    syathir::run(routes).await
 }
 ```
 
-
-### Lisensi
-[MIT](LICENSE)
+### Pemakaian & Lisensi
+Framework ini dirawat utamanya untuk kebutuhan proyek produksi pribadi/internal, namun dibuka bebas di bawah lisensi **[MIT](LICENSE)**. Siapa pun boleh memakai, memodifikasi, mem-fork, maupun menggunakannya untuk proyek pribadi maupun komersial.

@@ -7,24 +7,27 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
-description = "ORM DX for Syathir — SeaORM drivers, SQL migrator, Factory, Seeder"
+description = "Native Syathir ORM on pure sqlx — Record, QueryBuilder, SqlExt, Migrator, Factory, Seeder"
 
 [features]
-default = ["sqlite", "postgres"]
-sqlite = ["sea-orm/sqlx-sqlite"]
-postgres = ["sea-orm/sqlx-postgres"]
-mysql = ["sea-orm/sqlx-mysql"]
+default = ["sqlite", "postgres", "http"]
+sqlite = ["sqlx/sqlite"]
+postgres = ["sqlx/postgres"]
+mysql = ["sqlx/mysql"]
+http = ["dep:axum"]
 # All SQL backends (heavier compile).
-full = ["sqlite", "postgres", "mysql"]
+full = ["sqlite", "postgres", "mysql", "http"]
 
 [dependencies]
 async-trait = { workspace = true }
+axum = { workspace = true, optional = true }
 chrono = { workspace = true }
 dotenvy = { workspace = true }
-sea-orm = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sqlx = { workspace = true }
 syathir-core = { workspace = true }
+syathir-macros = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 

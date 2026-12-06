@@ -15,3 +15,32 @@ pub mod translator;
 pub use locale::{parse_accept_language, Locale};
 pub use middleware::locale_middleware;
 pub use translator::Translator;
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Locale {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        Ok(parts
+            .extensions
+            .get::<Locale>()
+            .cloned()
+            .unwrap_or_else(|| Locale::new("en")))
+    }
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Translator {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<Translator>().cloned().ok_or((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "Translator extension missing — call app.with_i18n(translator)",
+        ))
+    }
+}

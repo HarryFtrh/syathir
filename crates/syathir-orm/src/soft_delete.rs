@@ -1,15 +1,16 @@
-//! Soft delete extensions for SeaORM models and queries.
+//! Soft delete conventions and query scopes for Syathir ORM.
 //!
-//! Provides ergonomic soft delete conventions and query scopes:
-//! - `filter_active()`: Filters out soft-deleted records (`deleted_at IS NULL`)
-//! - `filter_trashed()`: Returns only soft-deleted records (`deleted_at IS NOT NULL`)
-//! - Helper methods for checking soft-deleted status and restoring models
+//! Provides:
+//! - [`SoftDeletable`] trait for models with a `deleted_at` timestamp
+//! - [`SoftDeleteQuery`] extension trait for [`QueryBuilder`] and [`ModelQuery`]:
+//!   - `filter_active()` / `without_trashed()` (`deleted_at IS NULL`)
+//!   - `filter_trashed()` / `only_trashed()` (`deleted_at IS NOT NULL`)
+//!   - `with_trashed()` (no filter)
 
 use chrono::{DateTime, Utc};
-use sea_orm::{
-    sea_query::{Expr, IntoIden},
-    ColumnTrait, EntityTrait, QueryFilter, Select,
-};
+
+use crate::query_builder::QueryBuilder;
+use crate::record::{ModelQuery, Record};
 
 /// Common soft-deletable model trait.
 pub trait SoftDeletable {
@@ -27,46 +28,47 @@ pub trait SoftDeletable {
     }
 }
 
-/// Extension trait for [`sea_orm::Select`] providing soft-delete filtering scopes.
-pub trait SoftDeleteQuery<E: EntityTrait> {
-    /// Filter out soft-deleted records (`deleted_at IS NULL`).
-    fn filter_active<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self;
+/// Extension trait for [`QueryBuilder`] and [`ModelQuery`] providing soft-delete scopes.
+pub trait SoftDeleteQuery: Sized {
+    /// Filter out soft-deleted records (`<col> IS NULL`).
+    fn filter_active(self, deleted_at_col: &str) -> Self;
 
-    /// Filter to include ONLY soft-deleted records (`deleted_at IS NOT NULL`).
-    fn filter_trashed<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self;
+    /// Filter to include ONLY soft-deleted records (`<col> IS NOT NULL`).
+    fn filter_trashed(self, deleted_at_col: &str) -> Self;
 
-    /// Alias for `filter_active` (`deleted_at IS NULL`).
-    fn without_trashed<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self
-    where
-        Self: Sized,
-    {
+    /// Alias for `filter_active` (`<col> IS NULL`).
+    fn without_trashed(self, deleted_at_col: &str) -> Self {
         self.filter_active(deleted_at_col)
     }
 
-    /// Alias for `filter_trashed` (`deleted_at IS NOT NULL`).
-    fn only_trashed<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self
-    where
-        Self: Sized,
-    {
+    /// Alias for `filter_trashed` (`<col> IS NOT NULL`).
+    fn only_trashed(self, deleted_at_col: &str) -> Self {
         self.filter_trashed(deleted_at_col)
     }
 
     /// Include both active and trashed records without additional filtering.
-    fn with_trashed(self) -> Self
-    where
-        Self: Sized,
-    {
+    fn with_trashed(self) -> Self {
         self
     }
 }
 
-impl<E: EntityTrait> SoftDeleteQuery<E> for Select<E> {
-    fn filter_active<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self {
-        self.filter(Expr::col(deleted_at_col.into_iden()).is_null())
+impl<'a> SoftDeleteQuery for QueryBuilder<'a> {
+    fn filter_active(self, deleted_at_col: &str) -> Self {
+        self.where_null(deleted_at_col)
     }
 
-    fn filter_trashed<C: ColumnTrait + IntoIden>(self, deleted_at_col: C) -> Self {
-        self.filter(Expr::col(deleted_at_col.into_iden()).is_not_null())
+    fn filter_trashed(self, deleted_at_col: &str) -> Self {
+        self.where_not_null(deleted_at_col)
+    }
+}
+
+impl<'a, M: Record> SoftDeleteQuery for ModelQuery<'a, M> {
+    fn filter_active(self, deleted_at_col: &str) -> Self {
+        self.where_null(deleted_at_col)
+    }
+
+    fn filter_trashed(self, deleted_at_col: &str) -> Self {
+        self.where_not_null(deleted_at_col)
     }
 }
 

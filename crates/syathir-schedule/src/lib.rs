@@ -144,20 +144,27 @@ impl ScheduleLockDriver for RedisScheduleLockDriver {
 pub const DEFAULT_SCHEDULE_LOCKS_TABLE: &str = "schedule_locks";
 
 #[cfg(feature = "database-lock")]
-/// Database distributed schedule lock driver via SeaORM.
+/// Database distributed schedule lock driver via Syathir ORM.
 #[derive(Clone)]
 pub struct DatabaseScheduleLockDriver {
-    db: sea_orm::DatabaseConnection,
+    db: syathir_orm::DatabaseConnection,
     table_name: String,
+    owner_id: String,
 }
 
 #[cfg(feature = "database-lock")]
 impl DatabaseScheduleLockDriver {
-    pub fn new(db: sea_orm::DatabaseConnection) -> Self {
+    pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
         Self {
             db,
             table_name: DEFAULT_SCHEDULE_LOCKS_TABLE.to_string(),
+            owner_id: syathir_core::UuidV7::new().to_string(),
         }
+    }
+
+    /// Construct directly from a [`syathir_orm::Db`] handle.
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::new(db.conn.clone())
     }
 
     pub fn with_table(mut self, table: impl Into<String>) -> Self {
@@ -166,9 +173,9 @@ impl DatabaseScheduleLockDriver {
     }
 
     pub async fn ensure_table(&self) -> Result<()> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
         let sql = format!(
             "CREATE TABLE IF NOT EXISTS {table} (
                 lock_key VARCHAR(255) PRIMARY KEY,
@@ -188,10 +195,10 @@ impl DatabaseScheduleLockDriver {
 #[async_trait]
 impl ScheduleLockDriver for DatabaseScheduleLockDriver {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
         let now_ms = syathir_core::current_timestamp_ms();
         let expires_at_ms = now_ms + ttl.as_millis() as i64;
 
@@ -210,11 +217,17 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
             ))
             .await;
 
-        // Try to insert lock
-        let ins_sql = if pg {
-            format!("INSERT INTO {table} (lock_key, owner, expires_at_ms) VALUES ($1, $2, $3)")
-        } else {
-            format!("INSERT INTO {table} (lock_key, owner, expires_at_ms) VALUES (?, ?, ?)")
+        // Atomic conflict-safe lock insert (real DB errors propagate cleanly)
+        let ins_sql = match backend {
+            syathir_orm::DatabaseBackend::Postgres => format!(
+                "INSERT INTO {table} (lock_key, owner, expires_at_ms) VALUES ($1, $2, $3) ON CONFLICT (lock_key) DO NOTHING"
+            ),
+            syathir_orm::DatabaseBackend::Sqlite => format!(
+                "INSERT INTO {table} (lock_key, owner, expires_at_ms) VALUES (?, ?, ?) ON CONFLICT (lock_key) DO NOTHING"
+            ),
+            syathir_orm::DatabaseBackend::MySql => format!(
+                "INSERT IGNORE INTO {table} (lock_key, owner, expires_at_ms) VALUES (?, ?, ?)"
+            ),
         };
 
         let res = self
@@ -222,33 +235,35 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
             .execute(Statement::from_sql_and_values(
                 backend,
                 &ins_sql,
-                [key.to_string().into(), "worker".into(), expires_at_ms.into()],
+                [
+                    key.to_string().into(),
+                    self.owner_id.clone().into(),
+                    expires_at_ms.into(),
+                ],
             ))
-            .await;
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to acquire schedule lock: {e}")))?;
 
-        match res {
-            Ok(_) => Ok(true),
-            Err(_) => Ok(false),
-        }
+        Ok(res.rows_affected() > 0)
     }
 
     async fn release(&self, key: &str) -> Result<()> {
-        use sea_orm::{ConnectionTrait, Statement};
+        use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
-        let pg = backend == sea_orm::DatabaseBackend::Postgres;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let del_sql = if pg {
-            format!("DELETE FROM {table} WHERE lock_key = $1")
+            format!("DELETE FROM {table} WHERE lock_key = $1 AND owner = $2")
         } else {
-            format!("DELETE FROM {table} WHERE lock_key = ?")
+            format!("DELETE FROM {table} WHERE lock_key = ? AND owner = ?")
         };
 
         self.db
             .execute(Statement::from_sql_and_values(
                 backend,
                 &del_sql,
-                [key.to_string().into()],
+                [key.to_string().into(), self.owner_id.clone().into()],
             ))
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to release schedule lock: {e}")))?;

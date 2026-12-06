@@ -148,9 +148,12 @@ pub use idempotency::{
     idempotency_middleware, IdempotencyRecord, IdempotencyStore, DEFAULT_IDEMPOTENCY_TTL_SECS,
 };
 pub use rate_limit::{rate_limit_middleware, RateLimitDecision, RateLimiter, RateLimiterConfig};
-pub use response::{ApiError, ApiResponse, HttpResult};
+pub use response::{
+    created, no_content, ok, ApiError, ApiResponse, ApiResult, CreatedResult, HttpResult,
+};
 pub use routing::{
     any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,
+    RouteGroup,
 };
 pub use scope::{
     query_scope_middleware, subdomain_scope_middleware, trusted_headers_scope_middleware,
@@ -177,6 +180,7 @@ pub struct App {
     state: Arc<AppState>,
     router: Router,
     middleware_stack: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
+    defaults_applied: bool,
 }
 
 impl App {
@@ -207,6 +211,7 @@ impl App {
             state,
             router: Router::new(),
             middleware_stack: Vec::new(),
+            defaults_applied: false,
         }
     }
 
@@ -217,6 +222,7 @@ impl App {
             state,
             router: Router::new(),
             middleware_stack: Vec::new(),
+            defaults_applied: false,
         }
     }
 
@@ -313,6 +319,73 @@ impl App {
         self
     }
 
+    /// Shorthand for `GET` route directly on [`App`].
+    pub fn get<H, T>(self, path: &str, handler: H) -> Self
+    where
+        H: axum::handler::Handler<T, ()>,
+        T: 'static,
+    {
+        self.route(path, get(handler))
+    }
+
+    /// Shorthand for `POST` route directly on [`App`].
+    pub fn post<H, T>(self, path: &str, handler: H) -> Self
+    where
+        H: axum::handler::Handler<T, ()>,
+        T: 'static,
+    {
+        self.route(path, post(handler))
+    }
+
+    /// Shorthand for `PUT` route directly on [`App`].
+    pub fn put<H, T>(self, path: &str, handler: H) -> Self
+    where
+        H: axum::handler::Handler<T, ()>,
+        T: 'static,
+    {
+        self.route(path, put(handler))
+    }
+
+    /// Shorthand for `PATCH` route directly on [`App`].
+    pub fn patch<H, T>(self, path: &str, handler: H) -> Self
+    where
+        H: axum::handler::Handler<T, ()>,
+        T: 'static,
+    {
+        self.route(path, patch(handler))
+    }
+
+    /// Shorthand for `DELETE` route directly on [`App`].
+    pub fn delete<H, T>(self, path: &str, handler: H) -> Self
+    where
+        H: axum::handler::Handler<T, ()>,
+        T: 'static,
+    {
+        self.route(path, delete(handler))
+    }
+
+    /// Mount a [`RouteGroup`] (with its prefix, nested groups, and middleware) onto [`App`].
+    pub fn routes(mut self, group: RouteGroup) -> Self {
+        self.router = self.router.merge(group.into_router());
+        self
+    }
+
+    /// Define an inline prefixed route group directly on [`App`].
+    pub fn prefix<F>(self, prefix: &str, configure: F) -> Self
+    where
+        F: FnOnce(RouteGroup) -> RouteGroup,
+    {
+        self.routes(configure(RouteGroup::prefix(prefix)))
+    }
+
+    /// Alias for [`App::prefix`] — define an inline route group directly on [`App`].
+    pub fn group<F>(self, prefix: &str, configure: F) -> Self
+    where
+        F: FnOnce(RouteGroup) -> RouteGroup,
+    {
+        self.prefix(prefix, configure)
+    }
+
     pub fn merge(mut self, router: Router) -> Self {
         self.router = self.router.merge(router);
         self
@@ -349,6 +422,27 @@ impl App {
     pub fn route_mut(&mut self, path: &str, method_router: MethodRouter) -> &mut Self {
         let router = std::mem::take(&mut self.router);
         self.router = router.route(path, method_router);
+        self
+    }
+
+    /// Mount a [`RouteGroup`] via mutable reference (ergonomic inside `Module::register(&mut App)`).
+    pub fn routes_mut(&mut self, group: RouteGroup) -> &mut Self {
+        let router = std::mem::take(&mut self.router);
+        self.router = router.merge(group.into_router());
+        self
+    }
+
+    /// Push a deferred Tower layer via mutable reference (ergonomic inside `Module::register(&mut App)`).
+    pub fn layer_mut<L>(&mut self, layer: L) -> &mut Self
+    where
+        L: tower::Layer<axum::routing::Route> + Clone + Send + Sync + 'static,
+        L::Service: tower::Service<axum::extract::Request> + Clone + Send + Sync + 'static,
+        <L::Service as tower::Service<axum::extract::Request>>::Response: IntoResponse + 'static,
+        <L::Service as tower::Service<axum::extract::Request>>::Error: Into<std::convert::Infallible> + 'static,
+        <L::Service as tower::Service<axum::extract::Request>>::Future: Send + 'static,
+    {
+        self.middleware_stack
+            .push(Box::new(move |r| r.layer(layer)));
         self
     }
 
@@ -799,7 +893,14 @@ impl App {
     }
 
     /// Attach default middleware stack (Security Headers + CORS + HTTP tracing + Body Limit).
-    pub fn with_defaults(self) -> Self {
+    ///
+    /// Idempotent: subsequent calls (including inside `serve()` / `serve_on()`) are a no-op so
+    /// user overrides like `.with_body_limit(...)` or `.with_cors_permissive()` are never overwritten.
+    pub fn with_defaults(mut self) -> Self {
+        if self.defaults_applied {
+            return self;
+        }
+        self.defaults_applied = true;
         let methods: Vec<axum::http::Method> = self
             .state
             .app_config

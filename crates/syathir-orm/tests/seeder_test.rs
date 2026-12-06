@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use sea_orm::{Database, DatabaseConnection};
+use syathir_orm::{DatabaseConnection, Db};
 use syathir_core::Result;
 use syathir_orm::seeder::{DatabaseSeeder, Seeder};
 
@@ -43,8 +43,8 @@ async fn test_database_seeder_registry() {
     assert!(!db_seeder.is_empty());
 
     // Connect to in-memory sqlite
-    let db = Database::connect("sqlite::memory:").await.unwrap();
-    let result = db_seeder.run(&db).await;
+    let db = Db::memory().await.unwrap();
+    let result = db_seeder.run(&db.conn).await;
     assert!(result.is_ok());
 }
 
@@ -62,8 +62,8 @@ impl Seeder for RootSeeder {
 
 #[tokio::test]
 async fn test_nested_seeder_call() {
-    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let db = Db::memory().await.unwrap();
     let root = RootSeeder;
-    let res = root.run(&db).await;
+    let res = root.run(&db.conn).await;
     assert!(res.is_ok());
 }

@@ -4,6 +4,7 @@
 //! - `#[syathir::main]` — async runtime entrypoint wrapper
 //! - `#[syathir::job(...)]` — boilerplate-free background `Job` trait implementation
 //! - `#[derive(ApiResource)]` — declarative `Resource` & `ResourceObject` derivation
+//! - `#[derive(Record)]` — ActiveRecord-style native ORM model derivation
 
 #![forbid(unsafe_code)]
 
@@ -405,4 +406,381 @@ fn pascal_to_snake(s: &str) -> String {
         }
     }
     out
+}
+
+fn pluralize_snake(s: &str) -> String {
+    if s.ends_with('s') || s.ends_with('x') || s.ends_with('z') || s.ends_with("ch") || s.ends_with("sh") {
+        format!("{s}es")
+    } else if s.ends_with('y')
+        && !s.ends_with("ay")
+        && !s.ends_with("ey")
+        && !s.ends_with("iy")
+        && !s.ends_with("oy")
+        && !s.ends_with("uy")
+    {
+        format!("{}ies", &s[..s.len() - 1])
+    } else {
+        format!("{s}s")
+    }
+}
+
+/// Derive Syathir's native ActiveRecord [`Record`] trait for a struct.
+///
+/// Struct attributes:
+/// - `#[table("products")]` — SQL table name (defaults to pluralized snake_case of struct name)
+/// - `#[record(crate_path = "syathir_orm")]` — override path to ORM crate (default `::syathir::orm`)
+///
+/// Field attributes:
+/// - `#[pk]` — primary key column (auto-increment; omitted on `INSERT`). Defaults to field named `id`.
+/// - `#[pk(manual)]` — primary key column included on `INSERT` (e.g. UUID / custom string PK).
+/// - `#[col("column_name")]` — override SQL column name.
+/// - `#[skip_insert]` — omit field from `INSERT` (e.g. `created_at` with DB default).
+/// - `#[skip_update]` — omit field from `UPDATE`.
+#[proc_macro_derive(Record, attributes(table, pk, col, skip, transient, skip_insert, skip_update, record))]
+pub fn derive_record(item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
+    match expand_record(&input) {
+        Ok(ts) => ts.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let mut orm_crate: Path = syn::parse_quote!(::syathir::orm);
+    let mut table_override: Option<String> = None;
+
+    for attr in &input.attrs {
+        if attr.path().is_ident("table") {
+            let lit: LitStr = attr.parse_args()?;
+            table_override = Some(lit.value());
+        } else if attr.path().is_ident("record") {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("crate_path") {
+                    let s: LitStr = meta.value()?.parse()?;
+                    orm_crate = syn::parse_str::<Path>(&s.value())?;
+                    Ok(())
+                } else {
+                    Err(meta.error("unsupported #[record(...)] attribute; expected `crate_path`"))
+                }
+            })?;
+        }
+    }
+
+    let Data::Struct(data_struct) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(Record)] can only be derived for structs with named fields",
+        ));
+    };
+
+    let Fields::Named(named_fields) = &data_struct.fields else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(Record)] requires named struct fields",
+        ));
+    };
+
+    let struct_ident = &input.ident;
+    let table_name = table_override
+        .unwrap_or_else(|| pluralize_snake(&pascal_to_snake(&struct_ident.to_string())));
+
+    struct FieldInfo<'a> {
+        ident: &'a syn::Ident,
+        col_name: String,
+        is_pk: bool,
+        pk_manual: bool,
+        skip: bool,
+        skip_insert: bool,
+        skip_update: bool,
+    }
+
+    let mut fields_info = Vec::new();
+    let mut explicit_pk_idx: Option<usize> = None;
+    let mut id_field_idx: Option<usize> = None;
+
+    for (idx, field) in named_fields.named.iter().enumerate() {
+        let Some(ident) = &field.ident else {
+            continue;
+        };
+        let mut col_name = ident.to_string();
+        let mut is_pk = false;
+        let mut pk_manual = false;
+        let mut skip = false;
+        let mut skip_insert = false;
+        let mut skip_update = false;
+
+        for attr in &field.attrs {
+            if attr.path().is_ident("pk") {
+                is_pk = true;
+                if !matches!(attr.meta, syn::Meta::Path(_)) {
+                    attr.parse_nested_meta(|meta| {
+                        if meta.path.is_ident("manual") {
+                            pk_manual = true;
+                            Ok(())
+                        } else {
+                            Err(meta.error("unsupported #[pk(...)] option; expected `manual`"))
+                        }
+                    })?;
+                }
+            } else if attr.path().is_ident("col") {
+                let lit: LitStr = attr.parse_args()?;
+                col_name = lit.value();
+            } else if attr.path().is_ident("skip") || attr.path().is_ident("transient") {
+                skip = true;
+            } else if attr.path().is_ident("skip_insert") {
+                skip_insert = true;
+            } else if attr.path().is_ident("skip_update") {
+                skip_update = true;
+            }
+        }
+
+        if is_pk {
+            if explicit_pk_idx.is_some() {
+                return Err(syn::Error::new_spanned(
+                    ident,
+                    "#[derive(Record)] supports only one #[pk] field per struct",
+                ));
+            }
+            explicit_pk_idx = Some(idx);
+        }
+        if ident == "id" && !skip {
+            id_field_idx = Some(idx);
+        }
+
+        fields_info.push(FieldInfo {
+            ident,
+            col_name,
+            is_pk,
+            pk_manual,
+            skip,
+            skip_insert,
+            skip_update,
+        });
+    }
+
+    let pk_idx = explicit_pk_idx.or(id_field_idx).ok_or_else(|| {
+        syn::Error::new_spanned(
+            struct_ident,
+            "#[derive(Record)] requires a field marked #[pk] or a field named `id`",
+        )
+    })?;
+    fields_info[pk_idx].is_pk = true;
+
+    let pk_ident = fields_info[pk_idx].ident;
+    let pk_col = &fields_info[pk_idx].col_name;
+
+    let mut from_row_assigns = Vec::new();
+    let mut insert_pairs = Vec::new();
+    let mut update_pairs = Vec::new();
+
+    for f in &fields_info {
+        let ident = f.ident;
+        let col = &f.col_name;
+        if f.skip {
+            from_row_assigns.push(quote! {
+                #ident: ::core::default::Default::default()
+            });
+            continue;
+        }
+        from_row_assigns.push(quote! {
+            #ident: #orm_crate::FromRowValue::from_row_col(row, #col)?
+        });
+
+        let include_in_insert = if f.skip_insert {
+            false
+        } else if f.is_pk {
+            f.pk_manual
+        } else {
+            true
+        };
+        if include_in_insert {
+            insert_pairs.push(quote! {
+                (#col, #orm_crate::IntoParam::into_param(::core::clone::Clone::clone(&self.#ident)))
+            });
+        }
+
+        if !f.is_pk && !f.skip_update {
+            update_pairs.push(quote! {
+                (#col, #orm_crate::IntoParam::into_param(::core::clone::Clone::clone(&self.#ident)))
+            });
+        }
+    }
+
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    Ok(quote! {
+        impl #impl_generics #orm_crate::Record for #struct_ident #ty_generics #where_clause {
+            const TABLE: &'static str = #table_name;
+            const PK: &'static str = #pk_col;
+
+            fn from_row(row: &#orm_crate::Row) -> #orm_crate::OrmResult<Self> {
+                ::core::result::Result::Ok(Self {
+                    #(#from_row_assigns,)*
+                })
+            }
+
+            fn pk_value(&self) -> #orm_crate::ParamValue {
+                #orm_crate::IntoParam::into_param(::core::clone::Clone::clone(&self.#pk_ident))
+            }
+
+            fn insert_fields(&self) -> ::std::vec::Vec<(&'static str, #orm_crate::ParamValue)> {
+                ::std::vec![
+                    #(#insert_pairs,)*
+                ]
+            }
+
+            fn update_fields(&self) -> ::std::vec::Vec<(&'static str, #orm_crate::ParamValue)> {
+                ::std::vec![
+                    #(#update_pairs,)*
+                ]
+            }
+        }
+    })
+}
+
+/// Derive [`FromQueryResult`] to deserialize a SQL row into a plain struct.
+///
+/// Struct attributes:
+/// - `#[from_query_result(crate_path = "crate")]` — override path to ORM crate (default `::syathir::orm`)
+#[proc_macro_derive(FromQueryResult, attributes(from_query_result))]
+pub fn derive_from_query_result(item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
+    match expand_from_query_result(&input) {
+        Ok(ts) => ts.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+fn expand_from_query_result(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let mut orm_crate: Path = syn::parse_quote!(::syathir::orm);
+
+    for attr in &input.attrs {
+        if attr.path().is_ident("from_query_result") {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("crate_path") {
+                    let s: LitStr = meta.value()?.parse()?;
+                    orm_crate = syn::parse_str::<Path>(&s.value())?;
+                    Ok(())
+                } else {
+                    Err(meta.error("unsupported #[from_query_result(...)] attribute; expected `crate_path`"))
+                }
+            })?;
+        }
+    }
+
+    let Data::Struct(data_struct) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(FromQueryResult)] can only be derived for structs with named fields",
+        ));
+    };
+
+    let Fields::Named(named_fields) = &data_struct.fields else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(FromQueryResult)] requires named struct fields",
+        ));
+    };
+
+    let mut assigns = Vec::new();
+    for field in &named_fields.named {
+        let Some(ident) = &field.ident else {
+            continue;
+        };
+        let col = ident.to_string();
+        assigns.push(quote! {
+            #ident: res.try_get(pre, #col)?
+        });
+    }
+
+    let struct_ident = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    Ok(quote! {
+        impl #impl_generics #orm_crate::FromQueryResult for #struct_ident #ty_generics #where_clause {
+            fn from_query_result(
+                res: &#orm_crate::QueryResult,
+                pre: &str,
+            ) -> ::core::result::Result<Self, #orm_crate::DbErr> {
+                ::core::result::Result::Ok(Self {
+                    #(#assigns,)*
+                })
+            }
+        }
+    })
+}
+
+/// Declarative HTTP controller attribute macro.
+///
+/// Annotate an `impl MyController` block with `#[syathir::controller("/products")]` (or
+/// `#[syathir::controller]` for root) and tag handler methods with `#[get("/")]`, `#[post("/")]`,
+/// `#[put("/{id}")]`, `#[patch("/{id}")]`, or `#[delete("/{id}")]`.
+///
+/// Automatically generates `pub fn routes() -> ::syathir::http::RouteGroup`.
+#[proc_macro_attribute]
+pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let mut input_impl = parse_macro_input!(item as ItemImpl);
+
+    let prefix: Option<String> = if attr.is_empty() {
+        None
+    } else {
+        match syn::parse::<LitStr>(attr) {
+            Ok(lit) => Some(lit.value()),
+            Err(err) => return err.to_compile_error().into(),
+        }
+    };
+
+    let mut route_calls = Vec::new();
+    let http_methods = ["get", "post", "put", "patch", "delete"];
+
+    for impl_item in &mut input_impl.items {
+        if let ImplItem::Fn(method) = impl_item {
+            let fn_ident = method.sig.ident.clone();
+            let mut kept_attrs = Vec::new();
+
+            for attr in &method.attrs {
+                let matched_method = http_methods
+                    .iter()
+                    .copied()
+                    .find(|m| attr.path().is_ident(m));
+
+                if let Some(http_method) = matched_method {
+                    let path_lit: LitStr = match attr.parse_args() {
+                        Ok(lit) => lit,
+                        Err(err) => return err.to_compile_error().into(),
+                    };
+                    let method_ident = syn::Ident::new(http_method, proc_macro2::Span::call_site());
+                    route_calls.push(quote! {
+                        .#method_ident(#path_lit, Self::#fn_ident)
+                    });
+                } else {
+                    kept_attrs.push(attr.clone());
+                }
+            }
+            method.attrs = kept_attrs;
+        }
+    }
+
+    let group_init = match prefix {
+        Some(ref p) => quote!(::syathir::http::RouteGroup::prefix(#p)),
+        None => quote!(::syathir::http::RouteGroup::new()),
+    };
+
+    let self_ty = &input_impl.self_ty;
+    let generics = &input_impl.generics;
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+
+    let expanded = quote! {
+        #input_impl
+
+        impl #impl_generics #self_ty #where_clause {
+            /// Build a [`::syathir::http::RouteGroup`] containing all routes declared on this controller.
+            pub fn routes() -> ::syathir::http::RouteGroup {
+                #group_init
+                    #(#route_calls)*
+            }
+        }
+    };
+
+    expanded.into()
 }

@@ -12,7 +12,7 @@ description = "Job queue for Syathir — MemoryQueue + Job trait"
 [features]
 default = ["database-driver"]
 redis-driver = ["dep:redis"]
-database-driver = ["dep:sea-orm"]
+database-driver = ["dep:syathir-orm"]
 
 [dependencies]
 syathir-core = { workspace = true }
@@ -23,8 +23,8 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 redis = { workspace = true, optional = true }
-sea-orm = { workspace = true, optional = true }
+syathir-orm = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
-sea-orm = { workspace = true, features = ["sqlx-sqlite"] }
+syathir-orm = { workspace = true, features = ["sqlite"] }

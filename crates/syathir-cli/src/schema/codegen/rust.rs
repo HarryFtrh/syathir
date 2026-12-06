@@ -41,13 +41,21 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
     let name = &model.name;
     let mut fields = Vec::new();
 
+    let (primary_field, primary_type, pk_is_copy) = resolve_primary_key(model, modular);
     for f in &model.fields {
         let rust_type = field_to_rust_type(f, modular);
-        fields.push(format!("    pub {}: {},", f.name, rust_type));
+        if f.name == primary_field {
+            if f.is_autoincrement {
+                fields.push(format!("    #[pk]\n    pub {}: {},", f.name, rust_type));
+            } else {
+                fields.push(format!("    #[pk(manual)]\n    pub {}: {},", f.name, rust_type));
+            }
+        } else {
+            fields.push(format!("    pub {}: {},", f.name, rust_type));
+        }
     }
 
     let fields_str = fields.join("\n");
-    let (primary_field, primary_type, pk_is_copy) = resolve_primary_key(model, modular);
     let primary_field_expr = if pk_is_copy {
         primary_field.clone()
     } else {
@@ -110,6 +118,7 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
     let stub = manager.load_stub("rust/model.rs.stub");
     let mut vars = HashMap::new();
     vars.insert("ModelName", name.clone());
+    vars.insert("TableName", to_snake_plural(name));
     vars.insert("ModelFields", fields_str);
     vars.insert("PrimaryKeyField", primary_field_expr.clone());
     vars.insert("PkField", primary_field_expr);

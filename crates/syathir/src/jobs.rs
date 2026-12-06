@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use syathir_queue::{Dispatcher, Job, Queue};
+use syathir_queue::{Job, Queue};
 use syathir_schedule::{job, JobFn};
 
 /// Build a schedule job that **enqueues** work instead of running it inline.
@@ -19,14 +19,14 @@ use syathir_schedule::{job, JobFn};
 /// ```
 pub fn enqueue<Q, J, F>(queue: Arc<Q>, make: F) -> JobFn
 where
-    Q: Queue + 'static,
+    Q: Queue + ?Sized + 'static,
     J: Job + 'static,
     F: Fn() -> J + Send + Sync + 'static,
 {
     job(move || {
         let queue = queue.clone();
         let j = make();
-        async move { Dispatcher::dispatch_to(queue.as_ref(), j).await }
+        async move { queue.push(Box::new(j)).await }
     })
 }
 

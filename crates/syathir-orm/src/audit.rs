@@ -4,13 +4,15 @@
 //! actor IP, action, timestamp) satisfying ISO 27001, GDPR, and financial regulations.
 
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
+use crate::driver::{ConnectionTrait, DatabaseBackend, Statement};
+use crate::FromQueryResult;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syathir_core::{Result, SyathirError};
 
 /// Standard audit log record.
 #[derive(Clone, Debug, Serialize, Deserialize, FromQueryResult)]
+#[from_query_result(crate_path = "crate")]
 pub struct AuditLog {
     pub id: i64,
     pub actor_id: Option<String>,
@@ -201,12 +203,19 @@ impl AuditLogger {
         let values = vec![auditable_type.to_string().into(), auditable_id.to_string().into()];
         let stmt = Statement::from_sql_and_values(backend, sql, values);
 
-        let logs = AuditLog::find_by_statement(stmt)
-            .all(conn)
+        let rows = conn
+            .query_all(stmt)
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let logs: Result<Vec<AuditLog>> = rows
+            .iter()
+            .map(|r| {
+                <AuditLog as crate::driver::FromQueryResult>::from_query_result(r, "")
+                    .map_err(|e| SyathirError::Database(e.to_string()))
+            })
+            .collect();
 
-        Ok(logs)
+        logs
     }
 }
 
