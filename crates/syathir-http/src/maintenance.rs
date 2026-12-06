@@ -61,6 +61,31 @@ impl MaintenanceConfig {
     }
 }
 
+fn ct_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn cookie_matches_secret(cookie_header: &str, cookie_name: &str, secret: &str) -> bool {
+    for part in cookie_header.split(';') {
+        let part = part.trim();
+        if let Some((name, val)) = part.split_once('=') {
+            if name.trim() == cookie_name && ct_eq(val.trim(), secret) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Axum middleware intercepting requests when application is in maintenance mode.
 pub async fn maintenance_middleware(
     config: MaintenanceConfig,
@@ -86,10 +111,15 @@ pub async fn maintenance_middleware(
             if !secret.is_empty() {
                 // Check if request path matches /<secret> to grant bypass cookie
                 let current_path = req.uri().path().trim_start_matches('/');
-                if current_path == secret {
+                if ct_eq(current_path, secret) {
+                    let secure_attr = if syathir_core::is_production() {
+                        "; Secure"
+                    } else {
+                        ""
+                    };
                     let cookie_str = format!(
-                        "{}={}; Path=/; HttpOnly; SameSite=Lax",
-                        config.bypass_cookie_name, secret
+                        "{}={}; Path=/; HttpOnly; SameSite=Lax{}",
+                        config.bypass_cookie_name, secret, secure_attr
                     );
                     return Response::builder()
                         .status(StatusCode::FOUND)
@@ -99,10 +129,9 @@ pub async fn maintenance_middleware(
                         .unwrap_or_else(|_| (StatusCode::FOUND, "").into_response());
                 }
 
-                // Check Cookie header
+                // Check Cookie header (exact cookie pair + constant-time compare)
                 if let Some(cookie_val) = req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-                    let expected_prefix = format!("{}={}", config.bypass_cookie_name, secret);
-                    if cookie_val.contains(&expected_prefix) {
+                    if cookie_matches_secret(cookie_val, &config.bypass_cookie_name, secret) {
                         return next.run(req).await;
                     }
                 }
@@ -114,7 +143,7 @@ pub async fn maintenance_middleware(
                     .or_else(|| req.headers().get("X-Syathir-Bypass"))
                     .and_then(|v| v.to_str().ok())
                 {
-                    if hdr_val == secret {
+                    if ct_eq(hdr_val, secret) {
                         return next.run(req).await;
                     }
                 }

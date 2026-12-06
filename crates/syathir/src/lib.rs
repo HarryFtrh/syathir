@@ -286,13 +286,13 @@ pub mod prelude {
 
     #[cfg(feature = "auth")]
     pub use syathir_auth::{
-        auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie, require_auth,
-        extract_session_token, generate_reset_token, hash_password, verify_password,
-        verify_reset_token, Argon2Hasher, Auth, AuthUser, Credentials, CurrentUser, Hasher,
-        LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, RbacPolicy, SocialProvider,
-        SocialUser, OAuth, ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord,
-        JwksKey, JwksSet,
-        SESSION_COOKIE_NAME,
+        auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie,
+        require_active_user, require_auth, require_verified_email, extract_session_token,
+        generate_reset_token, hash_password, verify_password, verify_reset_token, Argon2Hasher,
+        Auth, AuthUser, Credentials, CurrentUser, Hasher, LoginThrottler, MaybeUser,
+        MemoryTokenStore, MemoryUserProvider, PermissionSpec, RbacPolicy, RequirePermission,
+        RequireRole, RoleSpec, SocialProvider, SocialUser, OAuth, ThrottleConfig, TokenStore,
+        Totp, User, UserProvider, UserRecord, JwksKey, JwksSet, SESSION_COOKIE_NAME,
     };
     #[cfg(all(feature = "auth", feature = "database-auth"))]
     pub use syathir_auth::{DatabaseTokenStore, DatabaseUserProvider, DEFAULT_USER_TABLE};
@@ -334,9 +334,16 @@ pub mod prelude {
         serve_router_on,
         trace,
         // Syathir HTTP framework helpers
+        bad_request,
+        conflict,
         created,
+        forbidden,
+        internal_error,
         no_content,
+        not_found,
         ok,
+        unauthorized,
+        unprocessable,
         AcmeChallengeStore,
         AcmeConfig,
         ApiError,
@@ -544,6 +551,7 @@ pub mod prelude {
         DbErr,
         DbExec,
         DbOptions,
+        DbRule,
         ExecResult,
         Factory,
         FromQueryResult,
@@ -639,8 +647,8 @@ pub mod prelude {
     #[cfg(feature = "validation")]
     pub use syathir_validation::{
         validator, FormReq, FormRequest, FormRequestRejection, Password, Validate, Validated,
-        ValidatedForm, ValidatedJson, ValidatedPath, ValidatedQuery, ValidationError,
-        ValidationErrors, ValidationRejection,
+        ValidatedForm, ValidatedJson, ValidatedPath, ValidatedQuery, ValidationBag,
+        ValidationError, ValidationErrors, ValidationRejection,
     };
     #[cfg(feature = "view")]
     pub use syathir_view::{render, render_template, view, View, ViewEngine};

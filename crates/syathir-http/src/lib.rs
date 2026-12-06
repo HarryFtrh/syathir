@@ -149,7 +149,8 @@ pub use idempotency::{
 };
 pub use rate_limit::{rate_limit_middleware, RateLimitDecision, RateLimiter, RateLimiterConfig};
 pub use response::{
-    created, no_content, ok, ApiError, ApiResponse, ApiResult, CreatedResult, HttpResult,
+    bad_request, conflict, created, forbidden, internal_error, no_content, not_found, ok,
+    unauthorized, unprocessable, ApiError, ApiResponse, ApiResult, CreatedResult, HttpResult,
 };
 pub use routing::{
     any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,
@@ -984,7 +985,14 @@ impl App {
     }
 
     /// Explicitly override CORS with a permissive policy allowing all origins, headers, and methods.
+    ///
+    /// Emits a loud security error log if used when `APP_ENV=production`.
     pub fn with_cors_permissive(self) -> Self {
+        if syathir_core::is_production() {
+            tracing::error!(
+                "SECURITY WARNING: with_cors_permissive() is enabled in production! Use with_cors_origins(...) instead."
+            );
+        }
         self.layer(tower_http::cors::CorsLayer::permissive())
     }
 

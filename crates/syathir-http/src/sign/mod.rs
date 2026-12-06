@@ -32,6 +32,23 @@ impl UrlSigner {
         }
     }
 
+    /// Build a [`UrlSigner`] from the `APP_KEY` environment variable.
+    ///
+    /// Rejects missing or empty keys (fail-closed) so signed URLs are never generated
+    /// or verified with an empty secret.
+    pub fn from_app_key() -> Result<Self> {
+        let key = std::env::var("APP_KEY")
+            .ok()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| {
+                SyathirError::Config(
+                    "APP_KEY must be set and non-empty to use UrlSigner".into(),
+                )
+            })?;
+        Ok(Self::new(key))
+    }
+
     /// Sign `path` with query params; expires after `ttl_secs`.
     /// Returns `path?k=v&expires=...&signature=...`
     pub fn sign(
@@ -121,7 +138,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ValidSignature {
             .extensions
             .get::<UrlSigner>()
             .cloned()
-            .or_else(|| std::env::var("APP_KEY").ok().map(UrlSigner::new));
+            .or_else(|| UrlSigner::from_app_key().ok());
 
         let Some(signer) = signer else {
             let body = json!({

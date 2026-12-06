@@ -1,4 +1,4 @@
-//! ORM DX — SeaORM connect + SQL migrator + Factory/Seeder (Active Record–style DX gaps).
+//! Syathir Native ORM — typed Record queries, Schema Blueprint migrations, and Factory/Seeder.
 
 #![forbid(unsafe_code)]
 
@@ -12,6 +12,7 @@ pub mod query_builder;
 pub mod record;
 pub mod replicated;
 pub mod row_ext;
+pub mod rules;
 pub mod schema;
 pub mod seeder;
 pub mod soft_delete;
@@ -26,6 +27,7 @@ pub use driver::{
 pub use query_builder::{DbExec, KeysetPage, Page, QueryBuilder, SimplePage, WhereGroup, MAX_PER_PAGE};
 pub use record::{preload_belongs_to, preload_has_many, FromRowValue, ModelQuery, Record, Row};
 pub use row_ext::RowExt;
+pub use rules::DbRule;
 pub use schema::{Blueprint, ColumnDef, Migration, RustMigrator, Schema, SchemaStatement};
 pub use driver::Value as ParamValue;
 pub use syathir_core::Result as OrmResult;

@@ -27,7 +27,8 @@ pub fn build_session_cookie_with_config(
         parts.push(format!("Max-Age={max_age}"));
     }
 
-    if secure || config.cookie_same_site.eq_ignore_ascii_case("none") {
+    if secure || syathir_core::is_production() || config.cookie_same_site.eq_ignore_ascii_case("none")
+    {
         parts.push("Secure".to_string());
     }
 

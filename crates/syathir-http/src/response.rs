@@ -30,6 +30,41 @@ pub fn no_content() -> HttpResult<StatusCode> {
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Return `400 Bad Request` error shorthand for handlers.
+pub fn bad_request<T>(message: impl Into<String>) -> HttpResult<T> {
+    Err(ApiError::bad_request(message))
+}
+
+/// Return `401 Unauthorized` error shorthand for handlers.
+pub fn unauthorized<T>(message: impl Into<String>) -> HttpResult<T> {
+    Err(ApiError::unauthorized_with(message))
+}
+
+/// Return `403 Forbidden` error shorthand for handlers.
+pub fn forbidden<T>(message: impl Into<String>) -> HttpResult<T> {
+    Err(ApiError::forbidden_with(message))
+}
+
+/// Return `404 Not Found` error shorthand for handlers.
+pub fn not_found<T>(message: impl Into<String>) -> HttpResult<T> {
+    Err(ApiError::not_found(message))
+}
+
+/// Return `409 Conflict` error shorthand for handlers.
+pub fn conflict<T>(message: impl Into<String>) -> HttpResult<T> {
+    Err(ApiError::conflict(message))
+}
+
+/// Return `422 Unprocessable Entity` error shorthand for handlers.
+pub fn unprocessable<T>(message: impl Into<String>) -> HttpResult<T> {
+    Err(ApiError::validation(message))
+}
+
+/// Return `500 Internal Server Error` error shorthand for handlers.
+pub fn internal_error<T>(message: impl Into<String>) -> HttpResult<T> {
+    Err(ApiError::internal(message))
+}
+
 #[derive(Serialize)]
 pub struct ApiResponse<T: Serialize> {
     pub success: bool,

@@ -16,7 +16,10 @@ pub mod throttle;
 pub mod token;
 pub mod totp;
 
-pub use extract::{bearer_auth, require_auth, AuthUser, CurrentUser, MaybeUser};
+pub use extract::{
+    bearer_auth, require_active_user, require_auth, require_verified_email, AuthUser, CurrentUser,
+    MaybeUser, PermissionSpec, RequirePermission, RequireRole, RoleSpec,
+};
 pub use syathir_core::IsolationScopes;
 pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
 pub use jwks::{JwksKey, JwksSet};
