@@ -21,6 +21,7 @@ pub use syathir_auth as auth;
 #[cfg(feature = "auth")]
 pub use syathir_auth::RbacPolicy;
 pub use syathir_core as core;
+pub use syathir_core::VERSION;
 #[cfg(feature = "feature")]
 pub use syathir_feature as feature;
 #[cfg(feature = "feature")]

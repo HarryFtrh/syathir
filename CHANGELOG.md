@@ -4,6 +4,20 @@ All notable changes to the **Syathir** framework workspace are documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-06
+
+### Added
+- **First-Class Runtime Worker & Version CLI (`syathir-http`, `syathir-core`, `syathir`)**:
+  - Added `App::run_cli_with_worker(|state| ...)` so applications can expose a native `<app> work` subcommand alongside `serve`, `down`, `up`, `version`, and `help` without custom arg interception.
+  - Added `syathir::VERSION` (`syathir_core::VERSION`) and built-in `version` / `--version` / `-V` runtime CLI command.
+
+### Fixed
+- **Database Pool Acquire Timeout (`syathir-orm`)**:
+  - Wired `.acquire_timeout(opts.connect_timeout)` on SQLx/SeaORM connection pools so exhausted pools fail fast cleanly instead of hanging indefinitely under load.
+  - Improved `RowExt` typed column extraction ergonomics.
+- **RBAC & Validation (`syathir-auth`, `syathir-validation`)**:
+  - Refined configurable `RbacPolicy` matching and request validation helpers.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

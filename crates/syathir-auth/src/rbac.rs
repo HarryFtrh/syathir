@@ -76,6 +76,35 @@ impl RbacPolicy {
         }
         Ok(())
     }
+
+    /// Prevents privilege escalation when editing a role's permission matrix:
+    /// - Super-admin roles bypass checks.
+    /// - Non-super actors cannot edit a super-admin role's permissions.
+    /// - Non-super actors cannot edit their own role's permissions.
+    /// - Non-super actors cannot grant any permission they do not hold themselves.
+    pub fn check_permission_grant<A: AsRef<str>, R: AsRef<str>>(
+        &self,
+        actor_role: &str,
+        actor_permissions: &[A],
+        target_role: &str,
+        requested_permissions: &[R],
+    ) -> Result<(), &'static str> {
+        if self.is_super_role(actor_role) {
+            return Ok(());
+        }
+        if self.is_super_role(target_role) {
+            return Err("Privilege escalation blocked: only super-admin roles may modify super-admin permissions");
+        }
+        if actor_role.trim().eq_ignore_ascii_case(target_role.trim()) {
+            return Err("Privilege escalation blocked: cannot modify permissions of your own role");
+        }
+        for req in requested_permissions {
+            if !self.allows(actor_role, actor_permissions, req.as_ref()) {
+                return Err("Privilege escalation blocked: cannot grant a permission you do not hold");
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -108,5 +137,31 @@ mod tests {
         assert!(policy.check_role_assignment("MANAGER", "ROOT_ADMIN").is_err());
         assert!(policy.check_role_assignment("MANAGER", "STAFF").is_ok());
         assert!(policy.check_role_assignment("ROOT_ADMIN", "ROOT_ADMIN").is_ok());
+    }
+
+    #[test]
+    fn test_permission_grant_anti_escalation() {
+        let policy = RbacPolicy::new(["DIRECTOR"]);
+        let hr_perms = ["menu:users", "users:write", "menu:customers", "customers:write"];
+        // Super-admin can grant anything
+        assert!(policy
+            .check_permission_grant("DIRECTOR", &[] as &[&str], "SALES", &["accounting:write"])
+            .is_ok());
+        // Non-super cannot modify super-admin role
+        assert!(policy
+            .check_permission_grant("HR_GA", &hr_perms, "DIRECTOR", &["menu:customers"])
+            .is_err());
+        // Non-super cannot modify own role
+        assert!(policy
+            .check_permission_grant("HR_GA", &hr_perms, "HR_GA", &["menu:customers"])
+            .is_err());
+        // Non-super cannot grant permission they don't hold
+        assert!(policy
+            .check_permission_grant("HR_GA", &hr_perms, "SALES", &["accounting:write"])
+            .is_err());
+        // Non-super CAN grant subset of permissions they hold to another non-super role
+        assert!(policy
+            .check_permission_grant("HR_GA", &hr_perms, "SALES", &["menu:customers", "customers:write"])
+            .is_ok());
     }
 }

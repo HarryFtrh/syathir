@@ -19,10 +19,38 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 
 /// Extractor that deserializes JSON and runs `Validate` (no authorize step).
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Validated<T>(pub T);
 
-/// Alias for [`Validated`] explicitly representing validated JSON request bodies.
-pub type ValidatedJson<T> = Validated<T>;
+/// Explicit JSON body extractor that deserializes JSON and runs `Validate`.
+/// Supports direct tuple-struct destructuring: `ValidatedJson(payload): ValidatedJson<MyDto>`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ValidatedJson<T>(pub T);
+
+impl<T> From<Validated<T>> for ValidatedJson<T> {
+    fn from(v: Validated<T>) -> Self {
+        Self(v.0)
+    }
+}
+
+impl<T> From<ValidatedJson<T>> for Validated<T> {
+    fn from(v: ValidatedJson<T>) -> Self {
+        Self(v.0)
+    }
+}
+
+impl<T> std::ops::Deref for ValidatedJson<T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for ValidatedJson<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 impl<T> std::ops::Deref for Validated<T> {
     type Target = T;
@@ -208,6 +236,19 @@ where
             .map_err(|e| ValidationRejection::message_only(e.to_string()))?;
         value.validate().map_err(ValidationRejection::from_errors)?;
         Ok(Validated(value))
+    }
+}
+
+impl<S, T> FromRequest<S> for ValidatedJson<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Validate,
+{
+    type Rejection = ValidationRejection;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let Validated(value) = Validated::<T>::from_request(req, state).await?;
+        Ok(ValidatedJson(value))
     }
 }
 

@@ -945,12 +945,38 @@ impl App {
     ///
     /// Supports:
     /// - `<app>` / `<app> serve` — Start the HTTP server (default)
+    /// - `<app> work` — Run background worker (when registered via [`App::run_cli_with_worker`])
     /// - `<app> down` — Enable maintenance mode (`storage/down.json`, HTTP 503)
     /// - `<app> up` — Disable maintenance mode
+    /// - `<app> version` / `--version` / `-V` — Print Syathir framework & app version
     /// - `<app> help` — Show runtime commands
     pub async fn run_cli(self) -> Result<()> {
+        self.run_cli_dispatch::<fn(Arc<AppState>) -> std::future::Ready<Result<()>>, _>(None)
+            .await
+    }
+
+    /// Same as [`App::run_cli`], with a registered background worker loop invoked by `<app> work`.
+    pub async fn run_cli_with_worker<F, Fut>(self, worker: F) -> Result<()>
+    where
+        F: FnOnce(Arc<AppState>) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
+        self.run_cli_dispatch(Some(worker)).await
+    }
+
+    async fn run_cli_dispatch<F, Fut>(self, worker: Option<F>) -> Result<()>
+    where
+        F: FnOnce(Arc<AppState>) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
         match std::env::args().nth(1).as_deref() {
             None | Some("serve") => self.serve().await,
+            Some("work") => match worker {
+                Some(w) => w(self.state).await,
+                None => Err(syathir_core::SyathirError::Config(
+                    "No background worker registered. Use `app.run_cli_with_worker(|state| ...)` to enable the `work` command.".into(),
+                )),
+            },
             Some("down") => {
                 let dir = std::path::Path::new("storage");
                 std::fs::create_dir_all(dir)?;
@@ -979,15 +1005,29 @@ impl App {
                 }
                 Ok(())
             }
+            Some("version" | "--version" | "-V") => {
+                println!(
+                    "{} (Syathir v{})",
+                    self.state.config.app_name,
+                    syathir_core::VERSION
+                );
+                Ok(())
+            }
             Some("help" | "--help" | "-h") => {
-                println!("Syathir Runtime CLI ({})", self.state.config.app_name);
-                println!("  serve   Start the HTTP server (default)");
-                println!("  down    Put the application into maintenance mode (HTTP 503)");
-                println!("  up      Bring the application out of maintenance mode");
+                println!(
+                    "Syathir v{} Runtime CLI ({})",
+                    syathir_core::VERSION,
+                    self.state.config.app_name
+                );
+                println!("  serve     Start the HTTP server (default)");
+                println!("  work      Run the background job & scheduler worker");
+                println!("  down      Put the application into maintenance mode (HTTP 503)");
+                println!("  up        Bring the application out of maintenance mode");
+                println!("  version   Show application and Syathir framework version");
                 Ok(())
             }
             Some(other) => Err(syathir_core::SyathirError::Config(format!(
-                "Unknown runtime command '{other}'. Valid commands: serve, down, up, help."
+                "Unknown runtime command '{other}'. Valid commands: serve, work, down, up, version, help."
             ))),
         }
     }

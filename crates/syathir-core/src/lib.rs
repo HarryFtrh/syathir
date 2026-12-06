@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+/// Current Syathir framework SemVer version string (from `Cargo.toml`).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod config;
 pub mod container;
 pub mod contract;

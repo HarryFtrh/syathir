@@ -26,7 +26,11 @@ impl RowExt for QueryResult {
     }
 
     fn i64(&self, col: &str) -> Option<i64> {
-        self.try_get::<Option<i64>>("", col).ok().flatten()
+        self.try_get::<Option<i64>>("", col)
+            .ok()
+            .flatten()
+            .or_else(|| self.try_get::<Option<i32>>("", col).ok().flatten().map(i64::from))
+            .or_else(|| self.try_get::<Option<i16>>("", col).ok().flatten().map(i64::from))
     }
 
     fn i64_or(&self, col: &str, default: i64) -> i64 {

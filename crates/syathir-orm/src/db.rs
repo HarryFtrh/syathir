@@ -106,6 +106,7 @@ impl Db {
             .max_connections(opts.max_connections)
             .min_connections(opts.min_connections)
             .connect_timeout(opts.connect_timeout)
+            .acquire_timeout(opts.connect_timeout)
             .sqlx_logging(opts.sqlx_logging);
         if let Some(idle) = opts.idle_timeout {
             connect.idle_timeout(idle);
