@@ -15,9 +15,11 @@ http = ["dep:axum"]
 s3 = ["dep:rust-s3", "dep:tokio-stream"]
 
 [dependencies]
+aes-gcm = "0.10"
 async-trait = { workspace = true }
 axum = { workspace = true, optional = true }
 bytes = { workspace = true }
+getrandom = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }

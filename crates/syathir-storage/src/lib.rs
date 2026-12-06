@@ -7,9 +7,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub mod encrypted;
 pub mod fake;
+pub mod policy;
 pub mod upload;
+pub use encrypted::EncryptedDisk;
 pub use fake::StorageFake;
+pub use policy::{detect_magic_kind, DetectedKind, ImageWebpMode, SecureUpload, StoredObject};
 pub use upload::{FileStorage, UploadedFile};
 
 use async_trait::async_trait;
@@ -70,7 +74,7 @@ pub trait Driver: Send + Sync {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() + expires_in.as_secs())
             .unwrap_or(0);
-        let secret = std::env::var("APP_KEY").unwrap_or_else(|_| "syathir-temporary-url-secret".to_string());
+        let secret = resolve_storage_secret()?;
         let signature = compute_hmac_signature(clean, expires, &secret);
         Ok(format!("/storage/{clean}?expires={expires}&signature={signature}"))
     }
@@ -82,10 +86,27 @@ pub trait Driver: Send + Sync {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() + expires_in.as_secs())
             .unwrap_or(0);
-        let secret = std::env::var("APP_KEY").unwrap_or_else(|_| "syathir-temporary-url-secret".to_string());
+        let secret = resolve_storage_secret()?;
         let signature = compute_hmac_upload_signature(clean, expires, &secret);
         Ok(format!("/storage/upload/{clean}?expires={expires}&signature={signature}"))
     }
+}
+
+/// Resolve `APP_KEY` for storage URL signing & encryption.
+/// Fail-closed in production: returns `Err(SyathirError::Config)` if `APP_KEY` is unset or empty.
+pub fn resolve_storage_secret() -> Result<String> {
+    if let Ok(key) = std::env::var("APP_KEY") {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    if syathir_core::is_production() {
+        return Err(SyathirError::Config(
+            "APP_KEY must be set in production for signed storage URLs and EncryptedDisk".into(),
+        ));
+    }
+    Ok("syathir-dev-storage-secret".to_string())
 }
 
 /// Compute HMAC-SHA256 signature for signed storage URLs.

@@ -3192,9 +3192,11 @@ dependencies = [
 name = "syathir-storage"
 version = "2.3.0"
 dependencies = [
+ "aes-gcm",
  "async-trait",
  "axum",
  "bytes",
+ "getrandom 0.4.3",
  "hex",
  "hmac",
  "rust-s3",

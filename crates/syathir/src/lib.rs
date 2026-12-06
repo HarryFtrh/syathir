@@ -624,7 +624,10 @@ pub mod prelude {
     #[cfg(all(feature = "storage", feature = "s3"))]
     pub use syathir_storage::S3Driver;
     #[cfg(feature = "storage")]
-    pub use syathir_storage::{Disk, Driver, LocalDisk, MemoryDisk, S3Config, Storage};
+    pub use syathir_storage::{
+        detect_magic_kind, DetectedKind, Disk, Driver, EncryptedDisk, ImageWebpMode, LocalDisk,
+        MemoryDisk, S3Config, SecureUpload, Storage, StoredObject,
+    };
     #[cfg(feature = "telemetry")]
     pub use syathir_telemetry::{
         build_otlp_json_payload, init_subscriber, metrics_handler, metrics_middleware,
