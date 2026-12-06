@@ -16,9 +16,13 @@ database-driver = ["dep:syathir-orm"]
 
 [dependencies]
 syathir-core = { workspace = true }
+aes-gcm = "0.10"
 async-trait = { workspace = true }
+base64 = { workspace = true }
+getrandom = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }

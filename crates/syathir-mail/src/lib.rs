@@ -42,6 +42,8 @@ pub fn guess_mime_type(filename: &str) -> String {
         "application/pdf".into()
     } else if lower.ends_with(".png") {
         "image/png".into()
+    } else if lower.ends_with(".webp") {
+        "image/webp".into()
     } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
         "image/jpeg".into()
     } else if lower.ends_with(".csv") {
@@ -71,7 +73,7 @@ pub struct Message {
 
 fn sanitize_header(s: &str) -> String {
     s.chars()
-        .filter(|c| *c != '\r' && *c != '\n')
+        .filter(|c| *c != '\r' && *c != '\n' && *c != '\0' && !c.is_control())
         .collect::<String>()
         .trim()
         .to_string()
@@ -209,6 +211,15 @@ impl Mail {
         Self::memory(MemoryMailer::new())
     }
 
+    /// Start a fluent one-liner outgoing email builder:
+    /// `mail.to("user@example.com").subject("Hi").html("<p>Hello</p>").send().await?`
+    pub fn to(&self, addr: impl Into<String>) -> PendingMail<'_> {
+        PendingMail {
+            mail: self,
+            message: Message::to(addr),
+        }
+    }
+
     pub async fn send<M: Mailable>(&self, mailable: M) -> Result<()> {
         let msg = mailable.envelope().await?;
         self.mailer.send(msg).await
@@ -228,6 +239,75 @@ impl Mail {
         let msg = mailable.envelope().await?;
         let job = SendQueuedMailJob { message: msg };
         queue.push(Box::new(job)).await
+    }
+}
+
+/// Fluent email builder created via [`Mail::to`].
+pub struct PendingMail<'a> {
+    mail: &'a Mail,
+    message: Message,
+}
+
+impl<'a> PendingMail<'a> {
+    pub fn and_to(mut self, addr: impl Into<String>) -> Self {
+        self.message = self.message.and_to(addr);
+        self
+    }
+
+    pub fn cc(mut self, addr: impl Into<String>) -> Self {
+        self.message = self.message.cc(addr);
+        self
+    }
+
+    pub fn bcc(mut self, addr: impl Into<String>) -> Self {
+        self.message = self.message.bcc(addr);
+        self
+    }
+
+    pub fn from(mut self, addr: impl Into<String>) -> Self {
+        self.message = self.message.from(addr);
+        self
+    }
+
+    pub fn reply_to(mut self, addr: impl Into<String>) -> Self {
+        self.message = self.message.reply_to(addr);
+        self
+    }
+
+    pub fn subject(mut self, subject: impl Into<String>) -> Self {
+        self.message = self.message.subject(subject);
+        self
+    }
+
+    pub fn text(mut self, body: impl Into<String>) -> Self {
+        self.message = self.message.body(body);
+        self
+    }
+
+    pub fn html(mut self, body: impl Into<String>) -> Self {
+        self.message = self.message.html(body);
+        self
+    }
+
+    pub fn attach(
+        mut self,
+        filename: impl Into<String>,
+        content_type: impl Into<String>,
+        data: Vec<u8>,
+    ) -> Self {
+        self.message = self.message.attach(filename, content_type, data);
+        self
+    }
+
+    /// Send immediately via the configured mailer.
+    pub async fn send(self) -> Result<()> {
+        self.mail.raw(self.message).await
+    }
+
+    /// Dispatch onto a background queue for asynchronous delivery.
+    #[cfg(feature = "queue")]
+    pub async fn queue(self, queue: &dyn syathir_queue::Queue) -> Result<()> {
+        self.mail.send_queued(queue, self.message).await
     }
 }
 
@@ -755,6 +835,28 @@ mod tests {
         assert_eq!(delivered.len(), 1);
         assert_eq!(delivered[0].to, vec!["user@example.com"]);
         assert_eq!(delivered[0].subject, "Welcome!");
+    }
+
+    #[tokio::test]
+    async fn pending_mail_fluent_builder_and_header_control_char_sanitization() {
+        let store = MemoryMailer::new();
+        let mail = Mail::memory(store.clone());
+
+        mail.to("alice@example.com\r\nBcc: evil@attacker.com\0")
+            .subject("Invoice #1\x07\r\nX-Injected: 1")
+            .html("<b>Paid</b>")
+            .send()
+            .await
+            .unwrap();
+
+        let delivered = store.all().await;
+        assert_eq!(delivered.len(), 1);
+        assert!(!delivered[0].to[0].contains('\r'));
+        assert!(!delivered[0].to[0].contains('\n'));
+        assert!(!delivered[0].to[0].contains('\0'));
+        assert!(!delivered[0].subject.contains('\x07'));
+        assert!(delivered[0].html);
+        assert_eq!(guess_mime_type("photo.webp"), "image/webp");
     }
 }
 

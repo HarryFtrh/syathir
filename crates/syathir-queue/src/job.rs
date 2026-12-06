@@ -106,7 +106,108 @@ impl JobPayload {
         self.baggage = baggage;
         self
     }
+
+    /// Encrypt `self.payload` in-place using `APP_KEY` (AES-256-GCM, fail-closed in production).
+    pub fn encrypt(&mut self) -> Result<()> {
+        if !crate::crypto::is_encrypted_payload(&self.payload) {
+            self.payload = crate::crypto::encrypt_payload(&self.payload)?;
+        }
+        Ok(())
+    }
+
+    /// Decrypt `self.payload` in-place using `APP_KEY` (no-op if already plaintext).
+    pub fn decrypt(&mut self) -> Result<()> {
+        self.payload = crate::crypto::decrypt_payload_or_plain(&self.payload)?;
+        Ok(())
+    }
+
+    /// Returns `true` if `self.payload` is encrypted at rest.
+    pub fn is_encrypted(&self) -> bool {
+        crate::crypto::is_encrypted_payload(&self.payload)
+    }
 }
+
+/// Internal wrapper applying an ad-hoc delay to any [`Job`].
+struct DelayedJob<J> {
+    inner: J,
+    delay_ms: u64,
+}
+
+#[async_trait]
+impl<J: Job> Job for DelayedJob<J> {
+    async fn handle(&self) -> Result<()> {
+        self.inner.handle().await
+    }
+
+    fn job_name(&self) -> &str {
+        self.inner.job_name()
+    }
+
+    fn queue_name(&self) -> &str {
+        self.inner.queue_name()
+    }
+
+    fn max_retries(&self) -> u32 {
+        self.inner.max_retries()
+    }
+
+    fn base_backoff_ms(&self) -> u64 {
+        self.inner.base_backoff_ms()
+    }
+
+    fn serialize_payload(&self) -> Result<String> {
+        self.inner.serialize_payload()
+    }
+
+    fn job_id(&self) -> Option<&str> {
+        self.inner.job_id()
+    }
+
+    fn attempts(&self) -> u32 {
+        self.inner.attempts()
+    }
+
+    fn timeout_secs(&self) -> Option<u64> {
+        self.inner.timeout_secs()
+    }
+
+    fn unique_id(&self) -> Option<String> {
+        self.inner.unique_id()
+    }
+
+    fn unique_for_secs(&self) -> u64 {
+        self.inner.unique_for_secs()
+    }
+
+    fn delay_ms(&self) -> u64 {
+        self.delay_ms
+    }
+}
+
+/// Ergonomic dispatch extension trait for any [`Job`]:
+/// `my_job.dispatch_to(&queue).await?` or `my_job.dispatch_after(&queue, Duration::from_secs(30)).await?`.
+#[async_trait]
+pub trait JobDispatchExt: Job + Sized + 'static {
+    /// Push this job onto `queue` immediately.
+    async fn dispatch_to<Q: Queue + ?Sized>(self, queue: &Q) -> Result<()> {
+        queue.push(Box::new(self)).await
+    }
+
+    /// Push this job onto `queue` with a delay (works across Memory, Database, and Redis drivers).
+    async fn dispatch_after<Q: Queue + ?Sized>(
+        self,
+        queue: &Q,
+        delay: std::time::Duration,
+    ) -> Result<()> {
+        let wrapped = DelayedJob {
+            inner: self,
+            delay_ms: delay.as_millis() as u64,
+        };
+        queue.push(Box::new(wrapped)).await
+    }
+}
+
+impl<J: Job + Sized + 'static> JobDispatchExt for J {}
 
 pub type BoxFutureResult = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 pub type AsyncJobHandler = Arc<dyn Fn(&str) -> BoxFutureResult + Send + Sync>;
@@ -131,6 +232,28 @@ impl JobRegistry {
         let h = Arc::new(move |payload: &str| {
             let fut = handler(payload.to_string());
             Box::pin(fut) as BoxFutureResult
+        });
+        self.handlers
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(job_name.into(), h);
+    }
+
+    /// Register a handler that automatically decrypts `SYQENC1:` payloads via `APP_KEY`
+    /// before invoking `handler` (plaintext payloads pass through for rolling upgrades).
+    pub fn register_encrypted<F, Fut>(&self, job_name: impl Into<String>, handler: F)
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        let handler = Arc::new(handler);
+        let h = Arc::new(move |payload: &str| {
+            let decrypted = crate::crypto::decrypt_payload_or_plain(payload);
+            let handler = handler.clone();
+            Box::pin(async move {
+                let plain = decrypted?;
+                handler(plain).await
+            }) as BoxFutureResult
         });
         self.handlers
             .write()

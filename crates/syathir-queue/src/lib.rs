@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod batch;
+pub mod crypto;
 pub mod drivers;
 pub mod fake;
 pub mod job;
@@ -12,6 +13,10 @@ pub mod traits;
 pub mod worker;
 
 pub use batch::*;
+pub use crypto::{
+    decrypt_payload_or_plain, decrypt_payload_with_secret, encrypt_payload,
+    encrypt_payload_with_secret, is_encrypted_payload, ENCRYPTED_PAYLOAD_PREFIX,
+};
 pub use drivers::memory::MemoryQueue;
 #[cfg(feature = "redis-driver")]
 pub use drivers::redis::RedisQueue;

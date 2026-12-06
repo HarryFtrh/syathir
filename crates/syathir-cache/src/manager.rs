@@ -151,6 +151,41 @@ impl Cache {
         self.set(key, value, ttl).await
     }
 
+    /// Store a value for `secs` seconds (shorthand for `put(key, value, Duration::from_secs(secs))`).
+    pub async fn put_secs<T>(&self, key: &str, value: &T, secs: u64) -> Result<()>
+    where
+        T: Serialize,
+    {
+        self.set(key, value, Duration::from_secs(secs)).await
+    }
+
+    /// Retrieve and immediately delete a cached value (useful for one-time tokens / OTPs).
+    pub async fn pull<T>(&self, key: &str) -> Result<Option<T>>
+    where
+        T: DeserializeOwned,
+    {
+        let val = self.get::<T>(key).await?;
+        if val.is_some() {
+            let _ = self.forget(key).await;
+        }
+        Ok(val)
+    }
+
+    /// Shorthand for `remember(key, Duration::from_secs(secs), fetcher)`.
+    pub async fn remember_secs<T, F, Fut>(
+        &self,
+        key: &str,
+        secs: u64,
+        fetcher: F,
+    ) -> Result<T>
+    where
+        T: Serialize + DeserializeOwned + Send + Sync + 'static,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        self.remember(key, Duration::from_secs(secs), fetcher).await
+    }
+
     /// Check whether an item exists in the cache and has not expired.
     pub async fn has(&self, key: &str) -> bool {
         self.get::<serde_json::Value>(key).await.ok().flatten().is_some()
@@ -332,6 +367,13 @@ impl Cache {
         self.driver.flush().await
     }
 
+    /// Create a tenant-isolated cache view (`tenant:<tenant_id>` prefix).
+    ///
+    /// Prevents cross-tenant cache key collisions automatically.
+    pub fn for_tenant(&self, tenant_id: impl AsRef<str>) -> Self {
+        self.with_scope("tenant", tenant_id.as_ref())
+    }
+
     /// Create a scoped cache view (e.g. for multi-tenant isolation `cache.with_scope("tenant", "acme")`).
     pub fn with_scope(&self, scope_name: &str, scope_id: &str) -> Self {
         let sub_prefix = format!("{}:{}", scope_name, scope_id);
@@ -407,6 +449,26 @@ mod tests {
             .await
             .unwrap();
         assert!(!remembered.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_for_tenant_pull_and_secs_shorthands() {
+        let cache = Cache::memory();
+        let acme = cache.for_tenant("acme");
+        let globex = cache.for_tenant("globex");
+
+        acme.put_secs("otp", &"123456".to_string(), 60).await.unwrap();
+        assert_eq!(globex.get::<String>("otp").await.unwrap(), None);
+
+        // pull returns once and deletes
+        assert_eq!(acme.pull::<String>("otp").await.unwrap(), Some("123456".to_string()));
+        assert_eq!(acme.get::<String>("otp").await.unwrap(), None);
+
+        let val = acme
+            .remember_secs("cfg", 60, || async { Ok("cached-value".to_string()) })
+            .await
+            .unwrap();
+        assert_eq!(val, "cached-value");
     }
 }
 

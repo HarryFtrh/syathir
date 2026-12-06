@@ -508,7 +508,7 @@ pub mod prelude {
     #[cfg(all(feature = "mail", feature = "smtp"))]
     pub use syathir_mail::SmtpMailer;
     #[cfg(feature = "mail")]
-    pub use syathir_mail::{Mail, Mailable, Message, SmtpConfig};
+    pub use syathir_mail::{Mail, Mailable, Message, PendingMail, SmtpConfig};
     #[cfg(all(feature = "mail", feature = "queue"))]
     pub use syathir_mail::{register_mail_jobs, SendQueuedMailJob};
     #[cfg(all(feature = "notify", feature = "database-notification"))]
@@ -597,8 +597,9 @@ pub mod prelude {
     pub use syathir_queue::RedisQueue;
     #[cfg(feature = "queue")]
     pub use syathir_queue::{
-        FailedJob, Job, JobBatch, JobChain, JobMetadata, JobPayload, JobRegistry, MemoryQueue,
-        Queue, QueueStats, Worker,
+        decrypt_payload_or_plain, encrypt_payload, is_encrypted_payload, FailedJob, Job, JobBatch,
+        JobChain, JobDispatchExt, JobMetadata, JobPayload, JobRegistry, MemoryQueue, Queue,
+        QueueStats, Worker,
     };
 
     #[cfg(feature = "resource")]
