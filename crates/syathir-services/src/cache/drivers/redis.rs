@@ -118,6 +118,25 @@ impl CacheDriver for RedisDriver {
         Ok(deleted > 0)
     }
 
+    async fn pull(&self, key: &str) -> Result<Option<String>> {
+        let mut conn = self.get_conn().await?;
+        let script = redis::Script::new(
+            r#"
+            local val = redis.call("GET", KEYS[1])
+            if val ~= false then
+                redis.call("DEL", KEYS[1])
+            end
+            return val
+            "#,
+        );
+        let val: Option<String> = script
+            .key(key)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis atomic pull '{key}' failed: {e}")))?;
+        Ok(val)
+    }
+
     async fn flush(&self) -> Result<()> {
         let mut conn = self.get_conn().await?;
         let match_pattern = if self.prefix.is_empty() {
@@ -144,6 +163,38 @@ impl CacheDriver for RedisDriver {
             .invoke_async::<()>(&mut conn)
             .await
             .map_err(|e| SyathirError::Internal(format!("Redis scoped cache flush failed: {e}")))?;
+        Ok(())
+    }
+
+    async fn flush_prefix(&self, prefix: &str) -> Result<()> {
+        let mut conn = self.get_conn().await?;
+        let escaped: String = prefix
+            .chars()
+            .flat_map(|c| match c {
+                '*' | '?' | '[' | ']' | '\\' => vec!['\\', c],
+                other => vec![other],
+            })
+            .collect();
+        let match_pattern = format!("{escaped}*");
+
+        let script = redis::Script::new(r#"
+            local cursor = "0"
+            repeat
+                local res = redis.call("SCAN", cursor, "MATCH", ARGV[1], "COUNT", 100)
+                cursor = res[1]
+                local keys = res[2]
+                if #keys > 0 then
+                    redis.call("UNLINK", unpack(keys))
+                end
+            until cursor == "0"
+            return true
+        "#);
+
+        script
+            .arg(&match_pattern)
+            .invoke_async::<()>(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis flush_prefix failed: {e}")))?;
         Ok(())
     }
 

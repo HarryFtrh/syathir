@@ -79,18 +79,27 @@ pub fn is_trusted_proxy(ip: &IpAddr, trusted_list: &[String]) -> bool {
 }
 
 /// Parse RFC 7239 `Forwarded` header (`for=192.0.2.60;proto=http, for="[2001:db8::1]:443"`).
+///
+/// Case-insensitive on `for=`. Returns `None` (fail-closed) if any `for=` token is malformed
+/// or obfuscated (e.g. `for=_hidden`, `for=unknown`).
 pub fn parse_rfc7239_forwarded(forwarded: &str) -> Vec<IpAddr> {
+    parse_rfc7239_forwarded_strict(forwarded).unwrap_or_default()
+}
+
+/// Strict RFC 7239 `Forwarded` parser returning `None` if any `for=` entry is invalid/obfuscated.
+pub fn parse_rfc7239_forwarded_strict(forwarded: &str) -> Option<Vec<IpAddr>> {
     let mut ips = Vec::new();
     for element in forwarded.split(',') {
         for param in element.split(';') {
             let param = param.trim();
-            if let Some(val) = param.strip_prefix("for=") {
+            if param.len() >= 4 && param[..4].eq_ignore_ascii_case("for=") {
+                let val = &param[4..];
                 let unquoted = val.trim().trim_matches('"');
                 let ip_str = if let Some(bracket_end) = unquoted.find(']') {
                     if unquoted.starts_with('[') {
                         &unquoted[1..bracket_end]
                     } else {
-                        unquoted
+                        return None;
                     }
                 } else if let Some(colon) = unquoted.rfind(':') {
                     if unquoted.matches(':').count() == 1 {
@@ -101,13 +110,14 @@ pub fn parse_rfc7239_forwarded(forwarded: &str) -> Vec<IpAddr> {
                 } else {
                     unquoted
                 };
-                if let Ok(ip) = ip_str.parse::<IpAddr>() {
-                    ips.push(ip);
+                match ip_str.parse::<IpAddr>() {
+                    Ok(ip) => ips.push(ip),
+                    Err(_) => return None,
                 }
             }
         }
     }
-    ips
+    Some(ips)
 }
 
 /// Securely extract the real client IP address from network metadata and HTTP headers,
@@ -181,16 +191,22 @@ pub fn extract_client_ip_from_headers(
 
     // 2. Peer is a trusted proxy: fall back to RFC 7239 Forwarded header when XFF is absent
     if let Some(fwd) = forwarded {
-        let ips = parse_rfc7239_forwarded(fwd);
-        if !ips.is_empty() {
-            for parsed in ips.iter().rev() {
-                if !is_trusted_proxy(parsed, trusted_proxies) {
-                    return parsed.to_string();
+        match parse_rfc7239_forwarded_strict(fwd) {
+            Some(ips) if !ips.is_empty() => {
+                for parsed in ips.iter().rev() {
+                    if !is_trusted_proxy(parsed, trusted_proxies) {
+                        return parsed.to_string();
+                    }
+                }
+                if let Some(first) = ips.first() {
+                    return first.to_string();
                 }
             }
-            if let Some(first) = ips.first() {
-                return first.to_string();
+            None => {
+                // Malformed or obfuscated `for=` token (e.g. `for=_hidden`): fail-closed to peer IP
+                return peer.to_string();
             }
+            _ => {}
         }
     }
 
@@ -228,7 +244,9 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let octets = v4.octets();
-            v4.is_loopback()
+            // 0.0.0.0/8 ("this network", e.g. 0.0.0.1 routes to loopback on Linux)
+            octets[0] == 0
+                || v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_unspecified()
@@ -236,12 +254,41 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
                 || v4.is_multicast()
                 // CGNAT 100.64.0.0/10
                 || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+                // IETF protocol assignments 192.0.0.0/24
+                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+                // Benchmarking 198.18.0.0/15
+                || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
         }
         IpAddr::V6(v6) => {
+            // IPv4-mapped (::ffff:a.b.c.d)
             if let Some(mapped_v4) = v6.to_ipv4_mapped() {
                 return is_private_or_reserved_ip(&IpAddr::V4(mapped_v4));
             }
             let segs = v6.segments();
+            // IPv4-compatible (::a.b.c.d) — deprecated but still parsed by some stacks
+            if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0 {
+                let compat_v4 = std::net::Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    (segs[6] & 0xff) as u8,
+                    (segs[7] >> 8) as u8,
+                    (segs[7] & 0xff) as u8,
+                );
+                if is_private_or_reserved_ip(&IpAddr::V4(compat_v4)) {
+                    return true;
+                }
+            }
+            // NAT64 well-known prefix 64:ff9b::/96 (embeds IPv4 in last 32 bits)
+            if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0 {
+                let nat64_v4 = std::net::Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    (segs[6] & 0xff) as u8,
+                    (segs[7] >> 8) as u8,
+                    (segs[7] & 0xff) as u8,
+                );
+                if is_private_or_reserved_ip(&IpAddr::V4(nat64_v4)) {
+                    return true;
+                }
+            }
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
@@ -253,18 +300,24 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
     }
 }
 
-/// Validate an outbound HTTP(S) URL against common SSRF vectors (loopback, RFC1918, cloud metadata,
-/// IPv4-mapped IPv6, numeric/hex IP tricks, and non-HTTP schemes).
-pub fn validate_outbound_url(raw_url: &str) -> crate::Result<()> {
+/// Extract `(host, port)` from an HTTP(S) URL after rejecting SSRF tricks (backslashes,
+/// credentials, short/octal/hex/integer IPv4, internal suffixes, private/reserved IPs).
+pub fn parse_and_validate_outbound_host(raw_url: &str) -> crate::Result<(String, u16)> {
     let trimmed = raw_url.trim();
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .ok_or_else(|| {
-            crate::SyathirError::Validation(
-                "SSRF protection: only http:// and https:// URLs are allowed".into(),
-            )
-        })?;
+    if trimmed.contains('\\') || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(crate::SyathirError::Validation(
+            "SSRF protection: URL contains illegal backslash or control characters".into(),
+        ));
+    }
+    let (default_port, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (443u16, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (80u16, r)
+    } else {
+        return Err(crate::SyathirError::Validation(
+            "SSRF protection: only http:// and https:// URLs are allowed".into(),
+        ));
+    };
 
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() || authority.contains('@') {
@@ -273,15 +326,31 @@ pub fn validate_outbound_url(raw_url: &str) -> crate::Result<()> {
         ));
     }
 
-    let host = if authority.starts_with('[') {
-        authority
-            .find(']')
-            .map(|idx| &authority[1..idx])
-            .ok_or_else(|| {
-                crate::SyathirError::Validation("SSRF protection: malformed IPv6 host".into())
+    let (host, port) = if authority.starts_with('[') {
+        let bracket_end = authority.find(']').ok_or_else(|| {
+            crate::SyathirError::Validation("SSRF protection: malformed IPv6 host".into())
+        })?;
+        let h = &authority[1..bracket_end];
+        let after = &authority[bracket_end + 1..];
+        let p = if after.is_empty() {
+            default_port
+        } else if let Some(p_str) = after.strip_prefix(':') {
+            p_str.parse::<u16>().map_err(|_| {
+                crate::SyathirError::Validation("SSRF protection: invalid port".into())
             })?
+        } else {
+            return Err(crate::SyathirError::Validation(
+                "SSRF protection: malformed IPv6 authority".into(),
+            ));
+        };
+        (h, p)
+    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
+        let p = p_str.parse::<u16>().map_err(|_| {
+            crate::SyathirError::Validation("SSRF protection: invalid port".into())
+        })?;
+        (h, p)
     } else {
-        authority.split(':').next().unwrap_or("")
+        (authority, default_port)
     };
 
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
@@ -297,19 +366,27 @@ pub fn validate_outbound_url(raw_url: &str) -> crate::Result<()> {
         )));
     }
 
-    // Reject single-integer or hex/octal obfuscated IPv4 literals (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
-    if lower.chars().all(|c| c.is_ascii_digit())
-        || lower.starts_with("0x")
-        || lower
-            .split('.')
-            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_hexdigit() || c == 'x'))
-            && lower
-                .split('.')
-                .any(|p| p.starts_with("0x") || (p.len() > 1 && p.starts_with('0')))
-    {
-        return Err(crate::SyathirError::Validation(format!(
-            "SSRF protection: obfuscated IP host '{host}' is not allowed"
-        )));
+    // Reject single-integer, short-form IPv4 (e.g. 127.1, 169.254.43518), or hex/octal IPv4 literals.
+    let parts: Vec<&str> = lower.split('.').collect();
+    let all_numeric_like = !parts.is_empty()
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && (p.chars().all(|c| c.is_ascii_digit())
+                    || (p.starts_with("0x")
+                        && p.len() > 2
+                        && p[2..].chars().all(|c| c.is_ascii_hexdigit())))
+        });
+    if all_numeric_like {
+        // Only canonical 4-octet decimal IPv4 without leading zeros is permitted as an IP literal.
+        let canonical = parts.len() == 4
+            && parts
+                .iter()
+                .all(|p| p.chars().all(|c| c.is_ascii_digit()) && (p.len() == 1 || !p.starts_with('0')));
+        if !canonical {
+            return Err(crate::SyathirError::Validation(format!(
+                "SSRF protection: non-canonical/short/obfuscated IP host '{host}' is not allowed"
+            )));
+        }
     }
 
     if let Ok(ip) = lower.parse::<IpAddr>() {
@@ -320,6 +397,46 @@ pub fn validate_outbound_url(raw_url: &str) -> crate::Result<()> {
         }
     }
 
+    Ok((lower, port))
+}
+
+/// Validate an outbound HTTP(S) URL against common SSRF vectors (loopback, RFC1918, cloud metadata,
+/// IPv4-mapped/compatible/NAT64 IPv6, short/octal/hex/integer IPv4, backslashes, and non-HTTP schemes).
+pub fn validate_outbound_url(raw_url: &str) -> crate::Result<()> {
+    let _ = parse_and_validate_outbound_host(raw_url)?;
+    Ok(())
+}
+
+/// Async SSRF validator that performs syntax checks AND resolves DNS via `tokio::net::lookup_host`,
+/// rejecting any host that resolves to a private/loopback/link-local/metadata IP (e.g. `127.0.0.1.nip.io`).
+pub async fn validate_outbound_url_async(raw_url: &str) -> crate::Result<()> {
+    let (host, port) = parse_and_validate_outbound_host(raw_url)?;
+    // If host is already an IP literal, it was already validated above.
+    if host.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    let addrs = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|e| {
+            crate::SyathirError::Validation(format!(
+                "SSRF protection: DNS resolution failed for '{host}': {e}"
+            ))
+        })?;
+    let mut resolved_any = false;
+    for sock in addrs {
+        resolved_any = true;
+        if is_private_or_reserved_ip(&sock.ip()) {
+            return Err(crate::SyathirError::Validation(format!(
+                "SSRF protection: host '{host}' resolved to private/reserved IP '{}'",
+                sock.ip()
+            )));
+        }
+    }
+    if !resolved_any {
+        return Err(crate::SyathirError::Validation(format!(
+            "SSRF protection: host '{host}' did not resolve to any IP address"
+        )));
+    }
     Ok(())
 }
 

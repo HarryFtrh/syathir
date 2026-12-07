@@ -436,13 +436,25 @@ pub struct HttpWebhookChannel {
 
 #[cfg(feature = "http-client")]
 impl HttpWebhookChannel {
+    fn build_client(timeout: std::time::Duration, allow_private_ips: bool) -> reqwest::Client {
+        let mut builder = reqwest::Client::builder().timeout(timeout);
+        if !allow_private_ips {
+            builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    return attempt.error("Too many webhook redirects");
+                }
+                if let Err(e) = syathir_core::proxy::validate_outbound_url(attempt.url().as_str()) {
+                    return attempt.error(e);
+                }
+                attempt.follow()
+            }));
+        }
+        builder.build().unwrap_or_else(|_| reqwest::Client::new())
+    }
+
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            client,
+            client: Self::build_client(std::time::Duration::from_secs(10), false),
             allow_private_ips: false,
         }
     }
@@ -455,12 +467,8 @@ impl HttpWebhookChannel {
     }
 
     pub fn with_timeout(timeout: std::time::Duration) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            client,
+            client: Self::build_client(timeout, false),
             allow_private_ips: false,
         }
     }
@@ -468,6 +476,7 @@ impl HttpWebhookChannel {
     /// Explicitly allow webhook delivery to private/loopback addresses (default: `false`).
     pub fn allow_private_ips(mut self, allow: bool) -> Self {
         self.allow_private_ips = allow;
+        self.client = Self::build_client(std::time::Duration::from_secs(10), allow);
         self
     }
 
@@ -496,7 +505,7 @@ impl Default for HttpWebhookChannel {
 impl WebhookChannel for HttpWebhookChannel {
     async fn send(&self, webhook_url: &str, payload: Value) -> Result<()> {
         if !self.allow_private_ips {
-            syathir_core::proxy::validate_outbound_url(webhook_url)?;
+            syathir_core::proxy::validate_outbound_url_async(webhook_url).await?;
         }
 
         let response = self
@@ -595,7 +604,7 @@ impl TelegramChannel {
             .json(&self.build_payload(chat_id, text))
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Telegram request failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Telegram request failed: {}", e.without_url())))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let err_body = resp.text().await.unwrap_or_default();

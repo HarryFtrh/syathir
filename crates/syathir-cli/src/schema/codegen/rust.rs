@@ -363,15 +363,9 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
             continue;
         }
         if f.scope.is_some() || col == "tenant_id" || col == "location_id" {
-            if col == "tenant_id" {
-                insert_lines.push(
-                    r#"        cols.push("tenant_id"); values.push(Value::from(tenant_id));"#.to_string(),
-                );
-            } else {
-                insert_lines.push(format!(
-                    r#"        cols.push("{col}"); values.push(Value::from(tenant_id));"#
-                ));
-            }
+            insert_lines.push(format!(
+                r#"        cols.push("{col}"); values.push(Value::from(scope_{col}_val.clone()));"#
+            ));
             continue;
         }
 
@@ -471,10 +465,26 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
         format!("DELETE FROM {table_name} WHERE {primary_field} = {{ph}}")
     };
 
-    let has_tenant_col = model
+    // Collect all scope columns (tenant_id, location_id, or any @scope-annotated column)
+    let scope_fields: Vec<(&str, &str, bool)> = model
         .fields
         .iter()
-        .any(|f| f.name == "tenant_id" || f.scope.is_some());
+        .filter(|f| f.scope.is_some() || f.name == "tenant_id" || f.name == "location_id")
+        .map(|f| {
+            let marker = match f.name.as_str() {
+                "location_id" => "LocationScope",
+                "branch_id" => "BranchScope",
+                "organization_id" | "org_id" => "OrganizationScope",
+                "workspace_id" => "WorkspaceScope",
+                _ => "TenantScope",
+            };
+            let is_numeric = matches!(
+                f.field_type,
+                ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt
+            );
+            (f.name.as_str(), marker, is_numeric)
+        })
+        .collect();
     let select_cols_joined = select_cols.join(", ");
 
     let (
@@ -485,35 +495,97 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
         show_query_block,
         update_where_block,
         destroy_query_block,
-    ) = if has_tenant_col {
-        let tenant_col = model
-            .fields
-            .iter()
-            .find(|f| f.name == "tenant_id" || f.scope.is_some())
-            .map(|f| f.name.as_str())
-            .unwrap_or("tenant_id");
+    ) = if !scope_fields.is_empty() {
+        let mut ext_params = String::new();
+        let mut ext_store_params = String::new();
+        let mut resolve_lines = String::new();
+
+        for (col, marker, is_numeric) in &scope_fields {
+            ext_params.push_str(&format!(
+                ", scope_{col}: syathir::http::scope::ScopeContext<syathir::http::scope::{marker}>"
+            ));
+            ext_store_params.push_str(&format!(
+                "        scope_{col}: syathir::http::scope::ScopeContext<syathir::http::scope::{marker}>,\n"
+            ));
+            if *is_numeric {
+                resolve_lines.push_str(&format!(
+                    "        let scope_{col}_val: i64 = scope_{col}.id.parse().map_err(|_| ApiError::forbidden(\"Invalid {col} scope\"))?;\n"
+                ));
+            } else {
+                resolve_lines.push_str(&format!(
+                    "        let scope_{col}_val: String = scope_{col}.id.clone();\n"
+                ));
+            }
+        }
+
+        // Build index WHERE clauses for all scope columns
+        let mut idx_phs = Vec::new();
+        let mut idx_conds = Vec::new();
+        let mut idx_vals = Vec::new();
+        for (i, (col, _, _)) in scope_fields.iter().enumerate() {
+            let ph_idx = i + 1;
+            idx_phs.push(format!("        let s_ph_{i} = Self::placeholder(backend, {ph_idx});"));
+            idx_conds.push(format!("{col} = {{s_ph_{i}}}"));
+            idx_vals.push(format!("Value::from(scope_{col}_val.clone())"));
+        }
         let idx_blk = format!(
-            "        let t_ph = Self::placeholder(backend, 1);\n        let sql = format!(\"SELECT {select_cols_joined} FROM {table_name} WHERE {tenant_col} = {{t_ph}}{soft_delete_and} ORDER BY {primary_field} DESC LIMIT 100\");\n        let rows = db.query_all(&sql, vec![Value::from(tenant_id)]).await?;\n"
+            "{}\n        let sql = format!(\"SELECT {select_cols_joined} FROM {table_name} WHERE {}{soft_delete_and} ORDER BY {primary_field} DESC LIMIT 100\");\n        let rows = db.query_all(&sql, vec![{}]).await?;\n",
+            idx_phs.join("\n"),
+            idx_conds.join(" AND "),
+            idx_vals.join(", ")
         );
+
+        // Build show / destroy WHERE clauses (pk is $1, scopes are $2..$N+1)
+        let mut sd_phs = Vec::new();
+        let mut sd_conds = Vec::new();
+        let mut sd_vals = vec!["Value::from(id)".to_string()];
+        for (i, (col, _, _)) in scope_fields.iter().enumerate() {
+            let ph_idx = i + 2;
+            sd_phs.push(format!("        let s_ph_{i} = Self::placeholder(backend, {ph_idx});"));
+            sd_conds.push(format!("{col} = {{s_ph_{i}}}"));
+            sd_vals.push(format!("Value::from(scope_{col}_val.clone())"));
+        }
         let show_blk = format!(
-            "        let t_ph = Self::placeholder(backend, 2);\n        let sql = format!(\"SELECT {select_cols_joined} FROM {table_name} WHERE {primary_field} = {{ph}} AND {tenant_col} = {{t_ph}}{soft_delete_and} LIMIT 1\");\n        let bind_values = vec![Value::from(id), Value::from(tenant_id)];\n"
-        );
-        let upd_blk = format!(
-            "        let t_ph = Self::placeholder(backend, values.len() + 1);\n        values.push(Value::from(tenant_id));\n        let sql = format!(\"UPDATE {table_name} SET {{}} WHERE {primary_field} = {{id_ph}} AND {tenant_col} = {{t_ph}}{soft_delete_and}\", sets.join(\", \"));\n"
+            "{}\n        let sql = format!(\"SELECT {select_cols_joined} FROM {table_name} WHERE {primary_field} = {{ph}} AND {}{soft_delete_and} LIMIT 1\");\n        let bind_values = vec![{}];\n",
+            sd_phs.join("\n"),
+            sd_conds.join(" AND "),
+            sd_vals.join(", ")
         );
         let del_blk = if has_soft_deletes {
             format!(
-                "        let t_ph = Self::placeholder(backend, 2);\n        let sql = format!(\"UPDATE {table_name} SET deleted_at = CURRENT_TIMESTAMP WHERE {primary_field} = {{ph}} AND {tenant_col} = {{t_ph}} AND deleted_at IS NULL\");\n        let bind_values = vec![Value::from(id), Value::from(tenant_id)];\n"
+                "{}\n        let sql = format!(\"UPDATE {table_name} SET deleted_at = CURRENT_TIMESTAMP WHERE {primary_field} = {{ph}} AND {} AND deleted_at IS NULL\");\n        let bind_values = vec![{}];\n",
+                sd_phs.join("\n"),
+                sd_conds.join(" AND "),
+                sd_vals.join(", ")
             )
         } else {
             format!(
-                "        let t_ph = Self::placeholder(backend, 2);\n        let sql = format!(\"DELETE FROM {table_name} WHERE {primary_field} = {{ph}} AND {tenant_col} = {{t_ph}}\");\n        let bind_values = vec![Value::from(id), Value::from(tenant_id)];\n"
+                "{}\n        let sql = format!(\"DELETE FROM {table_name} WHERE {primary_field} = {{ph}} AND {}\");\n        let bind_values = vec![{}];\n",
+                sd_phs.join("\n"),
+                sd_conds.join(" AND "),
+                sd_vals.join(", ")
             )
         };
+
+        // Build update WHERE clauses (push each scope value after `id`)
+        let mut upd_push = Vec::new();
+        let mut upd_conds = Vec::new();
+        for (i, (col, _, _)) in scope_fields.iter().enumerate() {
+            upd_push.push(format!(
+                "        let s_ph_{i} = Self::placeholder(backend, values.len() + 1);\n        values.push(Value::from(scope_{col}_val.clone()));"
+            ));
+            upd_conds.push(format!("{col} = {{s_ph_{i}}}"));
+        }
+        let upd_blk = format!(
+            "{}\n        let sql = format!(\"UPDATE {table_name} SET {{}} WHERE {primary_field} = {{id_ph}} AND {}{soft_delete_and}\", sets.join(\", \"));\n",
+            upd_push.join("\n"),
+            upd_conds.join(" AND ")
+        );
+
         (
-            ", tenant: syathir::http::scope::ScopeContext<syathir::http::scope::TenantScope>".to_string(),
-            "        tenant: syathir::http::scope::ScopeContext<syathir::http::scope::TenantScope>,\n".to_string(),
-            "        let tenant_id: i64 = tenant.id.parse().map_err(|_| ApiError::forbidden(\"Invalid tenant scope\"))?;\n".to_string(),
+            ext_params,
+            ext_store_params,
+            resolve_lines,
             idx_blk,
             show_blk,
             upd_blk,

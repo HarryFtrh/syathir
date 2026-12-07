@@ -170,7 +170,7 @@ impl Cache {
         };
         let entry: CacheEntry<T> = serde_json::from_str(&raw)
             .map_err(|e| SyathirError::Internal(format!("Cache deserialize failed: {e}")))?;
-        if entry.is_fresh() || entry.is_stale_allowed() {
+        if entry.is_fresh() {
             Ok(Some(entry.value))
         } else {
             Ok(None)

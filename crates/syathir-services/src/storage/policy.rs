@@ -215,29 +215,38 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
 
     let run = async {
         // Drive stdin write and stdout/stderr reads concurrently to prevent OS pipe deadlocks.
+        // Ignore BrokenPipe on stdin (cwebp exits early on malformed images) so stderr is still read.
         let write_fut = async {
             if let Some(ref mut s) = stdin {
-                s.write_all(input)
-                    .await
-                    .map_err(|e| SyathirError::Internal(format!("Failed writing image to cwebp: {e}")))?;
+                if let Err(e) = s.write_all(input).await {
+                    if e.kind() != std::io::ErrorKind::BrokenPipe {
+                        return Err(SyathirError::Internal(format!(
+                            "Failed writing image to cwebp: {e}"
+                        )));
+                    }
+                }
                 let _ = s.shutdown().await;
             }
             drop(stdin.take());
             Ok::<(), SyathirError>(())
         };
         let stdout_fut = async {
+            const MAX_WEBP_OUT: u64 = 25 * 1024 * 1024;
             let mut buf = Vec::new();
-            if let Some(ref mut out) = stdout {
-                out.read_to_end(&mut buf)
+            if let Some(out) = stdout.take() {
+                out.take(MAX_WEBP_OUT)
+                    .read_to_end(&mut buf)
                     .await
                     .map_err(|e| SyathirError::Internal(format!("Failed reading cwebp stdout: {e}")))?;
             }
             Ok::<Vec<u8>, SyathirError>(buf)
         };
         let stderr_fut = async {
+            const MAX_STDERR_OUT: u64 = 64 * 1024;
             let mut buf = Vec::new();
-            if let Some(ref mut err) = stderr {
-                err.read_to_end(&mut buf)
+            if let Some(err) = stderr.take() {
+                err.take(MAX_STDERR_OUT)
+                    .read_to_end(&mut buf)
                     .await
                     .map_err(|e| SyathirError::Internal(format!("Failed reading cwebp stderr: {e}")))?;
             }

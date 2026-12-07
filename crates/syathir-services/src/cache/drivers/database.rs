@@ -239,6 +239,64 @@ impl CacheDriver for DatabaseDriver {
         Ok(res.rows_affected() > 0)
     }
 
+    async fn pull(&self, key: &str) -> Result<Option<String>> {
+        use syathir_orm::TransactionTrait;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let backend = self.db.get_database_backend();
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
+        let now = current_timestamp_ms();
+
+        let tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(format!("Database cache pull tx begin error: {e}")))?;
+
+        let select_sql = if pg {
+            format!("SELECT value, expiration_ms FROM {table} WHERE key = $1 LIMIT 1")
+        } else {
+            format!("SELECT value, expiration_ms FROM {table} WHERE key = ? LIMIT 1")
+        };
+
+        let row = tx
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &select_sql,
+                [key.to_string().into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Database cache pull select error: {e}")))?;
+
+        let del_sql = if pg {
+            format!("DELETE FROM {table} WHERE key = $1")
+        } else {
+            format!("DELETE FROM {table} WHERE key = ?")
+        };
+
+        let result = if let Some(r) = row {
+            tx.execute(Statement::from_sql_and_values(
+                backend,
+                &del_sql,
+                [key.to_string().into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Database cache pull delete error: {e}")))?;
+            let exp: i64 = r.try_get("", "expiration_ms").unwrap_or(0);
+            if exp > now {
+                r.try_get::<String>("", "value").ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        tx.commit()
+            .await
+            .map_err(|e| SyathirError::Database(format!("Database cache pull commit error: {e}")))?;
+        Ok(result)
+    }
+
     async fn flush(&self) -> Result<()> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
@@ -248,6 +306,34 @@ impl CacheDriver for DatabaseDriver {
             .execute(Statement::from_string(backend, sql))
             .await
             .map_err(|e| SyathirError::Database(format!("Database cache flush error: {e}")))?;
+
+        Ok(())
+    }
+
+    async fn flush_prefix(&self, prefix: &str) -> Result<()> {
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let backend = self.db.get_database_backend();
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
+        let escaped = prefix
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("{escaped}%");
+
+        let sql = if pg {
+            format!("DELETE FROM {table} WHERE key LIKE $1 ESCAPE '\\'")
+        } else {
+            format!("DELETE FROM {table} WHERE key LIKE ? ESCAPE '\\'")
+        };
+
+        self.db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [pattern.into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Database cache flush_prefix error: {e}")))?;
 
         Ok(())
     }

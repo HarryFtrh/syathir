@@ -258,6 +258,9 @@ impl DatabaseQueue {
         let backoff = job.base_backoff_ms();
         let id = self.push_payload_conn(tx, name, &payload, retries).await?;
         if let Ok(mut map) = self.job_backoffs.write() {
+            if map.len() > 4096 {
+                map.clear();
+            }
             map.insert(id.clone(), backoff);
             map.insert(name.to_string(), backoff);
         }
@@ -763,6 +766,9 @@ impl Queue for DatabaseQueue {
             .push_payload_delay_conn(&self.db, name, &payload, retries, delay_ms)
             .await?;
         if let Ok(mut map) = self.job_backoffs.write() {
+            if map.len() > 4096 {
+                map.clear();
+            }
             map.insert(id, backoff);
             map.insert(name.to_string(), backoff);
         }

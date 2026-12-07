@@ -147,6 +147,23 @@ pub const ERR_CODE_HASHING_FAILED: &str = "AUTH_HASHING_FAILED";
 pub const ERR_CODE_PASSWORD_UPDATE_FAILED: &str = "AUTH_PASSWORD_UPDATE_FAILED";
 pub const ERR_CODE_INTERNAL_ERROR: &str = "AUTH_INTERNAL_ERROR";
 
+/// Join all occurrences of a potentially repeated HTTP header (e.g. multiple `X-Forwarded-For`
+/// or `Forwarded` headers) with `", "` per RFC 9110 Section 5.3.
+fn join_header_values(headers: &HeaderMap, name: &str) -> Option<String> {
+    let joined: Vec<&str> = headers
+        .get_all(name)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined.join(", "))
+    }
+}
+
 /// `POST /auth/login` body: `{ "email", "password", "remember_me"?: bool }`.
 ///
 /// Sets `Set-Cookie: _syathir_session=...` and returns `{ "token": "...", "user": {...} }`.
@@ -158,12 +175,8 @@ pub async fn login(
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
-    let forwarded = headers
-        .get("forwarded")
-        .and_then(|v| v.to_str().ok());
-    let xff = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok());
+    let forwarded = join_header_values(&headers, "forwarded");
+    let xff = join_header_values(&headers, "x-forwarded-for");
     let x_real = headers
         .get("x-real-ip")
         .and_then(|v| v.to_str().ok());
@@ -175,8 +188,8 @@ pub async fn login(
         .unwrap_or_else(syathir_core::default_trusted_proxies);
     let client_ip = syathir_core::extract_client_ip_from_headers(
         peer_ip,
-        forwarded,
-        xff,
+        forwarded.as_deref(),
+        xff.as_deref(),
         x_real,
         &trusted_proxies,
         "unknown",
@@ -301,10 +314,11 @@ pub async fn me(AuthUser(user): AuthUser) -> Json<User> {
 
 /// `POST /auth/introspect` — IETF RFC 7662 OAuth 2.0 Token Introspection endpoint.
 ///
-/// Requires caller authentication (`AuthUser`) to prevent unauthenticated token oracle/probing.
-/// Returns metadata regarding the validity and claims of the provided token.
+/// Requires caller authentication (`AuthUser`). Regular users may only introspect their own tokens;
+/// privileged callers (`admin`, `super_admin`, `service`, `introspect` role or `auth.introspect`
+/// permission) may introspect any token.
 pub async fn introspect(
-    AuthUser(_caller): AuthUser,
+    AuthUser(caller): AuthUser,
     Extension(auth): Extension<Auth>,
     Json(body): Json<IntrospectRequest>,
 ) -> Response {
@@ -313,8 +327,20 @@ pub async fn introspect(
         return (StatusCode::OK, Json(json!({ "active": false }))).into_response();
     }
 
+    let is_privileged = matches!(
+        caller.role.as_str(),
+        "admin" | "super_admin" | "service" | "introspect"
+    ) || caller
+        .roles
+        .iter()
+        .any(|r| matches!(r.as_str(), "admin" | "super_admin" | "service" | "introspect"))
+        || caller
+            .permissions
+            .iter()
+            .any(|p| p == "auth.introspect" || p == "*");
+
     match auth.user_from_token(token).await {
-        Ok(Some(user)) => (
+        Ok(Some(user)) if is_privileged || user.id == caller.id => (
             StatusCode::OK,
             Json(json!({
                 "active": true,
@@ -408,12 +434,8 @@ pub async fn forgot_password(
     headers: HeaderMap,
     Json(body): Json<ForgotPasswordRequest>,
 ) -> Response {
-    let forwarded = headers
-        .get("forwarded")
-        .and_then(|v| v.to_str().ok());
-    let xff = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok());
+    let forwarded = join_header_values(&headers, "forwarded");
+    let xff = join_header_values(&headers, "x-forwarded-for");
     let x_real = headers
         .get("x-real-ip")
         .and_then(|v| v.to_str().ok());
@@ -425,8 +447,8 @@ pub async fn forgot_password(
         .unwrap_or_else(syathir_core::default_trusted_proxies);
     let client_ip = syathir_core::extract_client_ip_from_headers(
         peer_ip,
-        forwarded,
-        xff,
+        forwarded.as_deref(),
+        xff.as_deref(),
         x_real,
         &trusted_proxies,
         "unknown",
@@ -515,12 +537,8 @@ pub async fn reset_password(
     headers: HeaderMap,
     Json(body): Json<ResetPasswordRequest>,
 ) -> Response {
-    let forwarded = headers
-        .get("forwarded")
-        .and_then(|v| v.to_str().ok());
-    let xff = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok());
+    let forwarded = join_header_values(&headers, "forwarded");
+    let xff = join_header_values(&headers, "x-forwarded-for");
     let x_real = headers
         .get("x-real-ip")
         .and_then(|v| v.to_str().ok());
@@ -532,8 +550,8 @@ pub async fn reset_password(
         .unwrap_or_else(syathir_core::default_trusted_proxies);
     let client_ip = syathir_core::extract_client_ip_from_headers(
         peer_ip,
-        forwarded,
-        xff,
+        forwarded.as_deref(),
+        xff.as_deref(),
         x_real,
         &trusted_proxies,
         "unknown",
@@ -640,6 +658,18 @@ pub async fn reset_password(
                 "success": false,
                 "code": "PASSWORD_TOO_SHORT",
                 "error": "Password must be at least 8 characters long"
+            })),
+        )
+            .into_response();
+    }
+
+    if body.password.len() > crate::hasher::MAX_PASSWORD_LEN {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "success": false,
+                "code": "PASSWORD_TOO_LONG",
+                "error": format!("Password must be at most {} bytes", crate::hasher::MAX_PASSWORD_LEN)
             })),
         )
             .into_response();

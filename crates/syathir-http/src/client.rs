@@ -307,14 +307,26 @@ impl Default for HttpClient {
 }
 
 impl HttpClient {
-    /// Create a standard production HTTP client (blocks private/loopback/metadata IPs by default).
+    fn build_reqwest(allow_private_ips: bool) -> reqwest::Client {
+        let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(30));
+        if !allow_private_ips {
+            builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 10 {
+                    return attempt.error("Too many redirects");
+                }
+                if let Err(e) = syathir_core::proxy::validate_outbound_url(attempt.url().as_str()) {
+                    return attempt.error(e);
+                }
+                attempt.follow()
+            }));
+        }
+        builder.build().unwrap_or_default()
+    }
+
+    /// Create a standard production HTTP client (blocks private/loopback/metadata IPs & unsafe redirects by default).
     pub fn new() -> Self {
-        let inner = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_default();
         Self {
-            inner,
+            inner: Self::build_reqwest(false),
             fake: None,
             allow_private_ips: false,
         }
@@ -323,6 +335,7 @@ impl HttpClient {
     /// Explicitly allow requests to loopback/private network addresses (e.g. local dev or internal microservices).
     pub fn allow_private_ips(mut self, allow: bool) -> Self {
         self.allow_private_ips = allow;
+        self.inner = Self::build_reqwest(allow);
         self
     }
 
@@ -523,9 +536,9 @@ impl RequestBuilder {
             return fake.handle(req);
         }
 
-        // SSRF guard before issuing real outbound network requests
+        // SSRF guard (syntax + DNS resolution check) before issuing real outbound network requests
         if !self.client.allow_private_ips {
-            if let Err(e) = syathir_core::proxy::validate_outbound_url(&self.url) {
+            if let Err(e) = syathir_core::proxy::validate_outbound_url_async(&self.url).await {
                 return Err(HttpClientError::Network(e.to_string()));
             }
         }

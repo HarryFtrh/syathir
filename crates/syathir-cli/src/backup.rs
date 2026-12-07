@@ -146,26 +146,87 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
     bail!("Unsupported DATABASE_URL scheme for backup")
 }
 
-/// Remove embedded password from `postgres://user:pass@host/db` so it can be passed via `PGPASSWORD`.
+/// Percent-decode a URL component (e.g. `p%40ss` -> `p@ss`) for `PGPASSWORD`.
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Remove embedded password from `postgres://user:pass@host/db?password=...` (both userinfo
+/// and query string), percent-decoding it so it can be passed safely via `PGPASSWORD`.
 fn strip_pg_url_password(url: &str) -> (String, Option<String>) {
     let Some(scheme_end) = url.find("://") else {
         return (url.to_string(), None);
     };
+    let scheme = &url[..scheme_end];
     let rest = &url[scheme_end + 3..];
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
-    let Some(at_pos) = authority.rfind('@') else {
-        return (url.to_string(), None);
+    let tail = &rest[authority_end..];
+
+    let mut extracted_pw: Option<String> = None;
+    let clean_authority = if let Some(at_pos) = authority.rfind('@') {
+        let userinfo = &authority[..at_pos];
+        if let Some(colon_pos) = userinfo.find(':') {
+            let user = &userinfo[..colon_pos];
+            let raw_pass = &userinfo[colon_pos + 1..];
+            extracted_pw = Some(percent_decode(raw_pass));
+            format!("{user}@{}", &authority[at_pos + 1..])
+        } else {
+            authority.to_string()
+        }
+    } else {
+        authority.to_string()
     };
-    let userinfo = &authority[..at_pos];
-    let Some(colon_pos) = userinfo.find(':') else {
-        return (url.to_string(), None);
+
+    // Strip any `?password=...` or `&password=...` from query string as well.
+    let clean_tail = if let Some(q_pos) = tail.find('?') {
+        let path_part = &tail[..q_pos];
+        let after_q = &tail[q_pos + 1..];
+        let (query_part, frag_part) = match after_q.find('#') {
+            Some(f_pos) => (&after_q[..f_pos], &after_q[f_pos..]),
+            None => (after_q, ""),
+        };
+        let mut kept = Vec::new();
+        for pair in query_part.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = pair.split_once('=') {
+                if k.eq_ignore_ascii_case("password") {
+                    if extracted_pw.is_none() {
+                        extracted_pw = Some(percent_decode(v));
+                    }
+                    continue;
+                }
+            }
+            kept.push(pair);
+        }
+        if kept.is_empty() {
+            format!("{path_part}{frag_part}")
+        } else {
+            format!("{path_part}?{}{frag_part}", kept.join("&"))
+        }
+    } else {
+        tail.to_string()
     };
-    let user = &userinfo[..colon_pos];
-    let pass = &userinfo[colon_pos + 1..];
-    let host_and_tail = &rest[at_pos + 1..];
-    let sanitized = format!("{}://{}@{}", &url[..scheme_end], user, host_and_tail);
-    (sanitized, Some(pass.to_string()))
+
+    (format!("{scheme}://{clean_authority}{clean_tail}"), extracted_pw)
 }
 
 /// Prune oldest `*.enc` backups in `dir`, retaining at most `keep` newest files.

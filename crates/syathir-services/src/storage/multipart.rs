@@ -230,6 +230,8 @@ where
                             )
                                 .into_response()
                         })?;
+                        // Arm cleanup guard immediately so any write failure still deletes the temp file.
+                        spool_guard.0 = Some(temp_path.clone());
 
                         // Flush initial buffer
                         file.write_all(&buffer).await.map_err(|e| {
@@ -257,7 +259,6 @@ where
 
                         buffer.clear();
                         buffer.shrink_to_fit();
-                        spool_guard.0 = Some(temp_path.clone());
                         spooled_file = Some((file, temp_path));
                     } else {
                         buffer.extend_from_slice(&chunk);
