@@ -4,6 +4,33 @@ All notable changes to the **Syathir** framework workspace are documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-07
+
+### Added
+- **8-Crate Acyclic Workspace Consolidation**: Consolidated 24 micro-crates into 8 cohesive crates (`syathir-core`, `syathir-macros`, `syathir-orm`, `syathir-http`, `syathir-auth`, `syathir-services`, `syathir-cli`, `syathir`) with zero circular dependencies and one-word feature presets (`minimal`, `api-full`, `fullstack`, `full`).
+- **Native Pure `sqlx 0.8` ORM (`syathir-orm`)**: `#[derive(Record)]`, `#[derive(FromRow)]`, `ModelQuery`, `QueryBuilder`, `fields!{}` macro, Postgres binary auto-decode (`UUID`, exact base-10000 `NUMERIC`, timestamps, JSONB), `preload_has_many` / `preload_belongs_to` / `preload_many_to_many`, `where_json_*`, CTEs (`with_cte`, `with_recursive_cte`), `union`/`union_all`, optimistic locking (`#[version]`), `.page()`, `.latest()`, `.oldest()`, `.when()`, `.chunk()`, `.pluck()`, `.value()`.
+- **Production Drivers & Channels (`syathir-services`)**:
+  - `HttpMailer` supporting Resend, Postmark, Mailgun, and custom HTTP mail APIs.
+  - `TelegramChannel` and `WhatsAppChannel` (WABA) for notifications.
+  - `RedisFeatureDriver` for multi-node feature flags.
+- **Business Export & Real-Time Channel Protocol (`syathir-http`)**:
+  - Zero-dependency `XlsxBuilder` (OpenXML `.xlsx` with formula-injection neutralization) and `PrintDocument` (`A4`/`A5`/`Thermal80mm`/`Thermal58mm`) under `export/`.
+  - Multi-node Redis Pub/Sub `BroadcastHub::spawn_redis_subscriber` (with `ClusterEnvelope` anti-self-echo) and native WebSocket channel protocol (`RealtimeSession`, `serve_realtime_ws_stream`) under `realtime/`.
+- **Localization & Native Ergonomics (`syathir-core`, `syathir-cli`, `syathir`)**:
+  - `format_int`, `format_number`, `format_currency` and parameter interpolation (`:param`/`{param}`) in `i18n`.
+  - Syathir-native type aliases (`RequestGuard`, `TableBuilder`, `MailTemplate`, `MailDraft`, `Recipient`, `Authorizer`, `AccessPolicy`).
+  - Space-separated native CLI subcommand groups (`gen`, `db`, `queue`, `env`, `cache`, `storage`, `search`) and upgraded `syathir dev` (`--with-worker` + auto-Vite monorepo support).
+  - 100% offline `syathir docs` server with zero external CDN dependencies.
+
+### Changed
+- **Lighter Builds & Dependencies**:
+  - Extracted `syathir-cli` into a shared library (`src/lib.rs`) so `syathir` and `cargo-syathir` compile and test once instead of twice; flattened legacy CLI subcommands so `cargo test --workspace` passes on the default 2 MiB stack.
+  - Trimmed `tokio` from `full` to explicit production features; removed unused `anyhow` and test-only `tempfile`/`tower` from production `[dependencies]`; feature-gated `reqwest` (`client`) and `aes-gcm`/`tempfile` (`storage`/`queue`).
+  - Consolidated overlapping HTTP modules into `limiter/bucket.rs`, `telemetry/prometheus.rs`, `inertia/view.rs`, `module/mod.rs`, `i18n.rs`, `realtime/`, and `export/`, and moved inline Inspector/OpenAPI HTML into `assets/*.html` via `include_str!`.
+
+### Fixed
+- Hardened CORS production defaults (fail-closed + wildcard/credentials guard), replaced blocking `std::fs` calls in async handlers with `tokio::fs`, made `EncryptedDisk::size()` O(1) RAM, bounded scheduler cron cache, switched `env_crypto` nonces to `getrandom::fill`, quoted reserved SQL identifiers, and unified RFC 9457 Problem URIs under `PROBLEM_BASE_URI`.
+
 ## [1.0.1] - 2026-12-06
 
 ### Fixed

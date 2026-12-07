@@ -69,7 +69,7 @@ Independent binaries, isolated databases, and separate delivery pipelines:
 
 ### 3. Syathir Design Primitives
 
-#### 1. Bounded Context (`syathir_module::Module`)
+#### 1. Bounded Context (`syathir::module::Module`)
 ```rust
 use syathir::module::Module;
 use syathir::prelude::*;
@@ -163,13 +163,17 @@ Syathir establishes a clear boundary between application-level dependency inject
    - Allows request-level overriding/mocking of domain contracts for testing or specialized middleware pipelines.
    - Cross-module contracts (e.g., `OrderContract`, `PaymentContract`) decouple callers from concrete domain implementations.
 
-#### 8. 24-Crate Workspace Map (`#![forbid(unsafe_code)]`)
-Every crate in the Syathir workspace enforces `#![forbid(unsafe_code)]` at the compiler level:
+#### 8. 8-Crate Workspace Map (`#![forbid(unsafe_code)]`)
+Every crate in the Syathir workspace enforces `#![forbid(unsafe_code)]` at the compiler level, organized into 8 acyclic crates:
 
-- **Foundation & Macros**: `syathir` (umbrella facade), `syathir-core` (config, container, contracts, pipeline), `syathir-module`, `syathir-macros` (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`).
-- **HTTP, Views & API Presentation**: `syathir-http` (Axum 0.8, WS, SSE, OpenApiBuilder, Resources, Signed URLs/Webhooks, Health, Security), `syathir-validation` (`FormRequest`, `Password`), `syathir-inertia`, `syathir-view`, `syathir-limiter` (Database & Redis drivers), `syathir-i18n`.
-- **Data, Search & Storage**: `syathir-orm` (Pure `sqlx 0.8` Native ORM: `#[derive(Record)]`, `QueryBuilder`, `Schema` Blueprint, migrations, seeders/factories, soft-delete, audit, RLS), `syathir-cache`, `syathir-storage` (Local, Memory, S3 presigned GET/PUT), `syathir-search` (Postgres, SQLite, Meilisearch), `syathir-feature`.
-- **Security, Async Jobs & Observability**: `syathir-auth` (Argon2, Sessions, Tokens, TOTP, Passkey/WebAuthn, OAuth, JWKS), `syathir-queue` (Memory, Database, Redis, Batches, `JobChain`, Worker Pools), `syathir-schedule`, `syathir-event` (CloudEvents), `syathir-mail`, `syathir-notify`, `syathir-telemetry` (Prometheus, W3C TraceContext, OTLP Exporter, Inspector), `syathir-test`, `syathir-cli`.
+- **`syathir-core`**: Runtime config, typed errors, DI `ServiceContainer`, cross-module `Contract<T>`, async `Pipeline`, `i18n` (locale/translator/number & currency formatting), and `validation` (`RequestGuard`/`FormRequest`, `Password`).
+- **`syathir-macros`**: Procedural macros (`#[syathir::main]`, `#[syathir::job]`, `#[syathir::controller]`, `#[derive(Record)]`, `#[derive(FromRow)]`, `#[derive(ApiResource)]`).
+- **`syathir-orm`**: Pure `sqlx 0.8` native ORM (`Record`, `ModelQuery`, `QueryBuilder`, `Schema`/`TableBuilder` migrations, `preload_has_many`/`preload_belongs_to`/`preload_many_to_many`, CTEs, `UNION`, JSONB, optimistic `#[version]`, seeders/factories, soft-delete, audit, fail-closed RLS).
+- **`syathir-http`**: Axum 0.8 HTTP layer (`App`, `RouteGroup`, `module`, `realtime/` with `BroadcastHub`/Redis Pub/Sub/SSE/WebSocket channel protocol, `export/` with `CsvBuilder`/`Ndjson`/`XlsxBuilder`/`PrintDocument`, `limiter/`, `inertia/` + `view`, `telemetry/` with Prometheus/OTLP/Inspector, `i18n` middleware, `OpenApiBuilder`, security & signed URLs).
+- **`syathir-auth`**: Argon2id password hashing, bearer/cookie sessions, `User`, `Authorizer`/`Gate`, `AccessPolicy`/`Policy`, configurable `RbacPolicy`, TOTP 2FA, Passkey/WebAuthn, OAuth2, and JWKS.
+- **`syathir-services`**: Feature-gated application services (`storage` Local/Memory/S3/Encrypted, `cache` Memory/DB/Redis + SWR/SingleFlight, `queue` Memory/DB/Redis + `JobChain`/Batches/DLQ, `schedule`, `mail` SMTP & HTTP drivers for Resend/Postmark/Mailgun, `notify` Mail/DB/Webhook/Telegram/WhatsApp, `search` DB/Meilisearch, `feature` Memory/DB/Redis, `limiter` DB/Redis, `event` CloudEvents).
+- **`syathir-cli`**: Single-library CLI (`syathir` & `cargo-syathir`) for scaffolding, `.syathir` Schema DSL compiler & LSP, `dev` runner (`--with-worker` + Vite), `repl`, offline `docs`, `db`/`queue`/`env`/`gen` commands, Docker/Kiri/systemd scaffolding.
+- **`syathir`**: Umbrella facade, `boot()`, `run()`, `prelude`, one-word feature presets (`minimal`, `api-full`, `fullstack`, `full`), and HTTP `testing` harness.
 
 ---
 
@@ -231,7 +235,7 @@ Binary independen, database terisolasi, dan pipeline deployment terpisah untuk m
 
 ### 3. Primitif Desain Syathir
 
-#### 1. Bounded Context (`syathir_module::Module`)
+#### 1. Bounded Context (`syathir::module::Module`)
 ```rust
 use syathir::module::Module;
 use syathir::prelude::*;
@@ -325,11 +329,15 @@ Syathir menegakkan pemisahan yang jelas antara Dependency Injection tingkat apli
    - Memungkinkan overriding/mocking kontrak domain pada level per-request untuk kebutuhan pengujian integrasi atau pipeline middleware khusus.
    - Kontrak antar-modul (seperti `OrderContract`, `PaymentContract`) memastikan modul independen dari implementasi konkret modul lain.
 
-#### 8. Peta 24 Crate Workspace (`#![forbid(unsafe_code)]`)
-Seluruh 24 crate di dalam workspace Syathir mengunci `#![forbid(unsafe_code)]` pada level kompilator:
+#### 8. Peta 8 Crate Workspace (`#![forbid(unsafe_code)]`)
+Seluruh 8 crate di dalam workspace Syathir mengunci `#![forbid(unsafe_code)]` pada level kompilator tanpa circular dependency:
 
-- **Fondasi & Macro**: `syathir` (facade utama), `syathir-core` (config, container, contracts, pipeline), `syathir-module`, `syathir-macros` (`#[syathir::main]`, `#[syathir::job]`, `#[derive(ApiResource)]`).
-- **HTTP, View & Presentasi API**: `syathir-http` (Axum 0.8, WS, SSE, OpenApiBuilder, Resources, Signed URL/Webhook, Health, Security), `syathir-validation` (`FormRequest`, `Password`), `syathir-inertia`, `syathir-view`, `syathir-limiter` (driver Database & Redis), `syathir-i18n`.
-- **Data, Pencarian & Penyimpanan**: `syathir-orm` (Native ORM pure `sqlx 0.8`: `#[derive(Record)]`, `QueryBuilder`, `Schema` Blueprint, migrasi, seeder/factory, soft-delete, audit, RLS), `syathir-cache`, `syathir-storage` (Local, Memory, S3 presigned GET/PUT), `syathir-search` (Postgres, SQLite, Meilisearch), `syathir-feature`.
-- **Keamanan, Job Asinkron & Observabilitas**: `syathir-auth` (Argon2, Sesi, Token, TOTP, Passkey/WebAuthn, OAuth, JWKS), `syathir-queue` (Memory, Database, Redis, Batch, `JobChain`, Worker Pool), `syathir-schedule`, `syathir-event` (CloudEvents), `syathir-mail`, `syathir-notify`, `syathir-telemetry` (Prometheus, W3C TraceContext, OTLP Exporter, Inspector), `syathir-test`, `syathir-cli`.
+- **`syathir-core`**: Config runtime, error terstruktur, DI `ServiceContainer`, kontrak lintas-modul `Contract<T>`, async `Pipeline`, `i18n` (locale/translator/format angka & mata uang), serta `validation` (`RequestGuard`/`FormRequest`, `Password`).
+- **`syathir-macros`**: Procedural macro (`#[syathir::main]`, `#[syathir::job]`, `#[syathir::controller]`, `#[derive(Record)]`, `#[derive(FromRow)]`, `#[derive(ApiResource)]`).
+- **`syathir-orm`**: Native ORM berbasis pure `sqlx 0.8` (`Record`, `ModelQuery`, `QueryBuilder`, migrasi `Schema`/`TableBuilder`, `preload_has_many`/`preload_belongs_to`/`preload_many_to_many`, CTE, `UNION`, JSONB, optimistic `#[version]`, seeder/factory, soft-delete, audit, fail-closed RLS).
+- **`syathir-http`**: Layer HTTP Axum 0.8 (`App`, `RouteGroup`, `module`, `realtime/` dengan `BroadcastHub`/Redis Pub/Sub/SSE/protokol channel WebSocket, `export/` dengan `CsvBuilder`/`Ndjson`/`XlsxBuilder`/`PrintDocument`, `limiter/`, `inertia/` + `view`, `telemetry/` dengan Prometheus/OTLP/Inspector, middleware `i18n`, `OpenApiBuilder`, security & signed URLs).
+- **`syathir-auth`**: Hashing Argon2id, sesi bearer/cookie, `User`, `Authorizer`/`Gate`, `AccessPolicy`/`Policy`, `RbacPolicy` fleksibel, 2FA TOTP, Passkey/WebAuthn, OAuth2, dan JWKS.
+- **`syathir-services`**: Layanan aplikasi di balik feature flag (`storage` Local/Memory/S3/Encrypted, `cache` Memory/DB/Redis + SWR/SingleFlight, `queue` Memory/DB/Redis + `JobChain`/Batch/DLQ, `schedule`, `mail` SMTP & HTTP driver Resend/Postmark/Mailgun, `notify` Mail/DB/Webhook/Telegram/WhatsApp, `search` DB/Meilisearch, `feature` Memory/DB/Redis, `limiter` DB/Redis, `event` CloudEvents).
+- **`syathir-cli`**: CLI single-library (`syathir` & `cargo-syathir`) untuk scaffolding, kompilator `.syathir` Schema DSL & LSP, runner `dev` (`--with-worker` + Vite), `repl`, server `docs` offline, subcommand `db`/`queue`/`env`/`gen`, serta scaffolding Docker/Kiri/systemd.
+- **`syathir`**: Facade utama, `boot()`, `run()`, `prelude`, preset feature 1 kata (`minimal`, `api-full`, `fullstack`, `full`), dan harness `testing` HTTP.
 
