@@ -9,7 +9,7 @@ pub use axum::routing::{
     any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,
 };
 
-/// Ergonomic Laravel/Adonis-style route group builder with prefix, nested `.group()`,
+/// Ergonomic fluent route group builder with prefix, nested `.group()`,
 /// `.resource()`, `.middleware()`, and shorthand `.get/.post/.put/.patch/.delete` methods.
 ///
 /// # Example

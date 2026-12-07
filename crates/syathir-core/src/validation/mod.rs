@@ -2,7 +2,7 @@
 mod form_request;
 pub mod password;
 #[cfg(feature = "http")]
-pub use form_request::{FormReq, FormRequest, FormRequestRejection};
+pub use form_request::{FormReq, FormRequest, FormRequest as RequestGuard, FormRequestRejection};
 pub use password::Password;
 pub use validator;
 pub use validator::{Validate, ValidationError, ValidationErrors};

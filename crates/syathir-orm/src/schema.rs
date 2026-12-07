@@ -1,4 +1,4 @@
-//! Laravel-style Fluent Schema Builder & Rust Migration Runner (`Schema::create`, `Schema::table`).
+//! Fluent Schema Builder & Rust Migration Runner (`Schema::create`, `Schema::table`).
 //!
 //! Write concise, cross-database migrations in Rust without memorizing SQLite vs PostgreSQL vs MySQL DDL:
 //!
@@ -600,8 +600,11 @@ impl SchemaStatement {
     }
 }
 
-/// Laravel-style schema facade (`Schema::create`, `Schema::table`, `Schema::drop_if_exists`, `Schema::has_table`).
+/// Fluent schema facade (`Schema::create`, `Schema::table`, `Schema::drop_if_exists`, `Schema::has_table`).
 pub struct Schema;
+
+/// Syathir-native alias for [`Blueprint`] used in `Schema::create` / `Schema::table` closures.
+pub type TableBuilder = Blueprint;
 
 impl Schema {
     /// Create a new table using a fluent [`Blueprint`].

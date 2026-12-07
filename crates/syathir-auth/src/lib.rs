@@ -234,6 +234,9 @@ pub struct Gate {
     before_hook: Arc<RwLock<Option<BeforeHook>>>,
 }
 
+/// Syathir-native alias for [`Gate`].
+pub type Authorizer = Gate;
+
 impl Gate {
     pub fn new() -> Self {
         Self::default()
@@ -307,6 +310,9 @@ pub trait Policy<T: Send + Sync>: Send + Sync {
         false
     }
 }
+
+/// Syathir-native alias for [`Policy`].
+pub use Policy as AccessPolicy;
 
 /// Handler for dispatching password reset instructions (e.g. sending emails or notifications).
 #[async_trait]

@@ -71,20 +71,20 @@ async function logout() {
         </div>
       </div>
 
-      <!-- DevTools / Telescope shortcut -->
+      <!-- DevTools / Inspector shortcut -->
       <div class="bg-gradient-to-r from-slate-900 to-slate-800/80 border border-slate-700/60 rounded-xl p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
         <div>
-          <h3 class="text-base font-semibold text-white">Syathir Telescope DevTools</h3>
+          <h3 class="text-base font-semibold text-white">Syathir Inspector DevTools</h3>
           <p class="text-xs text-slate-400 mt-1">
             Inspect real-time HTTP requests, memory RSS, query latency, and system health.
           </p>
         </div>
         <a
-          href="/__syathir/telescope"
+          href="/__syathir/inspector"
           target="_blank"
           class="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs shadow-lg shadow-rose-600/20 whitespace-nowrap transition-colors"
         >
-          Open Telescope Dashboard &rarr;
+          Open Inspector Dashboard &rarr;
         </a>
       </div>
     </main>

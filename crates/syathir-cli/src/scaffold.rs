@@ -220,7 +220,7 @@ impl Config {
 "#,
     )?;
 
-    // Dedicated `src/routes/` folder with Laravel/Adonis-style prefixed `RouteGroup`
+    // Dedicated `src/routes/` folder with fluent prefixed `RouteGroup`
     let routes_dir = src.join("routes");
     fs::create_dir_all(&routes_dir)?;
     fs::write(routes_dir.join("mod.rs"), "pub mod api;\n")?;

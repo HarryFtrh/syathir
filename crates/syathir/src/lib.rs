@@ -21,7 +21,7 @@ pub use syathir_macros::{controller, job, main, ApiResource, FromQueryResult, Fr
 #[cfg(feature = "auth")]
 pub use syathir_auth as auth;
 #[cfg(feature = "auth")]
-pub use syathir_auth::RbacPolicy;
+pub use syathir_auth::{AccessPolicy, Authorizer, Gate, Policy, RbacPolicy};
 pub use syathir_core as core;
 pub use syathir_core::VERSION;
 #[cfg(feature = "feature")]
@@ -57,7 +57,7 @@ pub use syathir_orm::{
     fields, params, preload_belongs_to, preload_has_many, preload_many_to_many, Blueprint, ColumnDef, CursorPage,
     CursorPoint, CursorQuery, DbExec, FromRow as FromRowTrait, FromRowValue, IntoParam, IntoParams,
     KeysetPage, Migration, ModelQuery, Page, QueryBuilder, Record as RecordTrait, Row, RowExt,
-    RustMigrator, Schema, SchemaStatement, SimplePage, SqlExt, Tx, WhereGroup, MAX_PER_PAGE,
+    RustMigrator, Schema, SchemaStatement, SimplePage, SqlExt, TableBuilder, Tx, WhereGroup, MAX_PER_PAGE,
 };
 #[cfg(feature = "pipeline")]
 pub use syathir_core::pipeline;
@@ -75,8 +75,8 @@ pub use syathir_services::storage as storage;
 pub use syathir_core::validation as validation;
 #[cfg(feature = "validation")]
 pub use syathir_core::validation::{
-    validator, FormReq, FormRequest, FormRequestRejection, Validate, Validated, ValidatedForm,
-    ValidatedJson, ValidatedPath, ValidatedQuery, ValidationError, ValidationErrors,
+    validator, FormReq, FormRequest, FormRequestRejection, RequestGuard, Validate, Validated,
+    ValidatedForm, ValidatedJson, ValidatedPath, ValidatedQuery, ValidationError, ValidationErrors,
     ValidationRejection,
 };
 #[cfg(feature = "view")]
@@ -296,11 +296,12 @@ pub mod prelude {
     pub use syathir_auth::{
         auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie,
         require_active_user, require_auth, require_verified_email, extract_session_token,
-        generate_reset_token, hash_password, verify_password, verify_reset_token, Argon2Hasher,
-        Auth, AuthUser, Credentials, CurrentUser, Hasher, LoginThrottler, MaybeUser,
-        MemoryTokenStore, MemoryUserProvider, PermissionSpec, RbacPolicy, RequirePermission,
-        RequireRole, RoleSpec, SocialProvider, SocialUser, OAuth, ThrottleConfig, TokenStore,
-        Totp, User, UserProvider, UserRecord, JwksKey, JwksSet, SESSION_COOKIE_NAME,
+        generate_reset_token, hash_password, verify_password, verify_reset_token, AccessPolicy,
+        Argon2Hasher, Auth, AuthUser, Authorizer, Credentials, CurrentUser, Gate, Hasher,
+        LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, PermissionSpec, Policy,
+        RbacPolicy, RequirePermission, RequireRole, RoleSpec, SocialProvider, SocialUser, OAuth,
+        ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord, JwksKey, JwksSet,
+        SESSION_COOKIE_NAME,
     };
     #[cfg(all(feature = "auth", feature = "database-auth"))]
     pub use syathir_auth::{DatabaseTokenStore, DatabaseUserProvider, DEFAULT_USER_TABLE};
@@ -530,7 +531,8 @@ pub mod prelude {
     pub use syathir_services::mail::SmtpMailer;
     #[cfg(feature = "mail")]
     pub use syathir_services::mail::{
-        HttpMailProvider, HttpMailer, Mail, Mailable, Message, PendingMail, SmtpConfig,
+        HttpMailProvider, HttpMailer, Mail, MailDraft, MailTemplate, Mailable, Message,
+        PendingMail, SmtpConfig,
     };
     #[cfg(all(feature = "mail", feature = "queue"))]
     pub use syathir_services::mail::{register_mail_jobs, SendQueuedMailJob};
@@ -541,7 +543,7 @@ pub mod prelude {
         channels::{HttpWebhookChannel, TelegramChannel, WhatsAppChannel},
         Channel, CustomChannel, DatabaseChannel, DatabaseNotification,
         LogDatabase, LogWebhookChannel, MemoryDatabase, MemoryWebhookChannel, Notifiable,
-        Notification, Notifier, WebhookChannel,
+        Notification, Notifier, Recipient, WebhookChannel,
     };
     #[cfg(feature = "orm")]
     pub use syathir_orm::{
@@ -607,6 +609,7 @@ pub mod prelude {
         SoftDeleteQuery,
         SqlExt,
         Statement,
+        TableBuilder,
         TransactionTrait,
         TryGetable,
         Tx,
@@ -676,8 +679,8 @@ pub mod prelude {
     };
     #[cfg(feature = "validation")]
     pub use syathir_core::validation::{
-        validator, FormReq, FormRequest, FormRequestRejection, Password, Validate, Validated,
-        ValidatedForm, ValidatedJson, ValidatedPath, ValidatedQuery, ValidationBag,
+        validator, FormReq, FormRequest, FormRequestRejection, Password, RequestGuard, Validate,
+        Validated, ValidatedForm, ValidatedJson, ValidatedPath, ValidatedQuery, ValidationBag,
         ValidationError, ValidationErrors, ValidationRejection,
     };
     #[cfg(feature = "view")]

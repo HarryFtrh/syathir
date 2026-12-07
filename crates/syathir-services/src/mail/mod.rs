@@ -170,6 +170,9 @@ pub trait Mailable: Send + Sync {
     async fn envelope(&self) -> Result<Message>;
 }
 
+/// Syathir-native alias for [`Mailable`].
+pub use Mailable as MailTemplate;
+
 #[async_trait]
 impl Mailable for Message {
     async fn envelope(&self) -> Result<Message> {
@@ -251,6 +254,9 @@ pub struct PendingMail<'a> {
     mail: &'a Mail,
     message: Message,
 }
+
+/// Syathir-native alias for [`PendingMail`].
+pub type MailDraft<'a> = PendingMail<'a>;
 
 impl<'a> PendingMail<'a> {
     pub fn and_to(mut self, addr: impl Into<String>) -> Self {

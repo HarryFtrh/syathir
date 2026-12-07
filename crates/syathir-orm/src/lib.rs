@@ -31,7 +31,7 @@ pub use record::{
 };
 pub use row_ext::RowExt;
 pub use rules::DbRule;
-pub use schema::{Blueprint, ColumnDef, Migration, RustMigrator, Schema, SchemaStatement};
+pub use schema::{Blueprint, ColumnDef, Migration, RustMigrator, Schema, SchemaStatement, TableBuilder};
 pub use driver::Value as ParamValue;
 pub use syathir_core::Result as OrmResult;
 pub use syathir_macros::{FromQueryResult, FromRow as FromRowDerive};

@@ -10,7 +10,7 @@
 ## English
 
 ### Overview
-Syathir includes its own **Native ORM (`syathir-orm`)** built directly on **pure `sqlx 0.8`** for fast compilation, lean binaries, and Laravel-style ergonomics (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` Blueprint, `SqlExt`, and `DbExec` unified for `&Db` and `&Tx`). Drivers are configured via Cargo features on `syathir-orm`:
+Syathir includes its own **Native ORM (`syathir-orm`)** built directly on **pure `sqlx 0.8`** for fast compilation, lean binaries, and expressive ergonomics (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` `TableBuilder`/`Blueprint`, `SqlExt`, and `DbExec` unified for `&Db` and `&Tx`). Drivers are configured via Cargo features on `syathir-orm`:
 
 | Cargo Feature | Default | Example Connection Strings | Notes |
 |---|---|---|---|
@@ -103,7 +103,7 @@ let page = Product::query(&db)
 ## Bahasa Indonesia
 
 ### Gambaran Umum
-Syathir memiliki **Native ORM sendiri (`syathir-orm`)** yang dibangun langsung di atas **pure `sqlx 0.8`** untuk kompilasi cepat, binary ringan, dan penulisan ringkas gaya Laravel (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` Blueprint, `SqlExt`, serta `DbExec` menyatu untuk `&Db` & `&Tx`). Driver database dikonfigurasi melalui Cargo features pada `syathir-orm`:
+Syathir memiliki **Native ORM sendiri (`syathir-orm`)** yang dibangun langsung di atas **pure `sqlx 0.8`** untuk kompilasi cepat, binary ringan, dan penulisan yang ringkas dan ekspresif (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` `TableBuilder`/`Blueprint`, `SqlExt`, serta `DbExec` menyatu untuk `&Db` & `&Tx`). Driver database dikonfigurasi melalui Cargo features pada `syathir-orm`:
 
 | Feature Cargo | Default | Contoh Format URL Koneksi | Keterangan |
 |---|---|---|---|
