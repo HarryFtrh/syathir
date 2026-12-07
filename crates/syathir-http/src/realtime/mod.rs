@@ -1,6 +1,7 @@
 //! Real-time transport & pub/sub primitives: BroadcastHub, SSE, WebSocket, and channel protocol.
 
 pub mod broadcast;
+pub mod presence;
 pub mod protocol;
 pub mod sse;
 pub mod ws;
@@ -8,6 +9,7 @@ pub mod ws;
 #[cfg(feature = "redis")]
 pub use broadcast::RedisBroadcastClusterDriver;
 pub use broadcast::{BroadcastClusterDriver, BroadcastHub, BroadcastMessage, ClusterEnvelope};
+pub use presence::{PresenceDiff, PresenceMember, PresenceTracker};
 pub use protocol::{
     serve_realtime_ws_stream, RealtimeCommand, RealtimeServerFrame, RealtimeSession,
 };

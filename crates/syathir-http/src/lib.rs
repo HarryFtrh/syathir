@@ -63,6 +63,7 @@ pub use realtime::broadcast::RedisBroadcastClusterDriver;
 pub use realtime::broadcast::{
     BroadcastClusterDriver, BroadcastHub, BroadcastMessage, ClusterEnvelope,
 };
+pub use realtime::presence::{PresenceDiff, PresenceMember, PresenceTracker};
 pub use realtime::protocol::{
     serve_realtime_ws_stream, RealtimeCommand, RealtimeServerFrame, RealtimeSession,
 };

@@ -16,6 +16,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 
 mod check;
+mod deploy;
 mod docker;
 mod docs_server;
 mod env_crypto;
@@ -567,6 +568,52 @@ enum Commands {
     Search {
         #[command(subcommand)]
         action: Box<SearchCmd>,
+    },
+
+    /// Zero-downtime VPS deployment (`syathir deploy init | run | rollback`)
+    Deploy {
+        #[command(subcommand)]
+        action: Box<DeployCmd>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DeployCmd {
+    /// Generate starter `deploy.toml` configuration
+    Init {
+        /// Application name (defaults to current directory name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Overwrite existing deploy.toml
+        #[arg(long, short)]
+        force: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Build, upload, atomically swap binary, and verify `/readyz` (auto-rollback on failure)
+    Run {
+        /// Path to deploy.toml (default: deploy.toml)
+        #[arg(long, default_value = "deploy.toml")]
+        config: PathBuf,
+        /// Skip local `cargo build --release`
+        #[arg(long)]
+        skip_build: bool,
+        /// Print deployment plan without executing build or SSH commands
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Roll back remote VPS binary to `<binary>.prev`
+    Rollback {
+        /// Path to deploy.toml (default: deploy.toml)
+        #[arg(long, default_value = "deploy.toml")]
+        config: PathBuf,
+        /// Print rollback command without executing SSH
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
     },
 }
 
@@ -1558,6 +1605,28 @@ pub fn run() -> Result<()> {
         Commands::Search { action } => match *action {
             SearchCmd::Index { index, path } => search_index_cmd(&path, &index)?,
             SearchCmd::Flush { index, path } => pollster_run(search_flush_cmd(path, index))?,
+        },
+        Commands::Deploy { action } => match *action {
+            DeployCmd::Init { name, force, path } => {
+                let app_name = name.unwrap_or_else(|| {
+                    path.canonicalize()
+                        .ok()
+                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                        .unwrap_or_else(|| "app".to_string())
+                });
+                deploy::init_deploy_config(&path, &app_name, force)?;
+            }
+            DeployCmd::Run {
+                config,
+                skip_build,
+                dry_run,
+                path,
+            } => deploy::run_deploy(&path, &config, skip_build, dry_run)?,
+            DeployCmd::Rollback {
+                config,
+                dry_run,
+                path,
+            } => deploy::run_rollback(&path, &config, dry_run)?,
         },
     }
     Ok(())
@@ -4557,6 +4626,13 @@ mod tests {
         assert!(matches!(
             search_cli.command,
             Commands::Search { action } if matches!(*action, SearchCmd::Index { ref index, .. } if index == "products")
+        ));
+
+        let deploy_cli =
+            Cli::try_parse_from(["syathir", "deploy", "run", "--dry-run", "--skip-build"]).unwrap();
+        assert!(matches!(
+            deploy_cli.command,
+            Commands::Deploy { action } if matches!(*action, DeployCmd::Run { dry_run: true, skip_build: true, .. })
         ));
     }
 }
