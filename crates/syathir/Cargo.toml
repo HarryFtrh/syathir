@@ -156,4 +156,5 @@ tower = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+syathir = { path = ".", features = ["testing"] }
 tower = { workspace = true }

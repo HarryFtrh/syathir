@@ -29,6 +29,13 @@ pub struct BroadcastMessage {
     pub data: Value,
 }
 
+/// Envelope used on distributed Pub/Sub buses (e.g. Redis) to prevent self-echo loops.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClusterEnvelope {
+    pub origin_node: String,
+    pub message: BroadcastMessage,
+}
+
 /// Pluggable channel authorization strategy (for private-* and presence-* channels).
 #[async_trait]
 pub trait ChannelAuthorizer: Send + Sync {
@@ -64,17 +71,26 @@ pub struct RedisBroadcastClusterDriver {
     client: redis::Client,
     conn: Arc<tokio::sync::OnceCell<redis::aio::MultiplexedConnection>>,
     prefix: String,
+    node_id: String,
 }
 
 #[cfg(feature = "redis")]
 impl RedisBroadcastClusterDriver {
     pub fn new(redis_url: &str) -> std::result::Result<Self, String> {
+        Self::new_with_node_id(redis_url, uuid::Uuid::new_v4().to_string())
+    }
+
+    pub fn new_with_node_id(
+        redis_url: &str,
+        node_id: impl Into<String>,
+    ) -> std::result::Result<Self, String> {
         let client = redis::Client::open(redis_url)
             .map_err(|e| format!("Failed to open Redis client for broadcasting: {e}"))?;
         Ok(Self {
             client,
             conn: Arc::new(tokio::sync::OnceCell::new()),
             prefix: "syathir:broadcast".to_string(),
+            node_id: node_id.into(),
         })
     }
 
@@ -98,30 +114,47 @@ impl BroadcastClusterDriver for RedisBroadcastClusterDriver {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
         let topic = format!("{}:{}", self.prefix, channel);
-        let payload = serde_json::to_string(message).map_err(|e| e.to_string())?;
+        let envelope = ClusterEnvelope {
+            origin_node: self.node_id.clone(),
+            message: message.clone(),
+        };
+        let payload = serde_json::to_string(&envelope).map_err(|e| e.to_string())?;
         let _: () = conn.publish(topic, payload).await.map_err(|e| e.to_string())?;
         Ok(())
     }
 }
 
 /// Central multi-channel pub/sub broker.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct BroadcastHub {
+    node_id: String,
     channels: Arc<RwLock<HashMap<String, broadcast::Sender<BroadcastMessage>>>>,
     buffer_capacity: usize,
     authorizer: Option<Arc<dyn ChannelAuthorizer>>,
     cluster: Option<Arc<dyn BroadcastClusterDriver>>,
 }
 
+impl Default for BroadcastHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BroadcastHub {
-    /// Create a new broadcast hub with default buffer capacity.
+    /// Create a new broadcast hub with default buffer capacity and a unique cluster `node_id`.
     pub fn new() -> Self {
         Self {
+            node_id: uuid::Uuid::new_v4().to_string(),
             channels: Arc::new(RwLock::new(HashMap::new())),
             buffer_capacity: DEFAULT_CHANNEL_BUFFER_CAPACITY,
             authorizer: None,
             cluster: None,
         }
+    }
+
+    /// Unique identifier for this node (used to suppress self-echo on Redis Pub/Sub).
+    pub fn node_id(&self) -> &str {
+        &self.node_id
     }
 
     /// Set custom per-channel buffer capacity.
@@ -145,8 +178,66 @@ impl BroadcastHub {
     /// Enable Redis Pub/Sub cluster broadcasting with a Redis connection URL.
     #[cfg(feature = "redis")]
     pub fn with_redis_cluster(self, redis_url: &str) -> std::result::Result<Self, String> {
-        let driver = RedisBroadcastClusterDriver::new(redis_url)?;
+        let driver = RedisBroadcastClusterDriver::new_with_node_id(redis_url, self.node_id.clone())?;
         Ok(self.with_cluster(driver))
+    }
+
+    /// Spawn a resilient background Redis Pub/Sub subscriber (`PSUBSCRIBE syathir:broadcast:*`)
+    /// that relays events from peer nodes into this hub's local subscribers while ignoring
+    /// self-originated events (`origin_node == self.node_id`).
+    #[cfg(feature = "redis")]
+    pub fn spawn_redis_subscriber(
+        &self,
+        redis_url: impl Into<String>,
+    ) -> tokio::task::JoinHandle<()> {
+        use futures_util::StreamExt;
+        let hub = self.clone();
+        let url = redis_url.into();
+        tokio::spawn(async move {
+            let mut backoff_ms = 250u64;
+            loop {
+                match redis::Client::open(url.as_str()) {
+                    Ok(client) => match client.get_async_pubsub().await {
+                        Ok(mut pubsub) => {
+                            if let Err(e) = pubsub.psubscribe("syathir:broadcast:*").await {
+                                tracing::warn!(error = %e, "Redis broadcast PSUBSCRIBE failed");
+                            } else {
+                                backoff_ms = 250;
+                                let mut stream = pubsub.on_message();
+                                while let Some(msg) = stream.next().await {
+                                    if let Ok(payload) = msg.get_payload::<String>() {
+                                        if let Ok(env) = serde_json::from_str::<ClusterEnvelope>(&payload) {
+                                            if env.origin_node != hub.node_id {
+                                                let _ = hub
+                                                    .publish_local(
+                                                        &env.message.channel,
+                                                        &env.message.event,
+                                                        env.message.data,
+                                                    )
+                                                    .await;
+                                            }
+                                        } else if let Ok(raw) = serde_json::from_str::<BroadcastMessage>(&payload) {
+                                            let _ = hub
+                                                .publish_local(&raw.channel, &raw.event, raw.data)
+                                                .await;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "Redis broadcast pubsub connect failed");
+                        }
+                    },
+                    Err(e) => {
+                        tracing::error!(error = %e, "Invalid Redis broadcast URL");
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                backoff_ms = (backoff_ms * 2).min(10_000);
+            }
+        })
     }
 
     /// Check if channel requires authorization (prefixes `private-` or `presence-`).
@@ -166,7 +257,22 @@ impl BroadcastHub {
         }
     }
 
-    /// Publish an event and JSON payload to a named channel.
+    /// Publish an event ONLY to local subscribers on this node (does not re-broadcast to cluster).
+    pub async fn publish_local(&self, channel: &str, event: &str, data: Value) -> usize {
+        let msg = BroadcastMessage {
+            channel: channel.to_string(),
+            event: event.to_string(),
+            data,
+        };
+        let guard = self.channels.read().await;
+        if let Some(tx) = guard.get(channel) {
+            tx.send(msg).unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    /// Publish an event and JSON payload to a named channel (local + cluster if configured).
     pub async fn publish(&self, channel: &str, event: &str, data: Value) -> usize {
         let msg = BroadcastMessage {
             channel: channel.to_string(),

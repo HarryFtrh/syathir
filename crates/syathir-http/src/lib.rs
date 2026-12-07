@@ -29,6 +29,7 @@ pub mod problem;
 pub mod proxy_status;
 pub mod range;
 pub mod rate_limit;
+pub mod realtime;
 pub mod reporting;
 pub mod resource;
 pub mod response;
@@ -56,7 +57,10 @@ pub mod telemetry;
 pub use acme::{acme_challenge_router, AcmeChallengeStore, AcmeConfig};
 #[cfg(feature = "redis")]
 pub use broadcast::RedisBroadcastClusterDriver;
-pub use broadcast::{BroadcastClusterDriver, BroadcastHub, BroadcastMessage};
+pub use broadcast::{BroadcastClusterDriver, BroadcastHub, BroadcastMessage, ClusterEnvelope};
+pub use realtime::{
+    serve_realtime_ws_stream, RealtimeCommand, RealtimeServerFrame, RealtimeSession,
+};
 pub use cache_control::{CacheControl, WithCacheControl};
 pub use cache_status::{CacheStatus, WithCacheStatus, HEADER_CACHE_STATUS};
 pub use client::{Http, HttpClient, HttpClientError, HttpFake, HttpResponse, RecordedRequest};
