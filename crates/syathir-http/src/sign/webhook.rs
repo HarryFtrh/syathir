@@ -117,22 +117,15 @@ impl WebhookVerifier {
         Self::verify_hmac_sha256(secret.as_bytes(), payload, sig_hex)
     }
 
-    pub fn verify_midtrans(
-        server_key: &str,
-        order_id: &str,
-        status_code: &str,
-        gross_amount: &str,
-        signature_key_hex: &str,
-    ) -> bool {
+    pub fn verify_sha512_parts(parts: &[&[u8]], signature_hex: &str) -> bool {
         use subtle::ConstantTimeEq;
-        let Ok(sig_bytes) = hex::decode(signature_key_hex.trim()) else {
+        let Ok(sig_bytes) = hex::decode(signature_hex.trim()) else {
             return false;
         };
         let mut hasher = Sha512::new();
-        hasher.update(order_id.as_bytes());
-        hasher.update(status_code.as_bytes());
-        hasher.update(gross_amount.as_bytes());
-        hasher.update(server_key.as_bytes());
+        for part in parts {
+            hasher.update(part);
+        }
         let expected = hasher.finalize();
 
         bool::from(sig_bytes.as_slice().ct_eq(expected.as_slice()))
@@ -281,29 +274,33 @@ mod tests {
     }
 
     #[test]
-    fn test_midtrans_webhook_verification() {
-        let server_key = "SB-Mid-server-xyz123";
+    fn test_sha512_parts_webhook_verification() {
+        let secret = "wh-secret-xyz123";
         let order_id = "ORD-2026-0001";
         let status_code = "200";
         let gross_amount = "150000.00";
 
         let mut hasher = Sha512::new();
-        hasher.update(format!("{order_id}{status_code}{gross_amount}{server_key}").as_bytes());
+        hasher.update(format!("{order_id}{status_code}{gross_amount}{secret}").as_bytes());
         let valid_sig = hex::encode(hasher.finalize());
 
-        assert!(WebhookVerifier::verify_midtrans(
-            server_key,
-            order_id,
-            status_code,
-            gross_amount,
-            &valid_sig
+        assert!(WebhookVerifier::verify_sha512_parts(
+            &[
+                order_id.as_bytes(),
+                status_code.as_bytes(),
+                gross_amount.as_bytes(),
+                secret.as_bytes(),
+            ],
+            &valid_sig,
         ));
-        assert!(!WebhookVerifier::verify_midtrans(
-            server_key,
-            order_id,
-            status_code,
-            "999999.00",
-            &valid_sig
+        assert!(!WebhookVerifier::verify_sha512_parts(
+            &[
+                order_id.as_bytes(),
+                status_code.as_bytes(),
+                b"999999.00",
+                secret.as_bytes(),
+            ],
+            &valid_sig,
         ));
     }
 

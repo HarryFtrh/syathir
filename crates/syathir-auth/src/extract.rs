@@ -148,6 +148,48 @@ where
     }
 }
 
+pub trait PolicyRule: Send + Sync + 'static {
+    fn check(user: &User) -> bool;
+}
+
+#[macro_export]
+macro_rules! define_policy {
+    ($name:ident, |$user:ident| $body:expr) => {
+        pub struct $name;
+        impl $crate::PolicyRule for $name {
+            fn check($user: &$crate::User) -> bool {
+                $body
+            }
+        }
+    };
+}
+
+pub struct Authorized<P: PolicyRule>(pub User, std::marker::PhantomData<P>);
+
+impl<P: PolicyRule> Authorized<P> {
+    pub fn user(&self) -> &User {
+        &self.0
+    }
+}
+
+impl<S, P> FromRequestParts<S> for Authorized<P>
+where
+    S: Send + Sync,
+    P: PolicyRule,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() else {
+            return Err(unauthorized_response());
+        };
+        if !user.is_active || !P::check(user) {
+            return Err(forbidden_response());
+        }
+        Ok(Authorized(user.clone(), std::marker::PhantomData))
+    }
+}
+
 pub struct MaybeUser(pub Option<User>);
 
 impl<S> FromRequestParts<S> for AuthUser

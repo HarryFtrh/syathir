@@ -33,7 +33,7 @@ Syathir enforces strict compile-time and runtime protections out of the box:
 3. **SSRF DNS-Pinning & Redirect Protection**
    - Outbound HTTP clients (`HttpClient`, `HttpWebhookChannel`, `OAuth`) resolve and pin DNS via `syathir_core::proxy::resolve_safe_host`, blocking private/loopback/link-local IPs, `%`-encoded host bypasses, DNS rebinding, and unsafe redirects.
 4. **Constant-Time Cryptographic Verification**
-   - Signed URLs, temporary storage download/upload URLs, CSRF tokens, bearer tokens, and webhook verifiers (Stripe, GitHub, Midtrans, generic HMAC-SHA256) use constant-time byte comparisons (`hmac::Mac::verify_slice` / `syathir_core::proxy::constant_time_eq_bytes`) to prevent timing side-channels.
+   - Signed URLs, temporary storage download/upload URLs, CSRF tokens, bearer tokens, and webhook verifiers (Standard Webhooks, Stripe, GitHub, generic HMAC-SHA256 & SHA-512) use constant-time byte comparisons (`hmac::Mac::verify_slice` / `syathir_core::proxy::constant_time_eq_bytes`) to prevent timing side-channels.
 5. **Password Hashing, OAuth2 PKCE & Envelope Secret Encryption**
    - Passwords are hashed with **Argon2id** (`syathir-auth`), OAuth2 uses PKCE (`S256`) with strict `email_verified` verification, and `.env` files encrypted via `syathir env encrypt` use authenticated **AES-256-GCM** envelope encryption.
 6. **Storage Path Traversal & Windows NTFS 8.3 Alias Protection**

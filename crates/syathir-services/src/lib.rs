@@ -6,6 +6,8 @@ pub mod storage;
 pub mod cache;
 #[cfg(feature = "queue")]
 pub mod queue;
+#[cfg(feature = "queue")]
+pub mod workflow;
 #[cfg(feature = "schedule")]
 pub mod schedule;
 #[cfg(feature = "mail")]

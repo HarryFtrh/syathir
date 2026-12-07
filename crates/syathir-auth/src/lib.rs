@@ -26,8 +26,8 @@ pub use gate::{Ability, AccessPolicy, Authorizer, BeforeHook, Gate, Guard, Guest
 pub use user::{Authorizable, User};
 
 pub use extract::{
-    bearer_auth, require_active_user, require_auth, require_verified_email, AuthUser, CurrentUser,
-    MaybeUser, PermissionSpec, RequirePermission, RequireRole, RoleSpec,
+    bearer_auth, require_active_user, require_auth, require_verified_email, AuthUser, Authorized,
+    CurrentUser, MaybeUser, PermissionSpec, PolicyRule, RequirePermission, RequireRole, RoleSpec,
 };
 pub use syathir_core::IsolationScopes;
 pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};

@@ -7,6 +7,41 @@ pub use axum::routing::{
     any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,
 };
 
+pub fn encode_path_segment(value: &str) -> String {
+    urlencoding::encode(value).into_owned()
+}
+
+#[macro_export]
+macro_rules! define_routes {
+    (
+        $vis:vis mod $mod_name:ident {
+            $(
+                $const_name:ident / $fn_name:ident => $pattern:literal $( ( $($param:ident : $ty:ty),* $(,)? ) )?;
+            )*
+        }
+    ) => {
+        $vis mod $mod_name {
+            $(
+                pub const $const_name: &str = $pattern;
+                #[allow(dead_code)]
+                pub fn $fn_name($($($param: $ty),*)?) -> String {
+                    let _url = $pattern.to_string();
+                    $(
+                        $(
+                            let _encoded = $crate::routing::encode_path_segment(&$param.to_string());
+                            let _url = _url.replace(
+                                concat!("{", stringify!($param), "}"),
+                                &_encoded,
+                            );
+                        )*
+                    )?
+                    _url
+                }
+            )*
+        }
+    };
+}
+
 pub struct RouteGroup {
     prefix: String,
     router: Router,

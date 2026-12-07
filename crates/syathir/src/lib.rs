@@ -17,7 +17,9 @@ pub use syathir_macros::{controller, job, main, ApiResource, FromQueryResult, Fr
 #[cfg(feature = "auth")]
 pub use syathir_auth as auth;
 #[cfg(feature = "auth")]
-pub use syathir_auth::{AccessPolicy, Authorizer, Gate, Policy, RbacPolicy};
+pub use syathir_auth::{
+    define_policy, AccessPolicy, Authorized, Authorizer, Gate, Policy, PolicyRule, RbacPolicy,
+};
 pub use syathir_core as core;
 pub use syathir_core::VERSION;
 #[cfg(feature = "feature")]
@@ -32,6 +34,8 @@ pub use syathir_services::feature::{RedisFeatureDriver, DEFAULT_REDIS_FEATURE_PR
 pub use syathir_http as http;
 #[cfg(feature = "http")]
 pub use syathir_http::security;
+#[cfg(feature = "http")]
+pub use syathir_http::define_routes;
 #[cfg(feature = "http")]
 pub use syathir_http::{
     csv_response, xlsx_response, CsvBuilder, OpenApiBuilder, OpenApiOperation, OpenApiParam,
@@ -67,6 +71,8 @@ pub use syathir_orm::{
 pub use syathir_core::pipeline;
 #[cfg(feature = "queue")]
 pub use syathir_services::queue as queue;
+#[cfg(feature = "queue")]
+pub use syathir_services::workflow as workflow;
 #[cfg(feature = "resource")]
 pub use syathir_http::resource;
 #[cfg(feature = "schedule")]
@@ -290,16 +296,17 @@ pub mod prelude {
 
     #[cfg(feature = "auth")]
     pub use syathir_auth::{
-        auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie,
+        define_policy, auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie,
         extract_session_token, generate_email_verification_token, generate_magic_link_token,
         generate_reset_token, hash_password, require_active_user, require_auth,
         require_verified_email, verify_email_verification_token, verify_magic_link_token,
         verify_password, verify_reset_token, AccessPolicy, Argon2Hasher, Auth, AuthUser,
-        Authorizer, Credentials, CurrentUser, DeviceSession, Gate, Hasher,
+        Authorized, Authorizer, Credentials, CurrentUser, DeviceSession, Gate, Hasher,
         ImpersonationAuditEvent, ImpersonationContext, JwksKey, JwksSet, LoginThrottler, MaybeUser,
-        MemoryTokenStore, MemoryUserProvider, OAuth, PermissionSpec, Policy, RbacPolicy,
-        RequirePermission, RequireRole, RoleSpec, SessionRegistry, SocialProvider, SocialUser,
-        ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord, SESSION_COOKIE_NAME,
+        MemoryTokenStore, MemoryUserProvider, OAuth, PermissionSpec, Policy, PolicyRule,
+        RbacPolicy, RequirePermission, RequireRole, RoleSpec, SessionRegistry, SocialProvider,
+        SocialUser, ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord,
+        SESSION_COOKIE_NAME,
     };
     #[cfg(all(feature = "auth", feature = "database-auth"))]
     pub use syathir_auth::{DatabaseTokenStore, DatabaseUserProvider, DEFAULT_USER_TABLE};
@@ -328,6 +335,7 @@ pub mod prelude {
     pub use syathir_http::{
 
         any,
+        define_routes,
         delete,
         from_fn,
         from_fn_with_state,
@@ -653,6 +661,11 @@ pub mod prelude {
         JobChain, JobDispatchExt, JobMetadata, JobPayload, JobRegistry, MemoryQueue, PoolSnapshot,
         Queue, QueueStats, SupervisorRegistry, ThrottlesExceptions, WithoutOverlapping, Worker,
         WorkerPoolConfig, WorkerSupervisor,
+    };
+    #[cfg(feature = "queue")]
+    pub use syathir_services::workflow::{
+        MemoryWorkflowStore, WorkflowContext, WorkflowOutcome, WorkflowRunner, WorkflowState,
+        WorkflowStatus, WorkflowStore,
     };
 
     #[cfg(feature = "resource")]
