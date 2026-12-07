@@ -369,7 +369,14 @@ pub struct EntriesResponse {
 pub async fn inspector_api_entries(
     State(inspector): State<Arc<Inspector>>,
     Query(query): Query<EntriesQuery>,
-) -> Json<EntriesResponse> {
+) -> impl IntoResponse {
+    if syathir_core::is_production() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Not Found" })),
+        )
+            .into_response();
+    }
     let all = inspector.entries().await;
     let summary = inspector.summary().await;
 
@@ -404,6 +411,7 @@ pub async fn inspector_api_entries(
         entries: filtered,
         summary,
     })
+    .into_response()
 }
 
 /// Clears all entries from the Inspector recorder.

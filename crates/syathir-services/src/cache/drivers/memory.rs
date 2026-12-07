@@ -80,6 +80,15 @@ impl CacheDriver for MemoryDriver {
         Ok(store.remove(key).is_some())
     }
 
+    async fn pull(&self, key: &str) -> Result<Option<String>> {
+        let now = Instant::now();
+        let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
+        match store.remove(key) {
+            Some((val, expires_at)) if now < expires_at => Ok(Some(val)),
+            _ => Ok(None),
+        }
+    }
+
     async fn release_lock(&self, key: &str, owner: &str) -> Result<bool> {
         let now = Instant::now();
         let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
@@ -95,6 +104,12 @@ impl CacheDriver for MemoryDriver {
     async fn flush(&self) -> Result<()> {
         let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
         store.clear();
+        Ok(())
+    }
+
+    async fn flush_prefix(&self, prefix: &str) -> Result<()> {
+        let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
+        store.retain(|k, _| !k.starts_with(prefix));
         Ok(())
     }
 

@@ -86,7 +86,7 @@ impl DatabaseQueue {
     pub async fn ensure_table(&self) -> Result<()> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
 
         if !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(SyathirError::Config(format!(
@@ -199,7 +199,7 @@ impl DatabaseQueue {
         let seq = JOB_COUNTER.fetch_add(1, Ordering::SeqCst) % 10_000_000_000;
         let id = format!("job-{now:013}-{seq:010}-{}", &Uuid::new_v4().simple().to_string()[..12]);
         let backend = conn.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
 
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => {
@@ -276,7 +276,7 @@ impl DatabaseQueue {
         use syathir_orm::{Statement, TransactionTrait};
         let now = current_timestamp_ms() as i64;
         let cutoff = now.saturating_sub(self.visibility_timeout.as_millis() as i64);
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
 
         // MySQL does not support `UPDATE ... RETURNING` or target-table subqueries inside UPDATE;
@@ -427,7 +427,7 @@ impl DatabaseQueue {
     pub async fn ack(&self, id: &str) -> Result<()> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!("DELETE FROM {table} WHERE id = $1"),
             _ => format!("DELETE FROM {table} WHERE id = ?"),
@@ -448,7 +448,7 @@ impl DatabaseQueue {
     pub async fn fail(&self, id: &str, error: &str, delay_ms: Option<u64>) -> Result<()> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
 
         // Check if max_attempts is exceeded
         let query_sql = match backend {
@@ -512,7 +512,7 @@ impl DatabaseQueue {
     async fn move_to_failed(&self, id: &str, error: &str) -> Result<()> {
         use syathir_orm::{Statement, TransactionTrait};
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let insert_sql = if pg {
@@ -559,7 +559,7 @@ impl DatabaseQueue {
     pub async fn failed_jobs(&self, limit: u64) -> Result<Vec<FailedJob>> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let sql = if backend == syathir_orm::DatabaseBackend::Postgres {
             format!(
                 "SELECT id, queue, name, payload, attempts, max_attempts, error, failed_at FROM {table}_failed
@@ -619,7 +619,7 @@ impl DatabaseQueue {
     pub async fn retry_failed(&self, id: &str) -> Result<bool> {
         use syathir_orm::{Statement, TransactionTrait};
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let insert_sql = if pg {
@@ -671,7 +671,7 @@ impl DatabaseQueue {
     pub async fn flush_failed(&self) -> Result<u64> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => {
                 format!("DELETE FROM {table}_failed WHERE queue = $1")
@@ -724,7 +724,7 @@ impl DatabaseQueue {
     pub async fn count(&self) -> Result<usize> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => {
                 format!("SELECT COUNT(*) AS total FROM {table} WHERE queue = $1")
@@ -802,7 +802,7 @@ impl Queue for DatabaseQueue {
     async fn stats(&self) -> Result<QueueStats> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let now = current_timestamp_ms() as i64;
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 

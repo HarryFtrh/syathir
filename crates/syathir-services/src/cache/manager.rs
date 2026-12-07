@@ -159,16 +159,22 @@ impl Cache {
         self.set(key, value, Duration::from_secs(secs)).await
     }
 
-    /// Retrieve and immediately delete a cached value (useful for one-time tokens / OTPs).
+    /// Atomically retrieve and immediately delete a cached value (useful for one-time tokens / OTPs).
     pub async fn pull<T>(&self, key: &str) -> Result<Option<T>>
     where
         T: DeserializeOwned,
     {
-        let val = self.get::<T>(key).await?;
-        if val.is_some() {
-            let _ = self.forget(key).await;
+        let full_key = self.prefixed_key(key);
+        let Some(raw) = self.driver.pull(&full_key).await? else {
+            return Ok(None);
+        };
+        let entry: CacheEntry<T> = serde_json::from_str(&raw)
+            .map_err(|e| SyathirError::Internal(format!("Cache deserialize failed: {e}")))?;
+        if entry.is_fresh() || entry.is_stale_allowed() {
+            Ok(Some(entry.value))
+        } else {
+            Ok(None)
         }
-        Ok(val)
     }
 
     /// Shorthand for `remember(key, Duration::from_secs(secs), fetcher)`.
@@ -362,9 +368,16 @@ impl Cache {
         self.driver.delete(&full_key).await
     }
 
-    /// Clear all keys.
+    /// Clear all keys belonging to this cache view.
+    ///
+    /// When called on a scoped/tenant cache (e.g. `cache.for_tenant("acme").flush()`),
+    /// only keys under that tenant's prefix are removed.
     pub async fn flush(&self) -> Result<()> {
-        self.driver.flush().await
+        if self.prefix.is_empty() {
+            self.driver.flush().await
+        } else {
+            self.driver.flush_prefix(&format!("{}:", self.prefix)).await
+        }
     }
 
     /// Create a tenant-isolated cache view (`tenant:<tenant_id>` prefix).

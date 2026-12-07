@@ -301,9 +301,10 @@ fn base32_decode(s: &str) -> Option<Vec<u8>> {
         if c == '=' {
             break;
         }
-        let val = match c.to_ascii_uppercase() {
-            'A'..='Z' => (c as u8 - b'A') as u64,
-            '2'..='7' => (c as u8 - b'2' + 26) as u64,
+        let upper = c.to_ascii_uppercase();
+        let val = match upper {
+            'A'..='Z' => (upper as u8 - b'A') as u64,
+            '2'..='7' => (upper as u8 - b'2' + 26) as u64,
             _ => return None,
         };
 

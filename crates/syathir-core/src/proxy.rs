@@ -151,22 +151,10 @@ pub fn extract_client_ip_from_headers(
         return peer.to_string();
     }
 
-    // 1. Peer is a trusted proxy: inspect RFC 7239 Forwarded header
-    if let Some(fwd) = forwarded {
-        let ips = parse_rfc7239_forwarded(fwd);
-        if !ips.is_empty() {
-            for parsed in ips.iter().rev() {
-                if !is_trusted_proxy(parsed, trusted_proxies) {
-                    return parsed.to_string();
-                }
-            }
-            if let Some(first) = ips.first() {
-                return first.to_string();
-            }
-        }
-    }
-
-    // 2. Peer is a trusted proxy: inspect legacy X-Forwarded-For
+    // 1. Peer is a trusted proxy: inspect X-Forwarded-For FIRST.
+    // Most reverse proxies (Nginx, Cloudflare, AWS ALB) append to X-Forwarded-For while
+    // forwarding client-supplied RFC 7239 `Forwarded` headers untouched; prioritizing XFF
+    // prevents clients from spoofing `Forwarded` to override the proxy's real client IP.
     if let Some(xff) = x_forwarded_for {
         let ips: Vec<&str> = xff.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
         // Traverse backwards from nearest hop to client
@@ -187,6 +175,21 @@ pub fn extract_client_ip_from_headers(
         if let Some(first) = ips.first() {
             if let Ok(parsed) = first.parse::<IpAddr>() {
                 return parsed.to_string();
+            }
+        }
+    }
+
+    // 2. Peer is a trusted proxy: fall back to RFC 7239 Forwarded header when XFF is absent
+    if let Some(fwd) = forwarded {
+        let ips = parse_rfc7239_forwarded(fwd);
+        if !ips.is_empty() {
+            for parsed in ips.iter().rev() {
+                if !is_trusted_proxy(parsed, trusted_proxies) {
+                    return parsed.to_string();
+                }
+            }
+            if let Some(first) = ips.first() {
+                return first.to_string();
             }
         }
     }
@@ -218,6 +221,106 @@ pub fn extract_client_ip(
         trusted_proxies,
         fallback,
     )
+}
+
+/// Check whether an IP address is private, loopback, link-local, or otherwise non-public (SSRF risk).
+pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                // CGNAT 100.64.0.0/10
+                || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped_v4) = v6.to_ipv4_mapped() {
+                return is_private_or_reserved_ip(&IpAddr::V4(mapped_v4));
+            }
+            let segs = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Unique local fc00::/7
+                || (segs[0] & 0xfe00) == 0xfc00
+                // Link-local fe80::/10
+                || (segs[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Validate an outbound HTTP(S) URL against common SSRF vectors (loopback, RFC1918, cloud metadata,
+/// IPv4-mapped IPv6, numeric/hex IP tricks, and non-HTTP schemes).
+pub fn validate_outbound_url(raw_url: &str) -> crate::Result<()> {
+    let trimmed = raw_url.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .ok_or_else(|| {
+            crate::SyathirError::Validation(
+                "SSRF protection: only http:// and https:// URLs are allowed".into(),
+            )
+        })?;
+
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(crate::SyathirError::Validation(
+            "SSRF protection: invalid or credentialed URL authority".into(),
+        ));
+    }
+
+    let host = if authority.starts_with('[') {
+        authority
+            .find(']')
+            .map(|idx| &authority[1..idx])
+            .ok_or_else(|| {
+                crate::SyathirError::Validation("SSRF protection: malformed IPv6 host".into())
+            })?
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower == "metadata.google.internal"
+    {
+        return Err(crate::SyathirError::Validation(format!(
+            "SSRF protection: blocked internal/local hostname '{host}'"
+        )));
+    }
+
+    // Reject single-integer or hex/octal obfuscated IPv4 literals (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+    if lower.chars().all(|c| c.is_ascii_digit())
+        || lower.starts_with("0x")
+        || lower
+            .split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_hexdigit() || c == 'x'))
+            && lower
+                .split('.')
+                .any(|p| p.starts_with("0x") || (p.len() > 1 && p.starts_with('0')))
+    {
+        return Err(crate::SyathirError::Validation(format!(
+            "SSRF protection: obfuscated IP host '{host}' is not allowed"
+        )));
+    }
+
+    if let Ok(ip) = lower.parse::<IpAddr>() {
+        if is_private_or_reserved_ip(&ip) {
+            return Err(crate::SyathirError::Validation(format!(
+                "SSRF protection: private/reserved IP address '{ip}' is blocked"
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -329,18 +432,29 @@ mod tests {
         let trusted: Vec<String> = vec!["10.0.0.1".into(), "127.0.0.1".into()];
         let peer: IpAddr = "10.0.0.1".parse().unwrap();
 
-        // Standard RFC 7239 Forwarded header
+        // Standard RFC 7239 Forwarded header (when XFF is absent)
         let fwd = "for=192.0.2.60;proto=http;by=203.0.113.43, for=198.51.100.17";
         let resolved = extract_client_ip_from_headers(
             Some(peer),
             Some(fwd),
-            Some("192.0.2.99"), // XFF should be bypassed in favor of Forwarded
+            None,
             None,
             &trusted,
             "fallback",
         );
         // Rightmost non-trusted IP in Forwarded is 198.51.100.17
         assert_eq!(resolved, "198.51.100.17");
+
+        // When XFF is present, XFF takes precedence so spoofed Forwarded cannot override it
+        let resolved_xff = extract_client_ip_from_headers(
+            Some(peer),
+            Some(fwd),
+            Some("192.0.2.99"),
+            None,
+            &trusted,
+            "fallback",
+        );
+        assert_eq!(resolved_xff, "192.0.2.99");
 
         // IPv6 and quoted with port in Forwarded
         let fwd_v6 = "for=\"[2001:db8:cafe::17]:4711\"";

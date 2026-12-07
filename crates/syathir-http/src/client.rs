@@ -292,11 +292,12 @@ impl HttpFake {
     }
 }
 
-/// Ergonomic HTTP Client.
+/// Ergonomic HTTP Client with built-in SSRF protection.
 #[derive(Clone)]
 pub struct HttpClient {
     inner: reqwest::Client,
     fake: Option<Arc<HttpFake>>,
+    allow_private_ips: bool,
 }
 
 impl Default for HttpClient {
@@ -306,13 +307,23 @@ impl Default for HttpClient {
 }
 
 impl HttpClient {
-    /// Create a standard production HTTP client.
+    /// Create a standard production HTTP client (blocks private/loopback/metadata IPs by default).
     pub fn new() -> Self {
         let inner = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_default();
-        Self { inner, fake: None }
+        Self {
+            inner,
+            fake: None,
+            allow_private_ips: false,
+        }
+    }
+
+    /// Explicitly allow requests to loopback/private network addresses (e.g. local dev or internal microservices).
+    pub fn allow_private_ips(mut self, allow: bool) -> Self {
+        self.allow_private_ips = allow;
+        self
     }
 
     /// Create a testing HTTP client bound to a fake recorder.
@@ -321,6 +332,7 @@ impl HttpClient {
         let client = Self {
             inner: reqwest::Client::new(),
             fake: Some(fake.clone()),
+            allow_private_ips: true,
         };
         (client, fake)
     }
@@ -509,6 +521,13 @@ impl RequestBuilder {
                 body: self.body.clone(),
             };
             return fake.handle(req);
+        }
+
+        // SSRF guard before issuing real outbound network requests
+        if !self.client.allow_private_ips {
+            if let Err(e) = syathir_core::proxy::validate_outbound_url(&self.url) {
+                return Err(HttpClientError::Network(e.to_string()));
+            }
         }
 
         // Real network call via reqwest

@@ -296,7 +296,7 @@ pub fn render_queue_dashboard_html_full(
                     <td class="px-6 py-4 text-xs text-rose-300 font-mono truncate max-w-xs" title="{error}">{error}</td>
                     <td class="px-6 py-4 text-xs text-slate-400">{failed_at}</td>
                     <td class="px-6 py-4 text-right space-x-2">
-                        <button onclick="retryJob('{job_id}')" class="px-3 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium shadow transition-colors">
+                        <button data-job-id="{job_id}" onclick="retryJob(this.dataset.jobId)" class="px-3 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium shadow transition-colors">
                             Retry
                         </button>
                     </td>

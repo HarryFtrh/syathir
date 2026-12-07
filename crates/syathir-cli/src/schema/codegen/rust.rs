@@ -363,10 +363,15 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
             continue;
         }
         if f.scope.is_some() || col == "tenant_id" || col == "location_id" {
-            // Default scope columns to 1 unless overridden by middleware/RLS
-            insert_lines.push(format!(
-                r#"        cols.push("{col}"); values.push(Value::from(1i64));"#
-            ));
+            if col == "tenant_id" {
+                insert_lines.push(
+                    r#"        cols.push("tenant_id"); values.push(Value::from(tenant_id));"#.to_string(),
+                );
+            } else {
+                insert_lines.push(format!(
+                    r#"        cols.push("{col}"); values.push(Value::from(tenant_id));"#
+                ));
+            }
             continue;
         }
 
@@ -466,6 +471,78 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
         format!("DELETE FROM {table_name} WHERE {primary_field} = {{ph}}")
     };
 
+    let has_tenant_col = model
+        .fields
+        .iter()
+        .any(|f| f.name == "tenant_id" || f.scope.is_some());
+    let select_cols_joined = select_cols.join(", ");
+
+    let (
+        tenant_extractor_param,
+        tenant_extractor_store_param,
+        tenant_id_resolve,
+        index_query_block,
+        show_query_block,
+        update_where_block,
+        destroy_query_block,
+    ) = if has_tenant_col {
+        let tenant_col = model
+            .fields
+            .iter()
+            .find(|f| f.name == "tenant_id" || f.scope.is_some())
+            .map(|f| f.name.as_str())
+            .unwrap_or("tenant_id");
+        let idx_blk = format!(
+            "        let t_ph = Self::placeholder(backend, 1);\n        let sql = format!(\"SELECT {select_cols_joined} FROM {table_name} WHERE {tenant_col} = {{t_ph}}{soft_delete_and} ORDER BY {primary_field} DESC LIMIT 100\");\n        let rows = db.query_all(&sql, vec![Value::from(tenant_id)]).await?;\n"
+        );
+        let show_blk = format!(
+            "        let t_ph = Self::placeholder(backend, 2);\n        let sql = format!(\"SELECT {select_cols_joined} FROM {table_name} WHERE {primary_field} = {{ph}} AND {tenant_col} = {{t_ph}}{soft_delete_and} LIMIT 1\");\n        let bind_values = vec![Value::from(id), Value::from(tenant_id)];\n"
+        );
+        let upd_blk = format!(
+            "        let t_ph = Self::placeholder(backend, values.len() + 1);\n        values.push(Value::from(tenant_id));\n        let sql = format!(\"UPDATE {table_name} SET {{}} WHERE {primary_field} = {{id_ph}} AND {tenant_col} = {{t_ph}}{soft_delete_and}\", sets.join(\", \"));\n"
+        );
+        let del_blk = if has_soft_deletes {
+            format!(
+                "        let t_ph = Self::placeholder(backend, 2);\n        let sql = format!(\"UPDATE {table_name} SET deleted_at = CURRENT_TIMESTAMP WHERE {primary_field} = {{ph}} AND {tenant_col} = {{t_ph}} AND deleted_at IS NULL\");\n        let bind_values = vec![Value::from(id), Value::from(tenant_id)];\n"
+            )
+        } else {
+            format!(
+                "        let t_ph = Self::placeholder(backend, 2);\n        let sql = format!(\"DELETE FROM {table_name} WHERE {primary_field} = {{ph}} AND {tenant_col} = {{t_ph}}\");\n        let bind_values = vec![Value::from(id), Value::from(tenant_id)];\n"
+            )
+        };
+        (
+            ", tenant: syathir::http::scope::ScopeContext<syathir::http::scope::TenantScope>".to_string(),
+            "        tenant: syathir::http::scope::ScopeContext<syathir::http::scope::TenantScope>,\n".to_string(),
+            "        let tenant_id: i64 = tenant.id.parse().map_err(|_| ApiError::forbidden(\"Invalid tenant scope\"))?;\n".to_string(),
+            idx_blk,
+            show_blk,
+            upd_blk,
+            del_blk,
+        )
+    } else {
+        let idx_blk = format!(
+            "        let sql = \"SELECT {select_cols_joined} FROM {table_name}{soft_delete_where} ORDER BY {primary_field} DESC LIMIT 100\";\n        let rows = db.query_all(sql, ()).await?;\n"
+        );
+        let show_blk = format!(
+            "        let sql = format!(\"SELECT {select_cols_joined} FROM {table_name} WHERE {primary_field} = {{ph}}{soft_delete_and} LIMIT 1\");\n        let bind_values = vec![Value::from(id)];\n"
+        );
+        let upd_blk = format!(
+            "        let sql = format!(\"UPDATE {table_name} SET {{}} WHERE {primary_field} = {{id_ph}}{soft_delete_and}\", sets.join(\", \"));\n"
+        );
+        let del_blk = format!(
+            "        let sql = format!(\"{delete_sql_template}\");\n        let bind_values = vec![Value::from(id)];\n"
+        );
+        (
+            String::new(),
+            String::new(),
+            String::new(),
+            idx_blk,
+            show_blk,
+            upd_blk,
+            del_blk,
+        )
+    };
+
     let stub = manager.load_stub("rust/controller.rs.stub");
     let mut vars = HashMap::new();
     vars.insert("ControllerName", ctrl_name);
@@ -480,13 +557,20 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
     vars.insert("PkField", primary_field.clone());
     vars.insert("PrimaryKeyField", primary_field);
     vars.insert("TableName", table_name.clone());
-    vars.insert("SelectColumns", select_cols.join(", "));
+    vars.insert("SelectColumns", select_cols_joined);
     vars.insert("RowToJsonFields", row_to_json_lines.join("\n"));
     vars.insert("InsertBindBlock", insert_lines.join("\n"));
     vars.insert("UpdateBindBlock", update_lines.join("\n"));
     vars.insert("SoftDeleteWhere", soft_delete_where.to_string());
     vars.insert("SoftDeleteAnd", soft_delete_and.to_string());
     vars.insert("DeleteSqlTemplate", delete_sql_template);
+    vars.insert("TenantExtractorParam", tenant_extractor_param);
+    vars.insert("TenantExtractorStoreParam", tenant_extractor_store_param);
+    vars.insert("TenantIdResolve", tenant_id_resolve);
+    vars.insert("IndexQueryBlock", index_query_block);
+    vars.insert("ShowQueryBlock", show_query_block);
+    vars.insert("UpdateWhereBlock", update_where_block);
+    vars.insert("DestroyQueryBlock", destroy_query_block);
 
     StubManager::render(&stub, &vars)
 }

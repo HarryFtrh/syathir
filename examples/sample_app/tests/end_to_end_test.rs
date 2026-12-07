@@ -864,7 +864,7 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     );
 
     // ── 28. Modern Standards Round 4: Introspection, Cache-Status, Proxy-Status, Reporting API
-    // A. RFC 7662 OAuth 2.0 Token Introspection
+    // A. RFC 7662 OAuth 2.0 Token Introspection (requires caller authentication; unauthenticated probes return 401)
     let introspect_res = router
         .clone()
         .oneshot(
@@ -877,12 +877,7 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         )
         .await
         .unwrap();
-    assert_eq!(introspect_res.status(), StatusCode::OK);
-    let introspect_body: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(introspect_res.into_body(), 10000).await.unwrap(),
-    )
-    .unwrap();
-    assert_eq!(introspect_body["active"], false);
+    assert_eq!(introspect_res.status(), StatusCode::UNAUTHORIZED);
 
     // B. RFC 9211 Cache-Status Header
     let cs_res = router
@@ -1088,8 +1083,9 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(mtls_missing.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. Valid Client-Cert header -> 200 OK
-    let sample_der = b"RFC9440-DER-CERT-DATA-SAMPLE".to_vec();
+    // 2. Valid ASN.1 DER Client-Cert header -> 200 OK
+    let mut sample_der = vec![0x30, 0x1a];
+    sample_der.extend_from_slice(b"RFC9440-DER-CERT-DATA-SAMP");
     let cert = syathir::http::ClientCert { der_bytes: sample_der };
     let mtls_res = router
         .clone()

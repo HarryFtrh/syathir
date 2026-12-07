@@ -51,8 +51,16 @@ impl Argon2Hasher {
     }
 }
 
+/// Maximum password length accepted by Argon2id hashing/verification (DoS protection).
+pub const MAX_PASSWORD_LEN: usize = 1024;
+
 impl Hasher for Argon2Hasher {
     fn hash(&self, password: &str) -> Result<String> {
+        if password.len() > MAX_PASSWORD_LEN {
+            return Err(SyathirError::Validation(format!(
+                "Password exceeds maximum allowed length of {MAX_PASSWORD_LEN} bytes"
+            )));
+        }
         let argon2 = Argon2::new(
             argon2::Algorithm::Argon2id,
             argon2::Version::V0x13,
@@ -66,6 +74,9 @@ impl Hasher for Argon2Hasher {
     }
 
     fn verify(&self, hash_or_plain: &str, password: &str) -> bool {
+        if password.len() > MAX_PASSWORD_LEN {
+            return false;
+        }
         if hash_or_plain.starts_with("$argon2") {
             if let Ok(parsed_hash) = PasswordHash::new(hash_or_plain) {
                 let argon2 = Argon2::new(
@@ -97,6 +108,30 @@ pub fn hash_password(password: &str) -> Result<String> {
 /// Verify a plaintext password against an Argon2id hash (or constant-time fallback).
 pub fn verify_password(hash_or_plain: &str, password: &str) -> bool {
     Argon2Hasher::default().verify(hash_or_plain, password)
+}
+
+/// Async non-blocking wrapper for [`hash_password`] that offloads Argon2id CPU work
+/// onto Tokio's blocking thread pool.
+pub async fn hash_password_async(password: String) -> Result<String> {
+    if password.len() > MAX_PASSWORD_LEN {
+        return Err(SyathirError::Validation(format!(
+            "Password exceeds maximum allowed length of {MAX_PASSWORD_LEN} bytes"
+        )));
+    }
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|e| SyathirError::Config(format!("password hashing task failed: {e}")))?
+}
+
+/// Async non-blocking wrapper for [`verify_password`] that offloads Argon2id CPU work
+/// onto Tokio's blocking thread pool.
+pub async fn verify_password_async(hash_or_plain: String, password: String) -> bool {
+    if password.len() > MAX_PASSWORD_LEN {
+        return false;
+    }
+    tokio::task::spawn_blocking(move || verify_password(&hash_or_plain, &password))
+        .await
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

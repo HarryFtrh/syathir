@@ -415,7 +415,14 @@ pub fn format_default_clause(def_val: &ResolvedDefault, dialect: &dyn SqlDialect
                 "FALSE".to_string()
             }
         }
-        ResolvedDefault::String(s) => format!("'{s}'"),
+        ResolvedDefault::String(s) => {
+            let escaped = if dialect.name() == "mysql" {
+                s.replace('\\', "\\\\").replace('\'', "''")
+            } else {
+                s.replace('\'', "''")
+            };
+            format!("'{escaped}'")
+        }
         ResolvedDefault::Uuid => {
             if dialect.name() == "postgres" {
                 "gen_random_uuid()".to_string()

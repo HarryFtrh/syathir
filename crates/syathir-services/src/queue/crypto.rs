@@ -97,6 +97,18 @@ pub fn encrypt_payload(plaintext: &str) -> Result<String> {
     encrypt_payload_with_secret(plaintext, &secret)
 }
 
+/// Strictly decrypt a `SYQENC1:` job payload using `APP_KEY` (fail-closed in production).
+/// Rejects plaintext payloads to prevent downgrade attacks on encrypted job handlers.
+pub fn decrypt_payload_strict(payload: &str) -> Result<String> {
+    if !is_encrypted_payload(payload) {
+        return Err(SyathirError::Validation(
+            "Unencrypted queue payload rejected by encrypted handler".into(),
+        ));
+    }
+    let secret = resolve_queue_secret()?;
+    decrypt_payload_with_secret(payload, &secret)
+}
+
 /// Decrypt a job payload using `APP_KEY` (fail-closed in production).
 /// If the payload is plaintext (does not start with `SYQENC1:`), returns it unchanged for
 /// backward-compatible rolling upgrades.

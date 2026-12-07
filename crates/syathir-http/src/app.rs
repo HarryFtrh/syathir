@@ -857,13 +857,23 @@ impl App {
     }
 
     /// Explicitly configure CORS with allowed origins (supports exact origins and `https://*.kiri.local` subdomain wildcards).
+    ///
+    /// Security: wildcard `"*"` never enables `Access-Control-Allow-Credentials: true`
+    /// to prevent credentialed cross-origin data theft.
     pub fn with_cors_origins(self, origins: &[&str]) -> Self {
         use tower_http::cors::CorsLayer;
+
+        let has_wildcard = origins.iter().any(|o| o.trim() == "*");
+        if has_wildcard && syathir_core::is_production() {
+            tracing::error!(
+                "SECURITY WARNING: with_cors_origins(&[\"*\"]) in production disables credentials; specify explicit origins instead."
+            );
+        }
 
         let patterns: Arc<Vec<String>> =
             Arc::new(origins.iter().map(|s| (*s).to_string()).collect());
 
-        let layer = CorsLayer::new()
+        let mut layer = CorsLayer::new()
             .allow_origin(tower_http::cors::AllowOrigin::predicate(
                 move |origin: &HeaderValue, _req_parts| {
                     origin
@@ -873,8 +883,11 @@ impl App {
                 },
             ))
             .allow_methods(tower_http::cors::AllowMethods::mirror_request())
-            .allow_headers(tower_http::cors::AllowHeaders::mirror_request())
-            .allow_credentials(true);
+            .allow_headers(tower_http::cors::AllowHeaders::mirror_request());
+
+        if !has_wildcard {
+            layer = layer.allow_credentials(true);
+        }
 
         self.layer(layer)
     }

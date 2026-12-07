@@ -130,6 +130,12 @@ where
         })?;
 
         let mut form = MultipartForm::default();
+        const MAX_MULTIPART_FIELDS: usize = 200;
+        let max_total_bytes = config.max_file_size.saturating_mul(4).max(20 * 1024 * 1024);
+        let max_total_memory_bytes = config.memory_threshold.saturating_mul(4).max(10 * 1024 * 1024);
+        let mut field_count: usize = 0;
+        let mut cumulative_total_bytes: usize = 0;
+        let mut cumulative_memory_bytes: usize = 0;
 
         while let Some(mut field) = multipart.next_field().await.map_err(|e| {
             (
@@ -141,6 +147,17 @@ where
             )
                 .into_response()
         })? {
+            field_count += 1;
+            if field_count > MAX_MULTIPART_FIELDS {
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    axum::Json(json!({
+                        "success": false,
+                        "message": format!("Multipart request exceeds maximum field count of {MAX_MULTIPART_FIELDS}")
+                    })),
+                )
+                    .into_response());
+            }
             let field_name = field.name().unwrap_or("").to_string();
             let file_name = field.file_name().map(|s| s.to_string());
             let content_type = field.content_type().map(|s| s.to_string());
@@ -161,9 +178,10 @@ where
                     )
                         .into_response()
                 })? {
-                    total_size += chunk.len();
+                    total_size = total_size.saturating_add(chunk.len());
+                    cumulative_total_bytes = cumulative_total_bytes.saturating_add(chunk.len());
 
-                    if total_size > config.max_file_size {
+                    if total_size > config.max_file_size || cumulative_total_bytes > max_total_bytes {
                         if let Some((_, ref temp_path)) = spooled_file {
                             let _ = tokio::fs::remove_file(temp_path).await;
                         }
@@ -172,8 +190,8 @@ where
                             axum::Json(json!({
                                 "success": false,
                                 "message": format!(
-                                    "Uploaded file exceeds maximum allowed size of {} bytes",
-                                    config.max_file_size
+                                    "Uploaded payload exceeds maximum allowed size (file max: {} bytes, total max: {} bytes)",
+                                    config.max_file_size, max_total_bytes
                                 )
                             })),
                         )
@@ -191,7 +209,9 @@ where
                             )
                                 .into_response()
                         })?;
-                    } else if buffer.len() + chunk.len() > config.memory_threshold {
+                    } else if buffer.len() + chunk.len() > config.memory_threshold
+                        || cumulative_memory_bytes.saturating_add(buffer.len() + chunk.len()) > max_total_memory_bytes
+                    {
                         // Exceeded memory threshold -> Spool into temporary disk file
                         let temp_path = if let Some(ref dir) = config.spool_dir {
                             dir.join(format!("syathir_upload_{}.tmp", uuid::Uuid::new_v4()))
@@ -265,6 +285,7 @@ where
                         path,
                     )
                 } else {
+                    cumulative_memory_bytes = cumulative_memory_bytes.saturating_add(buffer.len());
                     UploadedFile::memory(field_name.clone(), file_name, content_type, buffer)
                 };
 
@@ -282,12 +303,17 @@ where
                     )
                         .into_response()
                 })? {
-                    if field_bytes.len() + chunk.len() > MAX_FIELD_BYTES {
+                    cumulative_total_bytes = cumulative_total_bytes.saturating_add(chunk.len());
+                    cumulative_memory_bytes = cumulative_memory_bytes.saturating_add(chunk.len());
+                    if field_bytes.len() + chunk.len() > MAX_FIELD_BYTES
+                        || cumulative_total_bytes > max_total_bytes
+                        || cumulative_memory_bytes > max_total_memory_bytes
+                    {
                         return Err((
                             StatusCode::PAYLOAD_TOO_LARGE,
                             axum::Json(json!({
                                 "success": false,
-                                "message": format!("Form field '{field_name}' exceeds maximum allowed size of 1MB")
+                                "message": format!("Form field '{field_name}' exceeds maximum allowed size")
                             })),
                         )
                             .into_response());

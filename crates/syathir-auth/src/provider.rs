@@ -43,7 +43,11 @@ pub trait UserProvider: Send + Sync {
     async fn find_by_id(&self, id: i64) -> Result<Option<User>>;
 
     async fn verify_password(&self, record: &UserRecord, password: &str) -> Result<bool> {
-        Ok(crate::hasher::verify_password(&record.password, password))
+        Ok(crate::hasher::verify_password_async(
+            record.password.clone(),
+            password.to_string(),
+        )
+        .await)
     }
 
     /// Update user password hash. Default returns false (unsupported).

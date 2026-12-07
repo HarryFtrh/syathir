@@ -110,13 +110,21 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
         categorized.entry(&doc.category).or_default().push(doc);
     }
 
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;")
+    };
+
     let mut sidebar_html = String::new();
     for (category, items) in categorized {
         sidebar_html.push_str(&format!(
             r#"<div class="mb-6">
                 <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2 px-3">{}</h3>
                 <ul class="space-y-1">"#,
-            category
+            esc(category)
         ));
         for item in items {
             let is_active = item.slug == active_slug;
@@ -131,19 +139,14 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
                         {}
                     </a>
                 </li>"#,
-                item.slug, active_class, item.title
+                esc(&item.slug),
+                active_class,
+                esc(&item.title)
             ));
         }
         sidebar_html.push_str("</ul></div>");
     }
 
-    let esc = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-            .replace('\'', "&#39;")
-    };
     let safe_content = serde_json::to_string(&active_doc.content)
         .unwrap_or_else(|_| "\"\"".to_string())
         .replace("</", "<\\/");

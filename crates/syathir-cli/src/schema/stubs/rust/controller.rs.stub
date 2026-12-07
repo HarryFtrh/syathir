@@ -24,21 +24,19 @@ impl {{ ControllerName }} {
     }
 
     /// `GET /` — List records from `{{ TableName }}`.
-    pub async fn index(db: Db) -> ApiResult<Vec<serde_json::Value>> {
-        let sql = "SELECT {{ SelectColumns }} FROM {{ TableName }}{{ SoftDeleteWhere }} ORDER BY {{ PkField }} DESC LIMIT 100";
-        let rows = db.query_all(sql, ()).await?;
-        let items = rows.iter().map(Self::row_to_json).collect();
+    pub async fn index(db: Db{{ TenantExtractorParam }}) -> ApiResult<Vec<serde_json::Value>> {
+{{ TenantIdResolve }}        let backend = db.conn.get_database_backend();
+        let _ = backend;
+{{ IndexQueryBlock }}        let items = rows.iter().map(Self::row_to_json).collect();
         ok(items)
     }
 
     /// `GET /{id}` — Show a single record by primary key.
-    pub async fn show(db: Db, Path(id): Path<{{ PkType }}>) -> ApiResult {
-        let ph = Self::placeholder(db.conn.get_database_backend(), 1);
-        let sql = format!(
-            "SELECT {{ SelectColumns }} FROM {{ TableName }} WHERE {{ PkField }} = {ph}{{ SoftDeleteAnd }} LIMIT 1"
-        );
-        let row = db
-            .query_one(&sql, vec![Value::from(id)])
+    pub async fn show(db: Db{{ TenantExtractorParam }}, Path(id): Path<{{ PkType }}>) -> ApiResult {
+{{ TenantIdResolve }}        let backend = db.conn.get_database_backend();
+        let ph = Self::placeholder(backend, 1);
+{{ ShowQueryBlock }}        let row = db
+            .query_one(&sql, bind_values)
             .await?
             .ok_or_else(|| ApiError::not_found("{{ ModelName }} not found"))?;
 
@@ -48,9 +46,9 @@ impl {{ ControllerName }} {
     /// `POST /` — Create a new record with validated input.
     pub async fn store(
         db: Db,
-        FormReq(payload): FormReq<Create{{ ModelName }}Request>,
+{{ TenantExtractorStoreParam }}        FormReq(payload): FormReq<Create{{ ModelName }}Request>,
     ) -> CreatedResult {
-        let backend = db.conn.get_database_backend();
+{{ TenantIdResolve }}        let backend = db.conn.get_database_backend();
         let mut cols: Vec<&str> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
 {{ InsertBindBlock }}
@@ -78,10 +76,10 @@ impl {{ ControllerName }} {
     /// `PUT /{id}` / `PATCH /{id}` — Update an existing record.
     pub async fn update(
         db: Db,
-        Path(id): Path<{{ PkType }}>,
+{{ TenantExtractorStoreParam }}        Path(id): Path<{{ PkType }}>,
         FormReq(payload): FormReq<Update{{ ModelName }}Request>,
     ) -> ApiResult {
-        let backend = db.conn.get_database_backend();
+{{ TenantIdResolve }}        let backend = db.conn.get_database_backend();
         let mut sets: Vec<String> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
 {{ UpdateBindBlock }}
@@ -91,11 +89,7 @@ impl {{ ControllerName }} {
 
         let id_ph = Self::placeholder(backend, values.len() + 1);
         values.push(Value::from(id));
-        let sql = format!(
-            "UPDATE {{ TableName }} SET {} WHERE {{ PkField }} = {id_ph}{{ SoftDeleteAnd }}",
-            sets.join(", ")
-        );
-
+{{ UpdateWhereBlock }}
         if db.exec(&sql, values).await? == 0 {
             return Err(ApiError::not_found("{{ ModelName }} not found"));
         }
@@ -104,10 +98,10 @@ impl {{ ControllerName }} {
     }
 
     /// `DELETE /{id}` — Remove (or soft-delete) a record by primary key.
-    pub async fn destroy(db: Db, Path(id): Path<{{ PkType }}>) -> HttpResult<StatusCode> {
-        let ph = Self::placeholder(db.conn.get_database_backend(), 1);
-        let sql = format!("{{ DeleteSqlTemplate }}");
-        if db.exec(&sql, vec![Value::from(id)]).await? == 0 {
+    pub async fn destroy(db: Db{{ TenantExtractorParam }}, Path(id): Path<{{ PkType }}>) -> HttpResult<StatusCode> {
+{{ TenantIdResolve }}        let backend = db.conn.get_database_backend();
+        let ph = Self::placeholder(backend, 1);
+{{ DestroyQueryBlock }}        if db.exec(&sql, bind_values).await? == 0 {
             return Err(ApiError::not_found("{{ ModelName }} not found"));
         }
 

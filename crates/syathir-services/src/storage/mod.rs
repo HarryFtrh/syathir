@@ -270,7 +270,8 @@ impl LocalDisk {
         Ok(self.root.join(clean))
     }
 
-    /// Ensure an existing target path (and any symlinks in its chain) stays strictly inside `self.root`.
+    /// Ensure target path and every existing ancestor component stays strictly inside `self.root`.
+    /// Must be called BEFORE `create_dir_all` so symlinks in parent directories cannot be traversed.
     async fn ensure_within_root(&self, full: &Path) -> Result<()> {
         let canon_root = fs::canonicalize(&self.root).await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -279,19 +280,28 @@ impl LocalDisk {
                 SyathirError::Io(e)
             }
         })?;
-        // Check symlink metadata first so dangling symlinks are also rejected.
-        if let Ok(meta) = fs::symlink_metadata(full).await {
-            if meta.file_type().is_symlink() {
-                let target = fs::canonicalize(full).await.map_err(|_| {
-                    SyathirError::Validation("Symlink escape detected in storage path".into())
-                })?;
-                if !target.starts_with(&canon_root) {
-                    return Err(SyathirError::Validation(
-                        "Symlink escape detected in storage path".into(),
-                    ));
+
+        // Walk each relative path component from `self.root` down to `full`.
+        // Reject any existing symlink component whose target escapes `canon_root` (or is dangling).
+        if let Ok(rel) = full.strip_prefix(&self.root) {
+            let mut cur = self.root.clone();
+            for comp in rel.components() {
+                cur.push(comp);
+                if let Ok(meta) = fs::symlink_metadata(&cur).await {
+                    if meta.file_type().is_symlink() {
+                        let target = fs::canonicalize(&cur).await.map_err(|_| {
+                            SyathirError::Validation("Symlink escape detected in storage path".into())
+                        })?;
+                        if !target.starts_with(&canon_root) {
+                            return Err(SyathirError::Validation(
+                                "Symlink escape detected in storage path".into(),
+                            ));
+                        }
+                    }
                 }
             }
         }
+
         if let Ok(canon_full) = fs::canonicalize(full).await {
             if !canon_full.starts_with(&canon_root) {
                 return Err(SyathirError::Validation(
@@ -314,6 +324,10 @@ impl LocalDisk {
 impl Driver for LocalDisk {
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
         let full = self.resolve(path)?;
+        // Ensure root exists first so canonicalize works on fresh storage directories,
+        // then verify no symlink escapes before creating subdirectories.
+        fs::create_dir_all(&self.root).await?;
+        self.ensure_within_root(&full).await?;
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent).await?;
         }
@@ -346,10 +360,10 @@ impl Driver for LocalDisk {
 
     async fn exists(&self, path: &str) -> Result<bool> {
         let full = self.resolve(path)?;
-        if let Err(SyathirError::NotFound(_)) = self.ensure_within_root(&full).await {
-            return Ok(false);
-        } else {
-            self.ensure_within_root(&full).await?;
+        match self.ensure_within_root(&full).await {
+            Ok(()) => {}
+            Err(SyathirError::NotFound(_)) => return Ok(false),
+            Err(e) => return Err(e),
         }
         match fs::try_exists(full).await {
             Ok(exists) => Ok(exists),
@@ -364,6 +378,8 @@ impl Driver for LocalDisk {
         mut reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> Result<()> {
         let full = self.resolve(path)?;
+        fs::create_dir_all(&self.root).await?;
+        self.ensure_within_root(&full).await?;
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent).await?;
         }
@@ -1065,7 +1081,8 @@ mod tests {
     #[tokio::test]
     async fn test_memory_disk_validates_and_normalizes_paths() {
         let disk = MemoryDisk::default();
-        assert!(disk.put("/avatars/user.png", b"img").await.is_ok());
+        assert!(disk.put("/avatars/user.png", b"img").await.is_err());
+        assert!(disk.put("avatars/user.png", b"img").await.is_ok());
         assert!(disk.exists("avatars/user.png").await.unwrap());
         assert_eq!(disk.get("avatars/user.png").await.unwrap(), b"img");
         assert!(disk.put("../evil.txt", b"x").await.is_err());

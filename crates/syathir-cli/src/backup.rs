@@ -126,10 +126,14 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
     }
 
     if database_url.starts_with("postgres://") || database_url.starts_with("postgresql://") {
-        let output = Command::new("pg_dump")
-            .arg("--no-owner")
-            .arg("--no-acl")
-            .arg(database_url)
+        // Extract password into `PGPASSWORD` env var so it is never visible in `ps aux` argv.
+        let (sanitized_url, extracted_pw) = strip_pg_url_password(database_url);
+        let mut cmd = Command::new("pg_dump");
+        cmd.arg("--no-owner").arg("--no-acl").arg(&sanitized_url);
+        if let Some(pw) = extracted_pw {
+            cmd.env("PGPASSWORD", pw);
+        }
+        let output = cmd
             .output()
             .context("Failed to invoke `pg_dump` — ensure postgresql-client is installed")?;
         if !output.status.success() {
@@ -139,7 +143,29 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
         return Ok((output.stdout, "sql"));
     }
 
-    bail!("Unsupported DATABASE_URL scheme for backup: {database_url}")
+    bail!("Unsupported DATABASE_URL scheme for backup")
+}
+
+/// Remove embedded password from `postgres://user:pass@host/db` so it can be passed via `PGPASSWORD`.
+fn strip_pg_url_password(url: &str) -> (String, Option<String>) {
+    let Some(scheme_end) = url.find("://") else {
+        return (url.to_string(), None);
+    };
+    let rest = &url[scheme_end + 3..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let Some(at_pos) = authority.rfind('@') else {
+        return (url.to_string(), None);
+    };
+    let userinfo = &authority[..at_pos];
+    let Some(colon_pos) = userinfo.find(':') else {
+        return (url.to_string(), None);
+    };
+    let user = &userinfo[..colon_pos];
+    let pass = &userinfo[colon_pos + 1..];
+    let host_and_tail = &rest[at_pos + 1..];
+    let sanitized = format!("{}://{}@{}", &url[..scheme_end], user, host_and_tail);
+    (sanitized, Some(pass.to_string()))
 }
 
 /// Prune oldest `*.enc` backups in `dir`, retaining at most `keep` newest files.

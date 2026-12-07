@@ -248,7 +248,7 @@ impl JobRegistry {
     {
         let handler = Arc::new(handler);
         let h = Arc::new(move |payload: &str| {
-            let decrypted = crate::queue::crypto::decrypt_payload_or_plain(payload);
+            let decrypted = crate::queue::crypto::decrypt_payload_strict(payload);
             let handler = handler.clone();
             Box::pin(async move {
                 let plain = decrypted?;

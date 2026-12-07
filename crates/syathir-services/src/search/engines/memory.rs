@@ -188,6 +188,30 @@ impl SearchEngine for MemoryEngine {
         Ok(())
     }
 
+    async fn delete_documents_scoped(
+        &self,
+        index: &str,
+        ids: &[String],
+        tenant_id: Option<&str>,
+    ) -> Result<()> {
+        let Some(tid) = tenant_id else {
+            return self.delete_documents(index, ids).await;
+        };
+        let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = indexes.get_mut(index) {
+            for id in ids {
+                let matches_tenant = map.get(id).is_some_and(|doc| {
+                    doc.scopes.get("tenant_id").map(|s| s.as_str()) == Some(tid)
+                        || doc.fields.get("tenant_id").and_then(|v| v.as_str()) == Some(tid)
+                });
+                if matches_tenant {
+                    map.remove(id);
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn flush_index(&self, index: &str) -> Result<()> {
         let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
         indexes.remove(index);

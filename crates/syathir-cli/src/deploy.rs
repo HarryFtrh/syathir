@@ -27,13 +27,42 @@ pub struct DeployConfig {
     pub build_cmd: String,
 }
 
-fn validate_safe_token(field: &str, value: &str) -> Result<()> {
+fn validate_safe_identifier(field: &str, value: &str) -> Result<()> {
     if value.is_empty() {
         bail!("deploy.toml: `{field}` must not be empty");
     }
+    if value.starts_with('-') || value.starts_with('.') {
+        bail!("deploy.toml: `{field}` must not start with `-` or `.`: `{value}`");
+    }
     let safe = value
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':' | '@'));
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !safe || value.contains("..") {
+        bail!("deploy.toml: `{field}` contains unsafe characters: `{value}`");
+    }
+    Ok(())
+}
+
+fn validate_safe_host(field: &str, value: &str) -> Result<()> {
+    if value.is_empty() || value.starts_with('-') {
+        bail!("deploy.toml: `{field}` is invalid: `{value}`");
+    }
+    let safe = value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'));
+    if !safe || value.contains("..") {
+        bail!("deploy.toml: `{field}` contains unsafe characters: `{value}`");
+    }
+    Ok(())
+}
+
+fn validate_safe_dir(field: &str, value: &str) -> Result<()> {
+    if value.is_empty() || value.starts_with('-') || !value.starts_with('/') {
+        bail!("deploy.toml: `{field}` must be an absolute path not starting with `-`: `{value}`");
+    }
+    let safe = value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'));
     if !safe || value.contains("..") {
         bail!("deploy.toml: `{field}` contains unsafe characters: `{value}`");
     }
@@ -91,12 +120,12 @@ impl DeployConfig {
             remote_dir = format!("/opt/{app_name}");
         }
 
-        validate_safe_token("app_name", &app_name)?;
-        validate_safe_token("host", &host)?;
-        validate_safe_token("user", &user)?;
-        validate_safe_token("binary_name", &binary_name)?;
-        validate_safe_token("remote_dir", &remote_dir)?;
-        validate_safe_token("service_name", &service_name)?;
+        validate_safe_identifier("app_name", &app_name)?;
+        validate_safe_host("host", &host)?;
+        validate_safe_identifier("user", &user)?;
+        validate_safe_identifier("binary_name", &binary_name)?;
+        validate_safe_dir("remote_dir", &remote_dir)?;
+        validate_safe_identifier("service_name", &service_name)?;
         if !(health_url.starts_with("http://") || health_url.starts_with("https://")) {
             bail!("deploy.toml: `health_url` must start with http:// or https://");
         }
@@ -255,6 +284,7 @@ pub fn run_deploy(
     let scp_status = Command::new("scp")
         .arg("-P")
         .arg(cfg.port.to_string())
+        .arg("--")
         .arg(&local_bin)
         .arg(&remote_new)
         .status()
@@ -267,6 +297,7 @@ pub fn run_deploy(
     let ssh_status = Command::new("ssh")
         .arg("-p")
         .arg(cfg.port.to_string())
+        .arg("--")
         .arg(format!("{}@{}", cfg.user, cfg.host))
         .arg(&swap_script)
         .status()
@@ -300,6 +331,7 @@ pub fn run_rollback(project_root: &Path, config_path: &Path, dry_run: bool) -> R
     let status = Command::new("ssh")
         .arg("-p")
         .arg(cfg.port.to_string())
+        .arg("--")
         .arg(format!("{}@{}", cfg.user, cfg.host))
         .arg(&script)
         .status()

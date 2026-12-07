@@ -193,7 +193,7 @@ impl SecureUpload {
 }
 
 async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>> {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::process::Command;
 
     let mut child = Command::new("cwebp")
@@ -201,6 +201,7 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| {
             SyathirError::Config(format!(
@@ -208,27 +209,63 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
             ))
         })?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(input)
+    let mut stdin = child.stdin.take();
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+
+    let run = async {
+        // Drive stdin write and stdout/stderr reads concurrently to prevent OS pipe deadlocks.
+        let write_fut = async {
+            if let Some(ref mut s) = stdin {
+                s.write_all(input)
+                    .await
+                    .map_err(|e| SyathirError::Internal(format!("Failed writing image to cwebp: {e}")))?;
+                let _ = s.shutdown().await;
+            }
+            drop(stdin.take());
+            Ok::<(), SyathirError>(())
+        };
+        let stdout_fut = async {
+            let mut buf = Vec::new();
+            if let Some(ref mut out) = stdout {
+                out.read_to_end(&mut buf)
+                    .await
+                    .map_err(|e| SyathirError::Internal(format!("Failed reading cwebp stdout: {e}")))?;
+            }
+            Ok::<Vec<u8>, SyathirError>(buf)
+        };
+        let stderr_fut = async {
+            let mut buf = Vec::new();
+            if let Some(ref mut err) = stderr {
+                err.read_to_end(&mut buf)
+                    .await
+                    .map_err(|e| SyathirError::Internal(format!("Failed reading cwebp stderr: {e}")))?;
+            }
+            Ok::<Vec<u8>, SyathirError>(buf)
+        };
+
+        let (_, out_bytes, err_bytes) = tokio::try_join!(write_fut, stdout_fut, stderr_fut)?;
+        let status = child
+            .wait()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Failed writing image to cwebp: {e}")))?;
-    }
+            .map_err(|e| SyathirError::Internal(format!("cwebp execution failed: {e}")))?;
+        Ok::<(std::process::ExitStatus, Vec<u8>, Vec<u8>), SyathirError>((status, out_bytes, err_bytes))
+    };
 
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|e| SyathirError::Internal(format!("cwebp execution failed: {e}")))?;
+    let (status, out_bytes, err_bytes) =
+        tokio::time::timeout(std::time::Duration::from_secs(15), run)
+            .await
+            .map_err(|_| SyathirError::Internal("cwebp conversion timed out after 15s".into()))??;
 
-    if !output.status.success() || detect_magic_kind(&output.stdout) != Some(DetectedKind::Webp) {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !status.success() || detect_magic_kind(&out_bytes) != Some(DetectedKind::Webp) {
+        let stderr = String::from_utf8_lossy(&err_bytes);
         return Err(SyathirError::Validation(format!(
             "Failed to convert image to WebP: {}",
             stderr.trim()
         )));
     }
 
-    Ok(output.stdout)
+    Ok(out_bytes)
 }
 
 #[cfg(test)]

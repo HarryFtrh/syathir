@@ -586,11 +586,22 @@ async fn test_rfc7662_token_introspection() {
         .await
         .unwrap();
 
-    // 2. Introspect valid token -> active: true
+    // 1b. Unauthenticated introspect request must be rejected with 401
+    let req_unauth = Request::builder()
+        .method("POST")
+        .uri("/auth/introspect")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({ "token": token })).unwrap()))
+        .unwrap();
+    let res_unauth = app.clone().oneshot(req_unauth).await.unwrap();
+    assert_eq!(res_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Introspect valid token (authenticated) -> active: true
     let req = Request::builder()
         .method("POST")
         .uri("/auth/introspect")
         .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .body(Body::from(serde_json::to_vec(&json!({ "token": token })).unwrap()))
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
@@ -601,11 +612,12 @@ async fn test_rfc7662_token_introspection() {
     assert_eq!(body["sub"], 1);
     assert_eq!(body["username"], "alice@example.com");
 
-    // 3. Introspect invalid token -> active: false
+    // 3. Introspect invalid token (authenticated) -> active: false
     let req_invalid = Request::builder()
         .method("POST")
         .uri("/auth/introspect")
         .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .body(Body::from(serde_json::to_vec(&json!({ "token": "invalid_or_expired_token" })).unwrap()))
         .unwrap();
     let res_invalid = app.oneshot(req_invalid).await.unwrap();

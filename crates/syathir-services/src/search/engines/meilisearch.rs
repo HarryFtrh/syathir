@@ -229,6 +229,50 @@ impl SearchEngine for MeilisearchEngine {
         Ok(())
     }
 
+    async fn delete_documents_scoped(
+        &self,
+        index: &str,
+        ids: &[String],
+        tenant_id: Option<&str>,
+    ) -> Result<()> {
+        let Some(tid) = tenant_id else {
+            return self.delete_documents(index, ids).await;
+        };
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let index = validate_index_name(index)?;
+        let path = format!("/indexes/{index}/documents/delete");
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let id_list = ids
+            .iter()
+            .map(|id| format!("\"{}\"", esc(id)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let filter = format!("_scopes.tenant_id = \"{}\" AND id IN [{}]", esc(tid), id_list);
+        let body = json!({ "filter": filter });
+
+        let resp = self
+            .request_builder(reqwest::Method::POST, &path)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Meilisearch scoped delete failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
+            return Err(SyathirError::Internal(format!(
+                "Meilisearch scoped delete error ({status}): {err_text}"
+            )));
+        }
+
+        Ok(())
+    }
+
     async fn flush_index(&self, index: &str) -> Result<()> {
         let index = validate_index_name(index)?;
         let path = format!("/indexes/{index}/documents");

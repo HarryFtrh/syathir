@@ -171,15 +171,14 @@ impl SqlDatabaseChannel {
         limit: u64,
     ) -> Result<Vec<DatabaseNotification>> {
         use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
-                "SELECT id, notifiable_id, data, read, created_at FROM {} WHERE notifiable_id = $1 ORDER BY created_at DESC LIMIT $2",
-                self.table_name
+                "SELECT id, notifiable_id, data, read, created_at FROM {table} WHERE notifiable_id = $1 ORDER BY created_at DESC LIMIT $2"
             ),
             _ => format!(
-                "SELECT id, notifiable_id, data, read, created_at FROM {} WHERE notifiable_id = ? ORDER BY created_at DESC LIMIT ?",
-                self.table_name
+                "SELECT id, notifiable_id, data, read, created_at FROM {table} WHERE notifiable_id = ? ORDER BY created_at DESC LIMIT ?"
             ),
         };
 
@@ -204,15 +203,14 @@ impl SqlDatabaseChannel {
         limit: u64,
     ) -> Result<Vec<DatabaseNotification>> {
         use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
-                "SELECT id, notifiable_id, data, read, created_at FROM {} WHERE notifiable_id = $1 AND read = 0 ORDER BY created_at DESC LIMIT $2",
-                self.table_name
+                "SELECT id, notifiable_id, data, read, created_at FROM {table} WHERE notifiable_id = $1 AND read = 0 ORDER BY created_at DESC LIMIT $2"
             ),
             _ => format!(
-                "SELECT id, notifiable_id, data, read, created_at FROM {} WHERE notifiable_id = ? AND read = 0 ORDER BY created_at DESC LIMIT ?",
-                self.table_name
+                "SELECT id, notifiable_id, data, read, created_at FROM {table} WHERE notifiable_id = ? AND read = 0 ORDER BY created_at DESC LIMIT ?"
             ),
         };
 
@@ -232,15 +230,14 @@ impl SqlDatabaseChannel {
     /// Count unread notifications for a user.
     pub async fn unread_count(&self, notifiable_id: &str) -> Result<u64> {
         use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
-                "SELECT COUNT(*) as count FROM {} WHERE notifiable_id = $1 AND read = 0",
-                self.table_name
+                "SELECT COUNT(*) as count FROM {table} WHERE notifiable_id = $1 AND read = 0"
             ),
             _ => format!(
-                "SELECT COUNT(*) as count FROM {} WHERE notifiable_id = ? AND read = 0",
-                self.table_name
+                "SELECT COUNT(*) as count FROM {table} WHERE notifiable_id = ? AND read = 0"
             ),
         };
 
@@ -264,12 +261,13 @@ impl SqlDatabaseChannel {
     /// Mark a notification as read by ID.
     pub async fn mark_as_read(&self, id: &str) -> Result<()> {
         use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => {
-                format!("UPDATE {} SET read = 1 WHERE id = $1", self.table_name)
+                format!("UPDATE {table} SET read = 1 WHERE id = $1")
             }
-            _ => format!("UPDATE {} SET read = 1 WHERE id = ?", self.table_name),
+            _ => format!("UPDATE {table} SET read = 1 WHERE id = ?"),
         };
 
         let stmt = Statement::from_sql_and_values(backend, sql, [id.to_string().into()]);
@@ -282,15 +280,14 @@ impl SqlDatabaseChannel {
     /// Mark all notifications as read for a given user.
     pub async fn mark_all_as_read(&self, notifiable_id: &str) -> Result<()> {
         use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
-                "UPDATE {} SET read = 1 WHERE notifiable_id = $1 AND read = 0",
-                self.table_name
+                "UPDATE {table} SET read = 1 WHERE notifiable_id = $1 AND read = 0"
             ),
             _ => format!(
-                "UPDATE {} SET read = 1 WHERE notifiable_id = ? AND read = 0",
-                self.table_name
+                "UPDATE {table} SET read = 1 WHERE notifiable_id = ? AND read = 0"
             ),
         };
 
@@ -307,15 +304,14 @@ impl SqlDatabaseChannel {
 impl DatabaseChannel for SqlDatabaseChannel {
     async fn store(&self, row: DatabaseNotification) -> Result<()> {
         use syathir_orm::{ConnectionTrait, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
-                "INSERT INTO {} (id, notifiable_id, data, read, created_at) VALUES ($1, $2, $3, $4, $5)",
-                self.table_name
+                "INSERT INTO {table} (id, notifiable_id, data, read, created_at) VALUES ($1, $2, $3, $4, $5)"
             ),
             _ => format!(
-                "INSERT INTO {} (id, notifiable_id, data, read, created_at) VALUES (?, ?, ?, ?, ?)",
-                self.table_name
+                "INSERT INTO {table} (id, notifiable_id, data, read, created_at) VALUES (?, ?, ?, ?, ?)"
             ),
         };
 
@@ -430,11 +426,12 @@ impl WebhookChannel for LogWebhookChannel {
     }
 }
 
-/// HTTP-backed webhook dispatcher with customizable client, timeouts, and payload builders.
+/// HTTP-backed webhook dispatcher with customizable client, timeouts, SSRF protection, and payload builders.
 #[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct HttpWebhookChannel {
     client: reqwest::Client,
+    allow_private_ips: bool,
 }
 
 #[cfg(feature = "http-client")]
@@ -444,11 +441,17 @@ impl HttpWebhookChannel {
             .timeout(std::time::Duration::from_secs(10))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        Self { client }
+        Self {
+            client,
+            allow_private_ips: false,
+        }
     }
 
     pub fn with_client(client: reqwest::Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            allow_private_ips: false,
+        }
     }
 
     pub fn with_timeout(timeout: std::time::Duration) -> Self {
@@ -456,7 +459,16 @@ impl HttpWebhookChannel {
             .timeout(timeout)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        Self { client }
+        Self {
+            client,
+            allow_private_ips: false,
+        }
+    }
+
+    /// Explicitly allow webhook delivery to private/loopback addresses (default: `false`).
+    pub fn allow_private_ips(mut self, allow: bool) -> Self {
+        self.allow_private_ips = allow;
+        self
     }
 
     /// Build a standard Slack incoming webhook JSON payload.
@@ -483,6 +495,10 @@ impl Default for HttpWebhookChannel {
 #[async_trait]
 impl WebhookChannel for HttpWebhookChannel {
     async fn send(&self, webhook_url: &str, payload: Value) -> Result<()> {
+        if !self.allow_private_ips {
+            syathir_core::proxy::validate_outbound_url(webhook_url)?;
+        }
+
         let response = self
             .client
             .post(webhook_url)

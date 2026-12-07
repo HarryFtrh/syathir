@@ -107,6 +107,22 @@ impl HttpMessageSigner {
             )));
         }
 
+        // Enforce optional `expires=` parameter per RFC 9421 Section 2.3
+        if let Some(exp_str) = sig_params
+            .split(';')
+            .find(|part| part.starts_with("expires="))
+            .and_then(|part| part.strip_prefix("expires="))
+        {
+            let expires: u64 = exp_str.parse().map_err(|_| {
+                SyathirError::Validation("Invalid expires timestamp in signature-input".to_string())
+            })?;
+            if now > expires {
+                return Err(SyathirError::Validation(format!(
+                    "Signature expired (expires: {expires}, now: {now})"
+                )));
+            }
+        }
+
         // Extract signature bytes from :<base64>:
         let Some(sig_entry) = signature_hdr.strip_prefix(&prefix) else {
             return Ok(false);
@@ -122,6 +138,146 @@ impl HttpMessageSigner {
             method.to_uppercase(),
             path,
             authority.to_lowercase(),
+            sig_params
+        );
+
+        let mut mac = HmacSha256::new_from_slice(secret)
+            .map_err(|e| SyathirError::Validation(format!("Invalid HMAC key: {e}")))?;
+        mac.update(base_string.as_bytes());
+        let computed = mac.finalize().into_bytes();
+
+        Ok(bool::from(expected_bytes.as_slice().ct_eq(computed.as_slice())))
+    }
+
+    /// Generate an RFC 9421 signature covering `@method`, `@path`, `@query`, `@authority`,
+    /// and `content-digest` (SHA-256 of the request body) with an explicit `expires` timestamp.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_full(
+        key_id: &str,
+        secret: &[u8],
+        label: &str,
+        method: &str,
+        path: &str,
+        query: &str,
+        authority: &str,
+        body: &[u8],
+        ttl_secs: u64,
+    ) -> Result<(String, String, String)> {
+        use sha2::Digest;
+        let created = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let expires = created.saturating_add(ttl_secs);
+        let body_digest_b64 = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(body));
+        let content_digest = format!("sha-256=:{body_digest_b64}:");
+
+        let sig_params = format!(
+            "(\"@method\" \"@path\" \"@query\" \"@authority\" \"content-digest\");created={created};expires={expires};keyid=\"{key_id}\""
+        );
+
+        let normalized_query = if query.is_empty() {
+            "?".to_string()
+        } else if query.starts_with('?') {
+            query.to_string()
+        } else {
+            format!("?{query}")
+        };
+
+        let base_string = format!(
+            "\"@method\": {}\n\"@path\": {}\n\"@query\": {}\n\"@authority\": {}\n\"content-digest\": {}\n\"@signature-params\": {}",
+            method.to_uppercase(),
+            path,
+            normalized_query,
+            authority.to_lowercase(),
+            content_digest,
+            sig_params
+        );
+
+        let mut mac = HmacSha256::new_from_slice(secret)
+            .map_err(|e| SyathirError::Validation(format!("Invalid HMAC key: {e}")))?;
+        mac.update(base_string.as_bytes());
+        let sig_bytes = mac.finalize().into_bytes();
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig_bytes);
+
+        Ok((
+            format!("{label}={sig_params}"),
+            format!("{label}=:{sig_b64}:"),
+            content_digest,
+        ))
+    }
+
+    /// Verify a full RFC 9421 signature covering `@method`, `@path`, `@query`, `@authority`,
+    /// `content-digest` (recomputed from `body`), and `expires`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_full(
+        secret: &[u8],
+        label: &str,
+        method: &str,
+        path: &str,
+        query: &str,
+        authority: &str,
+        body: &[u8],
+        signature_input_hdr: &str,
+        signature_hdr: &str,
+        tolerance_secs: u64,
+    ) -> Result<bool> {
+        use sha2::Digest;
+        let prefix = format!("{label}=");
+        let Some(sig_params) = signature_input_hdr.strip_prefix(&prefix) else {
+            return Ok(false);
+        };
+
+        let created: u64 = sig_params
+            .split(';')
+            .find_map(|part| part.strip_prefix("created="))
+            .ok_or_else(|| SyathirError::Validation("Missing created parameter in signature-input".to_string()))?
+            .parse()
+            .map_err(|_| SyathirError::Validation("Invalid created timestamp in signature-input".to_string()))?;
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        if now.abs_diff(created) > tolerance_secs {
+            return Err(SyathirError::Validation("Signature created timestamp outside tolerance".to_string()));
+        }
+
+        if let Some(exp_str) = sig_params.split(';').find_map(|part| part.strip_prefix("expires=")) {
+            let expires: u64 = exp_str.parse().map_err(|_| {
+                SyathirError::Validation("Invalid expires timestamp in signature-input".to_string())
+            })?;
+            if now > expires {
+                return Err(SyathirError::Validation("Signature has expired".to_string()));
+            }
+        }
+
+        let Some(sig_entry) = signature_hdr.strip_prefix(&prefix) else {
+            return Ok(false);
+        };
+        let trimmed_sig = sig_entry.trim().trim_matches(':');
+        let expected_bytes = base64::engine::general_purpose::STANDARD
+            .decode(trimmed_sig)
+            .map_err(|_| SyathirError::Validation("Invalid base64 in signature header".to_string()))?;
+
+        let body_digest_b64 = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(body));
+        let content_digest = format!("sha-256=:{body_digest_b64}:");
+        let normalized_query = if query.is_empty() {
+            "?".to_string()
+        } else if query.starts_with('?') {
+            query.to_string()
+        } else {
+            format!("?{query}")
+        };
+
+        let base_string = format!(
+            "\"@method\": {}\n\"@path\": {}\n\"@query\": {}\n\"@authority\": {}\n\"content-digest\": {}\n\"@signature-params\": {}",
+            method.to_uppercase(),
+            path,
+            normalized_query,
+            authority.to_lowercase(),
+            content_digest,
             sig_params
         );
 

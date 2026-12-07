@@ -89,6 +89,11 @@ impl WebhookVerifier {
                         timestamp = Some(parsed);
                     }
                     "v1" => {
+                        if signatures.len() >= 10 {
+                            return Err(SyathirError::Validation(
+                                "Malformed Stripe signature header: too many 'v1' signatures".into(),
+                            ));
+                        }
                         signatures.push(v.trim());
                     }
                     _ => {}

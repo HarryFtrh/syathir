@@ -132,8 +132,11 @@ impl RedisFeatureDriver {
         format!("{}:{feature}", self.prefix)
     }
 
-    fn scope_field(scope: Option<&str>) -> &str {
-        scope.unwrap_or("global")
+    fn scope_field(scope: Option<&str>) -> String {
+        match scope {
+            None => "global".to_string(),
+            Some(s) => format!("scope:{s}"),
+        }
     }
 }
 
@@ -239,7 +242,10 @@ impl FeatureDriver for DatabaseFeatureDriver {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name).ok()?;
         let backend = self.db.get_database_backend();
-        let scope_str = scope.unwrap_or("global");
+        let scope_str = match scope {
+            None => "global".to_string(),
+            Some(s) => format!("scope:{s}"),
+        };
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
@@ -267,7 +273,10 @@ impl FeatureDriver for DatabaseFeatureDriver {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name).map_err(|e| e.to_string())?;
         let backend = self.db.get_database_backend();
-        let scope_str = scope.unwrap_or("global");
+        let scope_str = match scope {
+            None => "global".to_string(),
+            Some(s) => format!("scope:{s}"),
+        };
         let val_str = serde_json::to_string(&value).map_err(|e| e.to_string())?;
 
         let sql = match backend {

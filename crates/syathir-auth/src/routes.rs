@@ -68,19 +68,33 @@ pub async fn jwks_handler(jwks: Option<Extension<Arc<JwksSet>>>) -> Json<JwksSet
 }
 
 /// `GET /.well-known/oauth-authorization-server` & `GET /.well-known/openid-configuration`.
+///
+/// Uses configured `APP_URL` if set; otherwise falls back to a strictly validated `Host` header
+/// (never trusting untrusted `X-Forwarded-Host` / `X-Forwarded-Proto` headers to prevent host header poisoning).
 pub async fn oauth_metadata(headers: HeaderMap) -> Json<OAuthMetadata> {
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get("host"))
-        .and_then(|h| h.to_str().ok());
-    let proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|p| p.to_str().ok())
-        .unwrap_or("https");
-
-    let clean_base = match host {
-        Some(h) => format!("{proto}://{h}"),
-        None => "https://syathir.dev".to_string(),
+    let clean_base = if let Ok(app_url) = std::env::var("APP_URL") {
+        let trimmed = app_url.trim().trim_end_matches('/');
+        if !trimmed.is_empty() && (trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+            trimmed.to_string()
+        } else {
+            "https://syathir.dev".to_string()
+        }
+    } else {
+        let host = headers
+            .get("host")
+            .and_then(|h| h.to_str().ok())
+            .map(|h| h.trim())
+            .filter(|h| {
+                !h.is_empty()
+                    && h.len() <= 253
+                    && h.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
+                    })
+            });
+        match host {
+            Some(h) => format!("https://{h}"),
+            None => "https://syathir.dev".to_string(),
+        }
     };
     let clean_base = clean_base.trim_end_matches('/');
 
@@ -287,8 +301,10 @@ pub async fn me(AuthUser(user): AuthUser) -> Json<User> {
 
 /// `POST /auth/introspect` — IETF RFC 7662 OAuth 2.0 Token Introspection endpoint.
 ///
+/// Requires caller authentication (`AuthUser`) to prevent unauthenticated token oracle/probing.
 /// Returns metadata regarding the validity and claims of the provided token.
 pub async fn introspect(
+    AuthUser(_caller): AuthUser,
     Extension(auth): Extension<Auth>,
     Json(body): Json<IntrospectRequest>,
 ) -> Response {
@@ -416,7 +432,7 @@ pub async fn forgot_password(
         "unknown",
     );
     let has_known_ip = client_ip != "unknown";
-    let ip_key = format!("ip:{client_ip}");
+    let ip_key = format!("forgot_ip:{client_ip}");
 
     if has_known_ip {
         if let Err(retry_after) = auth.throttler().check(&ip_key).await {
@@ -432,6 +448,7 @@ pub async fn forgot_password(
             )
                 .into_response();
         }
+        auth.throttler().record_failure(&ip_key).await;
     }
 
     let normalized_email = body.email.trim().to_lowercase();
@@ -628,8 +645,8 @@ pub async fn reset_password(
             .into_response();
     }
 
-    // Hash new password with Argon2id + salt
-    let hashed = match crate::hasher::hash_password(&body.password) {
+    // Hash new password with Argon2id + salt off the async executor
+    let hashed = match crate::hasher::hash_password_async(body.password.clone()).await {
         Ok(h) => h,
         Err(e) => {
             return (
