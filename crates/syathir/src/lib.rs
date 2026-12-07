@@ -34,10 +34,11 @@ pub use syathir_http as http;
 pub use syathir_http::security;
 #[cfg(feature = "http")]
 pub use syathir_http::{
-    csv_response, xlsx_response, CircuitBreaker, CircuitState, CsvBuilder, Http, HttpClient,
-    HttpFake, OpenApiBuilder, OpenApiOperation, OpenApiParam, OpenApiParamIn, OpenApiResponse,
-    PageSize, PrintDocument, XlsxBuilder, XlsxCell,
+    csv_response, xlsx_response, CsvBuilder, OpenApiBuilder, OpenApiOperation, OpenApiParam,
+    OpenApiParamIn, OpenApiResponse, PageSize, PrintDocument, XlsxBuilder, XlsxCell,
 };
+#[cfg(all(feature = "http", feature = "http-client"))]
+pub use syathir_http::{CircuitBreaker, CircuitState, Http, HttpClient, HttpFake};
 #[cfg(feature = "inertia")]
 pub use syathir_http::inertia as inertia;
 #[cfg(feature = "mail")]
@@ -178,6 +179,8 @@ pub use syathir_http::{
     ValidSignature, WebhookVerifier,
 };
 #[cfg(feature = "module")]
+pub use syathir_http::define_module;
+#[cfg(feature = "module")]
 pub use syathir_http::module::{AppContracts, AppModules, ContractRejection, Module};
 #[cfg(feature = "search")]
 pub use syathir_services::search as search;
@@ -281,7 +284,8 @@ pub mod prelude {
 
     #[cfg(feature = "module")]
     pub use crate::{
-        AppContracts, AppModules, Contract, ContractRejection, DomainEvent, Module, ServiceContract,
+        define_module, AppContracts, AppModules, Contract, ContractRejection, DomainEvent, Module,
+        ServiceContract,
     };
 
     #[cfg(feature = "auth")]
@@ -527,21 +531,25 @@ pub mod prelude {
     };
     #[cfg(all(feature = "mail", feature = "smtp"))]
     pub use syathir_services::mail::SmtpMailer;
+    #[cfg(all(feature = "mail", feature = "http-client"))]
+    pub use syathir_services::mail::{HttpMailProvider, HttpMailer};
     #[cfg(feature = "mail")]
     pub use syathir_services::mail::{
-        HttpMailProvider, HttpMailer, Mail, MailDraft, MailTemplate, Mailable, Message,
-        PendingMail, SmtpConfig,
+        Mail, MailDraft, MailTemplate, Mailable, Message, PendingMail, SmtpConfig,
     };
     #[cfg(all(feature = "mail", feature = "queue"))]
     pub use syathir_services::mail::{register_mail_jobs, SendQueuedMailJob};
     #[cfg(all(feature = "notify", feature = "database-notification"))]
     pub use syathir_services::notify::SqlDatabaseChannel;
+    #[cfg(all(feature = "notify", feature = "http-client"))]
+    pub use syathir_services::notify::channels::{
+        HttpWebhookChannel, TelegramChannel, WhatsAppChannel,
+    };
     #[cfg(feature = "notify")]
     pub use syathir_services::notify::{
-        channels::{HttpWebhookChannel, TelegramChannel, WhatsAppChannel},
-        Channel, CustomChannel, DatabaseChannel, DatabaseNotification,
-        LogDatabase, LogWebhookChannel, MemoryDatabase, MemoryWebhookChannel, Notifiable,
-        Notification, Notifier, Recipient, WebhookChannel,
+        Channel, CustomChannel, DatabaseChannel, DatabaseNotification, LogDatabase,
+        LogWebhookChannel, MemoryDatabase, MemoryWebhookChannel, Notifiable, Notification,
+        Notifier, Recipient, WebhookChannel,
     };
     #[cfg(feature = "orm")]
     pub use syathir_orm::{

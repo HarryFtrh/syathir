@@ -47,41 +47,34 @@ impl Default for {factory_name} {{
 }}
 
 impl {factory_name} {{
-    /// Create a new factory instance with schema-driven defaults.
     pub fn new() -> Self {{
         let mut attributes = HashMap::new();
 {inits_str}
         Self {{ attributes }}
     }}
 
-    /// Override a specific field value on the factory.
     pub fn set(mut self, key: &str, value: impl Into<Value>) -> Self {{
         self.attributes.insert(key.to_string(), value.into());
         self
     }}
 
-    /// Alias for `.set(...)`.
     pub fn state(self, key: &str, value: impl Into<Value>) -> Self {{
         self.set(key, value)
     }}
 
-    /// Scope-aware helper to assign a tenant, organization, branch, etc.
     pub fn for_scope(mut self, scope: &str, id: impl Into<Value>) -> Self {{
         self.attributes.insert(format!("{{scope}}_id"), id.into());
         self
     }}
 
-    /// Build the JSON representation of the model attributes.
     pub fn make(&self) -> Value {{
         Value::Object(self.attributes.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
     }}
 
-    /// Generate multiple JSON mock records in bulk.
     pub fn make_many(&self, count: usize) -> Vec<Value> {{
         (0..count).map(|_| self.make()).collect()
     }}
 
-    /// Alias for `.make_many(count)`.
     pub fn count(&self, count: usize) -> Vec<Value> {{
         self.make_many(count)
     }}

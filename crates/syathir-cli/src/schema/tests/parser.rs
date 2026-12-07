@@ -48,7 +48,6 @@ fn test_parser_syntax_error() {
         model Product {
             id id @primary
             name string
-        // missing closing brace
     "#;
 
     let err = parse_str(source).unwrap_err();

@@ -15,6 +15,7 @@ description = "Syathir — opinionated fullstack app kit for Rust on Axum"
 [features]
 default = [
     "http",
+    "http-client",
     "orm",
     "sqlite",
     "postgres",
@@ -50,38 +51,42 @@ default = [
 ]
 full = ["default", "production-drivers", "oauth", "redis-schedule", "redis-feature", "testing"]
 
-# Ergonomic one-word application presets
 minimal = ["http", "orm", "sqlite", "postgres", "macros", "validation", "module", "resource"]
-api-full = [
+api-slim = [
     "minimal",
     "auth",
     "database-auth",
     "storage",
     "cache",
     "database-cache",
-    "redis-cache",
-    "limiter",
-    "database-limiter",
     "queue",
     "database-queue",
     "schedule",
     "database-schedule",
     "event",
+    "search",
+    "sign",
+    "seeder",
+]
+api-full = [
+    "api-slim",
+    "http-client",
+    "redis-cache",
+    "limiter",
+    "database-limiter",
     "mail",
     "notify",
     "database-notification",
-    "search",
     "feature",
     "database-feature",
     "i18n",
     "telemetry",
-    "sign",
     "pipeline",
-    "seeder",
 ]
 fullstack = ["api-full", "view", "inertia"]
 
 http = ["dep:syathir-http", "dep:axum", "syathir-core/http", "syathir-services?/http"]
+http-client = ["http", "syathir-http/client", "syathir-services?/http-client", "syathir-services?/http-mail"]
 module = ["http", "syathir-http/module"]
 view = ["http", "syathir-http/view"]
 inertia = ["http", "syathir-http/inertia", "view"]
@@ -90,7 +95,7 @@ sign = ["http"]
 resource = ["http"]
 pipeline = []
 
-i18n = ["syathir-core/i18n"]
+i18n = ["syathir-core/i18n", "syathir-http?/i18n"]
 validation = ["syathir-core/validation"]
 
 orm = ["dep:syathir-orm"]
@@ -106,19 +111,17 @@ oauth = ["auth", "syathir-auth/oauth"]
 macros = ["dep:syathir-macros"]
 testing = ["http", "auth", "dep:tower"]
 
-# Service modules (all inside syathir-services behind per-service feature flags)
 storage = ["dep:syathir-services", "syathir-services/storage"]
 cache = ["dep:syathir-services", "syathir-services/cache"]
 queue = ["dep:syathir-services", "syathir-services/queue"]
 schedule = ["dep:syathir-services", "syathir-services/schedule"]
-mail = ["dep:syathir-services", "syathir-services/mail", "syathir-services/http-mail", "syathir-services/mail-queue"]
-notify = ["dep:syathir-services", "mail", "syathir-services/notify", "syathir-services/http-client"]
+mail = ["dep:syathir-services", "syathir-services/mail", "syathir-services/mail-queue"]
+notify = ["dep:syathir-services", "mail", "syathir-services/notify"]
 search = ["dep:syathir-services", "syathir-services/search", "syathir-services/database-search", "syathir-services/search-queue"]
 feature = ["dep:syathir-services", "syathir-services/feature"]
 limiter = ["dep:syathir-services", "http", "syathir-services/limiter"]
 event = ["dep:syathir-services", "queue", "syathir-services/event"]
 
-# Database-backed service drivers
 database-cache = ["cache", "orm", "syathir-services/database-cache"]
 database-limiter = ["limiter", "orm", "syathir-services/database-limiter"]
 database-feature = ["feature", "orm", "syathir-services/database-feature"]
@@ -126,7 +129,6 @@ database-schedule = ["schedule", "orm", "syathir-services/database-schedule"]
 database-queue = ["queue", "orm", "syathir-services/database-queue"]
 database-notification = ["notify", "orm", "syathir-services/database-notification"]
 
-# Production external drivers (opt-in or via `features = ["full"]`)
 production-drivers = ["smtp", "s3", "redis", "meilisearch", "database-queue", "database-notification"]
 smtp = ["mail", "syathir-services/smtp"]
 s3 = ["storage", "syathir-services/s3"]

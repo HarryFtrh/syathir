@@ -3,12 +3,27 @@ use crate::driver::QueryResult;
 pub trait RowExt {
     fn str(&self, col: &str) -> Option<String>;
     fn str_or(&self, col: &str, default: &str) -> String;
+    fn s(&self, col: &str) -> String {
+        self.str(col).unwrap_or_default()
+    }
     fn i64(&self, col: &str) -> Option<i64>;
     fn i64_or(&self, col: &str, default: i64) -> i64;
+    fn i(&self, col: &str) -> i64 {
+        self.i64(col).unwrap_or(0)
+    }
     fn i32(&self, col: &str) -> Option<i32>;
     fn bool(&self, col: &str) -> Option<bool>;
     fn bool_or(&self, col: &str, default: bool) -> bool;
+    fn b(&self, col: &str) -> bool {
+        self.bool(col).unwrap_or(false)
+    }
     fn f64(&self, col: &str) -> Option<f64>;
+    fn f64_or(&self, col: &str, default: f64) -> f64 {
+        self.f64(col).unwrap_or(default)
+    }
+    fn f(&self, col: &str) -> f64 {
+        self.f64(col).unwrap_or(0.0)
+    }
 }
 
 impl RowExt for QueryResult {

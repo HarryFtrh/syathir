@@ -189,8 +189,6 @@ MAIL_FROM_NAME="{slug}"
     fs::write(
         src.join("config.rs"),
         r#"//! Schema-validated application configuration.
-//!
-//! Strongly typed, fail-fast at boot, fully extensible with custom app-specific fields.
 
 use serde::{Deserialize, Serialize};
 use syathir::prelude::*;
@@ -200,18 +198,14 @@ pub struct Config {
     #[serde(flatten)]
     pub app: AppConfig,
 
-    // Define project-specific configuration variables below:
-    // pub external_api_key: Option<String>,
 }
 
 impl Config {
     pub fn load() -> Result<Self> {
-        // Automatically reads and validates standard environment variables (.env)
         let app = AppConfig::from_env()?;
 
         Ok(Self {
             app,
-            // external_api_key: env_or("EXTERNAL_API_KEY", None),
         })
     }
 }
@@ -230,11 +224,6 @@ use syathir::prelude::*;
 pub fn routes() -> RouteGroup {
     RouteGroup::prefix("/api/v1")
         .get("/status", status)
-        // Example nested group with middleware:
-        // .group("/admin", |g| {
-        //     g.middleware(require_auth)
-        //      .get("/stats", admin_stats)
-        // })
 }
 
 async fn status() -> ApiResult {
@@ -258,7 +247,6 @@ use syathir::prelude::*;
 
 #[syathir::main]
 async fn main() -> Result<()> {
-    // Load typed configuration (.env) and auto-wire DB, DB Auth, Cache, Limiter & Health probes
     let cfg = config::Config::load()?;
     let app = syathir::boot_with_config(cfg.app).await?;
 
@@ -271,9 +259,6 @@ async fn main() -> Result<()> {
             }))
         })
         .routes(routes::api::routes());
-
-    // Mount bounded contexts (`syathir add module <name>` or `syathir schema generate --modular`):
-    // let app = app.module(&modules::orders::OrdersModule);
 
     app.run_cli().await
 }
@@ -290,11 +275,9 @@ use syathir::prelude::*;
 
 #[syathir::main]
 async fn main() -> Result<()> {
-    // Load typed configuration (.env) and auto-wire DB, Auth, Cache, Queue, Events, Views & Health probes
     let cfg = config::Config::load()?;
     let app = syathir::boot_with_config(cfg.app).await?;
 
-    // Full-stack Inertia pages matching `resources/js/Pages/` + `/api/v1/*` routes:
     let app = app
         .get("/login", |inertia: Inertia| async move {
             inertia.render("Auth/Login", json!({ "canResetPassword": true }))
@@ -313,9 +296,6 @@ async fn main() -> Result<()> {
             )
         })
         .routes(routes::api::routes());
-
-    // Mount additional bounded contexts:
-    // let app = app.module(&modules::orders::OrdersModule);
 
     app.run_cli().await
 }
@@ -1229,7 +1209,6 @@ async function submit() {
     fs::write(
         root.join("schema.syathir"),
         r#"// Syathir Schema DSL — Single Source of Truth
-// Run `syathir schema generate` or `syathir migrate:diff` to compile.
 
 enum Role {
     Admin,

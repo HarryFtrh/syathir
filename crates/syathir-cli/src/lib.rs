@@ -2777,7 +2777,6 @@ use syathir_core::Result;
 
 #[derive(Args, Debug, Clone)]
 pub struct {type_name} {{
-    /// Optional command argument
     #[arg(short, long)]
     pub name: Option<String>,
 }}
@@ -2895,7 +2894,6 @@ use syathir::http::middleware::Next;
 use syathir::http::response::Response;
 
 pub async fn {file_stem}(req: Request, next: Next) -> Response {{
-    // {type_name}
     next.run(req).await
 }}
 "#
@@ -3007,7 +3005,6 @@ fn add_resource(name: &str, root: &Path) -> Result<()> {
         format!(
             r#"use syathir::prelude::*;
 use syathir::resource::ResourceObject;
-// use crate::models::{model};
 
 pub struct {type_name};
 
@@ -3017,7 +3014,6 @@ impl Resource for {type_name} {{
     fn to_object(_model: &Self::Model) -> ResourceObject {{
         ResourceObject::new()
             .put("id", 0)
-            // .when(cond, "extra", value)
     }}
 }}
 "#
@@ -3133,7 +3129,6 @@ impl Seeder for {type_name} {{
     }}
 
     async fn run(&self, _db: &DatabaseConnection) -> Result<()> {{
-        // Insert seed records using active models or factories here
         Ok(())
     }}
 }}
@@ -3157,15 +3152,10 @@ fn add_module(name: &str, root: &Path) -> Result<()> {
         mod_dir.join("mod.rs"),
         format!(
             r#"//! `{slug}` bounded context — modular monolith boundary.
-//!
-//! Other modules may only import `crate::modules::{slug}::api`.
-//! Internals stay `pub(crate)` so nothing "nyelonong" across domains.
-//! Later: `syathir split module {slug}` → standalone service.
 
 mod domain;
 mod routes;
 
-/// Public in-process API (the only cross-module surface).
 pub mod api;
 
 use syathir::prelude::*;
@@ -3185,8 +3175,6 @@ impl Module for {type_name} {{
         routes::router()
     }}
 
-    // fn register(&self, app: &mut App) {{ /* provide services */ }}
-    // fn boot(&self, app: &App) {{ /* after routes mounted */ }}
 }}
 "#
         ),
@@ -3196,14 +3184,10 @@ impl Module for {type_name} {{
         mod_dir.join("api.rs"),
         format!(
             r#"//! Public API of `{slug}`.
-//!
-//! Keep this thin — when you split to a microservice, these signatures become
-//! the HTTP/gRPC contract (or a client facade with the same names).
 
 use super::domain;
 use syathir::core::Result;
 
-/// Example in-process call other modules may use.
 pub async fn ping() -> Result<&'static str> {{
     Ok(domain::ping_message())
 }}
@@ -3394,27 +3378,15 @@ tokio = {{ version = "1", features = ["full"] }}
         svc.join("src/main.rs"),
         format!(
             r#"//! `{slug}` as a standalone service (extracted from the modular monolith).
-//!
-//! Next steps:
-//! 1. Copy or path-share `src/modules/{slug}` into this crate (or a shared lib).
-//! 2. Replace in-process `api::*` calls in the monolith with an HTTP/gRPC client
-//!    that keeps the same function names (facade).
-//! 3. Deploy this binary on its own port/host.
-//!
-//! See docs/ARCHITECTURE.md
 
 use syathir::prelude::*;
-
-// Once module sources are copied, declare the module: mod {slug};
 
 #[tokio::main]
 async fn main() -> Result<()> {{
     std::env::set_var("APP_NAME", "{slug}-service");
-    // std::env::set_var("APP_PORT", "8100");
 
     App::new()
         .route("/health", get(|| async {{ Json(serde_json::json!({{ "service": "{slug}", "ok": true }})) }}))
-        // .module(&{type_name})
         .serve()
         .await
 }}

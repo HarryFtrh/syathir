@@ -3,7 +3,6 @@ use super::super::lexer::{Lexer, TokenKind};
 #[test]
 fn test_lexer_basic_tokens() {
     let source = r#"
-        // A simple test model
         model User {
             id id @primary @autoincrement
             email string(100) @unique @email

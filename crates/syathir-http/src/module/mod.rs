@@ -46,6 +46,24 @@ impl AppContracts for App {
     }
 }
 
+#[macro_export]
+macro_rules! define_module {
+    ($name:ident, $slug:literal, $prefix:literal, $routes:expr) => {
+        pub struct $name;
+        impl $crate::module::Module for $name {
+            fn name(&self) -> &'static str {
+                $slug
+            }
+            fn prefix(&self) -> &'static str {
+                $prefix
+            }
+            fn routes(&self) -> $crate::Router {
+                $routes
+            }
+        }
+    };
+}
+
 pub trait Module: Send + Sync {
 
     fn name(&self) -> &'static str;

@@ -70,9 +70,6 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
             if is_cross_module {
                 relations.push(format!(
                     r#"    /// Belongs-to relation to [`{target}`] via `{fk_field}` foreign key.
-    ///
-    /// Cross-domain relation: resolve via `{target_mod}` contract interface
-    /// (`crate::modules::{target_mod}::api`) rather than direct model memory store.
     pub fn {rel_fn}_id(&self) -> {fk_type} {{
         {fk_expr}
     }}"#
@@ -89,7 +86,6 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
         {fk_expr}
     }}
 
-    /// Resolve belongs-to relation model from a memory store.
     pub async fn {rel_fn}(&self, store: &syathir::orm::MemoryStore<{target_type}>) -> syathir::core::Result<Option<{target_type}>> {{
         store.find(&self.{fk_field}).await
     }}"#
