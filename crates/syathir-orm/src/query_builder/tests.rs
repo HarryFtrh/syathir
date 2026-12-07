@@ -70,7 +70,6 @@
             .unwrap();
         assert_eq!(id3, 3);
 
-        // where_in & where_between
         let in_items: Vec<Prod> = db
             .table("products")
             .where_in("sku", ["LKB-48", "BBL-12"])
@@ -88,7 +87,6 @@
             .unwrap();
         assert_eq!(mid_price.len(), 2);
 
-        // empty where_in returns 0 rows safely
         let empty: Vec<Prod> = db
             .table("products")
             .where_in::<_, &str>("sku", [])
@@ -97,7 +95,6 @@
             .unwrap();
         assert!(empty.is_empty());
 
-        // paginate
         let page1: Page<Prod> = db
             .table("products")
             .order_asc("id")
@@ -108,7 +105,6 @@
         assert_eq!(page1.items.len(), 2);
         assert_eq!(page1.last_page, 2);
 
-        // or_where_eq
         let or_rows: Vec<Prod> = db
             .table("products")
             .where_eq("sku", "LKB-48")
@@ -118,7 +114,6 @@
             .unwrap();
         assert_eq!(or_rows.len(), 2);
 
-        // soft_delete
         let sd = db
             .table("products")
             .where_eq("sku", "PEF-05")
@@ -131,7 +126,6 @@
             2
         );
 
-        // update & find_or_fail
         let updated = db
             .table("products")
             .where_eq("sku", "LKB-48")

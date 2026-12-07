@@ -1,5 +1,3 @@
-//! Syathir Native ORM — typed Record queries, Schema Blueprint migrations, and Factory/Seeder.
-
 #![forbid(unsafe_code)]
 
 pub mod audit;
@@ -72,7 +70,6 @@ use serde::{de::DeserializeOwned, Serialize};
 use syathir_core::{Result, SyathirError};
 use tokio::sync::RwLock;
 
-/// Active Record–style model marker.
 #[async_trait]
 pub trait Model: Serialize + DeserializeOwned + Clone + Send + Sync + Sized {
     type Key: Send + Sync + Clone + Eq + std::hash::Hash;
@@ -80,15 +77,12 @@ pub trait Model: Serialize + DeserializeOwned + Clone + Send + Sync + Sized {
     fn key(&self) -> Self::Key;
 }
 
-/// ergonomic model factory.
 #[async_trait]
 pub trait Factory: Send + Sync {
     type Model: Model;
 
-    /// Fake attributes for this model.
     fn definition(&self) -> Self::Model;
 
-    /// Apply a state patch on top of `definition()`.
     fn with_state(&self, patch: impl FnOnce(&mut Self::Model)) -> Self::Model
     where
         Self: Sized,
@@ -119,8 +113,6 @@ pub trait Factory: Send + Sync {
         Ok(out)
     }
 }
-
-/// In-memory repository — useful for tests & factories.
 
 #[derive(Clone)]
 pub struct MemoryStore<T: Model> {
@@ -162,7 +154,6 @@ impl<T: Model> MemoryStore<T> {
         self.rows.read().await.len()
     }
 
-    /// Find the first model matching the given predicate.
     pub async fn find_by<F>(&self, predicate: F) -> Option<T>
     where
         F: Fn(&T) -> bool,
@@ -175,7 +166,6 @@ impl<T: Model> MemoryStore<T> {
             .cloned()
     }
 
-    /// Filter all models matching the given predicate.
     pub async fn filter<F>(&self, predicate: F) -> Vec<T>
     where
         F: Fn(&T) -> bool,
@@ -189,19 +179,16 @@ impl<T: Model> MemoryStore<T> {
             .collect()
     }
 
-    /// Clear all models from the in-memory store.
     pub async fn clear(&self) {
         self.rows.write().await.clear();
     }
 }
 
-/// Simple auto-increment for factory keys.
 pub fn next_id() -> i64 {
     static SEQ: AtomicI64 = AtomicI64::new(1);
     SEQ.fetch_add(1, Ordering::SeqCst)
 }
 
-/// Run pending migrations from `database/migrations/` (with fallback to `migrations/`) under `app_root`.
 pub async fn migrate(app_root: impl AsRef<std::path::Path>) -> Result<Vec<String>> {
     let root = app_root.as_ref();
     let url = resolve_database_url(root)?;
@@ -209,7 +196,6 @@ pub async fn migrate(app_root: impl AsRef<std::path::Path>) -> Result<Vec<String
     default_migrator(root).up(&db).await
 }
 
-/// Roll back last migration batch.
 pub async fn rollback(app_root: impl AsRef<std::path::Path>, steps: u32) -> Result<Vec<String>> {
     let root = app_root.as_ref();
     let url = resolve_database_url(root)?;
@@ -217,7 +203,6 @@ pub async fn rollback(app_root: impl AsRef<std::path::Path>, steps: u32) -> Resu
     default_migrator(root).down(&db, steps).await
 }
 
-/// Query status of all migration files under `database/migrations/` against database state.
 pub async fn migration_status(
     app_root: impl AsRef<std::path::Path>,
 ) -> Result<Vec<MigrationStatus>> {
@@ -227,7 +212,6 @@ pub async fn migration_status(
     default_migrator(root).status(&db).await
 }
 
-/// Validate a SQL table or column identifier (`[A-Za-z0-9_]+`, non-empty).
 pub fn validate_sql_ident(name: &str) -> Result<&str> {
     let trimmed = name.trim();
     if trimmed.is_empty()
@@ -283,7 +267,6 @@ mod tests {
         assert_eq!(store.count().await, 1);
         assert!(store.find(&u.id).await.unwrap().is_some());
 
-        // Test find_by and filter
         let found = store.find_by(|usr| usr.email == u.email).await;
         assert!(found.is_some());
         assert_eq!(found.unwrap().id, u.id);
@@ -291,7 +274,6 @@ mod tests {
         let filtered = store.filter(|usr| usr.email.contains("@example.com")).await;
         assert_eq!(filtered.len(), 1);
 
-        // Test clear
         store.clear().await;
         assert_eq!(store.count().await, 0);
     }

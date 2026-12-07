@@ -1,8 +1,3 @@
-//! IETF RFC 9440 — Client-Cert and Client-Cert-Chain HTTP Header Fields.
-//!
-//! Provides extractors, types, and helpers for standardized client certificate
-//! forwarding from reverse proxies, API gateways, and service meshes (Envoy, Cloudflare, etc.).
-
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::StatusCode;
@@ -13,21 +8,20 @@ use syathir_core::{Result, SyathirError};
 pub const HEADER_CLIENT_CERT: &str = "client-cert";
 pub const HEADER_CLIENT_CERT_CHAIN: &str = "client-cert-chain";
 
-/// Represents a validated client certificate forwarded via RFC 9440.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientCert {
-    /// Raw DER-encoded certificate bytes.
+
     pub der_bytes: Vec<u8>,
 }
 
 impl ClientCert {
-    /// Parse from RFC 9440 `Client-Cert` header value (e.g. `:MIIC/zCCAe...==:`).
+
     pub fn from_header_value(header: &str) -> Result<Self> {
         let trimmed = header.trim();
         let b64_str = if trimmed.starts_with(':') && trimmed.ends_with(':') && trimmed.len() >= 2 {
             &trimmed[1..trimmed.len() - 1]
         } else {
-            // Some proxies might forward raw base64 without colons
+
             trimmed
         };
 
@@ -44,13 +38,11 @@ impl ClientCert {
         Ok(Self { der_bytes })
     }
 
-    /// Format to RFC 9440 `Client-Cert` structured byte sequence header value.
     pub fn to_header_value(&self) -> String {
         let b64 = STANDARD.encode(&self.der_bytes);
         format!(":{b64}:")
     }
 
-    /// Convert DER bytes to PEM format.
     pub fn to_pem(&self) -> String {
         let b64 = STANDARD.encode(&self.der_bytes);
         let mut out = String::from("-----BEGIN CERTIFICATE-----\n");
@@ -65,11 +57,6 @@ impl ClientCert {
     }
 }
 
-/// Check whether the immediate TCP peer is a trusted proxy allowed to forward `Client-Cert`.
-///
-/// Uses `ConnectInfo<SocketAddr>` from request extensions and validates against `TRUSTED_PROXIES`
-/// (comma-separated CIDRs/IPs, defaulting to loopback). Fails closed in production if `ConnectInfo`
-/// is missing.
 fn is_peer_trusted_for_client_cert(parts: &Parts) -> bool {
     let peer_ip = parts
         .extensions
@@ -82,8 +69,7 @@ fn is_peer_trusted_for_client_cert(parts: &Parts) -> bool {
             if syathir_core::is_production() {
                 return false;
             }
-            // In local/unit-test oneshot requests without a TCP socket, require explicit opt-in
-            // or allow only non-production loopback testing.
+
             std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
         }
     };
@@ -101,9 +87,6 @@ fn is_peer_trusted_for_client_cert(parts: &Parts) -> bool {
     syathir_core::proxy::is_trusted_proxy(&peer, &trusted)
 }
 
-/// Axum extractor for RFC 9440 `Client-Cert`.
-/// Returns 403 Forbidden if the immediate peer is not a trusted proxy,
-/// 400 Bad Request if the header is malformed, or 401 Unauthorized if missing.
 pub struct RequireClientCert(pub ClientCert);
 
 impl<S> FromRequestParts<S> for RequireClientCert
@@ -135,8 +118,6 @@ where
     }
 }
 
-/// Axum extractor for optional RFC 9440 `Client-Cert`.
-/// Silently ignores `Client-Cert` headers arriving from untrusted peers.
 pub struct MaybeClientCert(pub Option<ClientCert>);
 
 impl<S> FromRequestParts<S> for MaybeClientCert
@@ -186,7 +167,6 @@ mod tests {
         assert!(pem.starts_with("-----BEGIN CERTIFICATE-----\n"));
         assert!(pem.ends_with("-----END CERTIFICATE-----\n"));
 
-        // Non-ASN.1 DER payloads must be rejected
         let bad_cert = ClientCert {
             der_bytes: b"NOT-A-DER-CERT".to_vec(),
         };

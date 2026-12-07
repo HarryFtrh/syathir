@@ -1,12 +1,9 @@
-//! Translation storage, parameter substitution, and pluralization.
-
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use crate::{Result, SyathirError};
 use tokio::sync::RwLock;
 
-/// Translation engine for localized strings.
 #[derive(Clone)]
 pub struct Translator {
     translations: Arc<RwLock<HashMap<String, HashMap<String, String>>>>,
@@ -30,12 +27,11 @@ impl Default for Translator {
 }
 
 impl Translator {
-    /// Create a new translator with default "en" locale.
+
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Create a translator from typed [`crate::config::I18nConfig`].
     pub fn from_config(config: &crate::config::I18nConfig) -> Self {
         Self {
             translations: Arc::new(RwLock::new(HashMap::new())),
@@ -44,20 +40,16 @@ impl Translator {
         }
     }
 
-    /// Set default locale.
     pub fn with_default_locale(mut self, locale: impl Into<String>) -> Self {
         self.default_locale = locale.into();
         self
     }
 
-    /// Set fallback locale.
     pub fn with_fallback_locale(mut self, locale: impl Into<String>) -> Self {
         self.fallback_locale = locale.into();
         self
     }
 
-    /// Load translations from JSON string for a given locale.
-    /// Supports nested JSON object hierarchy (e.g. `{"auth": {"failed": "..."}}` -> `"auth.failed"`).
     pub async fn load_json(&self, locale: &str, json_str: &str) -> Result<()> {
         let root: Value = serde_json::from_str(json_str)
             .map_err(|e| SyathirError::Validation(format!("Invalid i18n JSON: {e}")))?;
@@ -72,10 +64,6 @@ impl Translator {
         Ok(())
     }
 
-    /// Automatically scan a directory and load all `.json` files.
-    /// E.g. `lang/en.json` -> loaded under `"en"`.
-    /// `lang/id.json` -> loaded under `"id"`.
-    /// Returns the number of loaded translation files.
     pub async fn load_directory(&self, dir_path: impl AsRef<std::path::Path>) -> Result<usize> {
         let dir = dir_path.as_ref();
         let meta = match tokio::fs::metadata(dir).await {
@@ -132,18 +120,14 @@ impl Translator {
             .cloned()
     }
 
-    /// Check if a translation key exists for a given locale (or fallback).
     pub async fn has(&self, locale: &str, key: &str) -> bool {
         self.get_raw(locale, key).await.is_some()
     }
 
-    /// Shorthand alias for `trans`.
     pub async fn t(&self, locale: &str, key: &str, params: &[(&str, &str)]) -> String {
         self.trans(locale, key, params).await
     }
 
-    /// Translate a key for a given locale, with parameter replacements (`:param`, `{param}`,
-    /// `:Param` titlecase, and `:PARAM` uppercase).
     pub async fn trans(&self, locale: &str, key: &str, params: &[(&str, &str)]) -> String {
         let Some(raw) = self.get_raw(locale, key).await else {
             return key.to_string();
@@ -151,9 +135,6 @@ impl Translator {
         interpolate(&raw, params)
     }
 
-    /// Pluralized translation.
-    /// Supports standard `"Singular|Plural"`, explicit counts `"{0} None|{1} One"`,
-    /// and ranges `"[2,10] Few|[11,*] Many"`.
     pub async fn choice(
         &self,
         locale: &str,
@@ -167,7 +148,6 @@ impl Translator {
             .unwrap_or_else(|| key.to_string());
         let parts: Vec<&str> = raw.split('|').collect();
 
-        // 1. Check for explicit condition matches ({0}, {1}, [min,max])
         let mut matched_part = None;
         for part in &parts {
             let trimmed = part.trim();
@@ -214,12 +194,10 @@ impl Translator {
         interpolate(selected, &all_params)
     }
 
-    /// Format a number using the locale's conventions.
     pub fn format_number(&self, locale: &str, value: f64, decimals: usize) -> String {
         super::format::format_number(locale, value, decimals)
     }
 
-    /// Format a monetary amount using the locale's conventions.
     pub fn format_currency(&self, locale: &str, amount: f64, currency: &str) -> String {
         super::format::format_currency(locale, amount, currency)
     }
@@ -231,17 +209,15 @@ fn interpolate(template: &str, params: &[(&str, &str)]) -> String {
 
     let mut result = template.to_string();
     for (k, v) in sorted_params {
-        // Exact `:key` and `{key}`
+
         result = result.replace(&format!(":{k}"), v);
         result = result.replace(&format!("{{{k}}}"), v);
 
-        // Uppercase `:KEY`
         let upper_k = k.to_ascii_uppercase();
         if upper_k != k {
             result = result.replace(&format!(":{upper_k}"), &v.to_uppercase());
         }
 
-        // Titlecase `:Key`
         let mut chars = k.chars();
         if let Some(first) = chars.next() {
             let title_k = format!("{}{}", first.to_ascii_uppercase(), chars.as_str());

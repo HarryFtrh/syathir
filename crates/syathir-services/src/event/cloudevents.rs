@@ -1,42 +1,33 @@
-//! CNCF CloudEvents 1.0 Specification Implementation.
-//!
-//! Complies with the official [Cloud Native Computing Foundation (CNCF) CloudEvents v1.0.2](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/spec.md)
-//! standard for interoperable event delivery across cloud providers (AWS EventBridge, Google Cloud Eventarc,
-//! Azure Event Grid, Apache Kafka, and Knative).
-
 use serde::{Deserialize, Serialize};
 use syathir_core::contract::DomainEvent;
 
-/// CloudEvents version string constant.
 pub const CLOUDEVENTS_SPEC_VERSION: &str = "1.0";
 
-/// Standard media type for JSON-encoded CloudEvents.
 pub const CLOUDEVENTS_JSON_MEDIA_TYPE: &str = "application/json";
 
-/// A CloudEvents 1.0 compliant envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudEvent<T> {
-    /// The version of the CloudEvents specification which the event uses. Always `"1.0"`.
+
     pub specversion: String,
-    /// Identifies the event. Consumers MAY assume that source + id is unique for each distinct event.
+
     pub id: String,
-    /// Identifies the context in which an event happened (URI-reference, e.g. `/services/billing`).
+
     pub source: String,
-    /// The event type name (e.g. `com.syathir.orders.placed`).
+
     #[serde(rename = "type")]
     pub event_type: String,
-    /// Timestamp of when the occurrence happened (RFC 3339 format).
+
     pub time: String,
-    /// Content type of data value. Defaults to `application/json`.
+
     #[serde(default = "default_datacontenttype")]
     pub datacontenttype: String,
-    /// Identifies the schema that data adheres to.
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dataschema: Option<String>,
-    /// The subject of the event in the context of the event producer (e.g. `order-123`).
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// The event payload.
+
     pub data: T,
 }
 
@@ -45,7 +36,7 @@ fn default_datacontenttype() -> String {
 }
 
 impl<T> CloudEvent<T> {
-    /// Construct a new CloudEvent with current UTC timestamp and a freshly generated UUIDv4 identifier.
+
     pub fn new(source: impl Into<String>, event_type: impl Into<String>, data: T) -> Self {
         let now_rfc3339 = chrono_like_rfc3339();
         let id = format!("{:032x}", uuid_fast());
@@ -63,25 +54,21 @@ impl<T> CloudEvent<T> {
         }
     }
 
-    /// Set the optional `subject` attribute.
     pub fn with_subject(mut self, subject: impl Into<String>) -> Self {
         self.subject = Some(subject.into());
         self
     }
 
-    /// Set the optional `dataschema` URI attribute.
     pub fn with_dataschema(mut self, schema_uri: impl Into<String>) -> Self {
         self.dataschema = Some(schema_uri.into());
         self
     }
 
-    /// Set a custom `datacontenttype`.
     pub fn with_datacontenttype(mut self, content_type: impl Into<String>) -> Self {
         self.datacontenttype = content_type.into();
         self
     }
 
-    /// Wrap an existing [`DomainEvent`] into a CloudEvent.
     pub fn from_domain_event(source: impl Into<String>, event: T) -> Self
     where
         T: DomainEvent,
@@ -102,13 +89,11 @@ fn chrono_like_rfc3339() -> String {
     let duration = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = duration.as_secs();
 
-    // Calculate basic UTC date and time
     let s = secs % 60;
     let m = (secs / 60) % 60;
     let h = (secs / 3600) % 24;
     let days = secs / 86400;
 
-    // Approximate UTC year, month, day
     let mut year = 1970;
     let mut remaining_days = days;
 
@@ -176,7 +161,6 @@ mod tests {
         assert_eq!(ce.datacontenttype, "application/json");
         assert!(ce.time.ends_with('Z'));
 
-        // JSON roundtrip
         let json_str = serde_json::to_string(&ce).unwrap();
         let parsed: CloudEvent<OrderPlaced> = serde_json::from_str(&json_str).unwrap();
         assert_eq!(parsed.data.order_id, "ord_123");

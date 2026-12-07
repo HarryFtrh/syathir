@@ -1,5 +1,3 @@
-//! Application scaffolding and project generation.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
@@ -220,7 +218,6 @@ impl Config {
 "#,
     )?;
 
-    // Dedicated `src/routes/` folder with fluent prefixed `RouteGroup`
     let routes_dir = src.join("routes");
     fs::create_dir_all(&routes_dir)?;
     fs::write(routes_dir.join("mod.rs"), "pub mod api;\n")?;
@@ -327,7 +324,7 @@ async fn main() -> Result<()> {
     }
 
     if !is_api {
-        // Views Directory & Welcome Landing Page
+
         let views_dir = root.join("views");
         fs::create_dir_all(&views_dir)?;
         fs::write(
@@ -335,7 +332,6 @@ async fn main() -> Result<()> {
             include_str!("../../syathir-http/src/inertia/templates/welcome.html"),
         )?;
 
-        // Public Assets Directory (Vite builds into public/build/)
         let public_dir = root.join("public");
         fs::create_dir_all(&public_dir)?;
         fs::write(
@@ -363,7 +359,7 @@ async fn main() -> Result<()> {
     let is_react = !is_api && frontend.eq_ignore_ascii_case("react");
 
     if is_api {
-        // API-only preset: skip Vite, Tailwind, and Inertia frontend scaffolding.
+
     } else if is_svelte {
         fs::write(
             root.join("package.json"),
@@ -1213,7 +1209,7 @@ async function submit() {
 "#,
         )?;
     }
-    } // end if !is_api
+    }
 
     fs::create_dir_all(src.join("modules"))?;
     fs::write(
@@ -1230,7 +1226,6 @@ async function submit() {
         fs::write(root.join("public/.gitkeep"), "")?;
     }
 
-    // Starter schema.syathir showcasing ergonomic DSL features
     fs::write(
         root.join("schema.syathir"),
         r#"// Syathir Schema DSL — Single Source of Truth
@@ -1259,7 +1254,7 @@ model User {
 
     println!(
         r#"
-  ███████╗██╗   ██╗ █████╗ ████████╗██╗  ██╗██╗██████╗ 
+  ███████╗██╗   ██╗ █████╗ ████████╗██╗  ██╗██╗██████╗
   ██╔════╝╚██╗ ██╔╝██╔══██╗╚══██╔══╝██║  ██║██║██╔══██╗
   ███████╗ ╚████╔╝ ███████║   ██║   ███████║██║██████╔╝
   ╚════██║  ╚██╔╝  ██╔══██║   ██║   ██╔══██║██║██╔══██╗

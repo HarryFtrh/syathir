@@ -1,10 +1,5 @@
-//! O(1) Keyset Cursor Pagination primitives (zero `OFFSET`, zero `COUNT(*)`).
-//!
-//! Designed for billion-row tables indexed on `(date_col DESC, id DESC)`.
-
 use serde::{Deserialize, Serialize};
 
-/// Query parameters for keyset cursor pagination with date-range filtering.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CursorQuery {
     pub cursor_date: Option<String>,
@@ -15,17 +10,15 @@ pub struct CursorQuery {
 }
 
 impl CursorQuery {
-    /// Returns a safe page size clamped between `1` and `max_limit` (default `50`).
+
     pub fn clamped_limit(&self, default_limit: i64, max_limit: i64) -> i64 {
         self.limit.unwrap_or(default_limit).clamp(1, max_limit.max(1))
     }
 
-    /// Returns `clamped_limit + 1` so callers can detect `has_more` without a `COUNT(*)` scan.
     pub fn fetch_limit(&self, default_limit: i64, max_limit: i64) -> i64 {
         self.clamped_limit(default_limit, max_limit).saturating_add(1)
     }
 
-    /// Returns `Some((cursor_date, cursor_id))` when both cursor fields are present and non-empty.
     pub fn cursor_pair(&self) -> Option<(&str, i64)> {
         let d = self.cursor_date.as_deref().filter(|s| !s.is_empty())?;
         let id = self.cursor_id?;
@@ -33,14 +26,12 @@ impl CursorQuery {
     }
 }
 
-/// Cursor bookmark pointing to the last item of a page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CursorPoint {
     pub cursor_date: Option<String>,
     pub cursor_id: Option<i64>,
 }
 
-/// Paginated response envelope for O(1) keyset cursor queries.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CursorPage<T> {
     pub items: Vec<T>,
@@ -50,7 +41,7 @@ pub struct CursorPage<T> {
 }
 
 impl<T> CursorPage<T> {
-    /// Builds a [`CursorPage`] from an oversampled vector fetched with `LIMIT (limit + 1)`.
+
     pub fn from_oversampled<F>(mut rows: Vec<T>, limit: i64, extract_cursor: F) -> Self
     where
         F: Fn(&T) -> CursorPoint,

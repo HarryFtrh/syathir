@@ -1,19 +1,29 @@
-//! Queue job guardrails: [`WithoutOverlapping`] and [`ThrottlesExceptions`].
-
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use syathir_core::{Result, SyathirError};
 
-/// Prevents two jobs sharing the same logical `key` from executing concurrently.
-///
-/// Ideal for idempotent ERP/SaaS operations (e.g. syncing a specific order, sending an invoice,
-/// or reconciling inventory for a warehouse).
+const MAX_MIDDLEWARE_ENTRIES: usize = 10_000;
+
 #[derive(Clone, Default)]
 pub struct WithoutOverlapping {
-    locks: Arc<Mutex<HashMap<String, Instant>>>,
+    locks: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
+    next_token: Arc<AtomicU64>,
+}
+
+struct OverlapGuard<'a> {
+    middleware: &'a WithoutOverlapping,
+    key: String,
+    token: u64,
+}
+
+impl Drop for OverlapGuard<'_> {
+    fn drop(&mut self) {
+        self.middleware.release_token(&self.key, self.token);
+    }
 }
 
 impl WithoutOverlapping {
@@ -21,21 +31,40 @@ impl WithoutOverlapping {
         Self::default()
     }
 
-    /// Try to acquire an exclusive lock for `key` with an expiry `ttl`.
-    /// Returns `true` if acquired, or `false` if another execution currently holds it.
-    pub fn try_acquire(&self, key: &str, ttl: Duration) -> bool {
+    pub fn try_acquire_token(&self, key: &str, ttl: Duration) -> Option<u64> {
         let now = Instant::now();
         let mut map = self.locks.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(&expires_at) = map.get(key) {
+        if let Some(&(_, expires_at)) = map.get(key) {
             if expires_at > now {
-                return false;
+                return None;
             }
         }
-        map.insert(key.to_string(), now + ttl);
-        true
+        if map.len() >= MAX_MIDDLEWARE_ENTRIES {
+            map.retain(|_, &mut (_, exp)| exp > now);
+            if map.len() >= MAX_MIDDLEWARE_ENTRIES && !map.contains_key(key) {
+                return None;
+            }
+        }
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        map.insert(key.to_string(), (token, now + ttl));
+        Some(token)
     }
 
-    /// Release the lock for `key`.
+    pub fn try_acquire(&self, key: &str, ttl: Duration) -> bool {
+        self.try_acquire_token(key, ttl).is_some()
+    }
+
+    pub fn release_token(&self, key: &str, token: u64) -> bool {
+        let mut map = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(owner, _)) = map.get(key) {
+            if owner == token {
+                map.remove(key);
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn release(&self, key: &str) {
         self.locks
             .lock()
@@ -43,17 +72,19 @@ impl WithoutOverlapping {
             .remove(key);
     }
 
-    /// Execute `fut` only if `key` is not currently locked.
-    /// Returns `Ok(None)` when skipped due to an active overlapping execution, or `Ok(Some(val))`.
     pub async fn run<T, F>(&self, key: &str, ttl: Duration, fut: F) -> Result<Option<T>>
     where
         F: Future<Output = Result<T>>,
     {
-        if !self.try_acquire(key, ttl) {
+        let Some(token) = self.try_acquire_token(key, ttl) else {
             return Ok(None);
-        }
+        };
+        let _guard = OverlapGuard {
+            middleware: self,
+            key: key.to_string(),
+            token,
+        };
         let res = fut.await;
-        self.release(key);
         res.map(Some)
     }
 }
@@ -62,9 +93,9 @@ impl WithoutOverlapping {
 struct ThrottleEntry {
     failures: usize,
     blocked_until: Option<Instant>,
+    last_updated: Instant,
 }
 
-/// Throttles jobs after `max_exceptions` consecutive failures by pausing execution for `cooldown`.
 #[derive(Clone)]
 pub struct ThrottlesExceptions {
     max_exceptions: usize,
@@ -81,23 +112,20 @@ impl ThrottlesExceptions {
         }
     }
 
-    /// Returns `true` if `key` is currently in cooldown.
     pub fn is_throttled(&self, key: &str) -> bool {
         let now = Instant::now();
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = map.get_mut(key) {
+        if let Some(entry) = map.get(key) {
             if let Some(until) = entry.blocked_until {
                 if until > now {
                     return true;
                 }
-                entry.blocked_until = None;
-                entry.failures = 0;
+                map.remove(key);
             }
         }
         false
     }
 
-    /// Execute `fut`, returning `SyathirError::RateLimited` when `key` is in cooldown.
     pub async fn run<T, F>(&self, key: &str, fut: F) -> Result<T>
     where
         F: Future<Output = Result<T>>,
@@ -117,11 +145,28 @@ impl ThrottlesExceptions {
             Err(err) => {
                 let now = Instant::now();
                 let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                if map.len() >= MAX_MIDDLEWARE_ENTRIES && !map.contains_key(key) {
+                    map.retain(|_, e| match e.blocked_until {
+                        Some(until) => until > now,
+                        None => now.saturating_duration_since(e.last_updated) <= self.cooldown,
+                    });
+                    if map.len() >= MAX_MIDDLEWARE_ENTRIES {
+                        if let Some(oldest_key) = map
+                            .iter()
+                            .min_by_key(|(_, e)| e.last_updated)
+                            .map(|(k, _)| k.clone())
+                        {
+                            map.remove(&oldest_key);
+                        }
+                    }
+                }
                 let entry = map.entry(key.to_string()).or_insert(ThrottleEntry {
                     failures: 0,
                     blocked_until: None,
+                    last_updated: now,
                 });
                 entry.failures += 1;
+                entry.last_updated = now;
                 if entry.failures >= self.max_exceptions {
                     entry.blocked_until = Some(now + self.cooldown);
                 }
@@ -174,5 +219,55 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, SyathirError::TooManyRequests(30)));
+    }
+
+    #[tokio::test]
+    async fn without_overlapping_token_prevents_aba_release() {
+        let guard = WithoutOverlapping::new();
+        let token_a = guard
+            .try_acquire_token("order:1", Duration::from_millis(20))
+            .expect("job A acquires lock");
+
+        tokio::time::sleep(Duration::from_millis(35)).await;
+
+        let token_b = guard
+            .try_acquire_token("order:1", Duration::from_secs(30))
+            .expect("job B acquires lock after A expired");
+        assert_ne!(token_a, token_b);
+
+        assert!(!guard.release_token("order:1", token_a));
+        assert!(!guard.try_acquire("order:1", Duration::from_secs(30)));
+
+        assert!(guard.release_token("order:1", token_b));
+        assert!(guard.try_acquire("order:1", Duration::from_secs(30)));
+    }
+
+    #[tokio::test]
+    async fn without_overlapping_releases_lock_on_cancel_and_panic() {
+        let guard = WithoutOverlapping::new();
+
+        {
+            let fut = guard.run("cancel:key", Duration::from_secs(30), async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok::<_, SyathirError>(())
+            });
+            let _ = tokio::time::timeout(Duration::from_millis(15), fut).await;
+        }
+        assert!(guard.try_acquire("cancel:key", Duration::from_secs(30)));
+        guard.release("cancel:key");
+
+        let guard_clone = guard.clone();
+        let join_res = tokio::spawn(async move {
+            let _ = guard_clone
+                .run("panic:key", Duration::from_secs(30), async {
+                    panic!("simulated panic inside guarded job");
+                    #[allow(unreachable_code)]
+                    Ok::<_, SyathirError>(())
+                })
+                .await;
+        })
+        .await;
+        assert!(join_res.is_err());
+        assert!(guard.try_acquire("panic:key", Duration::from_secs(30)));
     }
 }

@@ -1,14 +1,3 @@
-//! Rust code generator for `.syathir` Schema DSL.
-//!
-//! Consumes the Semantic IR (`ir::Model`) and produces:
-//! - Domain models implementing `syathir::orm::Model`
-//! - `Create<Model>Request` DTO
-//! - `Update<Model>Request` DTO (for partial updates)
-//! - `<Model>Resource` transformer implementing `syathir::resource::Resource`
-//! - Optional domain `Module` descriptor
-//!
-//! All generation is powered by overridable stub files managed by [`StubManager`].
-
 use std::collections::HashMap;
 
 use super::super::ir::{Enum, Field, Model, ResolvedType};
@@ -160,8 +149,6 @@ fn generate_request_rs_inner(
     inject_regex_statics(rendered, &regex_statics)
 }
 
-/// Generate a combined `requests.rs` module containing both `Create<Model>Request` and
-/// `Update<Model>Request` without duplicate inner doc comments, imports, or regex statics.
 pub fn generate_combined_requests_rs(model: &Model, manager: &StubManager) -> String {
     let create_rs = generate_request_rs_inner(model, manager, false, true);
     let update_rs = generate_request_rs_inner(model, manager, true, true);
@@ -191,7 +178,7 @@ fn build_request_fields_and_statics(
     let mut regex_statics = Vec::new();
 
     for f in &model.fields {
-        // Skip autoincrement primary keys, timestamps, and scope fields in input DTO
+
         if f.is_primary
             || f.name == "created_at"
             || f.name == "updated_at"
@@ -358,7 +345,6 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
             row_to_json_lines.push(getter);
         }
 
-        // Insert & Update bindings
         if f.is_primary || col == "created_at" || col == "updated_at" || col == "deleted_at" {
             continue;
         }
@@ -372,7 +358,6 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
         let is_password = matches!(col.as_str(), "password" | "password_hash");
         let is_enum = matches!(&f.field_type, ResolvedType::Enum { .. });
 
-        // Insert expression from `payload.<col>`
         if is_password {
             if f.optional {
                 insert_lines.push(format!(
@@ -423,7 +408,6 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
             ));
         }
 
-        // Update expression from `payload.<col>` (always Option<T> in UpdateRequest)
         if is_password {
             update_lines.push(format!(
                 r#"        if let Some(raw_pw) = payload.{col} {{ let hashed = syathir::auth::hash_password(&raw_pw).map_err(|e| ApiError::internal(e.to_string()))?; let ph = Self::placeholder(backend, values.len() + 1); sets.push(format!("{col} = {{ph}}")); values.push(Value::from(hashed)); }}"#
@@ -465,7 +449,6 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
         format!("DELETE FROM {table_name} WHERE {primary_field} = {{ph}}")
     };
 
-    // Collect all scope columns (tenant_id, location_id, or any @scope-annotated column)
     let scope_fields: Vec<(&str, &str, bool)> = model
         .fields
         .iter()
@@ -518,7 +501,6 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
             }
         }
 
-        // Build index WHERE clauses for all scope columns
         let mut idx_phs = Vec::new();
         let mut idx_conds = Vec::new();
         let mut idx_vals = Vec::new();
@@ -535,7 +517,6 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
             idx_vals.join(", ")
         );
 
-        // Build show / destroy WHERE clauses (pk is $1, scopes are $2..$N+1)
         let mut sd_phs = Vec::new();
         let mut sd_conds = Vec::new();
         let mut sd_vals = vec!["Value::from(id)".to_string()];
@@ -567,7 +548,6 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
             )
         };
 
-        // Build update WHERE clauses (push each scope value after `id`)
         let mut upd_push = Vec::new();
         let mut upd_conds = Vec::new();
         for (i, (col, _, _)) in scope_fields.iter().enumerate() {

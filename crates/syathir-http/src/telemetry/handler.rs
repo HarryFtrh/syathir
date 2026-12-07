@@ -1,5 +1,3 @@
-//! HTTP endpoints and middleware for Prometheus metrics.
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -10,8 +8,6 @@ use axum::response::{IntoResponse, Response};
 
 use crate::telemetry::metrics::MetricsRegistry;
 
-/// Prometheus metrics exposition HTTP handler.
-/// Returns text/plain; version=0.0.4.
 pub async fn metrics_handler(State(registry): State<Arc<MetricsRegistry>>) -> impl IntoResponse {
     let body = registry.render_prometheus().await;
     (
@@ -31,7 +27,6 @@ impl Drop for InFlightGuard<'_> {
     }
 }
 
-/// Middleware that records HTTP request metrics (count, in-flight, duration).
 pub async fn metrics_middleware(
     State(registry): State<Arc<MetricsRegistry>>,
     req: Request,

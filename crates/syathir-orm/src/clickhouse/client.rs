@@ -1,5 +1,3 @@
-//! Asynchronous ClickHouse HTTP batch ingestion client.
-
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -7,17 +5,14 @@ use tokio::sync::Mutex;
 
 use crate::clickhouse::config::ClickHouseConfig;
 
-/// Asynchronous ClickHouse client with in-memory batching.
 #[derive(Clone)]
 pub struct ClickHouseClient {
     pub config: ClickHouseConfig,
     buffer: Arc<Mutex<Vec<(String, Value)>>>,
 }
 
-/// Maximum capacity of in-memory ClickHouse batch buffer before evicting oldest.
 pub const MAX_CLICKHOUSE_BUFFER_CAPACITY: usize = 50_000;
 
-/// Validate whether an identifier is safe for SQL interpolation (alphanumeric + underscore).
 pub fn is_valid_sql_ident(ident: &str) -> bool {
     !ident.is_empty()
         && ident.len() <= 128
@@ -25,7 +20,7 @@ pub fn is_valid_sql_ident(ident: &str) -> bool {
 }
 
 impl ClickHouseClient {
-    /// Create a new ClickHouse client with the provided configuration.
+
     pub fn new(config: ClickHouseConfig) -> Self {
         Self {
             config,
@@ -33,8 +28,6 @@ impl ClickHouseClient {
         }
     }
 
-    /// Enqueue an analytical event or model row to the in-memory buffer.
-    /// Returns the current pending queue length.
     pub async fn enqueue(&self, table: impl Into<String>, row: Value) -> usize {
         let table_str = table.into();
         if !is_valid_sql_ident(&table_str) {
@@ -60,7 +53,6 @@ impl ClickHouseClient {
         len
     }
 
-    /// Retrieve and drain all buffered rows, grouped by target table name.
     pub async fn drain_batches(&self) -> HashMap<String, Vec<Value>> {
         let mut buf = self.buffer.lock().await;
         let mut map: HashMap<String, Vec<Value>> = HashMap::new();
@@ -70,7 +62,6 @@ impl ClickHouseClient {
         map
     }
 
-    /// Format a slice of JSON values into ClickHouse `JSONEachRow` format (newline-delimited JSON).
     pub fn format_json_each_row(rows: &[Value]) -> String {
         let mut out = String::with_capacity(rows.len() * 128);
         for row in rows {
@@ -82,7 +73,6 @@ impl ClickHouseClient {
         out
     }
 
-    /// Build the raw HTTP POST request string for ClickHouse HTTP interface.
     pub fn build_http_request(&self, table: &str, rows: &[Value]) -> (String, String) {
         let clean_table = if is_valid_sql_ident(table) {
             table
@@ -104,17 +94,13 @@ impl ClickHouseClient {
         (path, body)
     }
 
-    /// Current count of pending buffered rows across all tables.
     pub async fn pending_count(&self) -> usize {
         self.buffer.lock().await.len()
     }
 
-    /// Flush all buffered batches to the ClickHouse HTTP server.
-    /// Returns the total number of rows successfully ingested.
     pub async fn flush(&self) -> syathir_core::Result<usize> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        // Validate transport scheme BEFORE draining batches so buffered rows are never lost on config error.
         let is_https = self.config.url.trim().to_ascii_lowercase().starts_with("https://");
         if is_https {
             return Err(syathir_core::SyathirError::Config(
@@ -154,7 +140,7 @@ impl ClickHouseClient {
         }
 
         const CLICKHOUSE_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-        const MAX_CLICKHOUSE_RESPONSE_BYTES: u64 = 1024 * 1024; // 1 MiB cap
+        const MAX_CLICKHOUSE_RESPONSE_BYTES: u64 = 1024 * 1024;
 
         let mut total_rows = 0;
         for (idx, (table, rows)) in work_chunks.iter().enumerate() {
@@ -247,7 +233,6 @@ impl ClickHouseClient {
         Ok(total_rows)
     }
 
-    /// Spawn a background Tokio worker that periodically flushes buffered ClickHouse batches.
     pub fn spawn_worker(&self) -> tokio::task::JoinHandle<()> {
         let client = self.clone();
         let interval = client
@@ -383,7 +368,6 @@ mod tests {
         client.enqueue("events", json!({ "id": 3 })).await;
         assert_eq!(client.pending_count().await, 3);
 
-        // Flush to unreachable port must fail AND preserve all 3 rows in the buffer
         assert!(client.flush().await.is_err());
         assert_eq!(client.pending_count().await, 3);
 

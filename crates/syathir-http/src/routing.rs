@@ -1,5 +1,3 @@
-//! Ergonomic routing primitives: Axum method routers + [`RouteGroup`] with prefix, nesting, and middleware.
-
 use axum::handler::Handler;
 use axum::middleware::{self, Next};
 use axum::{extract::Request, Router};
@@ -9,25 +7,6 @@ pub use axum::routing::{
     any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,
 };
 
-/// Ergonomic fluent route group builder with prefix, nested `.group()`,
-/// `.resource()`, `.middleware()`, and shorthand `.get/.post/.put/.patch/.delete` methods.
-///
-/// # Example
-/// ```rust,ignore
-/// use syathir::prelude::*;
-///
-/// pub fn api_routes() -> RouteGroup {
-///     RouteGroup::prefix("/api/v1")
-///         .get("/health", health_handler)
-///         .group("/users", |g| {
-///             g.get("/", list_users)
-///              .post("/", create_user)
-///              .get("/{id}", get_user)
-///              .put("/{id}", update_user)
-///              .delete("/{id}", delete_user)
-///         })
-/// }
-/// ```
 pub struct RouteGroup {
     prefix: String,
     router: Router,
@@ -50,7 +29,7 @@ fn normalize_prefix(raw: &str) -> String {
 }
 
 impl RouteGroup {
-    /// Create a root route group with no URL prefix.
+
     pub fn new() -> Self {
         Self {
             prefix: String::new(),
@@ -59,7 +38,6 @@ impl RouteGroup {
         }
     }
 
-    /// Create a route group mounted under a URL prefix (e.g. `"/api/v1"`).
     pub fn prefix(prefix: &str) -> Self {
         Self {
             prefix: normalize_prefix(prefix),
@@ -68,7 +46,6 @@ impl RouteGroup {
         }
     }
 
-    /// Register a `GET` handler on this group.
     pub fn get<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: Handler<T, ()>,
@@ -78,7 +55,6 @@ impl RouteGroup {
         self
     }
 
-    /// Register a `POST` handler on this group.
     pub fn post<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: Handler<T, ()>,
@@ -88,7 +64,6 @@ impl RouteGroup {
         self
     }
 
-    /// Register a `PUT` handler on this group.
     pub fn put<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: Handler<T, ()>,
@@ -98,7 +73,6 @@ impl RouteGroup {
         self
     }
 
-    /// Register a `PATCH` handler on this group.
     pub fn patch<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: Handler<T, ()>,
@@ -108,7 +82,6 @@ impl RouteGroup {
         self
     }
 
-    /// Register a `DELETE` handler on this group.
     pub fn delete<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: Handler<T, ()>,
@@ -118,13 +91,11 @@ impl RouteGroup {
         self
     }
 
-    /// Register a custom [`MethodRouter`] on this group.
     pub fn route(mut self, path: &str, method_router: MethodRouter) -> Self {
         self.router = self.router.route(path, method_router);
         self
     }
 
-    /// Nest a sub-group under a relative prefix (e.g. `.group("/admin", |g| ...)`).
     pub fn group<F>(mut self, prefix: &str, configure: F) -> Self
     where
         F: FnOnce(RouteGroup) -> RouteGroup,
@@ -134,7 +105,6 @@ impl RouteGroup {
         self
     }
 
-    /// Mount an existing [`Router`] as a REST resource under `prefix` (e.g. `"/products"`).
     pub fn resource(mut self, prefix: &str, router: Router) -> Self {
         let clean = normalize_prefix(prefix);
         if clean.is_empty() {
@@ -145,23 +115,15 @@ impl RouteGroup {
         self
     }
 
-    /// Nest a raw Axum [`Router`] under `prefix`.
     pub fn nest(self, prefix: &str, router: Router) -> Self {
         self.resource(prefix, router)
     }
 
-    /// Merge another [`Router`] or [`RouteGroup`] directly into this group.
     pub fn merge(mut self, router: impl Into<Router>) -> Self {
         self.router = self.router.merge(router.into());
         self
     }
 
-    /// Register a standard 5-endpoint RESTful CRUD controller under `prefix` in one line:
-    /// - `GET    {prefix}`      → `index`
-    /// - `POST   {prefix}`      → `store`
-    /// - `GET    {prefix}/{id}` → `show`
-    /// - `PUT    {prefix}/{id}` → `update`
-    /// - `DELETE {prefix}/{id}` → `destroy`
     pub fn crud<I, IT, S, ST, Sh, ShT, U, UT, D, DT>(
         self,
         prefix: &str,
@@ -189,8 +151,6 @@ impl RouteGroup {
         })
     }
 
-    /// Attach an async middleware function (`async fn(Request, Next) -> Response`) to all routes in this group.
-    /// Order-independent: applies to every route in this group regardless of whether called before or after `.get/.post/...`.
     pub fn middleware<F, Fut, Res>(mut self, f: F) -> Self
     where
         F: Fn(Request, Next) -> Fut + Clone + Send + Sync + 'static,
@@ -206,7 +166,6 @@ impl RouteGroup {
         self
     }
 
-    /// Attach any Tower [`Layer`] to all routes in this group (order-independent).
     pub fn layer<L>(mut self, layer: L) -> Self
     where
         L: Layer<Route> + Clone + Send + Sync + 'static,
@@ -219,7 +178,6 @@ impl RouteGroup {
         self
     }
 
-    /// Finalize this group into an Axum [`Router`], applying all deferred middleware/layers and its prefix.
     pub fn into_router(mut self) -> Router {
         let mut r = self.router;
         for apply in self.deferred_layers.drain(..) {

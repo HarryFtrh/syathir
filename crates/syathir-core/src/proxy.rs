@@ -1,15 +1,7 @@
-//! Trusted proxy validation and secure client IP resolution.
-//!
-//! Mitigates IP spoofing attacks (e.g. forging `X-Forwarded-For` to bypass rate limits
-//! or brute-force throttlers) by only honoring proxy headers when the immediate TCP
-//! peer is verified to be a trusted reverse proxy / gateway.
-
 use std::net::IpAddr;
 
-/// Default trusted proxy CIDRs (loopback addresses).
 pub const DEFAULT_TRUSTED_PROXIES: &[&str] = &["127.0.0.1", "::1"];
 
-/// Returns a default list of trusted proxies containing loopback addresses.
 pub fn default_trusted_proxies() -> Vec<String> {
     DEFAULT_TRUSTED_PROXIES
         .iter()
@@ -17,7 +9,6 @@ pub fn default_trusted_proxies() -> Vec<String> {
         .collect()
 }
 
-/// Check if an IP address matches a network CIDR block.
 pub fn cidr_matches(ip: &IpAddr, net: &IpAddr, bits: u8) -> bool {
     match (ip, net) {
         (IpAddr::V4(ip4), IpAddr::V4(net4)) => {
@@ -52,7 +43,6 @@ pub fn cidr_matches(ip: &IpAddr, net: &IpAddr, bits: u8) -> bool {
     }
 }
 
-/// Determines whether the given IP is recognized as a trusted reverse proxy.
 pub fn is_trusted_proxy(ip: &IpAddr, trusted_list: &[String]) -> bool {
     if ip.is_loopback() {
         return true;
@@ -78,15 +68,10 @@ pub fn is_trusted_proxy(ip: &IpAddr, trusted_list: &[String]) -> bool {
     false
 }
 
-/// Parse RFC 7239 `Forwarded` header (`for=192.0.2.60;proto=http, for="[2001:db8::1]:443"`).
-///
-/// Case-insensitive on `for=`. Returns `None` (fail-closed) if any `for=` token is malformed
-/// or obfuscated (e.g. `for=_hidden`, `for=unknown`).
 pub fn parse_rfc7239_forwarded(forwarded: &str) -> Vec<IpAddr> {
     parse_rfc7239_forwarded_strict(forwarded).unwrap_or_default()
 }
 
-/// Strict RFC 7239 `Forwarded` parser returning `None` if any `for=` entry is invalid/obfuscated.
 pub fn parse_rfc7239_forwarded_strict(forwarded: &str) -> Option<Vec<IpAddr>> {
     let mut ips = Vec::new();
     for element in forwarded.split(',') {
@@ -124,18 +109,6 @@ pub fn parse_rfc7239_forwarded_strict(forwarded: &str) -> Option<Vec<IpAddr>> {
     Some(ips)
 }
 
-/// Securely extract the real client IP address from network metadata and HTTP headers,
-/// prioritizing official RFC 7239 `Forwarded` header before legacy `X-Forwarded-For` and `X-Real-IP`.
-///
-/// # Security Rules
-/// 1. If `peer_ip` is missing, returns the fallback client key.
-/// 2. If `peer_ip` is **not** a trusted proxy, headers like `Forwarded`, `X-Forwarded-For` and `X-Real-IP`
-///    are strictly **ignored** to prevent spoofing.
-/// 3. If `peer_ip` **is** a trusted proxy:
-///    - Checks RFC 7239 `Forwarded` from right to left, returning rightmost non-trusted IP.
-///    - Falls back to `X-Forwarded-For` from right to left.
-///    - Falls back to `X-Real-IP` if valid.
-///    - Falls back to `peer_ip`.
 pub fn extract_client_ip_from_headers(
     peer_ip: Option<IpAddr>,
     forwarded: Option<&str>,
@@ -144,8 +117,7 @@ pub fn extract_client_ip_from_headers(
     trusted_proxies: &[String],
     fallback: &str,
 ) -> String {
-    // In production, missing peer IP defaults to 0.0.0.0 (fail-closed, untrusted).
-    // In local dev/testing (in-memory oneshot tests), defaults to loopback (127.0.0.1).
+
     let peer = match peer_ip {
         Some(p) => p,
         None => {
@@ -158,20 +130,16 @@ pub fn extract_client_ip_from_headers(
     };
 
     if !is_trusted_proxy(&peer, trusted_proxies) {
-        // Direct untrusted client connection: untrusted headers must not be honored
+
         if peer == IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED) {
             return fallback.to_string();
         }
         return peer.to_string();
     }
 
-    // 1. Peer is a trusted proxy: inspect X-Forwarded-For FIRST.
-    // Most reverse proxies (Nginx, Cloudflare, AWS ALB) append to X-Forwarded-For while
-    // forwarding client-supplied RFC 7239 `Forwarded` headers untouched; prioritizing XFF
-    // prevents clients from spoofing `Forwarded` to override the proxy's real client IP.
     if let Some(xff) = x_forwarded_for {
         let ips: Vec<&str> = xff.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
-        // Traverse backwards from nearest hop to client
+
         for raw_ip in ips.iter().rev() {
             match raw_ip.parse::<IpAddr>() {
                 Ok(parsed) => {
@@ -180,12 +148,12 @@ pub fn extract_client_ip_from_headers(
                     }
                 }
                 Err(_) => {
-                    // Malformed or corrupted IP string in X-Forwarded-For: fail-closed to peer IP
+
                     return peer.to_string();
                 }
             }
         }
-        // If all forwarded IPs are trusted proxies, take the origin (leftmost)
+
         if let Some(first) = ips.first() {
             if let Ok(parsed) = first.parse::<IpAddr>() {
                 return parsed.to_string();
@@ -193,7 +161,6 @@ pub fn extract_client_ip_from_headers(
         }
     }
 
-    // 2. Peer is a trusted proxy: fall back to RFC 7239 Forwarded header when XFF is absent
     if let Some(fwd) = forwarded {
         match parse_rfc7239_forwarded_strict(fwd) {
             Some(ips) if !ips.is_empty() => {
@@ -207,14 +174,13 @@ pub fn extract_client_ip_from_headers(
                 }
             }
             None => {
-                // Malformed or obfuscated `for=` token (e.g. `for=_hidden`): fail-closed to peer IP
+
                 return peer.to_string();
             }
             _ => {}
         }
     }
 
-    // 3. Fall back to X-Real-IP
     if let Some(real_ip) = x_real_ip {
         let trimmed = real_ip.trim();
         if let Ok(parsed) = trimmed.parse::<IpAddr>() {
@@ -225,7 +191,6 @@ pub fn extract_client_ip_from_headers(
     peer.to_string()
 }
 
-/// Securely extract the real client IP address from network metadata and HTTP headers.
 pub fn extract_client_ip(
     peer_ip: Option<IpAddr>,
     x_forwarded_for: Option<&str>,
@@ -243,12 +208,11 @@ pub fn extract_client_ip(
     )
 }
 
-/// Check whether an IP address is private, loopback, link-local, or otherwise non-public (SSRF risk).
 pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let octets = v4.octets();
-            // 0.0.0.0/8 ("this network", e.g. 0.0.0.1 routes to loopback on Linux)
+
             octets[0] == 0
                 || v4.is_loopback()
                 || v4.is_private()
@@ -256,20 +220,20 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
                 || v4.is_unspecified()
                 || v4.is_broadcast()
                 || v4.is_multicast()
-                // CGNAT 100.64.0.0/10
+
                 || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
-                // IETF protocol assignments 192.0.0.0/24
+
                 || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
-                // Benchmarking 198.18.0.0/15
+
                 || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
         }
         IpAddr::V6(v6) => {
-            // IPv4-mapped (::ffff:a.b.c.d)
+
             if let Some(mapped_v4) = v6.to_ipv4_mapped() {
                 return is_private_or_reserved_ip(&IpAddr::V4(mapped_v4));
             }
             let segs = v6.segments();
-            // IPv4-compatible (::a.b.c.d) — deprecated but still parsed by some stacks
+
             if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0 {
                 let compat_v4 = std::net::Ipv4Addr::new(
                     (segs[6] >> 8) as u8,
@@ -281,7 +245,7 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
                     return true;
                 }
             }
-            // NAT64 well-known prefix 64:ff9b::/96 (embeds IPv4 in last 32 bits)
+
             if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0 {
                 let nat64_v4 = std::net::Ipv4Addr::new(
                     (segs[6] >> 8) as u8,
@@ -296,16 +260,14 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                // Unique local fc00::/7
+
                 || (segs[0] & 0xfe00) == 0xfc00
-                // Link-local fe80::/10
+
                 || (segs[0] & 0xffc0) == 0xfe80
         }
     }
 }
 
-/// Extract `(host, port)` from an HTTP(S) URL after rejecting SSRF tricks (backslashes,
-/// credentials, short/octal/hex/integer IPv4, internal suffixes, private/reserved IPs).
 pub fn parse_and_validate_outbound_host(raw_url: &str) -> crate::Result<(String, u16)> {
     let trimmed = raw_url.trim();
     if trimmed.contains('\\') || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
@@ -371,7 +333,6 @@ pub fn parse_and_validate_outbound_host(raw_url: &str) -> crate::Result<(String,
         )));
     }
 
-    // Reject single-integer, short-form IPv4 (e.g. 127.1, 169.254.43518), or hex/octal IPv4 literals.
     let parts: Vec<&str> = lower.split('.').collect();
     let all_numeric_like = !parts.is_empty()
         && parts.iter().all(|p| {
@@ -382,7 +343,7 @@ pub fn parse_and_validate_outbound_host(raw_url: &str) -> crate::Result<(String,
                         && p[2..].chars().all(|c| c.is_ascii_hexdigit())))
         });
     if all_numeric_like {
-        // Only canonical 4-octet decimal IPv4 without leading zeros is permitted as an IP literal.
+
         let canonical = parts.len() == 4
             && parts
                 .iter()
@@ -405,18 +366,14 @@ pub fn parse_and_validate_outbound_host(raw_url: &str) -> crate::Result<(String,
     Ok((lower, port))
 }
 
-/// Validate an outbound HTTP(S) URL against common SSRF vectors (loopback, RFC1918, cloud metadata,
-/// IPv4-mapped/compatible/NAT64 IPv6, short/octal/hex/integer IPv4, backslashes, and non-HTTP schemes).
 pub fn validate_outbound_url(raw_url: &str) -> crate::Result<()> {
     let _ = parse_and_validate_outbound_host(raw_url)?;
     Ok(())
 }
 
-/// Async SSRF validator that performs syntax checks AND resolves DNS via `tokio::net::lookup_host`,
-/// rejecting any host that resolves to a private/loopback/link-local/metadata IP (e.g. `127.0.0.1.nip.io`).
 pub async fn validate_outbound_url_async(raw_url: &str) -> crate::Result<()> {
     let (host, port) = parse_and_validate_outbound_host(raw_url)?;
-    // If host is already an IP literal, it was already validated above.
+
     if host.parse::<IpAddr>().is_ok() {
         return Ok(());
     }
@@ -443,6 +400,42 @@ pub async fn validate_outbound_url_async(raw_url: &str) -> crate::Result<()> {
         )));
     }
     Ok(())
+}
+
+pub async fn resolve_safe_host(host: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    let addrs = tokio::net::lookup_host((host, 0)).await?;
+    let mut safe = Vec::new();
+    for sock in addrs {
+        if is_private_or_reserved_ip(&sock.ip()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "SSRF protection: host '{host}' resolved to private/reserved IP '{}'",
+                    sock.ip()
+                ),
+            ));
+        }
+        safe.push(sock);
+    }
+    if safe.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            format!("SSRF protection: host '{host}' resolved to no addresses"),
+        ));
+    }
+    Ok(safe)
+}
+
+pub fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+pub fn extract_bearer_token(auth_header: &str) -> Option<&str> {
+    auth_header
+        .strip_prefix("Bearer ")
+        .or_else(|| auth_header.strip_prefix("bearer "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 #[cfg(test)]
@@ -477,7 +470,6 @@ mod tests {
         let peer: IpAddr = "203.0.113.195".parse().unwrap();
         let trusted: Vec<String> = vec!["127.0.0.1".into()];
 
-        // Attacker sends forged X-Forwarded-For header
         let resolved = extract_client_ip(
             Some(peer),
             Some("1.1.1.1, 8.8.8.8"),
@@ -486,7 +478,6 @@ mod tests {
             "fallback",
         );
 
-        // Header MUST be ignored; peer IP must be returned
         assert_eq!(resolved, "203.0.113.195");
     }
 
@@ -503,7 +494,6 @@ mod tests {
             "fallback",
         );
 
-        // Trusted proxy forwards client IP
         assert_eq!(resolved, "10.0.0.1");
     }
 
@@ -511,8 +501,6 @@ mod tests {
     fn test_missing_peer_ip_in_test_mode_defaults_to_loopback() {
         let trusted: Vec<String> = vec!["127.0.0.1".into()];
 
-        // In test mode, missing peer defaults to loopback (127.0.0.1), which is trusted,
-        // so XFF header is inspected and the client IP is returned.
         let resolved = extract_client_ip(
             None,
             Some("198.51.100.42"),
@@ -522,10 +510,6 @@ mod tests {
         );
         assert_eq!(resolved, "198.51.100.42");
 
-        // Even when the trusted_proxies list does NOT explicitly list 127.0.0.1,
-        // is_trusted_proxy() always returns true for loopback (ip.is_loopback() shortcircuit).
-        // Therefore peer=None in test mode → 127.0.0.1 → always trusted → XFF IS honored.
-        // RCA: loopback unconditional trust is intentional (local reverse-proxy is always safe).
         let untrusted_list: Vec<String> = vec!["10.0.0.1".into()];
         let resolved_loopback_always_trusted = extract_client_ip(
             None,
@@ -536,8 +520,6 @@ mod tests {
         );
         assert_eq!(resolved_loopback_always_trusted, "198.51.100.42");
 
-        // To test the truly-untrusted path, supply an explicit non-loopback peer IP
-        // that is NOT in the trusted list → headers must be rejected.
         let external_peer = Some("203.0.113.5".parse::<IpAddr>().unwrap());
         let resolved_untrusted = extract_client_ip(
             external_peer,
@@ -554,7 +536,6 @@ mod tests {
         let trusted: Vec<String> = vec!["10.0.0.1".into(), "127.0.0.1".into()];
         let peer: IpAddr = "10.0.0.1".parse().unwrap();
 
-        // Standard RFC 7239 Forwarded header (when XFF is absent)
         let fwd = "for=192.0.2.60;proto=http;by=203.0.113.43, for=198.51.100.17";
         let resolved = extract_client_ip_from_headers(
             Some(peer),
@@ -564,10 +545,9 @@ mod tests {
             &trusted,
             "fallback",
         );
-        // Rightmost non-trusted IP in Forwarded is 198.51.100.17
+
         assert_eq!(resolved, "198.51.100.17");
 
-        // When XFF is present, XFF takes precedence so spoofed Forwarded cannot override it
         let resolved_xff = extract_client_ip_from_headers(
             Some(peer),
             Some(fwd),
@@ -578,7 +558,6 @@ mod tests {
         );
         assert_eq!(resolved_xff, "192.0.2.99");
 
-        // IPv6 and quoted with port in Forwarded
         let fwd_v6 = "for=\"[2001:db8:cafe::17]:4711\"";
         let resolved_v6 = extract_client_ip_from_headers(
             Some(peer),

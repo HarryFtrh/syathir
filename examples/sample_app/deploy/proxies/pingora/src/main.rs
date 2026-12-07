@@ -1,8 +1,3 @@
-//! Syathir Pingora Declarative Edge Gateway (100% Rust)
-//!
-//! Provides a zero-maintenance, declarative edge proxy experience powered by
-//! Cloudflare Pingora with zero-touch ACME webroot challenge support.
-
 use async_trait::async_trait;
 use pingora_core::server::Server;
 use pingora_core::upstreams::peer::HttpPeer;
@@ -25,8 +20,7 @@ impl ProxyHttp for SyathirLoadBalancer {
 
     async fn request_filter(&self, session: &mut Session, _ctx: &mut Self::CTX) -> Result<bool> {
         let path = session.req_header().uri.path();
-        // Zero-Touch ACME Webroot Challenge Resolver:
-        // Serves Let's Encrypt validation files from shared volume directly without port 80 collisions!
+
         if path.starts_with("/.well-known/acme-challenge/") {
             let token = path.trim_start_matches("/.well-known/acme-challenge/");
             let challenge_file = format!("/var/www/acme-challenges/.well-known/acme-challenge/{token}");
@@ -36,7 +30,7 @@ impl ProxyHttp for SyathirLoadBalancer {
                 header.insert_header("Content-Length", content.len().to_string()).unwrap();
                 session.write_response_header(Box::new(header)).await?;
                 session.write_response_body(Some(content.into()), true).await?;
-                return Ok(true); // Challenge answered, do not forward to upstream
+                return Ok(true);
             }
         }
         Ok(false)

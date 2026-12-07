@@ -1,5 +1,3 @@
-//! Axum extractors + bearer middleware.
-
 use axum::extract::FromRequestParts;
 use axum::extract::Request;
 use axum::http::request::Parts;
@@ -10,14 +8,9 @@ use serde_json::json;
 
 use crate::{Auth, User};
 
-/// Request-scoped current user (set by [`bearer_auth`] or tests).
 #[derive(Clone, Debug, Default)]
 pub struct CurrentUser(pub Option<User>);
 
-/// Required authenticated user — 401 if guest.
-///
-/// Implements [`std::ops::Deref`] to [`User`], so handlers can access `user.id`,
-/// `user.email`, `user.has_role(...)`, or `user.ensure_role("admin")?` directly.
 pub struct AuthUser(pub User);
 
 impl std::ops::Deref for AuthUser {
@@ -29,12 +22,11 @@ impl std::ops::Deref for AuthUser {
 }
 
 impl AuthUser {
-    /// Consume the wrapper and return the inner [`User`].
+
     pub fn into_inner(self) -> User {
         self.0
     }
 
-    /// Ensure the authenticated user account is active (`403 Forbidden` if suspended).
     pub fn ensure_active(&self) -> syathir_core::Result<()> {
         if self.0.is_active {
             Ok(())
@@ -43,7 +35,6 @@ impl AuthUser {
         }
     }
 
-    /// Ensure the authenticated user has verified their email (`403 Forbidden` otherwise).
     pub fn ensure_verified(&self) -> syathir_core::Result<()> {
         if self.0.email_verified_at.is_some() {
             Ok(())
@@ -52,7 +43,6 @@ impl AuthUser {
         }
     }
 
-    /// Ensure the user holds `role` (`403 Forbidden` otherwise).
     pub fn ensure_role(&self, role: &str) -> syathir_core::Result<()> {
         if crate::Authorizable::has_role(&self.0, role) {
             Ok(())
@@ -61,7 +51,6 @@ impl AuthUser {
         }
     }
 
-    /// Ensure the user holds at least one of `roles` (`403 Forbidden` otherwise).
     pub fn ensure_any_role(&self, roles: &[&str]) -> syathir_core::Result<()> {
         if crate::Authorizable::has_any_role(&self.0, roles) {
             Ok(())
@@ -70,7 +59,6 @@ impl AuthUser {
         }
     }
 
-    /// Ensure the user holds `permission` (supports exact match, `prefix:*`, and `*`).
     pub fn ensure_permission(&self, permission: &str) -> syathir_core::Result<()> {
         if crate::Authorizable::has_permission(&self.0, permission)
             || crate::RbacPolicy::default().allows(&self.0.role, &self.0.permissions, permission)
@@ -82,20 +70,10 @@ impl AuthUser {
     }
 }
 
-/// Marker trait for declarative role-guarded handlers via [`RequireRole`].
-///
-/// ```ignore
-/// struct Admin;
-/// impl RoleSpec for Admin { const ROLE: &'static str = "admin"; }
-///
-/// async fn dashboard(user: RequireRole<Admin>) -> ApiResult { ok(user.email.clone()) }
-/// ```
 pub trait RoleSpec: Send + Sync + 'static {
     const ROLE: &'static str;
 }
 
-/// Declarative extractor that requires an authenticated user with role `R::ROLE`
-/// (`401 Unauthorized` if guest, `403 Forbidden` if role is missing).
 pub struct RequireRole<R: RoleSpec>(pub User, std::marker::PhantomData<R>);
 
 impl<R: RoleSpec> std::ops::Deref for RequireRole<R> {
@@ -130,20 +108,10 @@ where
     }
 }
 
-/// Marker trait for declarative permission-guarded handlers via [`RequirePermission`].
-///
-/// ```ignore
-/// struct OrdersWrite;
-/// impl PermissionSpec for OrdersWrite { const PERMISSION: &'static str = "orders:write"; }
-///
-/// async fn create_order(user: RequirePermission<OrdersWrite>) -> ApiResult { ... }
-/// ```
 pub trait PermissionSpec: Send + Sync + 'static {
     const PERMISSION: &'static str;
 }
 
-/// Declarative extractor that requires an authenticated user with permission `P::PERMISSION`
-/// (`401 Unauthorized` if guest, `403 Forbidden` if permission is missing).
 pub struct RequirePermission<P: PermissionSpec>(pub User, std::marker::PhantomData<P>);
 
 impl<P: PermissionSpec> std::ops::Deref for RequirePermission<P> {
@@ -180,7 +148,6 @@ where
     }
 }
 
-/// Optional user — `None` if guest.
 pub struct MaybeUser(pub Option<User>);
 
 impl<S> FromRequestParts<S> for AuthUser
@@ -228,10 +195,6 @@ fn forbidden_response() -> Response {
         .into_response()
 }
 
-/// Route-group middleware that rejects unauthenticated requests with HTTP 401 Unauthorized.
-///
-/// Apply to any Axum `Router` (e.g. `.layer(axum::middleware::from_fn(require_auth))`)
-/// to protect all nested routes in one line without adding `AuthUser` to every handler.
 pub async fn require_auth(req: Request, next: Next) -> Response {
     if matches!(
         req.extensions().get::<CurrentUser>(),
@@ -242,8 +205,6 @@ pub async fn require_auth(req: Request, next: Next) -> Response {
     unauthorized_response()
 }
 
-/// Route-group middleware that requires an authenticated AND active user
-/// (`401 Unauthorized` if guest, `403 Forbidden` if suspended/inactive).
 pub async fn require_active_user(req: Request, next: Next) -> Response {
     match req.extensions().get::<CurrentUser>() {
         Some(CurrentUser(Some(u))) if u.is_active => next.run(req).await,
@@ -252,8 +213,6 @@ pub async fn require_active_user(req: Request, next: Next) -> Response {
     }
 }
 
-/// Route-group middleware that requires an authenticated user with verified email
-/// (`401 Unauthorized` if guest, `403 Forbidden` if unverified).
 pub async fn require_verified_email(req: Request, next: Next) -> Response {
     match req.extensions().get::<CurrentUser>() {
         Some(CurrentUser(Some(u))) if u.email_verified_at.is_some() => next.run(req).await,
@@ -262,9 +221,6 @@ pub async fn require_verified_email(req: Request, next: Next) -> Response {
     }
 }
 
-/// Resolve `Authorization: Bearer <token>` or `_syathir_session` cookie into [`CurrentUser`].
-///
-/// Requires `Extension<Auth>` on the router (outer layer).
 pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
     let auth_opt = req.extensions().get::<Auth>().cloned();
     if let Some(ref auth) = auth_opt {
@@ -323,14 +279,7 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
     }
 
     req.extensions_mut().insert(CurrentUser(user));
-    // NOTE: If your application uses multi-tenant or multi-scope isolation,
-    // inject ScopeContext<M> and IsolationScopes here after verifying the
-    // JWT claims — e.g.:
-    //   let tenant_id = claims.tenant_id;
-    //   req.extensions_mut().insert(ScopeContext::<TenantScope>::new(&tenant_id));
-    //   let mut iso = IsolationScopes::default();
-    //   iso.push(TenantScope::SCOPE_NAME, &tenant_id);
-    //   req.extensions_mut().insert(iso);
+
     next.run(req).await
 }
 
@@ -383,7 +332,7 @@ mod tests {
 
     #[tokio::test]
     async fn require_role_and_permission_extractors_enforce_401_and_403() {
-        // Guest -> 401
+
         let (mut parts, _) = HttpRequest::builder().uri("/").body(()).unwrap().into_parts();
         let err = RequireRole::<AdminRole>::from_request_parts(&mut parts, &())
             .await
@@ -391,7 +340,6 @@ mod tests {
             .unwrap();
         assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
 
-        // Authenticated without role -> 403
         let staff = User::new(2, "staff@b.com", "Staff")
             .with_role("staff")
             .with_permission("orders:write");
@@ -402,13 +350,11 @@ mod tests {
             .unwrap();
         assert_eq!(err.status(), StatusCode::FORBIDDEN);
 
-        // Same user HAS orders:write permission -> OK
         let perm = RequirePermission::<OrdersWritePerm>::from_request_parts(&mut parts, &())
             .await
             .expect("should allow matching permission");
         assert_eq!(perm.id, 2);
 
-        // Admin user -> OK
         let admin = User::new(1, "admin@b.com", "Admin").with_role("admin");
         parts.extensions.insert(CurrentUser(Some(admin)));
         let extracted = RequireRole::<AdminRole>::from_request_parts(&mut parts, &())

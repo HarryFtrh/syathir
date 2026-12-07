@@ -1,5 +1,3 @@
-//! Database cache driver backed by Syathir ORM.
-
 use std::time::Duration;
 use async_trait::async_trait;
 use syathir_orm::{ConnectionTrait, Statement};
@@ -8,7 +6,6 @@ use crate::cache::driver::CacheDriver;
 
 pub const DEFAULT_CACHE_TABLE: &str = "cache";
 
-/// Persistent SQL database cache driver via Syathir ORM.
 #[derive(Clone)]
 pub struct DatabaseDriver {
     db: syathir_orm::DatabaseConnection,
@@ -23,7 +20,6 @@ impl DatabaseDriver {
         }
     }
 
-    /// Construct directly from a [`syathir_orm::Db`] handle.
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self::new(db.conn.clone())
     }
@@ -33,7 +29,6 @@ impl DatabaseDriver {
         self
     }
 
-    /// Ensure the cache table and expiration index exist in the database.
     pub async fn ensure_table(&self) -> Result<()> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
@@ -99,7 +94,7 @@ impl CacheDriver for DatabaseDriver {
             .map_err(|e| SyathirError::Database(e.to_string()))?;
 
         if exp <= now {
-            // Expired -> clean up asynchronously
+
             let _ = self.delete(key).await;
             return Ok(None);
         }
@@ -151,7 +146,6 @@ impl CacheDriver for DatabaseDriver {
         let exp = now.saturating_add(ttl.as_millis() as i64);
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
-        // Clean expired entry for this key before attempting atomic insert
         let del_sql = if pg {
             format!("DELETE FROM {table} WHERE key = $1 AND expiration_ms <= $2")
         } else {
@@ -245,7 +239,6 @@ impl CacheDriver for DatabaseDriver {
         let backend = self.db.get_database_backend();
         let now = current_timestamp_ms();
 
-        // Postgres & SQLite support atomic single-statement `DELETE ... RETURNING` (zero race window).
         if matches!(
             backend,
             syathir_orm::DatabaseBackend::Postgres | syathir_orm::DatabaseBackend::Sqlite
@@ -274,7 +267,6 @@ impl CacheDriver for DatabaseDriver {
             return Ok(None);
         }
 
-        // MySQL: lock row with `SELECT ... FOR UPDATE` inside a transaction and verify `rows_affected() > 0`.
         let tx = self
             .db
             .begin()
@@ -336,7 +328,7 @@ impl CacheDriver for DatabaseDriver {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-        // Use `!` as ESCAPE character so SQLite, Postgres, and MySQL default mode all parse identically.
+
         let escaped = prefix
             .replace('!', "!!")
             .replace('%', "!%")
@@ -382,28 +374,22 @@ mod tests {
         let driver = DatabaseDriver::new(db);
         driver.ensure_table().await.unwrap();
 
-        // Initially empty
         assert_eq!(driver.get("foo").await.unwrap(), None);
 
-        // Set & Get
         driver.set("foo", "bar", Duration::from_secs(60)).await.unwrap();
         assert_eq!(driver.get("foo").await.unwrap(), Some("bar".to_string()));
 
-        // Add: already exists -> false
         assert!(!driver.add("foo", "baz", Duration::from_secs(60)).await.unwrap());
         assert_eq!(driver.get("foo").await.unwrap(), Some("bar".to_string()));
 
-        // Increment
         let inc = driver.increment("counter", 5, Duration::from_secs(60)).await.unwrap();
         assert_eq!(inc, 5);
         let inc2 = driver.increment("counter", 3, Duration::from_secs(60)).await.unwrap();
         assert_eq!(inc2, 8);
 
-        // Delete
         assert!(driver.delete("foo").await.unwrap());
         assert_eq!(driver.get("foo").await.unwrap(), None);
 
-        // Flush
         driver.flush().await.unwrap();
         assert_eq!(driver.get("counter").await.unwrap(), None);
     }

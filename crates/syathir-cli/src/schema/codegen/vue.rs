@@ -1,13 +1,3 @@
-//! Vue 3 SFC and TypeScript code generator for Syathir Inertia.js stack.
-//!
-//! Generates:
-//! - `resources/js/types/<model>.ts`: TypeScript interfaces
-//! - `resources/js/Pages/<Model>/Index.vue`: Data table listing with search & actions
-//! - `resources/js/Pages/<Model>/Show.vue`: Detailed view card with badges
-//! - `resources/js/Pages/<Model>/Form.vue`: Reactive form with validation error binding
-//!
-//! All generation is powered by overridable stub files managed by [`StubManager`].
-
 use std::collections::HashMap;
 
 use super::super::ir::{Enum, Field, Model, ResolvedType};
@@ -15,7 +5,6 @@ use super::super::stubs::StubManager;
 use super::rust::to_snake;
 use super::sql::to_snake_plural;
 
-/// Helper to convert a PascalCase or snake_case string into Title Case (e.g. "customer_name" -> "Customer Name").
 fn to_title(s: &str) -> String {
     let mut words = Vec::new();
     for part in s.split('_') {
@@ -28,7 +17,6 @@ fn to_title(s: &str) -> String {
     words.join(" ")
 }
 
-/// Convert a Syathir field type to a TypeScript type string.
 fn field_to_ts_type(field: &Field) -> String {
     let base = match &field.field_type {
         ResolvedType::Id
@@ -52,7 +40,6 @@ fn field_to_ts_type(field: &Field) -> String {
     }
 }
 
-/// Generate TypeScript interfaces for the model using a [`StubManager`].
 pub fn generate_ts_types(model: &Model, enums: &[Enum], manager: &StubManager) -> String {
     let name = &model.name;
 
@@ -123,7 +110,6 @@ pub fn generate_ts_types(model: &Model, enums: &[Enum], manager: &StubManager) -
     StubManager::render(&stub, &vars)
 }
 
-/// Generate `Index.vue` data table listing page using a [`StubManager`].
 pub fn generate_vue_index(model: &Model, manager: &StubManager) -> String {
     let name = &model.name;
     let snake = to_snake(name);
@@ -182,7 +168,6 @@ pub fn generate_vue_index(model: &Model, manager: &StubManager) -> String {
     StubManager::render(&stub, &vars)
 }
 
-/// Generate `Show.vue` detail page using a [`StubManager`].
 pub fn generate_vue_show(model: &Model, manager: &StubManager) -> String {
     let name = &model.name;
     let snake = to_snake(name);
@@ -228,7 +213,6 @@ pub fn generate_vue_show(model: &Model, manager: &StubManager) -> String {
     StubManager::render(&stub, &vars)
 }
 
-/// Generate `Form.vue` create/edit form page using a [`StubManager`].
 pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -> String {
     let name = &model.name;
     let snake = to_snake(name);

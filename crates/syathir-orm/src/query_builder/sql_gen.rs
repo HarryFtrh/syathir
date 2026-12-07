@@ -317,8 +317,7 @@ impl<'a> QueryBuilder<'a> {
             if self.global_scopes.is_empty() {
                 combined.extend(self.wheres.iter().cloned());
             } else {
-                // Always parenthesize caller-supplied WHERE clauses when global scopes are active
-                // so an `OR` condition can never bypass tenant/soft-delete global scope isolation.
+
                 combined.push(WhereClause::Group {
                     or: false,
                     clauses: self.wheres.clone(),

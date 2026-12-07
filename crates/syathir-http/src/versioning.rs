@@ -1,15 +1,9 @@
-//! First-class API versioning middleware.
-//!
-//! Supports Header versioning (`X-API-Version`, `Accept-Version`),
-//! URL prefixing (`/v1/...`), and Query parameter (`?v=1`).
-
 use axum::extract::Request;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
-/// Requested or negotiated API version injected into Request extensions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ApiVersion(pub String);
 
@@ -19,18 +13,16 @@ impl ApiVersion {
     }
 }
 
-/// Strategy for extracting client API version.
 #[derive(Debug, Clone)]
 pub enum ApiVersionStrategy {
-    /// Extract version from an HTTP request header (e.g. `X-API-Version` or `Accept-Version`).
+
     Header(String),
-    /// Extract version from URL query string parameter (e.g. `?v=1`).
+
     Query(String),
-    /// URL segment prefix (e.g. `/v1/users`).
+
     UrlPrefix,
 }
 
-/// Configuration for API versioning negotiation.
 #[derive(Debug, Clone)]
 pub struct ApiVersionConfig {
     pub strategy: ApiVersionStrategy,
@@ -77,7 +69,6 @@ impl ApiVersionConfig {
     }
 }
 
-/// Middleware that extracts, validates, and injects [`ApiVersion`] into request extensions.
 pub async fn api_version_middleware(
     axum::extract::State(config): axum::extract::State<ApiVersionConfig>,
     mut req: Request,
@@ -119,7 +110,6 @@ pub async fn api_version_middleware(
         }
     };
 
-    // Validate supported version
     if !config.supported_versions.is_empty()
         && !config.supported_versions.contains(&resolved_version)
     {
@@ -174,13 +164,11 @@ mod tests {
             )
             .layer(from_fn_with_state(config.clone(), api_version_middleware));
 
-        // 1. Default when header is absent
         let req = Request::builder().uri("/api/test").body(Body::empty()).unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.headers().get("X-API-Version").unwrap(), "v1");
 
-        // 2. Client passes supported v2
         let req2 = Request::builder()
             .uri("/api/test")
             .header("X-API-Version", "v2")
@@ -190,7 +178,6 @@ mod tests {
         assert_eq!(res2.status(), StatusCode::OK);
         assert_eq!(res2.headers().get("X-API-Version").unwrap(), "v2");
 
-        // 3. Client passes unsupported v99
         let req3 = Request::builder()
             .uri("/api/test")
             .header("X-API-Version", "v99")
@@ -217,13 +204,11 @@ mod tests {
             )
             .layer(from_fn_with_state(config, api_version_middleware));
 
-        // "/v/users" must fall back to default "v1" rather than misparsing as "v"
         let req = Request::builder().uri("/v/users").body(Body::empty()).unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.headers().get("X-API-Version").unwrap(), "v1");
 
-        // "/v2/users" resolves to "v2"
         let req2 = Request::builder().uri("/v2/users").body(Body::empty()).unwrap();
         let res2 = app.oneshot(req2).await.unwrap();
         assert_eq!(res2.status(), StatusCode::OK);

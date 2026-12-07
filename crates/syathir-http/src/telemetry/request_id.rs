@@ -1,10 +1,3 @@
-//! W3C Trace Context and Request ID correlation and tracing propagation.
-//!
-//! Conforms to:
-//! - W3C Trace Context (<https://www.w3.org/TR/trace-context/>): `traceparent`, `tracestate`
-//! - W3C Baggage (<https://www.w3.org/TR/baggage/>): `baggage`
-//! - Backward-compatible `x-request-id` header
-
 use axum::extract::Request;
 use axum::http::HeaderValue;
 use axum::middleware::Next;
@@ -14,7 +7,6 @@ use syathir_core::{
     HEADER_TRACESTATE,
 };
 
-/// HTTP header name for legacy request correlation.
 pub const REQUEST_ID_HEADER: &str = HEADER_REQUEST_ID;
 
 pub use syathir_core::w3c::{
@@ -22,12 +14,11 @@ pub use syathir_core::w3c::{
     HEADER_TRACESTATE as W3C_TRACESTATE_HEADER,
 };
 
-/// Strongly-typed request identifier stored in Axum request extensions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestId(pub String);
 
 impl RequestId {
-    /// Return the string slice of the request ID.
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -46,12 +37,6 @@ fn is_valid_request_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
-/// Middleware that inspects incoming W3C `traceparent` (and `baggage`), or falls back to `x-request-id`.
-///
-/// Propagates:
-/// 1. Request extensions: [`W3cTraceContext`], [`W3cBaggage`], and [`RequestId`].
-/// 2. Tracing span fields: `trace_id`, `span_id`, and `request_id`.
-/// 3. Outgoing response headers: W3C `traceparent`, `tracestate`, `baggage`, and legacy `x-request-id`.
 pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
     let traceparent_raw = req
         .headers()
@@ -125,7 +110,6 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
     use tracing::Instrument;
     let mut response = next.run(req).instrument(span).await;
 
-    // 1. W3C traceparent header
     if let Ok(val) = HeaderValue::from_str(&traceparent_val) {
         response.headers_mut().insert(
             axum::http::header::HeaderName::from_static(HEADER_TRACEPARENT),
@@ -133,7 +117,6 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
         );
     }
 
-    // 2. W3C tracestate header (if present)
     if let Some(ref ts) = tracestate_val {
         if let Ok(val) = HeaderValue::from_str(ts) {
             response.headers_mut().insert(
@@ -143,7 +126,6 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
         }
     }
 
-    // 3. W3C baggage header (if present)
     if let Some(ref bg) = baggage_val {
         if let Ok(val) = HeaderValue::from_str(bg) {
             response.headers_mut().insert(
@@ -153,7 +135,6 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
         }
     }
 
-    // 4. Legacy x-request-id for backwards compatibility
     if let Ok(header_val) = HeaderValue::from_str(&req_id_str) {
         response.headers_mut().insert(
             axum::http::header::HeaderName::from_static(REQUEST_ID_HEADER),

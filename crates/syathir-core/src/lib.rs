@@ -1,11 +1,7 @@
-//! Core types: config, errors, shared state, service container.
-
 #![forbid(unsafe_code)]
 
-/// Current Syathir framework SemVer version string (from `Cargo.toml`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Canonical RFC 9457 Problem Details base URI across all Syathir crates.
 pub const PROBLEM_BASE_URI: &str = "https://syathir.dev/problems";
 
 pub mod config;
@@ -70,7 +66,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing_subscriber::EnvFilter;
 
-/// Returns current system epoch time in milliseconds as signed 64-bit integer (SQL BIGINT compatible).
 pub fn current_timestamp_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -78,13 +73,11 @@ pub fn current_timestamp_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Returns true if APP_ENV is explicitly set to production or prod.
 pub fn is_production() -> bool {
     let env = env_or("APP_ENV", "local");
     env.eq_ignore_ascii_case("production") || env.eq_ignore_ascii_case("prod")
 }
 
-/// Shared typed application state (config + service registry).
 #[derive(Clone, Default)]
 pub struct AppState {
     pub config: Arc<Config>,

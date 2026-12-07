@@ -1,5 +1,3 @@
-//! Search engine driver implementations.
-
 #[cfg(feature = "database-search")]
 pub mod database;
 #[cfg(feature = "meilisearch")]

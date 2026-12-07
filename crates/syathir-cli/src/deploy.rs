@@ -1,19 +1,9 @@
-//! Zero-downtime single-command VPS deployment (`syathir deploy init | run | rollback`).
-//!
-//! Workflow:
-//! 1. Build release binary locally (`cargo build --release`) unless `--skip-build`
-//! 2. Upload binary via `scp` to `<remote_dir>/<binary>.new`
-//! 3. Atomically back up previous binary (`<binary>.prev`), swap `<binary>.new` → `<binary>`,
-//!    and restart the systemd service
-//! 4. Verify `<health_url>` via remote `curl`; automatically roll back to `<binary>.prev` if unhealthy
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
-/// Configuration loaded from `deploy.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeployConfig {
     pub app_name: String,
@@ -70,7 +60,7 @@ fn validate_safe_dir(field: &str, value: &str) -> Result<()> {
 }
 
 impl DeployConfig {
-    /// Parse a simple key = "value" `deploy.toml` file.
+
     pub fn parse(content: &str) -> Result<Self> {
         let mut app_name = String::new();
         let mut host = String::new();
@@ -152,7 +142,6 @@ impl DeployConfig {
         Self::parse(&content)
     }
 
-    /// Generate the remote atomic swap + healthcheck + auto-rollback shell script.
     pub fn remote_swap_script(&self) -> String {
         let bin = format!("{}/{}", self.remote_dir.trim_end_matches('/'), self.binary_name);
         format!(
@@ -178,7 +167,6 @@ impl DeployConfig {
         )
     }
 
-    /// Generate the remote manual rollback shell script.
     pub fn remote_rollback_script(&self) -> String {
         let bin = format!("{}/{}", self.remote_dir.trim_end_matches('/'), self.binary_name);
         format!(
@@ -192,7 +180,6 @@ impl DeployConfig {
     }
 }
 
-/// Scaffold a starter `deploy.toml` in `project_root`.
 pub fn init_deploy_config(project_root: &Path, app_name: &str, force: bool) -> Result<PathBuf> {
     let dest = project_root.join("deploy.toml");
     if dest.exists() && !force {
@@ -225,7 +212,6 @@ build_cmd = "cargo build --release"
     Ok(dest)
 }
 
-/// Execute zero-downtime deployment (or print plan in `--dry-run` mode).
 pub fn run_deploy(
     project_root: &Path,
     config_path: &Path,
@@ -310,7 +296,6 @@ pub fn run_deploy(
     Ok(())
 }
 
-/// Roll back remote deployment to `<binary>.prev`.
 pub fn run_rollback(project_root: &Path, config_path: &Path, dry_run: bool) -> Result<()> {
     let full_cfg_path = if config_path.is_absolute() {
         config_path.to_path_buf()
@@ -358,7 +343,6 @@ mod tests {
         assert_eq!(cfg.service_name, "my_erp");
         assert_eq!(cfg.port, 22);
 
-        // Dry run succeeds without SSH or built binary
         run_deploy(dir.path(), Path::new("deploy.toml"), true, true).unwrap();
         run_rollback(dir.path(), Path::new("deploy.toml"), true).unwrap();
     }

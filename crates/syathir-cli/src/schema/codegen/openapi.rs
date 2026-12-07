@@ -1,22 +1,12 @@
-//! OpenAPI v3.1 specification generator for `.syathir` Schema DSL.
-//!
-//! Produces fully compliant OpenAPI 3.1 JSON definitions including:
-//! - RESTful paths (`/api/<plural>` and `/api/<plural>/{id}`)
-//! - JSON Schema components for Models, Enums, and FormRequest DTOs
-//! - Validation rules (`minLength`, `maxLength`, `minimum`, `maximum`, `format: "email"`)
-//! - Multi-tenant metadata tags
-
 use serde_json::{json, Map, Value};
 
 use super::super::ir::{Field, Model, ResolvedType, Schema};
 use super::sql::to_snake_plural;
 
-/// Generate OpenAPI 3.1 JSON specification from validated Syathir Schema.
 pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Value {
     let mut paths_map = Map::new();
     let mut schemas_map = Map::new();
 
-    // 1. Generate schemas for Enums
     for e in &schema.enums {
         let enum_variants: Vec<Value> = e.variants.iter().map(|v| json!(v)).collect();
         schemas_map.insert(
@@ -29,7 +19,6 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
         );
     }
 
-    // Standard pagination metadata schema
     schemas_map.insert(
         "PaginationMeta".to_string(),
         json!({
@@ -46,24 +35,19 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
         }),
     );
 
-    // 2. Generate schemas and endpoints for each Model
     for model in &schema.models {
         let model_name = &model.name;
         let plural = to_snake_plural(model_name);
 
-        // Model Schema
         let model_schema = build_model_schema(model);
         schemas_map.insert(model_name.clone(), model_schema);
 
-        // Create Request Schema
         let create_req_schema = build_create_request_schema(model);
         schemas_map.insert(format!("Create{model_name}Request"), create_req_schema);
 
-        // Update Request Schema
         let update_req_schema = build_update_request_schema(model);
         schemas_map.insert(format!("Update{model_name}Request"), update_req_schema);
 
-        // Path /api/<plural>
         let collection_path = format!("/api/{plural}");
         paths_map.insert(
             collection_path,
@@ -159,7 +143,6 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
             }),
         );
 
-        // Path /api/<plural>/{id}
         let item_path = format!("/api/{plural}/{{id}}");
         paths_map.insert(
             item_path,
@@ -288,7 +271,6 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
         );
     }
 
-    // Common ValidationError schema matching syathir-validation runtime envelope
     schemas_map.insert(
         "ValidationError".to_string(),
         json!({
@@ -368,7 +350,6 @@ fn field_to_json_schema(field: &Field) -> Value {
         }
     }
 
-    // Directives
     if let Some(min) = field.min_val {
         match field.field_type {
             ResolvedType::String(_) | ResolvedType::Text => {

@@ -1,22 +1,19 @@
-//! ClickHouse connection and ingestion configuration.
-
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-/// ClickHouse client and batch ingestion configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClickHouseConfig {
-    /// HTTP endpoint URL (e.g. `"http://localhost:8123"`).
+
     pub url: String,
-    /// Target ClickHouse database name.
+
     pub database: String,
-    /// Authentication username (default: `"default"`).
+
     pub user: Option<String>,
-    /// Authentication password.
+
     pub password: Option<String>,
-    /// Maximum rows to buffer before flushing to ClickHouse (default: 1000).
+
     pub batch_size: usize,
-    /// Maximum duration before flushing partial batches (default: 2s).
+
     pub flush_interval: Duration,
 }
 
@@ -48,8 +45,7 @@ impl Default for ClickHouseConfig {
 }
 
 impl ClickHouseConfig {
-    /// Load ClickHouse configuration from environment variables with fail-fast validation.
-    /// Returns error if CLICKHOUSE_URL is missing or empty.
+
     pub fn try_from_env() -> syathir_core::Result<Self> {
         let url = std::env::var("CLICKHOUSE_URL").map_err(|_| {
             syathir_core::SyathirError::Config(
@@ -82,8 +78,6 @@ impl ClickHouseConfig {
         })
     }
 
-    /// Load ClickHouse configuration from environment variables with fail-fast validation.
-    /// Returns error if `CLICKHOUSE_URL` is missing or empty.
     pub fn from_env() -> syathir_core::Result<Self> {
         Self::try_from_env()
     }

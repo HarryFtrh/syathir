@@ -1,5 +1,3 @@
-//! Meilisearch HTTP REST driver.
-
 #[cfg(feature = "meilisearch")]
 use async_trait::async_trait;
 #[cfg(feature = "meilisearch")]
@@ -14,7 +12,6 @@ use crate::search::engine::SearchEngine;
 #[cfg(feature = "meilisearch")]
 use crate::search::query::{RawSearchResult, SearchQuery};
 
-/// Meilisearch HTTP search driver.
 #[cfg(feature = "meilisearch")]
 #[derive(Clone)]
 pub struct MeilisearchEngine {
@@ -25,7 +22,7 @@ pub struct MeilisearchEngine {
 
 #[cfg(feature = "meilisearch")]
 impl MeilisearchEngine {
-    /// Create a new Meilisearch driver pointing to host URL (e.g. `"http://127.0.0.1:7700"`).
+
     pub fn new(host: impl Into<String>, api_key: Option<String>) -> Self {
         Self {
             client: reqwest::Client::new(),
@@ -304,7 +301,7 @@ mod tests {
 
     #[test]
     fn test_meilisearch_request_builder_authorization_header() {
-        // 1. Raw API key is correctly formatted with "Bearer <key>"
+
         let engine = MeilisearchEngine::new(
             "http://localhost:7700",
             Some("my-super-secret-api-key-999".into()),
@@ -317,7 +314,6 @@ mod tests {
         assert_eq!(auth, "Bearer my-super-secret-api-key-999");
         assert!(!auth.contains("******"));
 
-        // 2. Already prefixed Bearer token is not double-prefixed
         let engine_bearer = MeilisearchEngine::new(
             "http://localhost:7700",
             Some("Bearer custom-master-token".into()),
@@ -334,7 +330,6 @@ mod tests {
             .unwrap();
         assert_eq!(auth_bearer, "Bearer custom-master-token");
 
-        // 3. None api_key has no Authorization header
         let engine_none = MeilisearchEngine::new("http://localhost:7700", None);
         let req_none = engine_none
             .request_builder(reqwest::Method::GET, "/indexes")
@@ -342,7 +337,6 @@ mod tests {
             .unwrap();
         assert!(req_none.headers().get("Authorization").is_none());
 
-        // 4. Whitespace-only api_key is trimmed and treated as None
         let engine_blank = MeilisearchEngine::new("http://localhost:7700", Some("   ".into()));
         let req_blank = engine_blank
             .request_builder(reqwest::Method::GET, "/indexes")

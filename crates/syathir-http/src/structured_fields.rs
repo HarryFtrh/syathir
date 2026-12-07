@@ -1,11 +1,5 @@
-//! IETF RFC 8941 & RFC 9651 — Structured Field Values for HTTP.
-//!
-//! Provides data types, serialization, and parsing for HTTP Structured Fields:
-//! Items, Lists, Dictionaries, Integers, Decimals, Strings, Tokens, Byte Sequences, and Booleans.
-
 use syathir_core::{Result, SyathirError};
 
-/// Bare Item types according to RFC 8941 / RFC 9651 Section 3.3.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SfItem {
     Integer(i64),
@@ -17,13 +11,13 @@ pub enum SfItem {
 }
 
 impl SfItem {
-    /// Serialize bare item to ASCII string according to RFC 8941 Section 4.1.
+
     pub fn serialize(&self) -> String {
         match self {
             SfItem::Integer(i) => i.to_string(),
             SfItem::Decimal(d) => {
                 let s = format!("{d:.3}");
-                // Trim trailing zeros after decimal point, keeping at least one decimal digit
+
                 let s = s.trim_end_matches('0');
                 if s.ends_with('.') {
                     format!("{s}0")
@@ -48,7 +42,6 @@ impl SfItem {
     }
 }
 
-/// A parameterized Structured Field Item (Section 3.1.2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SfValue {
     pub item: SfItem,
@@ -90,7 +83,6 @@ impl SfValue {
     }
 }
 
-/// Structured Field Dictionary (Section 3.2).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SfDictionary {
     pub entries: Vec<(String, SfValue)>,
@@ -131,7 +123,6 @@ impl SfDictionary {
     }
 }
 
-/// Structured Field List (Section 3.1).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SfList {
     pub items: Vec<SfValue>,
@@ -155,7 +146,6 @@ impl SfList {
     }
 }
 
-/// Parser for Structured Field Values.
 pub struct SfParser<'a> {
     input: &'a str,
     pos: usize,
@@ -216,7 +206,7 @@ impl<'a> SfParser<'a> {
     }
 
     fn parse_boolean(&mut self) -> Result<SfItem> {
-        self.next_char(); // '?'
+        self.next_char();
         match self.next_char() {
             Some('1') => Ok(SfItem::Boolean(true)),
             Some('0') => Ok(SfItem::Boolean(false)),
@@ -225,7 +215,7 @@ impl<'a> SfParser<'a> {
     }
 
     fn parse_string(&mut self) -> Result<SfItem> {
-        self.next_char(); // opening '"'
+        self.next_char();
         let mut out = String::new();
         while let Some(ch) = self.next_char() {
             match ch {
@@ -243,12 +233,12 @@ impl<'a> SfParser<'a> {
     }
 
     fn parse_byte_sequence(&mut self) -> Result<SfItem> {
-        self.next_char(); // opening ':'
+        self.next_char();
         let start = self.pos;
         while let Some(ch) = self.peek() {
             if ch == ':' {
                 let b64_str = &self.input[start..self.pos];
-                self.pos += 1; // consume closing ':'
+                self.pos += 1;
                 use base64::engine::general_purpose::STANDARD;
                 use base64::Engine;
                 let bytes = STANDARD
@@ -325,11 +315,11 @@ impl<'a> SfParser<'a> {
     fn parse_parameters(&mut self) -> Result<Vec<(String, SfItem)>> {
         let mut params = Vec::new();
         while self.peek() == Some(';') {
-            self.pos += 1; // consume ';'
+            self.pos += 1;
             self.skip_whitespace();
             let key = self.parse_key()?;
             let val = if self.peek() == Some('=') {
-                self.pos += 1; // consume '='
+                self.pos += 1;
                 self.parse_bare_item()?
             } else {
                 SfItem::Boolean(true)
@@ -363,7 +353,7 @@ impl<'a> SfParser<'a> {
             }
             let key = self.parse_key()?;
             let val = if self.peek() == Some('=') {
-                self.pos += 1; // consume '='
+                self.pos += 1;
                 let item = self.parse_bare_item()?;
                 let params = self.parse_parameters()?;
                 SfValue { item, parameters: params }

@@ -1,66 +1,51 @@
-//! JSON API envelopes (success / error).
-
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 use syathir_core::SyathirError;
 
-/// Handler result type — prefer this over raw `SyathirError` in HTTP handlers.
 pub type HttpResult<T> = std::result::Result<T, ApiError>;
 
-/// Ergonomic shorthand for JSON API handler results (defaults to `serde_json::Value`).
 pub type ApiResult<T = serde_json::Value> = HttpResult<ApiResponse<T>>;
 
-/// Ergonomic shorthand for HTTP 201 Created JSON API handler results.
 pub type CreatedResult<T = serde_json::Value> = HttpResult<(StatusCode, ApiResponse<T>)>;
 
-/// Return `200 OK` wrapped in [`ApiResponse`].
 pub fn ok<T: Serialize>(data: T) -> ApiResult<T> {
     Ok(ApiResponse::ok(data))
 }
 
-/// Return `201 Created` wrapped in [`ApiResponse`].
 pub fn created<T: Serialize>(data: T) -> CreatedResult<T> {
     Ok(ApiResponse::created(data))
 }
 
-/// Return `204 No Content`.
 pub fn no_content() -> HttpResult<StatusCode> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Return `400 Bad Request` error shorthand for handlers.
 pub fn bad_request<T>(message: impl Into<String>) -> HttpResult<T> {
     Err(ApiError::bad_request(message))
 }
 
-/// Return `401 Unauthorized` error shorthand for handlers.
 pub fn unauthorized<T>(message: impl Into<String>) -> HttpResult<T> {
     Err(ApiError::unauthorized_with(message))
 }
 
-/// Return `403 Forbidden` error shorthand for handlers.
 pub fn forbidden<T>(message: impl Into<String>) -> HttpResult<T> {
     Err(ApiError::forbidden_with(message))
 }
 
-/// Return `404 Not Found` error shorthand for handlers.
 pub fn not_found<T>(message: impl Into<String>) -> HttpResult<T> {
     Err(ApiError::not_found(message))
 }
 
-/// Return `409 Conflict` error shorthand for handlers.
 pub fn conflict<T>(message: impl Into<String>) -> HttpResult<T> {
     Err(ApiError::conflict(message))
 }
 
-/// Return `422 Unprocessable Entity` error shorthand for handlers.
 pub fn unprocessable<T>(message: impl Into<String>) -> HttpResult<T> {
     Err(ApiError::validation(message))
 }
 
-/// Return `500 Internal Server Error` error shorthand for handlers.
 pub fn internal_error<T>(message: impl Into<String>) -> HttpResult<T> {
     Err(ApiError::internal(message))
 }
@@ -79,12 +64,10 @@ impl<T: Serialize> ApiResponse<T> {
         }
     }
 
-    /// Return `(StatusCode::CREATED, ApiResponse::ok(data))` for HTTP 201 endpoints.
     pub fn created(data: T) -> (StatusCode, Self) {
         (StatusCode::CREATED, Self::ok(data))
     }
 
-    /// Return a custom HTTP status paired with an `ApiResponse` envelope.
     pub fn status(status: StatusCode, data: T) -> (StatusCode, Self) {
         (status, Self::ok(data))
     }
@@ -118,7 +101,6 @@ impl ApiError {
         }
     }
 
-    /// Build an `ApiError` with a custom HTTP status code and message.
     pub fn status(status: StatusCode, message: impl Into<String>) -> Self {
         Self::new(status, message)
     }

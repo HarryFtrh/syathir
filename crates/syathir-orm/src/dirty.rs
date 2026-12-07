@@ -1,28 +1,21 @@
-//! Field-level dirty tracking & diffing for ORM models and audit trails.
-//!
-//! Captures an initial snapshot of any `Serialize` record and computes changed fields
-//! (`is_dirty`, `dirty_fields`, `get_original`, `diff`) without mutating the model type.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// Before/after values for a single modified field.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldChange {
     pub old: Value,
     pub new: Value,
 }
 
-/// Snapshot-based dirty tracker for any serializable ORM model.
 #[derive(Debug, Clone)]
 pub struct DirtyTracker {
     original: Map<String, Value>,
 }
 
 impl DirtyTracker {
-    /// Capture the baseline state of `model`.
+
     pub fn capture<T: Serialize>(model: &T) -> Self {
         let original = match serde_json::to_value(model) {
             Ok(Value::Object(map)) => map,
@@ -31,12 +24,10 @@ impl DirtyTracker {
         Self { original }
     }
 
-    /// Return the original baseline value of `field`, if present.
     pub fn get_original(&self, field: &str) -> Option<&Value> {
         self.original.get(field)
     }
 
-    /// Return `true` if `field` differs between the captured baseline and `current`.
     pub fn is_dirty<T: Serialize>(&self, current: &T, field: &str) -> bool {
         let Ok(Value::Object(curr)) = serde_json::to_value(current) else {
             return false;
@@ -44,17 +35,14 @@ impl DirtyTracker {
         self.original.get(field) != curr.get(field)
     }
 
-    /// Return `true` if any field differs between the baseline and `current`.
     pub fn any_dirty<T: Serialize>(&self, current: &T) -> bool {
         !self.diff(current).is_empty()
     }
 
-    /// Return the sorted list of field names that changed compared to baseline.
     pub fn dirty_fields<T: Serialize>(&self, current: &T) -> Vec<String> {
         self.diff(current).into_keys().collect()
     }
 
-    /// Compute a map of `field_name -> FieldChange { old, new }` for all changed fields.
     pub fn diff<T: Serialize>(&self, current: &T) -> BTreeMap<String, FieldChange> {
         let mut changes = BTreeMap::new();
         let Ok(Value::Object(curr)) = serde_json::to_value(current) else {
@@ -87,7 +75,6 @@ impl DirtyTracker {
         changes
     }
 
-    /// Reset the baseline snapshot to `current` (e.g. after `model.update(&db).await?`).
     pub fn sync<T: Serialize>(&mut self, current: &T) {
         if let Ok(Value::Object(map)) = serde_json::to_value(current) {
             self.original = map;

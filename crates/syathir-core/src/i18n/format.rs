@@ -1,6 +1,3 @@
-//! Locale-aware number and currency formatting helpers (`IDR`, `USD`, `EUR`, `GBP`, `JPY`, `SGD`, etc.).
-
-/// Returns `(thousands_sep, decimal_sep)` for a given BCP-47 locale tag.
 fn locale_separators(locale: &str) -> (char, char) {
     let primary = locale
         .trim()
@@ -32,10 +29,6 @@ fn group_digits(digits: &str, sep: char) -> String {
     out
 }
 
-/// Format a signed integer with locale-appropriate thousands separators.
-///
-/// - `format_int("id", 1_250_000)` → `"1.250.000"`
-/// - `format_int("en", 1_250_000)` → `"1,250,000"`
 pub fn format_int(locale: &str, value: i64) -> String {
     let (thousands, _) = locale_separators(locale);
     let neg = value < 0;
@@ -48,10 +41,6 @@ pub fn format_int(locale: &str, value: i64) -> String {
     }
 }
 
-/// Format a floating-point number with `decimals` fractional digits and locale-appropriate separators.
-///
-/// - `format_number("id", 1250000.5, 2)` → `"1.250.000,50"`
-/// - `format_number("en", 1250000.5, 2)` → `"1,250,000.50"`
 pub fn format_number(locale: &str, value: f64, decimals: usize) -> String {
     let (thousands, decimal) = locale_separators(locale);
     let neg = value.is_sign_negative() && value != 0.0;
@@ -68,12 +57,6 @@ pub fn format_number(locale: &str, value: f64, decimals: usize) -> String {
     }
 }
 
-/// Format a monetary amount with locale-appropriate separators and currency symbol.
-///
-/// - `format_currency("id", 1_500_000.0, "IDR")` → `"Rp 1.500.000"`
-/// - `format_currency("en", 1_250.5, "USD")` → `"$1,250.50"`
-/// - `format_currency("de", 99.9, "EUR")` → `"€99,90"`
-/// - `format_currency("ja", 5000.0, "JPY")` → `"¥5,000"`
 pub fn format_currency(locale: &str, amount: f64, currency: &str) -> String {
     let code = currency.trim().to_ascii_uppercase();
     let (symbol, decimals, space) = match code.as_str() {

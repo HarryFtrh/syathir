@@ -1,19 +1,15 @@
-//! Domain event listener contracts and type erasure.
-
 use crate::event::Event;
 use async_trait::async_trait;
 use std::any::Any;
 use std::sync::Arc;
 use syathir_core::Result;
 
-/// Asynchronous domain event listener.
 #[async_trait]
 pub trait Listener<E: Event>: Send + Sync + 'static {
-    /// Handle the incoming event.
+
     async fn handle(&self, event: &E) -> Result<()>;
 }
 
-/// Internal type-erased listener handler.
 #[async_trait]
 pub(crate) trait AnyListener: Send + Sync + 'static {
     async fn handle_any(&self, event: Arc<dyn Any + Send + Sync>) -> Result<()>;

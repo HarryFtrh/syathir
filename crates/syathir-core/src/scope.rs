@@ -1,22 +1,15 @@
-//! Generic multi-tenant and multi-scope isolation context.
-
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// A request-scoped or transaction-scoped collection of `(scope_name, scope_id)` pairs.
-///
-/// Populated by auth/JWT middleware, session claims, or route extractors.
-/// Consumed by database transactions (PostgreSQL Fail-Closed RLS) and HTTP handlers.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IsolationScopes(pub Vec<(String, String)>);
 
 impl IsolationScopes {
-    /// Create an empty `IsolationScopes` bag.
+
     pub fn new() -> Self {
         Self(Vec::new())
     }
 
-    /// Push a `(scope_name, scope_id)` pair, replacing any existing entry for that scope name.
     pub fn push(&mut self, name: impl Into<String>, id: impl Into<String>) {
         let name_str = name.into();
         let id_str = id.into();
@@ -24,7 +17,6 @@ impl IsolationScopes {
         self.0.push((name_str, id_str));
     }
 
-    /// Retrieve the scope ID for a given scope name (e.g. `"tenant"`, `"location"`, `"organization"`).
     pub fn get(&self, name: &str) -> Option<&str> {
         self.0
             .iter()
@@ -32,7 +24,6 @@ impl IsolationScopes {
             .map(|(_, v)| v.as_str())
     }
 
-    /// Return as a vector of `(&str, &str)` pairs for database transaction scoping.
     pub fn as_slice(&self) -> Vec<(&str, &str)> {
         self.0
             .iter()
@@ -40,15 +31,10 @@ impl IsolationScopes {
             .collect()
     }
 
-    /// Whether this container has any scopes configured.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// Return a stable, sorted, colon-separated string for cache / idempotency keys.
-    ///
-    /// Pairs are sorted by name so the key is order-independent.
-    /// Returns `"global"` when empty.
     pub fn as_key(&self) -> String {
         if self.0.is_empty() {
             return "global".to_string();
@@ -68,11 +54,6 @@ impl IsolationScopes {
             .join(":")
     }
 
-    /// Construct `IsolationScopes` from JSON claims (e.g. JWT claims payload).
-    ///
-    /// Automatically detects standard scope claim formats:
-    /// - Suffix format: `"tenant_id": "acme"` -> `("tenant", "acme")`
-    /// - Direct name: `"tenant": "acme"` -> `("tenant", "acme")`
     pub fn from_claims(claims: &serde_json::Value) -> Self {
         let mut iso = Self::new();
         if let Some(obj) = claims.as_object() {
@@ -87,7 +68,7 @@ impl IsolationScopes {
                 }
 
                 if let Some(scope_name) = key.strip_suffix("_id") {
-                    // Exclude standard identity and JWT claims from being misclassified as multi-tenant isolation boundaries
+
                     if !matches!(scope_name, "user" | "sub" | "account" | "session" | "jti" | "client" | "aud" | "device") {
                         iso.push(scope_name, val_str);
                     }

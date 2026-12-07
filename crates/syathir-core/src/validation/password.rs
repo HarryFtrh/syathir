@@ -1,9 +1,6 @@
-//! Password complexity and NIST SP 800-63B validation rule builder.
-
 use std::borrow::Cow;
 use validator::ValidationError;
 
-/// Configurable password policy builder for robust authentication validation.
 #[derive(Debug, Clone)]
 pub struct Password {
     min_length: usize,
@@ -28,43 +25,37 @@ impl Default for Password {
 }
 
 impl Password {
-    /// Create a new password rule with default minimum length 8 (NIST SP 800-63B standard).
+
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Set minimum character length (default: 8).
     pub fn min(mut self, min: usize) -> Self {
         self.min_length = min;
         self
     }
 
-    /// Set optional maximum character length (e.g. 128 to prevent Denial-of-Service via huge hashes).
     pub fn max(mut self, max: usize) -> Self {
         self.max_length = Some(max);
         self
     }
 
-    /// Require at least one uppercase letter (A-Z) and one lowercase letter (a-z).
     pub fn mixed_case(mut self) -> Self {
         self.require_uppercase = true;
         self.require_lowercase = true;
         self
     }
 
-    /// Require at least one numerical digit (0-9).
     pub fn numbers(mut self) -> Self {
         self.require_numbers = true;
         self
     }
 
-    /// Require at least one special symbol / punctuation character.
     pub fn symbols(mut self) -> Self {
         self.require_symbols = true;
         self
     }
 
-    /// Validate the given password against the configured policy.
     pub fn validate(&self, password: &str) -> std::result::Result<(), ValidationError> {
         let count = password.chars().count();
         if count < self.min_length {
@@ -137,8 +128,8 @@ mod tests {
     #[test]
     fn test_password_numbers_and_symbols() {
         let rule = Password::new().numbers().symbols();
-        assert!(rule.validate("OnlyLetters!").is_err()); // missing number
-        assert!(rule.validate("Letters12345").is_err()); // missing symbol
+        assert!(rule.validate("OnlyLetters!").is_err());
+        assert!(rule.validate("Letters12345").is_err());
         assert!(rule.validate("Safe@12345").is_ok());
     }
 

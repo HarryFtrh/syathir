@@ -1,9 +1,3 @@
-//! Query parameter scope injection for webhooks and dev environments without JWT.
-//!
-//! # Security Warning
-//! Query parameter scoping should only be enabled on dedicated webhook endpoints or in
-//! non-production development environments.
-
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
@@ -29,11 +23,10 @@ fn find_query_param(query: &str, target_key: &str) -> Option<String> {
     None
 }
 
-/// Query parameter scope injection helper.
 pub struct QueryScope;
 
 impl QueryScope {
-    /// Inject a scope from a URI query parameter into extensions as `ScopeContext<M>`.
+
     pub async fn inject<M: ScopeMarker>(
         mut req: Request,
         next: Next,
@@ -45,7 +38,7 @@ impl QueryScope {
             .and_then(|q| find_query_param(q, param_name));
 
         if let Some(scope_val) = val {
-            // Never overwrite an already-established scope (e.g. from verified JWT/subdomain) via query params.
+
             if req.extensions().get::<ScopeContext<M>>().is_none() {
                 req.extensions_mut()
                     .insert(ScopeContext::<M>::new(&scope_val));
@@ -64,7 +57,6 @@ impl QueryScope {
     }
 }
 
-/// Middleware that injects scope from a query parameter.
 pub async fn query_scope_middleware(
     mut req: Request,
     next: Next,

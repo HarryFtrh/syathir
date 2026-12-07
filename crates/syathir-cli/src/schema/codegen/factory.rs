@@ -1,12 +1,5 @@
-//! Model factory generator for `.syathir` Schema DSL.
-//!
-//! Generates type-safe model factories in `src/factories/<snake>_factory.rs`
-//! with realistic deterministic mock defaults, foreign key placeholders,
-//! and fail-closed tenant scoping defaults (`tenant_id = 1`, `location_id = 1`).
-
 use super::super::ir::{Enum, Field, Model, ResolvedType};
 
-/// Generate Rust Factory struct for a Model.
 pub fn generate_factory_rs(model: &Model, enums: &[Enum]) -> String {
     let name = &model.name;
     let factory_name = format!("{name}Factory");
@@ -108,7 +101,6 @@ fn generate_field_default(field: &Field, enums: &[Enum], model: &Model) -> Strin
         };
     }
 
-    // Any scoped field (tenant, organization, branch, etc.) defaults to id 1
     if field.scope.is_some() || f_name == "tenant_id" || f_name == "location_id" {
         return match &field.field_type {
             ResolvedType::Uuid => "json!(\"00000000-0000-0000-0000-000000000000\")".to_string(),

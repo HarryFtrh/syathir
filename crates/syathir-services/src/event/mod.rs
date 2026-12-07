@@ -1,11 +1,3 @@
-//! Domain Event Bus & Dispatcher for Syathir Framework.
-//!
-//! Provides:
-//! - Type-safe Event and Listener traits
-//! - In-memory pub/sub decoupling
-//! - `ShouldQueue` marker for seamless integration with `syathir-queue`
-
-
 pub mod bus;
 pub mod cloudevents;
 #[allow(clippy::module_inception)]

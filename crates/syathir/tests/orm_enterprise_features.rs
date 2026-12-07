@@ -1,9 +1,3 @@
-//! Integration tests for enterprise ORM features:
-//! - Nested Transaction Savepoints (`with_savepoint`, partial rollback)
-//! - Keyset O(1) `chunk_by_id`
-//! - Application-level `GlobalScope` + `without_global_scope()`
-//! - Fluent Window Functions (`select_running_sum`, `select_row_number`) for stock cards / GL
-
 use syathir::orm::{ConnectionTrait, DatabaseBackend, Db, GlobalScope, SqlExt, Statement, TransactionTrait};
 
 #[tokio::test]
@@ -24,7 +18,6 @@ async fn test_nested_savepoint_partial_rollback_keeps_outer_transaction() {
     .await
     .unwrap();
 
-    // Inner savepoint fails and rolls back partially
     let inner_res: Result<(), syathir::orm::DbErr> = tx
         .with_savepoint("sp_bad_line", async {
             tx.execute(Statement::from_string(
@@ -37,7 +30,6 @@ async fn test_nested_savepoint_partial_rollback_keeps_outer_transaction() {
         .await;
     assert!(inner_res.is_err());
 
-    // Second savepoint succeeds
     tx.with_savepoint("sp_good_line", async {
         tx.execute(Statement::from_string(
             DatabaseBackend::Sqlite,
@@ -83,7 +75,7 @@ async fn test_keyset_chunk_by_id_processes_all_batches_without_offset() {
         .unwrap();
 
     assert_eq!(total, 7);
-    assert_eq!(batches, 3); // 3 + 3 + 1
+    assert_eq!(batches, 3);
     assert_eq!(seen, vec![1, 2, 3, 4, 5, 6, 7]);
 }
 
@@ -103,7 +95,6 @@ async fn test_global_scope_isolation_and_without_global_scope_bypass() {
         .await
         .unwrap();
 
-    // Scoped to tenant 10
     let count_t10 = db
         .table("orders")
         .with_global_scope(GlobalScope::eq("tenant_id", 10_i64))
@@ -112,7 +103,6 @@ async fn test_global_scope_isolation_and_without_global_scope_bypass() {
         .unwrap();
     assert_eq!(count_t10, 1);
 
-    // Explicitly bypass tenant_id global scope (e.g. superadmin report)
     let count_all = db
         .table("orders")
         .with_global_scope(GlobalScope::eq("tenant_id", 10_i64))

@@ -1,10 +1,3 @@
-//! React 18+ (TypeScript `.tsx`) component code generator for Syathir Inertia.js stack.
-//!
-//! Generates:
-//! - `resources/js/Pages/<Model>/Index.tsx`: Data table listing with search & actions
-//! - `resources/js/Pages/<Model>/Show.tsx`: Detailed view card with badges
-//! - `resources/js/Pages/<Model>/Form.tsx`: Reactive `useForm` form with Inertia submission
-
 use super::super::ir::{Enum, Field, Model, ResolvedType, Schema};
 use super::sql::to_snake_plural;
 
@@ -63,7 +56,6 @@ fn field_to_ts_type(field: &Field) -> String {
     }
 }
 
-/// Generate all React `.tsx` Inertia pages (`Index.tsx`, `Show.tsx`, `Form.tsx`) for every model in the schema.
 #[allow(dead_code)]
 pub fn generate_pages(ir: &Schema) -> Vec<(String, String)> {
     let mut pages = Vec::new();
@@ -85,7 +77,6 @@ pub fn generate_pages(ir: &Schema) -> Vec<(String, String)> {
     pages
 }
 
-/// Generate `Index.tsx` data table page for React + Inertia.js.
 pub fn generate_react_index(model: &Model) -> String {
     let name = &model.name;
     let plural = to_snake_plural(name);
@@ -210,7 +201,6 @@ export default function Index({{ {plural}, items = [], search = '' }}: IndexProp
     )
 }
 
-/// Generate `Show.tsx` detail page for React + Inertia.js.
 pub fn generate_react_show(model: &Model) -> String {
     let name = &model.name;
     let plural = to_snake_plural(name);
@@ -270,7 +260,6 @@ export default function Show({{ item }}: ShowProps) {{
     )
 }
 
-/// Generate `Form.tsx` create/edit form page for React + Inertia.js.
 pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
     let name = &model.name;
     let plural = to_snake_plural(name);

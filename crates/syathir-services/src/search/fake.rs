@@ -1,5 +1,3 @@
-//! Testing fake for Syathir Search search operations.
-
 use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use syathir_core::Result;
@@ -15,7 +13,6 @@ struct FakeState {
     flushed: Vec<String>,
 }
 
-/// Testing fake for Search full-text search.
 #[derive(Clone, Default)]
 pub struct SearchFake {
     state: Arc<RwLock<FakeState>>,
@@ -26,7 +23,6 @@ impl SearchFake {
         Self::default()
     }
 
-    /// Assert that a document with `id` was indexed for entity `T`.
     pub fn assert_indexed<T: Searchable>(&self, id: &str) {
         let index = T::index_name();
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -41,7 +37,6 @@ impl SearchFake {
         );
     }
 
-    /// Assert that a document with `id` was NOT indexed for entity `T`.
     pub fn assert_not_indexed<T: Searchable>(&self, id: &str) {
         let index = T::index_name();
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -56,7 +51,6 @@ impl SearchFake {
         );
     }
 
-    /// Assert that a document with `id` was deleted from entity `T`'s index.
     pub fn assert_deleted<T: Searchable>(&self, id: &str) {
         let index = T::index_name();
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -71,7 +65,6 @@ impl SearchFake {
         );
     }
 
-    /// Assert that nothing was indexed.
     pub fn assert_nothing_indexed(&self) {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         assert!(
@@ -81,7 +74,6 @@ impl SearchFake {
         );
     }
 
-    /// Assert that nothing was deleted.
     pub fn assert_nothing_deleted(&self) {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         assert!(
@@ -91,7 +83,6 @@ impl SearchFake {
         );
     }
 
-    /// Assert that index `T` was flushed.
     pub fn assert_flushed<T: Searchable>(&self) {
         let index = T::index_name();
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -103,7 +94,6 @@ impl SearchFake {
         );
     }
 
-    /// Get all indexed documents.
     pub fn indexed_documents(&self) -> Vec<(String, SearchDocument)> {
         self.state
             .read()
@@ -112,7 +102,6 @@ impl SearchFake {
             .clone()
     }
 
-    /// Get all deleted documents.
     pub fn deleted_documents(&self) -> Vec<(String, String)> {
         self.state
             .read()

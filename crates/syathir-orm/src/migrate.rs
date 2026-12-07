@@ -1,15 +1,3 @@
-//! SQL file migrator — ergonomic DX on SeaORM.
-//!
-//! Migration files live in `migrations/` and use markers:
-//!
-//! ```sql
-//! -- migrate:up
-//! CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
-//!
-//! -- migrate:down
-//! DROP TABLE users;
-//! ```
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +7,6 @@ use syathir_core::{Result, SyathirError};
 
 use crate::db::{Backend, Db};
 
-/// Runs SQL migrations from one or multiple directories.
 pub struct Migrator {
     dirs: Vec<PathBuf>,
 }
@@ -40,27 +27,24 @@ pub struct MigrationStatus {
 }
 
 impl Migrator {
-    /// Create a Migrator scanning a single directory.
+
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dirs: vec![dir.into()],
         }
     }
 
-    /// Create a Migrator scanning multiple directories.
     pub fn with_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Self {
         Self {
             dirs: dirs.into_iter().collect(),
         }
     }
 
-    /// Add an additional directory to scan for migrations.
     pub fn add_dir(&mut self, dir: impl Into<PathBuf>) -> &mut Self {
         self.dirs.push(dir.into());
         self
     }
 
-    /// Primary migration directory (first directory registered, or current dir if empty).
     pub fn dir(&self) -> &Path {
         self.dirs
             .first()
@@ -68,12 +52,10 @@ impl Migrator {
             .unwrap_or_else(|| Path::new("."))
     }
 
-    /// All registered migration directories.
     pub fn dirs(&self) -> &[PathBuf] {
         &self.dirs
     }
 
-    /// Discover `*.sql` files from all registered directories sorted by name (timestamp prefix).
     pub fn discover(&self) -> Result<Vec<MigrationFile>> {
         let mut files = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -186,7 +168,6 @@ impl Migrator {
             .collect())
     }
 
-    /// Run all pending migrations. Returns names that ran.
     pub async fn up(&self, db: &Db) -> Result<Vec<String>> {
         let files = self.discover()?;
         let applied: std::collections::HashSet<_> = self
@@ -215,7 +196,6 @@ impl Migrator {
         Ok(ran)
     }
 
-    /// Roll back the last `steps` batches (default 1). Returns names rolled back.
     pub async fn down(&self, db: &Db, steps: u32) -> Result<Vec<String>> {
         let steps = steps.max(1);
         let applied = self.applied(db).await?;
@@ -234,7 +214,7 @@ impl Migrator {
             .enumerate()
             .filter(|(_, (_, b))| *b >= min_batch)
             .collect();
-        // Sort in reverse application order: batch DESC, then reverse position in `applied` (id DESC)
+
         to_rollback.sort_by(|(idx_a, (_, batch_a)), (idx_b, (_, batch_b))| {
             batch_b.cmp(batch_a).then_with(|| idx_b.cmp(idx_a))
         });
@@ -286,18 +266,17 @@ fn split_migration(body: &str) -> (String, String) {
                 down.push('\n');
             }
             Section::None => {
-                // Legacy: whole file is up if no markers
+
                 up.push_str(line);
                 up.push('\n');
             }
         }
     }
 
-    // If markers were used, strip the legacy accumulation from before first marker
     if body.to_ascii_lowercase().contains("migrate:up")
         || body.to_ascii_lowercase().contains("+migrate up")
     {
-        // re-parse more carefully — if we started in None, wipe that prefix
+
         let mut up2 = String::new();
         let mut down2 = String::new();
         let mut section = Section::None;
@@ -399,7 +378,6 @@ fn db_err(e: impl ToString) -> SyathirError {
     SyathirError::Database(e.to_string())
 }
 
-/// Connect SQLite (or `DATABASE_URL`) and run pending migrations — one-call boot.
 pub async fn boot_sqlite(app_root: impl AsRef<Path>) -> Result<crate::Db> {
     let root = app_root.as_ref();
     if std::env::var("DATABASE_URL").is_err() {
@@ -414,10 +392,6 @@ pub async fn boot_sqlite(app_root: impl AsRef<Path>) -> Result<crate::Db> {
     boot_database_url(root, &url).await
 }
 
-/// Build the standard Syathir [`Migrator`] for `app_root`.
-///
-/// Primary convention: `database/migrations/`.
-/// Backward-compatible fallbacks: legacy root `migrations/` and optional `src/modules/*/migrations/`.
 pub fn default_migrator(app_root: impl AsRef<Path>) -> Migrator {
     let root = app_root.as_ref();
     let mut migrator = Migrator::new(root.join("database/migrations"));
@@ -439,7 +413,6 @@ pub fn default_migrator(app_root: impl AsRef<Path>) -> Migrator {
     migrator
 }
 
-/// Connect database using an explicit URL and run pending migrations — ideal for isolated test databases and explicit config.
 pub async fn boot_database_url(app_root: impl AsRef<Path>, url: &str) -> Result<crate::Db> {
     let root = app_root.as_ref();
     let db = Db::connect(url).await?;
@@ -452,7 +425,6 @@ pub async fn boot_database_url(app_root: impl AsRef<Path>, url: &str) -> Result<
     Ok(db)
 }
 
-/// Connect database (PostgreSQL, SQLite, etc. from `DATABASE_URL`) and run pending migrations.
 pub async fn boot_database(app_root: impl AsRef<Path>) -> Result<crate::Db> {
     use crate::Db;
 
@@ -469,7 +441,6 @@ pub async fn boot_database(app_root: impl AsRef<Path>) -> Result<crate::Db> {
     Ok(db)
 }
 
-/// Resolve DATABASE_URL from env / .env, defaulting to local sqlite file.
 pub fn resolve_database_url(app_root: &Path) -> Result<String> {
     let _ = dotenvy::from_path(app_root.join(".env"));
     if let Ok(url) = std::env::var("DATABASE_URL") {
@@ -487,10 +458,8 @@ pub fn resolve_database_url(app_root: &Path) -> Result<String> {
     Ok(build_sqlite_url_with_flags(&db_path, &flags))
 }
 
-/// Default SQLite mode and pragma flags for local SQLite connections.
 pub const DEFAULT_SQLITE_MODE: &str = "mode=rwc";
 
-/// Builds a normalized SQLite connection URL with custom query flags, handling Windows verbatim path prefixes.
 pub fn build_sqlite_url_with_flags(path: impl AsRef<Path>, flags: &str) -> String {
     let mut s = path.as_ref().to_string_lossy().replace('\\', "/");
     if let Some(stripped) = s.strip_prefix("//?/") {
@@ -504,7 +473,6 @@ pub fn build_sqlite_url_with_flags(path: impl AsRef<Path>, flags: &str) -> Strin
     }
 }
 
-/// Builds a normalized SQLite connection URL (`sqlite:<path>?mode=rwc`), handling Windows verbatim path prefixes.
 pub fn build_sqlite_url(path: impl AsRef<Path>) -> String {
     let flags = syathir_core::env_or("SQLITE_FLAGS", DEFAULT_SQLITE_MODE);
     build_sqlite_url_with_flags(path, &flags)
@@ -543,7 +511,6 @@ DROP TABLE users;
         let status = migrator.status(&db).await.unwrap();
         assert!(status[0].applied);
 
-        // table exists
         exec(&db, "INSERT INTO users (id, email) VALUES (1, 'a@b.c')")
             .await
             .unwrap();
@@ -600,7 +567,7 @@ DROP TABLE users;
             "-- migrate:up\nCREATE TABLE first_tbl (id INT);\n-- migrate:down\nDROP TABLE first_tbl;\n",
         )
         .unwrap();
-        // Duplicate stem in second dir should be deduplicated
+
         fs::write(
             dir2.path().join("02_late_name_applied_first.sql"),
             "-- migrate:up\nCREATE TABLE duplicate_tbl (id INT);\n-- migrate:down\nDROP TABLE duplicate_tbl;\n",
@@ -614,11 +581,10 @@ DROP TABLE users;
         assert_eq!(discovered.len(), 1);
 
         let db = Db::memory().await.unwrap();
-        // Batch 1 applies 02_late_name_applied_first
+
         let ran1 = migrator.up(&db).await.unwrap();
         assert_eq!(ran1, vec!["02_late_name_applied_first"]);
 
-        // Now add an alphabetically earlier migration that gets applied in Batch 2
         fs::write(
             dir1.path().join("01_early_name_applied_second.sql"),
             "-- migrate:up\nCREATE TABLE second_tbl (id INT);\n-- migrate:down\nDROP TABLE second_tbl;\n",
@@ -627,7 +593,6 @@ DROP TABLE users;
         let ran2 = migrator.up(&db).await.unwrap();
         assert_eq!(ran2, vec!["01_early_name_applied_second"]);
 
-        // Rolling back 2 batches must roll back Batch 2 (`01_early_name_applied_second`) BEFORE Batch 1 (`02_late_name_applied_first`)
         let rolled = migrator.down(&db, 2).await.unwrap();
         assert_eq!(
             rolled,

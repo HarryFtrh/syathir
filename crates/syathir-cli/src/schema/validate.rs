@@ -1,11 +1,3 @@
-//! Semantic Resolver & Validator for `.syathir` Schema DSL.
-//!
-//! Enforces compiler-grade semantic validation and name resolution:
-//! - Stable error codes: `E0101` .. `E0304`
-//! - Constructs SymbolTable with indexed `ModelId` and `FieldId`
-//! - Resolves foreign keys to target model and field IDs
-//! - Produces typed Semantic IR (`ir::Schema`)
-
 use super::ast::{self, Attribute, DefaultValue, FieldDef, FieldType, ModelDef};
 use super::error::Diagnostic;
 use super::ir::{self, ResolvedDefault, ResolvedForeignKey, ResolvedType};
@@ -94,7 +86,6 @@ impl<'a> SemanticResolver<'a> {
             }
         }
 
-        // Detect multi-hop cycles in scope hierarchy (e.g. a -> b -> a)
         for scope_def in &self.ast.scopes {
             let mut visited = std::collections::HashSet::new();
             visited.insert(scope_def.name.as_str());

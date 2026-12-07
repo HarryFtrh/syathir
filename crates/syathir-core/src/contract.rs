@@ -1,11 +1,8 @@
-//! Pure domain interfaces and contract primitives for Syathir modular applications.
-
 use std::ops::Deref;
 use std::sync::Arc;
 
 pub use async_trait::async_trait;
 
-/// Generic smart pointer wrapping an `Arc<T>` representing a bound interface contract.
 #[derive(Clone, Debug)]
 pub struct Contract<T: ?Sized + Send + Sync + 'static>(pub Arc<T>);
 
@@ -18,19 +15,18 @@ impl<T: ?Sized + Send + Sync + 'static> Deref for Contract<T> {
 }
 
 impl<T: ?Sized + Send + Sync + 'static> Contract<T> {
-    /// Create a new contract handle from an `Arc<T>`.
+
     pub fn new(inner: Arc<T>) -> Self {
         Self(inner)
     }
 
-    /// Unwrap into the underlying `Arc<T>`.
     pub fn into_inner(self) -> Arc<T> {
         self.0
     }
 }
 
 impl<T: Send + Sync + 'static> Contract<T> {
-    /// Construct a contract wrapping an owned value directly.
+
     pub fn from_val(val: T) -> Self {
         Self(Arc::new(val))
     }
@@ -60,17 +56,15 @@ impl<T: Default + Send + Sync + 'static> Default for Contract<T> {
     }
 }
 
-/// Trait for cross-module service contracts.
 pub trait ServiceContract: Send + Sync + 'static {
-    /// Return the contract name, defaulting to the type name.
+
     fn contract_name(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
 }
 
-/// Marker trait for domain events passed between modular bounded contexts.
 pub trait DomainEvent: Send + Sync + 'static {
-    /// Unique event name/topic (e.g. `"order.placed"`, `"payment.captured"`).
+
     fn event_name() -> &'static str
     where
         Self: Sized;

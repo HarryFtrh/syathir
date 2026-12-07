@@ -1,8 +1,3 @@
-//! Deterministic Mock Data Generator (Faker) for database seeders and factories.
-//!
-//! Provides realistic fake datasets for names, emails, addresses, phones, companies,
-//! numbers, booleans, and paragraphs with zero external runtime dependencies.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -61,7 +56,6 @@ const LOREM_WORDS: &[&str] = &[
     "deserunt", "mollit", "anim", "id", "est", "laborum",
 ];
 
-/// Deterministic mock data generator using lock-free SplitMix64 pseudo-random generation.
 pub struct Faker {
     state: AtomicU64,
 }
@@ -73,7 +67,7 @@ impl Default for Faker {
 }
 
 impl Faker {
-    /// Create a new Faker instance seeded from current system time.
+
     pub fn new() -> Self {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -84,19 +78,16 @@ impl Faker {
         }
     }
 
-    /// Create a new Faker with an explicit deterministic seed.
     pub fn with_seed(seed: u64) -> Self {
         Self {
             state: AtomicU64::new(seed ^ 0x9e3779b97f4a7c15),
         }
     }
 
-    /// Re-seed the generator.
     pub fn seed(&self, seed: u64) {
         self.state.store(seed ^ 0x9e3779b97f4a7c15, Ordering::Relaxed);
     }
 
-    /// Generate next 64-bit unsigned integer via SplitMix64.
     pub fn next_u64(&self) -> u64 {
         loop {
             let current = self.state.load(Ordering::Relaxed);
@@ -114,14 +105,12 @@ impl Faker {
         }
     }
 
-    /// Pick a random element from a non-empty slice.
     pub fn random_element<'a, T>(&self, slice: &'a [T]) -> &'a T {
         assert!(!slice.is_empty(), "Cannot pick random element from empty slice");
         let idx = (self.next_u64() % (slice.len() as u64)) as usize;
         &slice[idx]
     }
 
-    /// Generate an integer within the range `[min, max]`.
     pub fn number_between(&self, min: i64, max: i64) -> i64 {
         if min >= max {
             return min;
@@ -131,7 +120,6 @@ impl Faker {
         (min as i128 + offset as i128) as i64
     }
 
-    /// Generate a float within the range `[min, max]`.
     pub fn float_between(&self, min: f64, max: f64) -> f64 {
         if min >= max {
             return min;
@@ -140,32 +128,26 @@ impl Faker {
         min + fraction * (max - min)
     }
 
-    /// Generate a random boolean (50% probability).
     pub fn boolean(&self) -> bool {
         (self.next_u64() & 1) == 1
     }
 
-    /// Generate a random boolean with specified true probability in `[0.0, 1.0]`.
     pub fn boolean_with_probability(&self, probability: f64) -> bool {
         self.float_between(0.0, 1.0) < probability
     }
 
-    /// Generate a realistic first name.
     pub fn first_name(&self) -> &'static str {
         self.random_element::<&str>(FIRST_NAMES)
     }
 
-    /// Generate a realistic last name.
     pub fn last_name(&self) -> &'static str {
         self.random_element::<&str>(LAST_NAMES)
     }
 
-    /// Generate a full name ("First Last").
     pub fn name(&self) -> String {
         format!("{} {}", self.first_name(), self.last_name())
     }
 
-    /// Generate a random email address matching a full name or random username.
     pub fn email(&self) -> String {
         let domains = ["example.com", "mail.test", "syathir.dev", "demo.org"];
         let user = self.username();
@@ -173,41 +155,34 @@ impl Faker {
         format!("{user}@{domain}")
     }
 
-    /// Generate a realistic username.
     pub fn username(&self) -> String {
         let first = self.first_name().to_lowercase();
         let num = self.number_between(10, 9999);
         format!("{first}{num}")
     }
 
-    /// Generate a realistic phone number.
     pub fn phone(&self) -> String {
         let prefix = self.random_element(&["0812", "0813", "0821", "0856", "0878", "+62812"]);
         let suffix = self.number_between(1000000, 9999999);
         format!("{prefix}{suffix}")
     }
 
-    /// Generate a company name.
     pub fn company(&self) -> String {
         self.random_element(COMPANIES).to_string()
     }
 
-    /// Generate a job title.
     pub fn job_title(&self) -> &'static str {
         self.random_element::<&str>(JOB_TITLES)
     }
 
-    /// Generate a city name.
     pub fn city(&self) -> &'static str {
         self.random_element::<&str>(CITIES)
     }
 
-    /// Generate a country name.
     pub fn country(&self) -> &'static str {
         self.random_element::<&str>(COUNTRIES)
     }
 
-    /// Generate a street address.
     pub fn address(&self) -> String {
         let street = self.random_element(STREET_PREFIXES);
         let num = self.number_between(1, 250);
@@ -215,17 +190,14 @@ impl Faker {
         format!("{street} No. {num}, {city}")
     }
 
-    /// Generate a single lorem word.
     pub fn word(&self) -> &'static str {
         self.random_element::<&str>(LOREM_WORDS)
     }
 
-    /// Generate a vector of lorem words.
     pub fn words(&self, count: usize) -> Vec<&'static str> {
         (0..count).map(|_| self.word()).collect()
     }
 
-    /// Generate a sentence starting with a capital letter and ending with a period.
     pub fn sentence(&self) -> String {
         let count = self.number_between(6, 12) as usize;
         let mut words = self.words(count);
@@ -245,7 +217,6 @@ impl Faker {
         }
     }
 
-    /// Generate a paragraph consisting of 3-5 sentences.
     pub fn paragraph(&self) -> String {
         let sentences = self.number_between(3, 5) as usize;
         (0..sentences)
@@ -254,7 +225,6 @@ impl Faker {
             .join(" ")
     }
 
-    /// Generate a pseudo UUID v4 string.
     pub fn uuid_v4(&self) -> String {
         let r1 = self.next_u64();
         let r2 = self.next_u64();
@@ -265,9 +235,9 @@ impl Faker {
             (r1 >> 32) as u8,
             (r1 >> 24) as u8,
             (r1 >> 16) as u8,
-            ((r1 >> 8) as u8 & 0x0f) | 0x40, // version 4
+            ((r1 >> 8) as u8 & 0x0f) | 0x40,
             r1 as u8,
-            ((r2 >> 56) as u8 & 0x3f) | 0x80, // variant RFC 4122
+            ((r2 >> 56) as u8 & 0x3f) | 0x80,
             (r2 >> 48) as u8,
             (r2 >> 40) as u8,
             (r2 >> 32) as u8,
@@ -283,87 +253,70 @@ impl Faker {
     }
 }
 
-// Global thread-safe singleton helper functions
 static GLOBAL_FAKER: Faker = Faker {
     state: AtomicU64::new(0x2545F4914F6CDD1D),
 };
 
-/// Generate a full name using global Faker.
 pub fn name() -> String {
     GLOBAL_FAKER.name()
 }
 
-/// Generate a first name using global Faker.
 pub fn first_name() -> &'static str {
     GLOBAL_FAKER.first_name()
 }
 
-/// Generate a last name using global Faker.
 pub fn last_name() -> &'static str {
     GLOBAL_FAKER.last_name()
 }
 
-/// Generate an email using global Faker.
 pub fn email() -> String {
     GLOBAL_FAKER.email()
 }
 
-/// Generate a username using global Faker.
 pub fn username() -> String {
     GLOBAL_FAKER.username()
 }
 
-/// Generate a phone number using global Faker.
 pub fn phone() -> String {
     GLOBAL_FAKER.phone()
 }
 
-/// Generate a company name using global Faker.
 pub fn company() -> String {
     GLOBAL_FAKER.company()
 }
 
-/// Generate a job title using global Faker.
 pub fn job_title() -> &'static str {
     GLOBAL_FAKER.job_title()
 }
 
-/// Generate a city using global Faker.
 pub fn city() -> &'static str {
     GLOBAL_FAKER.city()
 }
 
-/// Generate a country using global Faker.
 pub fn country() -> &'static str {
     GLOBAL_FAKER.country()
 }
 
-/// Generate a street address using global Faker.
 pub fn address() -> String {
     GLOBAL_FAKER.address()
 }
 
-/// Generate a random number between `min` and `max`.
 pub fn number_between(min: i64, max: i64) -> i64 {
     GLOBAL_FAKER.number_between(min, max)
 }
 
-/// Generate a random boolean.
 pub fn boolean() -> bool {
     GLOBAL_FAKER.boolean()
 }
 
-/// Generate a random sentence.
 pub fn sentence() -> String {
     GLOBAL_FAKER.sentence()
 }
 
-/// Generate a random paragraph.
 pub fn paragraph() -> String {
     GLOBAL_FAKER.paragraph()
 }
 
-/// Generate a UUID v4 string.
 pub fn uuid_v4() -> String {
     GLOBAL_FAKER.uuid_v4()
 }

@@ -1,8 +1,3 @@
-//! Audit Trail & Activity Logging.
-//!
-//! Provides compliance-ready change tracking (who changed what, old vs new values,
-//! actor IP, action, timestamp) satisfying ISO 27001, GDPR, and financial regulations.
-
 use chrono::Utc;
 use crate::driver::{ConnectionTrait, DatabaseBackend, Statement};
 use crate::FromQueryResult;
@@ -10,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syathir_core::{Result, SyathirError};
 
-/// Standard audit log record.
 #[derive(Clone, Debug, Serialize, Deserialize, FromQueryResult)]
 #[from_query_result(crate_path = "crate")]
 pub struct AuditLog {
@@ -25,47 +19,22 @@ pub struct AuditLog {
     pub created_at: String,
 }
 
-/// Trait implemented by models or entities that participate in automated audit logging.
 pub trait Auditable {
-    /// Type identifier for the model (e.g. "Product", "Order", "User").
+
     fn auditable_type() -> &'static str;
 
-    /// Primary key or unique identifier string for the record.
     fn auditable_id(&self) -> String;
 }
 
-/// Central audit logging service.
-///
-/// Pass a transaction as `conn` to make the audit row atomic with the audited change.
-///
-/// ```no_run
-/// # use syathir_orm::{AuditLogger, Db};
-/// # async fn demo(db: Db) -> syathir_core::Result<()> {
-/// let audit = AuditLogger::new();
-/// audit.ensure_table(&db.conn).await?;
-/// audit.record(
-///     &db.conn,
-///     Some("admin-42"),                       // actor_id
-///     Some("192.168.1.50"),                   // actor_ip
-///     "update",                               // action
-///     "Product",                              // auditable_type
-///     "prod_42",                              // auditable_id
-///     Some(&serde_json::json!({ "price": 1200 })),
-///     Some(&serde_json::json!({ "price": 990 })),
-/// ).await?;
-/// let history = audit.for_entity(&db.conn, "Product", "prod_42").await?;
-/// # let _ = history; Ok(()) }
-/// ```
 #[derive(Clone, Default)]
 pub struct AuditLogger;
 
 impl AuditLogger {
-    /// Create a new AuditLogger service.
+
     pub fn new() -> Self {
         Self
     }
 
-    /// Ensure the `syathir_audit_logs` table exists across Postgres, MySQL, or SQLite.
     pub async fn ensure_table<C: ConnectionTrait>(&self, conn: &C) -> Result<()> {
         let backend = conn.get_database_backend();
         let ddl = match backend {
@@ -129,7 +98,6 @@ impl AuditLogger {
         Ok(())
     }
 
-    /// Record an audit event into the database within an active connection or transaction.
     #[allow(clippy::too_many_arguments)]
     pub async fn record<C: ConnectionTrait>(
         &self,
@@ -143,8 +111,7 @@ impl AuditLogger {
         new_values: Option<&Value>,
     ) -> Result<()> {
         let backend = conn.get_database_backend();
-        // Postgres binds this as TEXT, so it is cast to TIMESTAMPTZ in SQL below.
-        // MySQL DATETIME rejects RFC 3339 offsets, so it receives a naive UTC timestamp.
+
         let now_str = match backend {
             DatabaseBackend::MySql => Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
             _ => Utc::now().to_rfc3339(),
@@ -180,7 +147,6 @@ impl AuditLogger {
         Ok(())
     }
 
-    /// Fetch audit history for a specific entity (capped at latest 500 entries to prevent OOM).
     pub async fn for_entity<C: ConnectionTrait>(
         &self,
         conn: &C,
@@ -219,7 +185,6 @@ impl AuditLogger {
     }
 }
 
-/// Recursively redact sensitive credential/secret keys before storing audit payloads.
 fn redact_sensitive_json(val: &Value) -> Value {
     match val {
         Value::Object(map) => {
@@ -264,7 +229,6 @@ mod tests {
 
         logger.ensure_table(&db.conn).await.unwrap();
 
-        // 1. Log create
         logger
             .record(
                 &db.conn,
@@ -279,7 +243,6 @@ mod tests {
             .await
             .unwrap();
 
-        // 2. Log update
         logger
             .record(
                 &db.conn,
@@ -294,7 +257,6 @@ mod tests {
             .await
             .unwrap();
 
-        // 3. Query history
         let history = logger.for_entity(&db.conn, "Product", "prod_42").await.unwrap();
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].action, "update");

@@ -1,27 +1,19 @@
-//! Secure upload pipeline: magic-bytes validation, mandatory WebP image policy (with EXIF strip),
-//! random UUIDv7 filenames, and transparent storage (pairs directly with [`crate::storage::EncryptedDisk`]).
-
 use std::sync::Arc;
 
 use syathir_core::{Result, SyathirError, UuidV7};
 
 use crate::storage::Driver;
 
-/// Policy governing how uploaded image files are handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageWebpMode {
-    /// Automatically convert JPEG/PNG/GIF/BMP images to WebP (stripping EXIF/GPS metadata) using
-    /// `cwebp -q <quality> -metadata none`. Already-WebP files pass through untouched.
-    /// Non-image files (PDF, CSV, XLSX, etc.) are untouched if allowed.
+
     AutoConvert { quality: u8 },
-    /// Reject any non-WebP image with `422 Validation` (zero external binary required; ideal when
-    /// frontend converts to WebP before upload and backend enforces it strictly).
+
     StrictWebpOnly,
-    /// Keep original validated image format without conversion.
+
     AllowOriginal,
 }
 
-/// Detected safe file kind derived strictly from file magic bytes (never from client filename/MIME).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetectedKind {
     Webp,
@@ -60,7 +52,6 @@ impl DetectedKind {
     }
 }
 
-/// Detect file format strictly from leading magic bytes. Rejects HTML/SVG/JS/executables/unknowns.
 pub fn detect_magic_kind(bytes: &[u8]) -> Option<DetectedKind> {
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return Some(DetectedKind::Webp);
@@ -83,7 +74,6 @@ pub fn detect_magic_kind(bytes: &[u8]) -> Option<DetectedKind> {
     None
 }
 
-/// Metadata returned after a file is validated, optionally converted to WebP, and stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredObject {
     pub path: String,
@@ -92,8 +82,6 @@ pub struct StoredObject {
     pub converted_to_webp: bool,
 }
 
-/// Framework-native secure upload helper combining size cap, magic-bytes check, WebP enforcement,
-/// random UUIDv7 paths, and transparent storage (including [`crate::storage::EncryptedDisk`]).
 pub struct SecureUpload {
     disk: Arc<dyn Driver>,
     directory: String,
@@ -103,8 +91,7 @@ pub struct SecureUpload {
 }
 
 impl SecureUpload {
-    /// Create a secure upload pipeline targeting `directory` on `disk`.
-    /// Defaults: `10 MB` max size, `ImageWebpMode::StrictWebpOnly`, `allow_pdf = true`.
+
     pub fn new(disk: Arc<dyn Driver>, directory: impl Into<String>) -> Self {
         Self {
             disk,
@@ -115,25 +102,21 @@ impl SecureUpload {
         }
     }
 
-    /// Configure WebP policy for uploaded images (`AutoConvert { quality }`, `StrictWebpOnly`, `AllowOriginal`).
     pub fn webp_mode(mut self, mode: ImageWebpMode) -> Self {
         self.webp_mode = mode;
         self
     }
 
-    /// Set maximum allowed upload size in bytes.
     pub fn max_bytes(mut self, max_bytes: usize) -> Self {
         self.max_bytes = max_bytes;
         self
     }
 
-    /// Allow or disallow PDF documents alongside images (default: `true`).
     pub fn allow_pdf(mut self, allow: bool) -> Self {
         self.allow_pdf = allow;
         self
     }
 
-    /// Validate magic bytes, enforce/convert WebP for images, generate a safe UUIDv7 path, and persist.
     pub async fn store(&self, bytes: &[u8]) -> Result<StoredObject> {
         if bytes.is_empty() {
             return Err(SyathirError::Validation("Uploaded file is empty".into()));
@@ -214,8 +197,7 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
     let mut stderr = child.stderr.take();
 
     let run = async {
-        // Drive stdin write and stdout/stderr reads concurrently to prevent OS pipe deadlocks.
-        // Ignore BrokenPipe on stdin (cwebp exits early on malformed images) so stderr is still read.
+
         let write_fut = async {
             if let Some(ref mut s) = stdin {
                 if let Err(e) = s.write_all(input).await {
@@ -294,26 +276,21 @@ mod tests {
             .webp_mode(ImageWebpMode::StrictWebpOnly)
             .allow_pdf(true);
 
-        // 1. Spoofed HTML/XSS payload is rejected immediately
         assert!(uploader.store(b"<script>alert(1)</script>").await.is_err());
 
-        // 2. PNG rejected in StrictWebpOnly mode
         let fake_png = b"\x89PNG\r\n\x1a\nrest-of-png";
         assert!(uploader.store(fake_png).await.is_err());
 
-        // 3. Valid WebP header accepted, stored encrypted with UUIDv7 .webp name
         let fake_webp = b"RIFF\x24\x00\x00\x00WEBPVP8 payload-bytes";
         let stored = uploader.store(fake_webp).await.unwrap();
         assert!(stored.path.starts_with("avatars/"));
         assert!(stored.path.ends_with(".webp"));
         assert_eq!(stored.mime, "image/webp");
 
-        // Backing store holds ciphertext, EncryptedDisk returns plaintext
         let raw_bytes = enc.inner().get(&stored.path).await.unwrap();
         assert_ne!(raw_bytes, fake_webp);
         assert_eq!(enc.get(&stored.path).await.unwrap(), fake_webp);
 
-        // 4. PDF still allowed & encrypted
         let fake_pdf = b"%PDF-1.7\nbody";
         let stored_pdf = uploader.store(fake_pdf).await.unwrap();
         assert!(stored_pdf.path.ends_with(".pdf"));

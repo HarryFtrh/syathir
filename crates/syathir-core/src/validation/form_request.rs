@@ -1,5 +1,3 @@
-//! Form request types: authorize then validate.
-
 use async_trait::async_trait;
 use axum::extract::{FromRequest, Request};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -11,37 +9,18 @@ use validator::Validate;
 
 use super::extractors::{field_errors, ValidationRejection};
 
-/// `authorize` then field validation.
-///
-/// ```ignore
-/// #[derive(Deserialize, Validate)]
-/// struct StoreUser {
-///     #[validate(email)]
-///     email: String,
-/// }
-///
-/// #[async_trait]
-/// impl FormRequest for StoreUser {
-///     async fn authorize(&self) -> bool { true }
-/// }
-///
-/// async fn store(FormReq(req): FormReq<StoreUser>) { ... }
-/// ```
 #[async_trait]
 pub trait FormRequest: DeserializeOwned + Validate + Send + Sync {
-    /// Return `false` to reject with 403.
+
     async fn authorize(&self) -> bool {
         true
     }
 
-    /// Authorize with access to request headers and extensions (e.g. `CurrentUser`, `IsolationScopes`).
-    /// Defaults to delegating to [`FormRequest::authorize`].
     async fn authorize_with_parts(&self, _parts: &axum::http::request::Parts) -> bool {
         self.authorize().await
     }
 }
 
-/// Extractor: JSON → authorize → validate → `FormReq(T)`.
 pub struct FormReq<T>(pub T);
 
 impl<T> std::ops::Deref for FormReq<T> {

@@ -1,8 +1,3 @@
-//! Ergonomic SQL query helpers (`SqlExt`, `IntoParam`, `IntoParams`, `params![]`, and `Tx`).
-//!
-//! Eliminates repetitive `Statement::from_sql_and_values(DatabaseBackend::..., ..., vec![Value::...])`
-//! boilerplate while remaining 100% compatible with SeaORM & SQLite/PostgreSQL/MySQL backends.
-
 use async_trait::async_trait;
 use crate::driver::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, FromQueryResult, QueryResult,
@@ -13,7 +8,6 @@ use syathir_core::{Result, SyathirError};
 use crate::db::Db;
 use crate::row_ext::RowExt;
 
-/// Convert a single Rust value into a [`sea_orm::Value`] without manual `Some(Box::new(...))`.
 pub trait IntoParam {
     fn into_param(self) -> Value;
 }
@@ -179,7 +173,6 @@ impl IntoParam for Option<chrono::NaiveDateTime> {
     }
 }
 
-/// Convert a tuple or `Vec<Value>` into SQL query parameters.
 pub trait IntoParams {
     fn into_params(self) -> Vec<Value>;
 }
@@ -223,12 +216,6 @@ impl_into_params_tuple!(
     (A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10, L: 11),
 );
 
-/// Build a `Vec<sea_orm::Value>` from any number of heterogeneous parameters.
-///
-/// # Example
-/// ```ignore
-/// db.exec("INSERT INTO items (code, name, qty) VALUES ($1, $2, $3)", params!["A1", "Tape", 10]).await?;
-/// ```
 #[macro_export]
 macro_rules! params {
     () => {
@@ -239,17 +226,6 @@ macro_rules! params {
     };
 }
 
-/// Build a stack-allocated `[(&str, Value); N]` array of column-value pairs without repetitive
-/// `.into_param()` boilerplate. Coerces directly to `&[(&str, Value)]` via `&fields!{ ... }`.
-///
-/// # Example
-/// ```ignore
-/// Product::create(&db, &fields! {
-///     Product::COL_SKU => "LKB-48",
-///     Product::COL_NAME => "Standard Widget",
-///     "is_active" => true,
-/// }).await?;
-/// ```
 #[macro_export]
 macro_rules! fields {
     () => {
@@ -260,12 +236,10 @@ macro_rules! fields {
     };
 }
 
-/// Ergonomic ACID transaction wrapper around [`DatabaseTransaction`].
-/// Automatically rolls back if dropped without calling [`Tx::commit`].
 pub struct Tx(pub DatabaseTransaction);
 
 impl Tx {
-    /// Start a fluent [`crate::QueryBuilder`] scoped to `table` inside this transaction.
+
     pub fn table(&self, table: impl Into<String>) -> crate::query_builder::QueryBuilder<'_> {
         crate::query_builder::QueryBuilder::new_conn(
             crate::query_builder::QueryConn::Tx(&self.0),
@@ -273,7 +247,6 @@ impl Tx {
         )
     }
 
-    /// Commit this transaction atomically.
     pub async fn commit(self) -> Result<()> {
         self.0
             .commit()
@@ -281,7 +254,6 @@ impl Tx {
             .map_err(|e| SyathirError::Database(e.to_string()))
     }
 
-    /// Explicitly roll back this transaction.
     pub async fn rollback(self) -> Result<()> {
         self.0
             .rollback()
@@ -297,43 +269,35 @@ impl std::ops::Deref for Tx {
     }
 }
 
-/// High-DX SQL query & execution helpers implemented for [`Db`], [`Tx`], [`DatabaseConnection`], and [`DatabaseTransaction`].
 #[async_trait]
 pub trait SqlExt {
-    /// Execute a write statement (`INSERT`, `UPDATE`, `DELETE`) and return `rows_affected`.
+
     async fn exec<P: IntoParams + Send>(&self, sql: &str, params: P) -> Result<u64>;
 
-    /// Query at most one raw [`QueryResult`] row.
     async fn query_one<P: IntoParams + Send>(&self, sql: &str, params: P) -> Result<Option<QueryResult>>;
 
-    /// Query all raw [`QueryResult`] rows.
     async fn query_all<P: IntoParams + Send>(&self, sql: &str, params: P) -> Result<Vec<QueryResult>>;
 
-    /// Fetch an optional typed model implementing [`FromQueryResult`].
     async fn fetch_optional<T, P>(&self, sql: &str, params: P) -> Result<Option<T>>
     where
         T: FromQueryResult + Send,
         P: IntoParams + Send;
 
-    /// Fetch a required typed model implementing [`FromQueryResult`], returning [`SyathirError::NotFound`] if missing.
     async fn fetch_one<T, P>(&self, sql: &str, params: P) -> Result<T>
     where
         T: FromQueryResult + Send,
         P: IntoParams + Send;
 
-    /// Fetch all rows deserialized into typed models implementing [`FromQueryResult`].
     async fn fetch_all<T, P>(&self, sql: &str, params: P) -> Result<Vec<T>>
     where
         T: FromQueryResult + Send,
         P: IntoParams + Send;
 
-    /// Query a single `i64` column (defaults to `"id"` or the named column). Useful for `RETURNING id` or `COUNT(*) AS id`.
     async fn query_id<P: IntoParams + Send>(&self, sql: &str, params: P) -> Result<Option<i64>> {
         let row = self.query_one(sql, params).await?;
         Ok(row.and_then(|r| r.i64("id")))
     }
 
-    /// Query a single named `String` column from the first row.
     async fn query_str<P: IntoParams + Send>(&self, sql: &str, col: &str, params: P) -> Result<Option<String>> {
         let row = self.query_one(sql, params).await?;
         Ok(row.and_then(|r| r.str(col)))

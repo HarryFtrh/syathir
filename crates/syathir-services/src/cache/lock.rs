@@ -1,5 +1,3 @@
-//! Distributed atomic lock abstraction with TTL expiration and owner tracking.
-
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +7,6 @@ use uuid::Uuid;
 
 use crate::cache::driver::CacheDriver;
 
-/// Distributed atomic lock handle with TTL expiration and owner tracking.
 #[derive(Clone)]
 pub struct Lock {
     driver: Arc<dyn CacheDriver>,
@@ -19,7 +16,7 @@ pub struct Lock {
 }
 
 impl Lock {
-    /// Create a new lock instance. If owner is `None`, a random UUID is generated.
+
     pub fn new(
         driver: Arc<dyn CacheDriver>,
         name: impl Into<String>,
@@ -34,33 +31,26 @@ impl Lock {
         }
     }
 
-    /// The unique name of the lock.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// The owner identifier of this lock instance.
     pub fn owner(&self) -> &str {
         &self.owner
     }
 
-    /// Attempt to acquire the lock immediately.
-    /// Returns `true` if acquired, or `false` if the lock is held by another process.
     pub async fn acquire(&self) -> Result<bool> {
         self.driver.add(&self.name, &self.owner, self.ttl).await
     }
 
-    /// Atomically release the lock if and only if the current holder matches this lock's owner.
     pub async fn release(&self) -> Result<bool> {
         self.driver.release_lock(&self.name, &self.owner).await
     }
 
-    /// Forcefully release the lock regardless of owner.
     pub async fn force_release(&self) -> Result<bool> {
         self.driver.delete(&self.name).await
     }
 
-    /// Execute the closure if the lock can be acquired immediately, releasing the lock afterwards.
     pub async fn get<F, Fut, T>(&self, callback: F) -> Result<Option<T>>
     where
         F: FnOnce() -> Fut,
@@ -74,7 +64,6 @@ impl Lock {
         res.map(Some)
     }
 
-    /// Attempt to acquire the lock within `wait_timeout`. If acquired, runs the callback and releases the lock.
     pub async fn block<F, Fut, T>(&self, wait_timeout: Duration, callback: F) -> Result<T>
     where
         F: FnOnce() -> Fut,

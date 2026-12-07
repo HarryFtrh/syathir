@@ -1,8 +1,3 @@
-//! Lexer for `.syathir` Schema DSL.
-//!
-//! Tokenizes the input source text into a stream of semantic tokens with `Span` metadata.
-//! Whitespace and `//` line comments are discarded.
-
 use super::ast::{Position, Span};
 use super::error::{Diagnostic, DiagnosticResult};
 
@@ -44,7 +39,7 @@ impl Token {
 
 pub struct Lexer<'a> {
     source: &'a str,
-    chars: Vec<(usize, char)>, // (byte_offset, char)
+    chars: Vec<(usize, char)>,
     cursor: usize,
     line: usize,
     column: usize,
@@ -197,9 +192,9 @@ impl<'a> Lexer<'a> {
                 }
                 Some('/') => {
                     if let Some(&(_, '/')) = self.chars.get(self.cursor + 1) {
-                        // Line comment: skip until newline
-                        self.bump(); // first /
-                        self.bump(); // second /
+
+                        self.bump();
+                        self.bump();
                         while let Some(c) = self.peek() {
                             self.bump();
                             if c == '\n' {
@@ -240,7 +235,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_string(&mut self, quote: char, start_pos: Position) -> DiagnosticResult<TokenKind> {
-        self.bump(); // consume opening quote
+        self.bump();
         let mut text = String::new();
         let mut escaped = false;
 
@@ -264,7 +259,7 @@ impl<'a> Lexer<'a> {
                 escaped = true;
                 self.bump();
             } else if c == quote {
-                self.bump(); // consume closing quote
+                self.bump();
                 return Ok(TokenKind::StringLit(text));
             } else {
                 text.push(c);
@@ -296,7 +291,7 @@ impl<'a> Lexer<'a> {
                 s.push(c);
                 self.bump();
             } else if c == '.' && !has_dot {
-                // Check if next is digit, otherwise it could be a method call/dot token
+
                 if self.peek_next_digit() {
                     has_dot = true;
                     s.push('.');

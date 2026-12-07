@@ -1,8 +1,3 @@
-//! Static pre-flight diagnostics analyzer (Pavex-inspired).
-//!
-//! Validates schema integrity, Fail-Closed multi-tenancy rules, cross-module FK references,
-//! and architecture boundary constraints before code compilation.
-
 use std::fs;
 use std::path::Path;
 
@@ -11,7 +6,6 @@ use anyhow::{bail, Result};
 use super::schema::check_schema;
 use super::schema::ir::Schema;
 
-/// Diagnostics report containing errors and warnings.
 #[derive(Debug, Default)]
 pub struct DiagnosticReport {
     pub errors: Vec<String>,
@@ -39,13 +33,11 @@ impl DiagnosticReport {
     }
 }
 
-/// Run comprehensive pre-flight verification on application root.
 pub fn run_preflight_check(app_root: &Path, schema_file: &Path) -> Result<()> {
     let mut report = DiagnosticReport::default();
 
     println!("Checking application at `{}`...", app_root.display());
 
-    // 1. Check Schema DSL Syntax and Semantic IR
     let schema = match check_schema(schema_file) {
         Ok(s) => {
             report.passed_checks.push(format!(
@@ -62,16 +54,13 @@ pub fn run_preflight_check(app_root: &Path, schema_file: &Path) -> Result<()> {
         }
     };
 
-    // 2. Validate Fail-Closed Multi-Tenancy invariants
     if let Some(ref s) = schema {
         validate_tenant_invariants(s, &mut report);
         validate_foreign_key_targets(s, &mut report);
     }
 
-    // 3. Validate Module Boundaries
     validate_module_boundaries(app_root, &mut report);
 
-    // 4. Output Summary
     report.print_summary();
 
     if !report.is_clean() {
@@ -85,7 +74,6 @@ pub fn run_preflight_check(app_root: &Path, schema_file: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Verify that every model with @tenant has fail-closed isolation columns.
 fn validate_tenant_invariants(schema: &Schema, report: &mut DiagnosticReport) {
     let mut tenant_models = 0;
     for model in &schema.models {
@@ -118,7 +106,6 @@ fn validate_tenant_invariants(schema: &Schema, report: &mut DiagnosticReport) {
     }
 }
 
-/// Verify that foreign key targets point to existing models.
 fn validate_foreign_key_targets(schema: &Schema, report: &mut DiagnosticReport) {
     let model_names: Vec<&str> = schema.models.iter().map(|m| m.name.as_str()).collect();
 
@@ -136,7 +123,6 @@ fn validate_foreign_key_targets(schema: &Schema, report: &mut DiagnosticReport) 
     }
 }
 
-/// Verify modular monolith architecture rules (e.g. src/modules/).
 fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
     let modules_dir = app_root.join("src/modules");
     if !modules_dir.exists() {
@@ -181,7 +167,7 @@ mod tests {
         assert!(report.is_clean());
 
         report.warnings.push("Warning A".into());
-        assert!(report.is_clean()); // Warnings don't fail the build
+        assert!(report.is_clean());
 
         report.errors.push("Error A".into());
         assert!(!report.is_clean());

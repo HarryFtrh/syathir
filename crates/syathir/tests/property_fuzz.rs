@@ -1,9 +1,3 @@
-//! Property-Based Testing & High-Volume Mutation Fuzzing Suite (Rust Stable).
-//!
-//! Runs 150,000+ generated and mutated inputs across Syathir's security-critical
-//! parsers, encoders, crypto primitives, and query builders using a deterministic
-//! Xoshiro256** PRNG so every failure is 100% reproducible.
-
 use syathir::auth::enterprise::{generate_magic_link_token, verify_magic_link_token};
 use syathir::auth::totp::Totp;
 use syathir::http::range::ByteRange;
@@ -14,7 +8,6 @@ use syathir::http::structured_fields::SfParser;
 use syathir::orm::{decrypt_field, encrypt_field, Db, SqlExt};
 use syathir::storage::{detect_magic_kind, LocalDisk};
 
-/// Deterministic fast PRNG (SplitMix64) for reproducible property & fuzz testing.
 struct Rng(u64);
 
 impl Rng {
@@ -64,30 +57,30 @@ impl Rng {
         for _ in 0..ops {
             match self.gen_range(5) {
                 0 if !buf.is_empty() => {
-                    // Bit flip
+
                     let pos = self.gen_range(buf.len());
                     let bit = 1u8 << self.gen_range(8);
                     buf[pos] ^= bit;
                 }
                 1 if !buf.is_empty() => {
-                    // Byte overwrite with interesting boundary values
+
                     const INTERESTING: &[u8] = &[0, 1, 0x7f, 0x80, 0xfe, 0xff, b'\r', b'\n', b':', b';', b'"', b'\\', b','];
                     let pos = self.gen_range(buf.len());
                     buf[pos] = INTERESTING[self.gen_range(INTERESTING.len())];
                 }
                 2 => {
-                    // Insert byte
+
                     let pos = self.gen_range(buf.len() + 1);
                     let val = (self.next_u64() & 0xff) as u8;
                     buf.insert(pos, val);
                 }
                 3 if !buf.is_empty() => {
-                    // Truncate / delete slice
+
                     let pos = self.gen_range(buf.len());
                     buf.remove(pos);
                 }
                 _ => {
-                    // Append random tail
+
                     let extra = self.gen_bytes(16);
                     buf.extend_from_slice(&extra);
                 }
@@ -110,10 +103,10 @@ fn fuzz_websocket_frame_decoder_50k_mutated_frames() {
         &valid_bin,
         &valid_ping,
         &valid_close,
-        &[0x81, 0x80, 0, 0, 0, 0],                   // empty masked text
-        &[0x82, 0xfe, 0xff, 0xff, 0, 0, 0, 0],       // 16-bit max length
-        &[0x82, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], // 64-bit overflow probe
-        &[0x88, 0x01, 0x03],                         // truncated close frame
+        &[0x81, 0x80, 0, 0, 0, 0],
+        &[0x82, 0xfe, 0xff, 0xff, 0, 0, 0, 0],
+        &[0x82, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        &[0x88, 0x01, 0x03],
     ];
 
     for i in 0..50_000 {
@@ -122,12 +115,11 @@ fn fuzz_websocket_frame_decoder_50k_mutated_frames() {
         } else {
             rng.mutate_bytes(&corpus)
         };
-        // Must NEVER panic on arbitrary or mutated wire bytes
+
         let _ = decode_frame(&input);
         let _ = decode_client_frame(&input);
     }
 
-    // Property: encode -> decode roundtrip for arbitrary text & binary payloads
     for _ in 0..2_000 {
         let payload = rng.gen_bytes(256);
         let encoded = encode_frame(&Message::Binary(payload.clone()));
@@ -156,7 +148,7 @@ fn fuzz_structured_fields_parser_20k_inputs() {
         } else {
             String::from_utf8_lossy(&rng.mutate_bytes(corpus)).into_owned()
         };
-        // Must NEVER panic or hang on any input
+
         let _ = SfParser::new(&raw).parse_dictionary();
         let _ = SfParser::new(&raw).parse_list();
         let _ = SfParser::new(&raw).parse_item();
@@ -220,7 +212,7 @@ async fn fuzz_orm_query_builder_identifiers_10k_inputs() {
     let mut rng = Rng::new(0xDEAD_BEEF_0005);
     for _ in 0..2_000 {
         let ident = rng.gen_adversarial_string(32);
-        // Must NEVER panic; malicious SQLi tokens must always error cleanly
+
         let res = db.table("users").order_asc(&ident).rows().await;
         if ident.contains(';') || ident.contains("--") || ident.contains('\'') {
             assert!(
@@ -242,7 +234,6 @@ fn proptest_orm_field_encryption_roundtrip_and_tamper_5k() {
         let dec = decrypt_field(&ct, secret).expect("decrypt");
         assert_eq!(dec, pt, "Encrypt/decrypt roundtrip mismatch");
 
-        // Mutating any character in the base64 payload must fail authentication
         if ct.len() > 10 {
             let mut bytes = ct.into_bytes();
             let pos = 7 + rng.gen_range(bytes.len() - 7);
@@ -255,7 +246,6 @@ fn proptest_orm_field_encryption_roundtrip_and_tamper_5k() {
         }
     }
 
-    // Fuzz decrypt_field with arbitrary garbage — must never panic
     for _ in 0..3_000 {
         let garbage = format!("enc:v1:{}", rng.gen_adversarial_string(64));
         let _ = decrypt_field(&garbage, secret);
@@ -276,7 +266,6 @@ fn fuzz_url_signer_webhook_and_magic_tokens_10k() {
         let _ = verify_magic_link_token(&q, auth_secret);
     }
 
-    // Property: valid signed URL always validates; tampered signature fails
     for i in 0..1_000 {
         let path = format!("/download/file_{i}");
         let mut params = std::collections::BTreeMap::new();
@@ -287,7 +276,6 @@ fn fuzz_url_signer_webhook_and_magic_tokens_10k() {
         assert!(!signer.validate(&tampered).unwrap_or(false));
     }
 
-    // Property: magic link roundtrip for clean emails
     for i in 0..1_000 {
         let email = format!("user{i}@example.com");
         let tok = generate_magic_link_token(&email, 300, auth_secret).unwrap();
@@ -300,7 +288,6 @@ fn fuzz_totp_edge_timestamps_and_magic_bytes_25k() {
     let mut rng = Rng::new(0xDEAD_BEEF_0008);
     let totp = Totp::new(Totp::generate_secret()).unwrap();
 
-    // Edge timestamps including 0 and u64::MAX must never panic
     for ts in [0u64, 1, 29, 30, 31, u64::MAX - 30, u64::MAX] {
         for tol in [0u64, 1, 5, u64::MAX] {
             let _ = totp.verify_at("123456", ts, tol);
@@ -312,7 +299,6 @@ fn fuzz_totp_edge_timestamps_and_magic_bytes_25k() {
         let _ = totp.verify_at(&code, ts, 1);
     }
 
-    // Fuzz storage magic-byte detector with 20k random/mutated blobs
     let img_corpus: &[&[u8]] = &[
         b"RIFF\x00\x00\x00\x00WEBP",
         b"\x89PNG\r\n\x1a\n",

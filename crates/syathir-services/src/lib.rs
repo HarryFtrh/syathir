@@ -1,8 +1,3 @@
-//! Pluggable application services for Syathir.
-//!
-//! Each service is cleanly isolated behind its own Cargo feature flag so applications only
-//! compile the services they actually use.
-
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "storage")]

@@ -1,16 +1,10 @@
-//! Built-in RBAC Permission Matrix & Anti Privilege-Escalation Policy Engine.
-//!
-//! Zero hardcoded application roles: each application configures its own super-admin roles
-//! via [`RbacPolicy::new`] or [`RbacPolicy::with_super_role`].
-
-/// Reusable Role-Based Access Control (RBAC) policy evaluator.
 #[derive(Debug, Clone, Default)]
 pub struct RbacPolicy {
     super_roles: Vec<String>,
 }
 
 impl RbacPolicy {
-    /// Creates an RBAC policy with the specified super-admin role codes (case-insensitive).
+
     pub fn new<I, S>(super_roles: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -25,7 +19,6 @@ impl RbacPolicy {
         }
     }
 
-    /// Appends a super-admin role code to this policy (builder style).
     pub fn with_super_role(mut self, role_code: impl Into<String>) -> Self {
         let norm = role_code.into().trim().to_ascii_uppercase();
         if !norm.is_empty() && !self.super_roles.contains(&norm) {
@@ -34,15 +27,11 @@ impl RbacPolicy {
         self
     }
 
-    /// Returns `true` if `role_code` is configured as a super-admin role.
     pub fn is_super_role(&self, role_code: &str) -> bool {
         let norm = role_code.trim().to_ascii_uppercase();
         self.super_roles.iter().any(|r| r == &norm)
     }
 
-    /// Evaluates whether a principal with `role_code` and `granted_permissions` satisfies `required`.
-    /// Supports exact match (`orders:write`), multi-segment prefix wildcard (`orders:*`, `admin:users:*`),
-    /// and global wildcard (`*`). Fails closed (`false`) if `required` is empty/whitespace.
     pub fn allows<S: AsRef<str>>(
         &self,
         role_code: &str,
@@ -62,7 +51,7 @@ impl RbacPolicy {
                 return true;
             }
             if let Some(prefix) = g.strip_suffix(":*") {
-                // Reject bare `":*"` (empty prefix) and support multi-segment prefixes like `admin:users:*`
+
                 if !prefix.is_empty() {
                     if let Some(rest) = req.strip_prefix(prefix) {
                         return rest.starts_with(':') && rest.len() > 1;
@@ -73,8 +62,6 @@ impl RbacPolicy {
         })
     }
 
-    /// Prevents privilege escalation: returns `Err` if a non-super actor attempts to assign or
-    /// modify a configured super-admin role.
     pub fn check_role_assignment(
         &self,
         actor_role: &str,
@@ -86,11 +73,6 @@ impl RbacPolicy {
         Ok(())
     }
 
-    /// Prevents privilege escalation when editing a role's permission matrix:
-    /// - Super-admin roles bypass checks.
-    /// - Non-super actors cannot edit a super-admin role's permissions.
-    /// - Non-super actors cannot edit their own role's permissions.
-    /// - Non-super actors cannot grant any permission they do not hold themselves.
     pub fn check_permission_grant<A: AsRef<str>, R: AsRef<str>>(
         &self,
         actor_role: &str,
@@ -152,23 +134,23 @@ mod tests {
     fn test_permission_grant_anti_escalation() {
         let policy = RbacPolicy::new(["DIRECTOR"]);
         let hr_perms = ["menu:users", "users:write", "menu:customers", "customers:write"];
-        // Super-admin can grant anything
+
         assert!(policy
             .check_permission_grant("DIRECTOR", &[] as &[&str], "SALES", &["accounting:write"])
             .is_ok());
-        // Non-super cannot modify super-admin role
+
         assert!(policy
             .check_permission_grant("HR_GA", &hr_perms, "DIRECTOR", &["menu:customers"])
             .is_err());
-        // Non-super cannot modify own role
+
         assert!(policy
             .check_permission_grant("HR_GA", &hr_perms, "HR_GA", &["menu:customers"])
             .is_err());
-        // Non-super cannot grant permission they don't hold
+
         assert!(policy
             .check_permission_grant("HR_GA", &hr_perms, "SALES", &["accounting:write"])
             .is_err());
-        // Non-super CAN grant subset of permissions they hold to another non-super role
+
         assert!(policy
             .check_permission_grant("HR_GA", &hr_perms, "SALES", &["menu:customers", "customers:write"])
             .is_ok());

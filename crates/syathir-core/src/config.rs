@@ -1,5 +1,3 @@
-//! Environment and application configuration (`.env` + typed config).
-
 use std::env;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -35,123 +33,118 @@ impl Env {
     }
 }
 
-/// Default server loopback host address.
 pub const DEFAULT_HOST: &str = "127.0.0.1";
-/// Default application HTTP port.
+
 pub const DEFAULT_PORT: u16 = 8000;
-/// Default application name.
+
 pub const DEFAULT_APP_NAME: &str = "Syathir";
-/// Default logging directives.
+
 pub const DEFAULT_LOG_LEVEL: &str = "info,syathir=debug";
-/// Default authentication token lifetime: 30 days in seconds.
+
 pub const DEFAULT_TOKEN_TTL_SECS: u64 = 30 * 86_400;
-/// Default session lifetime: 24 hours in seconds.
+
 pub const DEFAULT_SESSION_TTL_SECS: u64 = 86_400;
-/// Default maximum database connection pool size.
+
 pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 10;
-/// Default minimum database connection pool size.
+
 pub const DEFAULT_DB_MIN_CONNECTIONS: u32 = 1;
-/// Default database connect timeout in seconds.
+
 pub const DEFAULT_DB_CONNECT_TIMEOUT_SECS: u64 = 8;
-/// Default database idle connection timeout in seconds.
+
 pub const DEFAULT_DB_IDLE_TIMEOUT_SECS: u64 = 300;
-/// Default database connection max lifetime in seconds.
+
 pub const DEFAULT_DB_MAX_LIFETIME_SECS: u64 = 1800;
-/// Default queue max retry attempts.
+
 pub const DEFAULT_QUEUE_MAX_RETRIES: u32 = 3;
-/// Default queue backoff in milliseconds.
+
 pub const DEFAULT_QUEUE_BACKOFF_MS: u64 = 100;
-/// Default sender email address. MUST be overridden via `MAIL_FROM_ADDRESS` in production.
-/// Using `.localhost` domain is intentional — it will be rejected by real SMTP servers, forcing
-/// framework users to configure a valid address before deployment.
+
 pub const DEFAULT_MAIL_FROM_ADDRESS: &str = "no-reply@example.localhost";
 
-/// Default request body payload limit: 10 megabytes in bytes.
 pub const DEFAULT_BODY_LIMIT_BYTES: usize = 10 * 1024 * 1024;
-/// Default HTTP Strict Transport Security (HSTS) max age: 1 year in seconds.
+
 pub const DEFAULT_HSTS_MAX_AGE_SECS: u64 = 31_536_000;
-/// Default Permissions-Policy directive.
+
 pub const DEFAULT_PERMISSIONS_POLICY: &str = "geolocation=(), camera=(), microphone=()";
-/// Default Cross-Origin-Opener-Policy directive.
+
 pub const DEFAULT_COOP: &str = "same-origin";
-/// Default Cross-Origin-Resource-Policy directive.
+
 pub const DEFAULT_CORP: &str = "same-origin";
-/// Default HTTP/3 Alt-Svc directive.
+
 pub const DEFAULT_ALT_SVC: &str = "h3=\":443\"; ma=86400";
-/// Default Referrer-Policy directive.
+
 pub const DEFAULT_REFERRER_POLICY: &str = "strict-origin-when-cross-origin";
-/// Default X-Frame-Options directive.
+
 pub const DEFAULT_FRAME_OPTIONS: &str = "SAMEORIGIN";
-/// Default 30-day remember-me max age in seconds.
+
 pub const DEFAULT_REMEMBER_ME_MAX_AGE_SECS: u64 = 30 * 86_400;
 
-/// 1-hour password reset token TTL in seconds.
 pub const DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS: u64 = 3_600;
-/// Default TTL for idempotency records (24 hours in seconds).
+
 pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 = 86_400;
-/// Default rate limit maximum requests per window.
+
 pub const DEFAULT_RATE_LIMIT_MAX: u32 = 60;
-/// Default rate limit sliding window in seconds.
+
 pub const DEFAULT_RATE_LIMIT_WINDOW_SECS: u64 = 60;
-/// Default fallback identifier when client IP or proxy header is unavailable.
+
 pub const DEFAULT_RATE_LIMIT_FALLBACK_KEY: &str = "unknown_client";
-/// Default cookie name storing CSRF token.
+
 pub const DEFAULT_CSRF_COOKIE_NAME: &str = "_syathir_csrf";
-/// Default header name where client must pass the CSRF token.
+
 pub const DEFAULT_CSRF_HEADER_NAME: &str = "x-csrf-token";
-/// Default cookie path for CSRF protection.
+
 pub const DEFAULT_CSRF_COOKIE_PATH: &str = "/";
-/// Default storage disk name.
+
 pub const DEFAULT_STORAGE_DISK: &str = "local";
-/// Default storage root path for application assets.
+
 pub const DEFAULT_STORAGE_ROOT: &str = "storage/app";
-/// Default storage top-level directory.
+
 pub const DEFAULT_STORAGE_DIR: &str = "storage";
-/// Default session cookie name.
+
 pub const DEFAULT_SESSION_COOKIE_NAME: &str = "_syathir_session";
-/// Default background queue driver (`"memory"`, `"redis"`, or `"database"`).
+
 pub const DEFAULT_QUEUE_DRIVER: &str = "memory";
-/// Default background queue name.
+
 pub const DEFAULT_QUEUE_NAME: &str = "default";
-/// Default queue key prefix in Redis/distributed stores.
+
 pub const DEFAULT_QUEUE_PREFIX: &str = "syathir_queue";
-/// Default database queue table name.
+
 pub const DEFAULT_QUEUE_TABLE_NAME: &str = "_syathir_jobs";
-/// Default correlation request ID header name.
+
 pub const DEFAULT_REQUEST_ID_HEADER: &str = "x-request-id";
-/// Default cache storage driver name.
+
 pub const DEFAULT_CACHE_DRIVER: &str = "memory";
-/// Default cache key prefix.
+
 pub const DEFAULT_CACHE_PREFIX: &str = "syathir_cache";
-/// Default cache entry TTL in seconds.
+
 pub const DEFAULT_CACHE_TTL_SECS: u64 = 3_600;
-/// Default query parameter name for signed URL expiration.
+
 pub const DEFAULT_SIGNED_URL_EXPIRES_PARAM: &str = "expires";
-/// Default query parameter name for signed URL HMAC signature.
+
 pub const DEFAULT_SIGNED_URL_SIGNATURE_PARAM: &str = "signature";
-/// Default SQLite database filename.
+
 pub const DEFAULT_SQLITE_FILENAME: &str = "syathir.sqlite";
-/// Default database migrations / SQLite directory.
+
 pub const DEFAULT_DATABASE_DIR: &str = "database";
-/// Default outgoing mail driver.
+
 pub const DEFAULT_MAIL_DRIVER: &str = "log";
-/// Default application locale.
+
 pub const DEFAULT_LOCALE: &str = "en";
-/// Default application fallback locale.
+
 pub const DEFAULT_FALLBACK_LOCALE: &str = "en";
-/// Default Inertia asset version.
+
 pub const DEFAULT_INERTIA_VERSION: &str = "1.0.0";
-/// Default auth throttle max failed attempts before lockout.
+
 pub const DEFAULT_AUTH_THROTTLE_MAX_ATTEMPTS: u32 = 5;
-/// Default auth throttle observation window in seconds.
+
 pub const DEFAULT_AUTH_THROTTLE_WINDOW_SECS: u64 = 60;
-/// Default auth throttle lockout duration in seconds.
+
 pub const DEFAULT_AUTH_THROTTLE_LOCKOUT_SECS: u64 = 900;
-/// Default database notification table name.
+
 pub const DEFAULT_NOTIFICATIONS_TABLE_NAME: &str = "_syathir_notifications";
-/// Default Search full-text search driver.
+
 pub const DEFAULT_SEARCH_DRIVER: &str = "memory";
-/// Default Meilisearch HTTP host.
+
 pub const DEFAULT_MEILISEARCH_HOST: &str = "http://localhost:7700";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,7 +191,7 @@ pub fn parse_trusted_proxies_from_env() -> Vec<String> {
 }
 
 impl Config {
-    /// Load `.env` (if present) then build config from environment variables.
+
     pub fn from_env() -> Result<Self> {
         let _ = dotenvy::dotenv();
         Self::from_process_env()
@@ -247,7 +240,6 @@ impl Config {
         })
     }
 
-    /// Try to parse host and port into a `SocketAddr`, failing fast if `host` is invalid.
     pub fn try_listen_addr(&self) -> Result<SocketAddr> {
         let ip: std::net::IpAddr = self
             .host
@@ -256,8 +248,6 @@ impl Config {
         Ok(SocketAddr::from((ip, self.port)))
     }
 
-    /// Returns the parsed `SocketAddr`, falling back to 127.0.0.1 if invalid.
-    /// Prefer `try_listen_addr()` in server startup contexts to fail fast on invalid host configuration.
     pub fn listen_addr(&self) -> SocketAddr {
         self.try_listen_addr()
             .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], self.port)))
@@ -271,13 +261,10 @@ fn parse_bool(v: &str) -> bool {
     )
 }
 
-/// Read environment variable or return default string.
 pub fn env_or(key: &str, default: &str) -> String {
     env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
-/// Read and parse environment variable or return default value.
-/// Returns error if key is present but cannot be parsed (Fail-Fast).
 pub fn env_parse<T>(key: &str, default: T) -> Result<T>
 where
     T: std::str::FromStr,
@@ -291,8 +278,6 @@ where
     }
 }
 
-/// Read required environment variable.
-/// Returns descriptive error if missing or empty (Fail-Fast).
 pub fn env_required(key: &str) -> Result<String> {
     match env::var(key) {
         Ok(v) if !v.trim().is_empty() => Ok(v),
@@ -302,7 +287,6 @@ pub fn env_required(key: &str) -> Result<String> {
     }
 }
 
-/// Parse boolean environment variable ("1", "true", "yes", "on").
 pub fn env_bool(key: &str, default: bool) -> bool {
     match env::var(key) {
         Ok(v) => parse_bool(&v),
@@ -310,7 +294,6 @@ pub fn env_bool(key: &str, default: bool) -> bool {
     }
 }
 
-/// Server and application runtime configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub name: String,
@@ -336,7 +319,6 @@ impl Default for ServerConfig {
     }
 }
 
-/// Database connection pool and driver configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatabaseConfig {
     pub url: Option<String>,
@@ -370,7 +352,6 @@ impl Default for DatabaseConfig {
 pub const DEFAULT_AUTH_COOKIE_PATH: &str = "/";
 pub const DEFAULT_AUTH_COOKIE_SAME_SITE: &str = "Lax";
 
-/// Authentication and token session configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthConfig {
     pub token_ttl_secs: Option<u64>,
@@ -404,13 +385,11 @@ impl Default for AuthConfig {
     }
 }
 
-/// Background queue worker configuration.
-/// Background job queue configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueueConfig {
-    /// Queue backend driver (`"memory"`, `"redis"`, or `"database"`).
+
     pub driver: String,
-    /// Logical queue channel name (e.g. `"default"`, `"high"`, `"emails"`).
+
     pub default_queue: String,
     pub max_retries: u32,
     pub base_backoff_ms: u64,
@@ -449,7 +428,6 @@ impl Default for QueueConfig {
     }
 }
 
-/// File storage and disks configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorageConfig {
     pub default_disk: String,
@@ -465,7 +443,6 @@ impl Default for StorageConfig {
     }
 }
 
-/// Outgoing mail configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MailConfig {
     pub driver: String,
@@ -483,7 +460,6 @@ impl Default for MailConfig {
     }
 }
 
-/// Cache driver and prefix configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheConfig {
     pub driver: String,
@@ -504,7 +480,6 @@ impl Default for CacheConfig {
     }
 }
 
-/// Rate limiting policies configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LimiterConfig {
     pub max: u32,
@@ -537,7 +512,6 @@ impl Default for LimiterConfig {
     }
 }
 
-/// Internationalization and locale configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct I18nConfig {
     pub default_locale: String,
@@ -555,7 +529,6 @@ impl Default for I18nConfig {
 
 pub const DEFAULT_CORS_ALLOWED_METHODS: &str = "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS";
 
-/// Cross-Origin Resource Sharing (CORS) configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CorsConfig {
     pub allowed_origins: Vec<String>,
@@ -618,7 +591,6 @@ impl CorsConfig {
     }
 }
 
-/// Full-text search (Search) configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchConfig {
     pub driver: String,
@@ -643,7 +615,6 @@ impl Default for SearchConfig {
     }
 }
 
-/// Security and HTTP protection configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityConfig {
     pub body_limit_bytes: usize,
@@ -660,7 +631,7 @@ pub struct SecurityConfig {
 }
 
 impl SecurityConfig {
-    /// Configure custom Content-Security-Policy directive string.
+
     pub fn with_csp(mut self, csp: impl Into<String>) -> Self {
         self.csp = Some(csp.into());
         self
@@ -687,7 +658,6 @@ impl Default for SecurityConfig {
     }
 }
 
-/// Unified application configuration schema (Zod / Next.js inspired).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppConfig {
     pub server: ServerConfig,
@@ -705,7 +675,7 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    /// Load `.env` file (if present) and build typed configuration with Fail-Fast validation.
+
     pub fn from_env() -> Result<Self> {
         let _ = dotenvy::dotenv();
         Self::from_process_env()
@@ -906,7 +876,7 @@ mod tests {
             ..Default::default()
         };
         assert!(invalid_cfg.try_listen_addr().is_err());
-        // listen_addr fallback maintains backwards compatibility
+
         let fallback = invalid_cfg.listen_addr();
         assert_eq!(fallback.to_string(), "127.0.0.1:8080");
     }

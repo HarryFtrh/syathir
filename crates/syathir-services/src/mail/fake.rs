@@ -1,9 +1,6 @@
-//! Testing fake for Syathir Mail.
-
 use std::sync::Arc;
 use crate::mail::{Mailer, MemoryMailer, Message};
 
-/// Mail testing fake allowing assertions on sent emails.
 #[derive(Clone, Default)]
 pub struct MailFake {
     inner: Arc<MemoryMailer>,
@@ -16,22 +13,18 @@ impl MailFake {
         }
     }
 
-    /// Underlying transport driver.
     pub fn mailer(&self) -> Arc<dyn Mailer> {
         self.inner.clone()
     }
 
-    /// Retrieve all sent messages recorded by the fake.
     pub async fn sent_messages(&self) -> Vec<Message> {
         self.inner.all().await
     }
 
-    /// Total count of sent emails.
     pub async fn count(&self) -> usize {
         self.inner.all().await.len()
     }
 
-    /// Assert that an email was sent to the given recipient.
     pub async fn assert_sent_to(&self, to_addr: &str) {
         let msgs = self.inner.all().await;
         assert!(
@@ -42,7 +35,6 @@ impl MailFake {
         );
     }
 
-    /// Assert that an email with the given subject was sent.
     pub async fn assert_sent_subject(&self, expected_subject: &str) {
         let msgs = self.inner.all().await;
         assert!(
@@ -53,7 +45,6 @@ impl MailFake {
         );
     }
 
-    /// Assert that an email with the given reply-to address was sent.
     pub async fn assert_sent_reply_to(&self, expected_reply_to: &str) {
         let msgs = self.inner.all().await;
         assert!(
@@ -64,7 +55,6 @@ impl MailFake {
         );
     }
 
-    /// Assert that exactly `times` emails were sent.
     pub async fn assert_sent_times(&self, times: usize) {
         let actual = self.count().await;
         assert_eq!(
@@ -74,7 +64,6 @@ impl MailFake {
         );
     }
 
-    /// Assert that no emails were sent.
     pub async fn assert_nothing_sent(&self) {
         let actual = self.count().await;
         assert_eq!(

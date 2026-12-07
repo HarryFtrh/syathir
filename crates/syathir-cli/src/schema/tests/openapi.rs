@@ -21,7 +21,6 @@ model Task {
     @timestamps
 }
 
-
 "#;
     let ast = parse_str(input).unwrap();
     let schema = validate_schema(&ast).unwrap();
@@ -32,7 +31,6 @@ model Task {
     assert_eq!(spec["info"]["title"], "Tasks API");
     assert_eq!(spec["info"]["version"], "2.0.0");
 
-    // Paths
     let paths = spec["paths"].as_object().unwrap();
     assert!(paths.contains_key("/api/tasks"));
     assert!(paths.contains_key("/api/tasks/{id}"));
@@ -43,7 +41,6 @@ model Task {
     let create_op = &paths["/api/tasks"]["post"];
     assert_eq!(create_op["summary"], "Create a new Task");
 
-    // Components
     let schemas = spec["components"]["schemas"].as_object().unwrap();
     assert!(schemas.contains_key("Task"));
     assert!(schemas.contains_key("CreateTaskRequest"));
@@ -51,13 +48,11 @@ model Task {
     assert!(schemas.contains_key("Priority"));
     assert!(schemas.contains_key("ValidationError"));
 
-    // Check Priority enum
     let priority_schema = &schemas["Priority"];
     assert_eq!(priority_schema["type"], "string");
     let variants = priority_schema["enum"].as_array().unwrap();
     assert_eq!(variants.len(), 2);
 
-    // Check validation constraints on CreateTaskRequest
     let create_props = &schemas["CreateTaskRequest"]["properties"];
     assert_eq!(create_props["title"]["maxLength"], 100);
     assert_eq!(create_props["score"]["minimum"], 3);

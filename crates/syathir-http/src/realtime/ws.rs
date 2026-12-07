@@ -1,9 +1,3 @@
-//! Bi-directional WebSocket communication channel and multi-room hub.
-//!
-//! Provides RFC 6455 compliant framing, handshake validation, direct messaging,
-//! and multi-room broadcast capabilities (`WebSocketHub`) for interactive realtime features
-//! (chat rooms, live collaboration, multiplayer, realtime dashboards).
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -15,28 +9,24 @@ use sha1::Digest;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, RwLock};
 
-/// WebSocket GUID defined in RFC 6455 §1.3
 pub const WEBSOCKET_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
-/// Maximum allowed WebSocket frame payload size (default: 16 MiB) to prevent OOM DoS attacks.
 pub const DEFAULT_MAX_WS_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
-/// WebSocket message variants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
-    /// UTF-8 encoded text message.
+
     Text(String),
-    /// Raw binary data message.
+
     Binary(Vec<u8>),
-    /// Ping frame with optional application payload.
+
     Ping(Vec<u8>),
-    /// Pong frame replying to a ping frame.
+
     Pong(Vec<u8>),
-    /// Close connection control frame.
+
     Close,
 }
 
-/// Errors occurring during WebSocket frame parsing and transport.
 #[derive(Debug, thiserror::Error)]
 pub enum WsError {
     #[error("I/O error: {0}")]
@@ -51,7 +41,6 @@ pub enum WsError {
     Protocol(&'static str),
 }
 
-/// Compute the Sec-WebSocket-Accept handshake header response per RFC 6455 §4.2.2.
 pub fn compute_accept_key(sec_websocket_key: &str) -> String {
     let mut hasher = sha1::Sha1::new();
     hasher.update(sec_websocket_key.trim().as_bytes());
@@ -59,14 +48,10 @@ pub fn compute_accept_key(sec_websocket_key: &str) -> String {
     STANDARD.encode(hasher.finalize())
 }
 
-/// Validate HTTP upgrade request headers for WebSocket compatibility.
 pub fn validate_handshake(headers: &HeaderMap) -> Result<String, StatusCode> {
     validate_handshake_with_origins(headers, &[])
 }
 
-/// Validate HTTP upgrade request headers for WebSocket compatibility and origin whitelist.
-/// If `allowed_origins` is non-empty, the `Origin` header must match one of the allowed origins
-/// or wildcard (`"*"`) to prevent Cross-Site WebSocket Hijacking (CSWSH, RFC 6455 §1.3).
 pub fn validate_handshake_with_origins(
     headers: &HeaderMap,
     allowed_origins: &[String],
@@ -125,7 +110,6 @@ pub fn validate_handshake_with_origins(
     Ok(compute_accept_key(key))
 }
 
-/// Encode a WebSocket message into an unmasked RFC 6455 frame (server -> client).
 pub fn encode_frame(msg: &Message) -> Vec<u8> {
     let (opcode, payload) = match msg {
         Message::Text(text) => (0x1u8, text.as_bytes()),
@@ -136,7 +120,7 @@ pub fn encode_frame(msg: &Message) -> Vec<u8> {
     };
 
     let mut frame = Vec::with_capacity(10 + payload.len());
-    // FIN (0x80) | opcode
+
     frame.push(0x80 | opcode);
 
     let len = payload.len();
@@ -154,10 +138,6 @@ pub fn encode_frame(msg: &Message) -> Vec<u8> {
     frame
 }
 
-/// Decode an RFC 6455 frame from a byte buffer.
-///
-/// Returns `Ok(Some((Message, bytes_consumed)))` if a complete frame was parsed,
-/// `Ok(None)` if more bytes are needed, or `Err(WsError)` on protocol violations.
 pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
     if buf.len() < 2 {
         return Ok(None);
@@ -166,7 +146,6 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
     let b0 = buf[0];
     let b1 = buf[1];
 
-    // RFC 6455 §5.2: RSV1, RSV2, and RSV3 bits MUST be 0 unless an extension is negotiated
     if (b0 & 0x70) != 0 {
         return Err(WsError::Protocol(
             "RFC 6455 protocol error: RSV bits must be 0 when no extension is negotiated",
@@ -178,7 +157,6 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
     let masked = (b1 & 0x80) != 0;
     let base_len = (b1 & 0x7F) as usize;
 
-    // RFC 6455 §5.5: Control frames (opcodes 0x8..=0xF) MUST NOT be fragmented and MUST have payload <= 125 bytes
     if opcode >= 0x8 && (!fin || base_len > 125) {
         return Err(WsError::Protocol(
             "RFC 6455 control frame must not be fragmented and payload must not exceed 125 bytes",
@@ -247,7 +225,6 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
     Ok(Some((message, total_size)))
 }
 
-/// Decode a frame specifically received from a WebSocket client, enforcing RFC 6455 §5.1 masking.
 pub fn decode_client_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
     if buf.len() < 2 {
         return Ok(None);
@@ -261,7 +238,6 @@ pub fn decode_client_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsErr
     decode_frame(buf)
 }
 
-/// Read a single RFC 6455 frame asynchronously from any AsyncRead stream.
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<Message>, WsError> {
     let mut header = [0u8; 2];
     match reader.read_exact(&mut header).await {
@@ -270,7 +246,6 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
         Err(e) => return Err(WsError::Io(e)),
     }
 
-    // RFC 6455 §5.2: RSV1, RSV2, and RSV3 bits MUST be 0 unless an extension is negotiated
     if (header[0] & 0x70) != 0 {
         return Err(WsError::Protocol(
             "RFC 6455 protocol error: RSV bits must be 0 when no extension is negotiated",
@@ -282,7 +257,6 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
     let masked = (header[1] & 0x80) != 0;
     let base_len = (header[1] & 0x7F) as usize;
 
-    // RFC 6455 §5.5: Control frames (opcodes 0x8..=0xF) MUST NOT be fragmented and MUST have payload <= 125 bytes
     if opcode >= 0x8 && (!fin || base_len > 125) {
         return Err(WsError::Protocol(
             "RFC 6455 control frame must not be fragmented and payload must not exceed 125 bytes",
@@ -345,7 +319,6 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
     Ok(Some(message))
 }
 
-/// Helper for accumulating fragmented WebSocket frames into complete messages (RFC 6455 §5.4).
 #[derive(Debug, Default)]
 pub struct MessageAssembler {
     initial_opcode: Option<u8>,
@@ -353,16 +326,14 @@ pub struct MessageAssembler {
 }
 
 impl MessageAssembler {
-    /// Create a fresh empty message assembler.
+
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Feed a frame into the assembler. Returns `Ok(Some(Message))` when a message is complete,
-    /// `Ok(None)` if more fragments are expected, or `Err(WsError)` on protocol error.
     pub fn feed(&mut self, fin: bool, opcode: u8, payload: Vec<u8>) -> Result<Option<Message>, WsError> {
         match opcode {
-            // Control frames can interleave during fragmented message transmission (RFC 6455 §5.5)
+
             0x8 => Ok(Some(Message::Close)),
             0x9 => Ok(Some(Message::Ping(payload))),
             0xA => Ok(Some(Message::Pong(payload))),
@@ -409,7 +380,6 @@ impl MessageAssembler {
     }
 }
 
-/// Write a single RFC 6455 unmasked frame asynchronously to an AsyncWrite stream.
 pub async fn write_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     msg: &Message,
@@ -420,17 +390,16 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-/// Central bi-directional WebSocket hub managing client channels and room subscriptions.
 #[derive(Clone, Default)]
 pub struct WebSocketHub {
-    // client_id -> channel sender
+
     clients: Arc<RwLock<HashMap<String, mpsc::Sender<Message>>>>,
-    // room_name -> set of client_ids
+
     rooms: Arc<RwLock<HashMap<String, Vec<String>>>>,
 }
 
 impl WebSocketHub {
-    /// Create a new empty WebSocket hub.
+
     pub fn new() -> Self {
         Self {
             clients: Arc::new(RwLock::new(HashMap::new())),
@@ -438,13 +407,11 @@ impl WebSocketHub {
         }
     }
 
-    /// Register a new connected client.
     pub async fn connect(&self, client_id: &str, sender: mpsc::Sender<Message>) {
         let mut clients = self.clients.write().await;
         clients.insert(client_id.to_string(), sender);
     }
 
-    /// Disconnect a client, removing them from all registered rooms.
     pub async fn disconnect(&self, client_id: &str) {
         let mut clients = self.clients.write().await;
         clients.remove(client_id);
@@ -456,7 +423,6 @@ impl WebSocketHub {
         rooms.retain(|_, members| !members.is_empty());
     }
 
-    /// Join a client into a named room/topic.
     pub async fn join(&self, room: &str, client_id: &str) {
         let mut rooms = self.rooms.write().await;
         let members = rooms.entry(room.to_string()).or_default();
@@ -465,7 +431,6 @@ impl WebSocketHub {
         }
     }
 
-    /// Remove a client from a named room/topic.
     pub async fn leave(&self, room: &str, client_id: &str) {
         let mut rooms = self.rooms.write().await;
         if let Some(members) = rooms.get_mut(room) {
@@ -474,7 +439,6 @@ impl WebSocketHub {
         rooms.retain(|_, members| !members.is_empty());
     }
 
-    /// Send a message directly to a specific client.
     pub async fn send_to(&self, client_id: &str, msg: Message) -> bool {
         let sender = {
             let clients = self.clients.read().await;
@@ -487,7 +451,6 @@ impl WebSocketHub {
         }
     }
 
-    /// Broadcast a message to all members of a specific room.
     pub async fn broadcast(&self, room: &str, msg: Message) -> usize {
         let senders: Vec<mpsc::Sender<Message>> = {
             let rooms = self.rooms.read().await;
@@ -503,7 +466,7 @@ impl WebSocketHub {
 
         let mut delivered = 0;
         for sender in senders {
-            // Non-blocking try_send prevents a slow/stalled client from head-of-line blocking others.
+
             if sender.try_send(msg.clone()).is_ok() {
                 delivered += 1;
             }
@@ -511,7 +474,6 @@ impl WebSocketHub {
         delivered
     }
 
-    /// Broadcast a message to all connected clients across all rooms.
     pub async fn broadcast_all(&self, msg: Message) -> usize {
         let senders: Vec<mpsc::Sender<Message>> = {
             let clients = self.clients.read().await;
@@ -520,7 +482,7 @@ impl WebSocketHub {
 
         let mut delivered = 0;
         for sender in senders {
-            // Non-blocking try_send prevents a slow/stalled client from head-of-line blocking others.
+
             if sender.try_send(msg.clone()).is_ok() {
                 delivered += 1;
             }
@@ -528,18 +490,15 @@ impl WebSocketHub {
         delivered
     }
 
-    /// Total number of active client connections.
     pub async fn total_clients(&self) -> usize {
         self.clients.read().await.len()
     }
 
-    /// Number of active clients in a specific room.
     pub async fn room_clients(&self, room: &str) -> usize {
         let rooms = self.rooms.read().await;
         rooms.get(room).map(|m| m.len()).unwrap_or(0)
     }
 
-    /// List all currently active rooms.
     pub async fn active_rooms(&self) -> Vec<String> {
         let rooms = self.rooms.read().await;
         rooms.keys().cloned().collect()
@@ -553,7 +512,7 @@ mod tests {
 
     #[test]
     fn test_compute_accept_key_rfc_example() {
-        // Test vector from RFC 6455 Section 1.3
+
         let client_key = "dGhlIHNhbXBsZSBub25jZQ==";
         let accept = compute_accept_key(client_key);
         assert_eq!(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
@@ -631,7 +590,6 @@ mod tests {
 
         assert_eq!(hub.room_clients("chat_room").await, 2);
 
-        // Broadcast to room
         let count = hub
             .broadcast(
                 "chat_room",
@@ -648,9 +606,8 @@ mod tests {
             rx2.recv().await.unwrap(),
             Message::Text("Welcome to room!".to_string())
         );
-        assert!(rx3.try_recv().is_err()); // client_3 not in room
+        assert!(rx3.try_recv().is_err());
 
-        // Direct send
         let direct_ok = hub
             .send_to("client_3", Message::Text("Direct msg".to_string()))
             .await;
@@ -660,7 +617,6 @@ mod tests {
             Message::Text("Direct msg".to_string())
         );
 
-        // Disconnect
         hub.disconnect("client_1").await;
         assert_eq!(hub.total_clients().await, 2);
         assert_eq!(hub.room_clients("chat_room").await, 1);
@@ -668,7 +624,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ws_decode_and_read_frame_rejects_oversized_payload() {
-        // Craft a 10-byte header claiming a 100 MiB payload (> 16 MiB limit)
+
         let mut header = vec![0x81u8, 127u8];
         let oversized_len: u64 = 100 * 1024 * 1024;
         header.extend_from_slice(&oversized_len.to_be_bytes());
@@ -683,14 +639,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_ws_rejects_fragmented_or_oversized_control_frames() {
-        // Fragmented Ping (FIN=0, opcode=0x9)
+
         let frag_ping = vec![0x09u8, 0x00u8];
         assert!(matches!(
             decode_frame(&frag_ping).unwrap_err(),
             WsError::Protocol(_)
         ));
 
-        // Ping with 126-byte payload indicator (RFC 6455 forbids > 125 bytes on control frames)
         let huge_ping = vec![0x89u8, 126u8, 0x00, 126];
         assert!(matches!(
             decode_frame(&huge_ping).unwrap_err(),

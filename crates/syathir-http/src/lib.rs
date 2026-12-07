@@ -1,5 +1,3 @@
-//! HTTP layer built on Axum — ergonomic application entrypoint.
-
 #![forbid(unsafe_code)]
 
 pub mod acme;
@@ -43,7 +41,6 @@ pub mod structured_fields;
 pub mod telemetry;
 pub mod versioning;
 
-// Backward-compatible module path aliases after folder consolidation:
 pub use export::{csv, ndjson};
 pub use limiter::bucket as rate_limit;
 pub use realtime::{broadcast, sse, ws};
@@ -149,7 +146,6 @@ pub use middleware::{
     HEADER_TRACESTATE,
 };
 
-// Full Axum and HTTP crate re-exports for batteries-included developer experience
 pub use axum;
 pub use futures_util;
 pub use axum::body::{Body, Bytes};

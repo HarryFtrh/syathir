@@ -24,7 +24,6 @@ impl ValidationBag {
         Self::default()
     }
 
-    /// Record an error message for `field`.
     pub fn add(&mut self, field: impl Into<String>, message: impl Into<String>) -> &mut Self {
         self.errors
             .entry(field.into())
@@ -33,7 +32,6 @@ impl ValidationBag {
         self
     }
 
-    /// Record `message` on `field` when `condition` is `false`.
     pub fn check(
         &mut self,
         field: impl Into<String>,
@@ -46,7 +44,6 @@ impl ValidationBag {
         self
     }
 
-    /// Require `value.trim()` to be non-empty.
     pub fn require_non_empty(&mut self, field: impl Into<String>, value: &str) -> &mut Self {
         let field = field.into();
         if value.trim().is_empty() {
@@ -56,7 +53,6 @@ impl ValidationBag {
         self
     }
 
-    /// Require `value.chars().count() >= min`.
     pub fn min_len(&mut self, field: impl Into<String>, value: &str, min: usize) -> &mut Self {
         let field = field.into();
         if value.chars().count() < min {
@@ -66,7 +62,6 @@ impl ValidationBag {
         self
     }
 
-    /// Require `value.chars().count() <= max`.
     pub fn max_len(&mut self, field: impl Into<String>, value: &str, max: usize) -> &mut Self {
         let field = field.into();
         if value.chars().count() > max {
@@ -76,12 +71,10 @@ impl ValidationBag {
         self
     }
 
-    /// Returns `true` if no validation errors have been recorded.
     pub fn is_empty(&self) -> bool {
         self.errors.is_empty()
     }
 
-    /// Finalize validation: returns `Ok(())` if clean, or `Err(ValidationRejection)` (HTTP 422).
     pub fn finish(self) -> Result<(), ValidationRejection> {
         if self.errors.is_empty() {
             return Ok(());
@@ -96,4 +89,3 @@ impl ValidationBag {
         })
     }
 }
-

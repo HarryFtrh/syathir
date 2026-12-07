@@ -9,7 +9,7 @@ struct RoleSeeder;
 #[async_trait]
 impl Seeder for RoleSeeder {
     async fn run(&self, _db: &DatabaseConnection) -> Result<()> {
-        // Mock seeding roles
+
         Ok(())
     }
 
@@ -24,7 +24,7 @@ struct AdminUserSeeder;
 #[async_trait]
 impl Seeder for AdminUserSeeder {
     async fn run(&self, _db: &DatabaseConnection) -> Result<()> {
-        // Mock seeding admin
+
         Ok(())
     }
 
@@ -42,7 +42,6 @@ async fn test_database_seeder_registry() {
     assert_eq!(db_seeder.len(), 2);
     assert!(!db_seeder.is_empty());
 
-    // Connect to in-memory sqlite
     let db = Db::memory().await.unwrap();
     let result = db_seeder.run(&db.conn).await;
     assert!(result.is_ok());

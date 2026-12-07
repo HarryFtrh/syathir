@@ -1,7 +1,3 @@
-//! End-to-end integration test for Syathir Native ORM (`#[derive(Record)]` + `ModelQuery` + `Page`).
-//!
-//! Notice: ZERO `sea_orm` imports anywhere in this file!
-
 use syathir::prelude::*;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Record)]
@@ -50,7 +46,6 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
     .await
     .unwrap();
 
-    // Auto-pluralized table name + #[col("title")]
     assert_eq!(Category::TABLE, "categories");
     let cat = Category {
         id: 0,
@@ -60,7 +55,6 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
     let loaded_cat = Category::find_or_fail(&db, cat_id).await.unwrap();
     assert_eq!(loaded_cat.name, "Packaging");
 
-    // Insert multiple products
     let p1 = Product {
         id: 0,
         sku: "LKB-48".into(),
@@ -94,17 +88,14 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
     let id3 = p3.insert(&db).await.unwrap();
     assert_eq!(id3, 3);
 
-    // Count & find
     assert_eq!(Product::count(&db).await.unwrap(), 3);
     let mut found = Product::find_or_fail(&db, id1).await.unwrap();
     assert_eq!(found.sku, "LKB-48");
     assert_eq!(found.notes.as_deref(), Some("Best seller"));
 
-    // Option<String> None decoding
     let found_none = Product::find_or_fail(&db, id2).await.unwrap();
     assert_eq!(found_none.notes, None);
 
-    // Update
     found.price = 7500;
     found.notes = None;
     let updated = found.update(&db).await.unwrap();
@@ -114,7 +105,6 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
     assert_eq!(reloaded.price, 7500);
     assert_eq!(reloaded.notes, None);
 
-    // Typed ModelQuery with filter, order, and pagination
     let active_page: Page<Product> = Product::query(&db)
         .where_eq("active", true)
         .order_asc("price")
@@ -126,7 +116,6 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
     assert_eq!(active_page.items.len(), 1);
     assert_eq!(active_page.items[0].sku, "LKB-48");
 
-    // where_in + where_like
     let matched = Product::query(&db)
         .where_in("sku", ["LKB-48", "BBL-12"])
         .where_like("name", "%Bubble%")
@@ -136,7 +125,6 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
     assert_eq!(matched.len(), 1);
     assert_eq!(matched[0].id, id3);
 
-    // Delete instance & delete_by_id
     assert_eq!(reloaded.delete(&db).await.unwrap(), 1);
     assert_eq!(Product::delete_by_id(&db, id2).await.unwrap(), 1);
     assert_eq!(Product::all(&db).await.unwrap().len(), 1);
@@ -191,7 +179,6 @@ async fn record_transactions_relations_and_batch_preload_without_sea_orm() {
     .await
     .unwrap();
 
-    // 1. Atomic transaction commit using Record + tx.table()
     let tx = db.begin().await.unwrap();
     let cust_id = Customer {
         id: 0,
@@ -248,11 +235,9 @@ async fn record_transactions_relations_and_batch_preload_without_sea_orm() {
         .await
         .unwrap();
 
-    // Query inside active transaction before commit
     assert_eq!(Order::count(&tx).await.unwrap(), 2);
     tx.commit().await.unwrap();
 
-    // 2. Rolled-back transaction leaves DB untouched
     {
         let bad_tx = db.begin().await.unwrap();
         Customer {
@@ -267,7 +252,6 @@ async fn record_transactions_relations_and_batch_preload_without_sea_orm() {
     }
     assert_eq!(Customer::count(&db).await.unwrap(), 1);
 
-    // 3. Instance relations: has_many, has_one, belongs_to
     let order1 = Order::find_or_fail(&db, order1_id).await.unwrap();
     let items: Vec<OrderItem> = order1.has_many(&db, "order_id").await.unwrap();
     assert_eq!(items.len(), 2);
@@ -281,7 +265,6 @@ async fn record_transactions_relations_and_batch_preload_without_sea_orm() {
         .unwrap();
     assert_eq!(parent_cust.unwrap().name, "Acme Trading Co");
 
-    // 4. N+1-free batch preloaders (single IN (...) query)
     let orders = Order::all(&db).await.unwrap();
     let items_by_order = preload_has_many::<OrderItem, _, _, _>(
         &db,
@@ -359,7 +342,6 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
     let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
     let now = chrono::Utc::now();
 
-    // 1. Bulk insert_many + chrono NaiveDate / DateTime<Utc> + Vec<u8>
     let batch = vec![
         InventoryItem {
             id: 0,
@@ -398,7 +380,6 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
     let inserted = InventoryItem::insert_many(&db, &batch).await.unwrap();
     assert_eq!(inserted, 3);
 
-    // 2. Grouped WHERE prevents cross-tenant leak!
     let t1_search = InventoryItem::query(&db)
         .where_eq("tenant_id", 1_i64)
         .where_group(|g| g.where_like("sku", "%LKB%").or_where_like("name", "%Bubble%"))
@@ -411,7 +392,6 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
     assert_eq!(t1_search[0].received_on, today);
     assert_eq!(t1_search[0].checksum, vec![1, 2, 3, 4]);
 
-    // 3. Atomic increment & decrement + for_update inside transaction
     let tx = db.begin().await.unwrap();
     let locked = InventoryItem::query(&tx)
         .where_eq("sku", "LKB-48")
@@ -435,7 +415,6 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
     let after_stock = InventoryItem::find_or_fail(&db, locked.id).await.unwrap();
     assert_eq!(after_stock.stock, 30);
 
-    // 4. Upsert (ON CONFLICT DO UPDATE)
     db.table("inventory_items")
         .upsert(
             &[
@@ -461,7 +440,6 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
     assert_eq!(upserted.price, 8000);
     assert_eq!(upserted.stock, 40);
 
-    // 5. Aggregates (sum, avg, min, max) & group_by + having
     let t1_stock_sum = InventoryItem::query(&db)
         .where_eq("tenant_id", 1_i64)
         .sum("stock")
@@ -489,7 +467,6 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
         .unwrap();
     assert_eq!(big_tenants.len(), 2);
 
-    // 6. Many-to-Many (belongs_to_many via pivot table)
     db.exec(
         "CREATE TABLE app_users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL)",
         (),
@@ -548,7 +525,6 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
         .unwrap();
     assert_eq!(roles.len(), 2);
 
-    // N+1-free batch preload_many_to_many
     let preloaded = preload_many_to_many::<AppRole, i64, _>(&db, [uid], "user_roles", "user_id", "role_id")
         .await
         .unwrap();
@@ -624,7 +600,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     .await
     .unwrap();
 
-    // 1. Type-safe COL_* constants + UUID Record::create with auto #[timestamps]
     assert_eq!(UuidCustomer::COL_ID, "id");
     assert_eq!(UuidCustomer::COL_NAME, "name");
     assert_eq!(UuidCustomer::COL_DELETED_AT, "deleted_at");
@@ -644,7 +619,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     assert!(!c1.updated_at.is_empty());
     assert!(c1.deleted_at.is_none());
 
-    // 2. insert_returning + save (upsert returning) on UUID PK
     let mut c2 = UuidCustomer {
         id: "cust-002".into(),
         name: "CV Kardus Makmur".into(),
@@ -660,7 +634,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     let c2_upserted = c2.save(&db).await.unwrap();
     assert_eq!(c2_upserted.name, "CV Kardus Makmur Tbk");
 
-    // 3. first_or_create & update_or_create
     let c3 = UuidCustomer::first_or_create(
         &db,
         &[(UuidCustomer::COL_ID, "cust-003".into_param())],
@@ -691,7 +664,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     .unwrap();
     assert_eq!(c3_updated.name, "Toko Online C Updated");
 
-    // 4. ModelQuery::update & update_returning
     let updated_rows = UuidCustomer::query(&db)
         .where_eq(UuidCustomer::COL_ID, "cust-001")
         .update_returning(&[(UuidCustomer::COL_NAME, "Acme Trading Group".into_param())])
@@ -700,7 +672,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     assert_eq!(updated_rows.len(), 1);
     assert_eq!(updated_rows[0].name, "Acme Trading Group");
 
-    // 5. Auto #[soft_delete]: delete() hides from query(), visible in query_with_trashed/only_trashed, restore() brings back
     c3_updated.delete(&db).await.unwrap();
     assert_eq!(UuidCustomer::count(&db).await.unwrap(), 2);
     assert_eq!(UuidCustomer::query_with_trashed(&db).count().await.unwrap(), 3);
@@ -712,7 +683,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     c3_updated.force_delete(&db).await.unwrap();
     assert_eq!(UuidCustomer::query_with_trashed(&db).count().await.unwrap(), 2);
 
-    // 6. Invoices for where_column, where_has, where_doesnt_have, with_count, FromRow JOIN/GROUP BY
     UuidInvoice::create(
         &db,
         &[
@@ -738,7 +708,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     .await
     .unwrap();
 
-    // 7. where_column + when + when_some + for_update_skip_locked + where_raw + order_raw
     let filter_status: Option<&str> = Some("PARTIAL");
     let unpaid = UuidInvoice::query(&db)
         .where_column(UuidInvoice::COL_PAID_AMOUNT, "<", UuidInvoice::COL_TOTAL_AMOUNT)
@@ -752,7 +721,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     assert_eq!(unpaid.len(), 1);
     assert_eq!(unpaid[0].id, "inv-1");
 
-    // 8. pluck & value
     let ids: Vec<String> = UuidInvoice::query(&db)
         .order_asc(UuidInvoice::COL_ID)
         .pluck(UuidInvoice::COL_ID)
@@ -767,7 +735,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
         .unwrap();
     assert_eq!(top_status.as_deref(), Some("PAID"));
 
-    // 9. where_has & where_doesnt_have
     let with_inv = UuidCustomer::query(&db)
         .where_has(UuidInvoice::TABLE, UuidInvoice::COL_CUSTOMER_ID)
         .get()
@@ -784,7 +751,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     assert_eq!(without_inv.len(), 1);
     assert_eq!(without_inv[0].id, "cust-002");
 
-    // 10. with_count + #[derive(FromRow)] get_as
     let summaries: Vec<CustomerInvoiceSummary> = UuidCustomer::query(&db)
         .with_count(UuidInvoice::TABLE, UuidInvoice::COL_CUSTOMER_ID, "orders_count")
         .order_asc(UuidCustomer::COL_ID)
@@ -795,7 +761,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     assert_eq!(summaries[0].orders_count, 2);
     assert_eq!(summaries[1].orders_count, 0);
 
-    // 11. JOIN + GROUP BY + select_raw + #[derive(FromRow)] with #[col("alias")]
     let tier_rev: Vec<TierRevenueDto> = db
         .table("uuid_customers")
         .select(&["uuid_customers.tier"])
@@ -811,7 +776,6 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     assert_eq!(tier_rev[0].total_revenue, 350_000);
     assert_eq!(tier_rev[0].invoice_count, 2);
 
-    // 12. Memory-safe chunk() batching (with local variable capture!)
     let mut seen_batches = Vec::new();
     let processed = UuidInvoice::query(&db)
         .order_asc(UuidInvoice::COL_ID)
@@ -852,7 +816,6 @@ async fn complete_orm_v2_5_jsonb_optimistic_locking_native_uuid_cte_and_union() 
     .await
     .unwrap();
 
-    // 1. Native uuid::Uuid PK + JSON metadata
     let id1 = Uuid::new_v4();
     let id2 = Uuid::new_v4();
     let mut doc1 = VersionedDoc {
@@ -882,12 +845,11 @@ async fn complete_orm_v2_5_jsonb_optimistic_locking_native_uuid_cte_and_union() 
     };
     doc2.insert_returning(&db).await.unwrap();
 
-    // 2. Optimistic Locking (#[version]): concurrent stale update returns Conflict (HTTP 409)
     let mut user_a = VersionedDoc::find_or_fail(&db, id1).await.unwrap();
     let mut user_b = VersionedDoc::find_or_fail(&db, id1).await.unwrap();
 
     user_a.title = "PO #001 (Edited by A)".into();
-    user_a.update(&db).await.unwrap(); // version 1 -> 2 OK
+    user_a.update(&db).await.unwrap();
 
     let reloaded = VersionedDoc::find_or_fail(&db, id1).await.unwrap();
     assert_eq!(reloaded.version, 2);
@@ -900,7 +862,6 @@ async fn complete_orm_v2_5_jsonb_optimistic_locking_native_uuid_cte_and_union() 
         "expected Conflict error, got: {conflict:?}"
     );
 
-    // 3. JSON / JSONB query helpers (eq, nested path, contains, has_key)
     let shopee = VersionedDoc::query(&db)
         .where_json_eq(VersionedDoc::COL_METADATA, "source", "shopee")
         .get()
@@ -933,7 +894,6 @@ async fn complete_orm_v2_5_jsonb_optimistic_locking_native_uuid_cte_and_union() 
     assert_eq!(with_coupon.len(), 1);
     assert_eq!(with_coupon[0].id, id1);
 
-    // 4. CTE (WITH ... AS)
     let cte_titles: Vec<String> = db
         .table("high_ver")
         .with_cte(
@@ -946,7 +906,6 @@ async fn complete_orm_v2_5_jsonb_optimistic_locking_native_uuid_cte_and_union() 
         .unwrap();
     assert_eq!(cte_titles, vec!["PO #001 (Edited by A)".to_string()]);
 
-    // 5. UNION ALL
     let combined_titles: Vec<String> = db
         .table("versioned_docs")
         .select(&["title"])

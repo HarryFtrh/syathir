@@ -19,7 +19,6 @@ async fn test_rate_limiter_e2e_via_app() {
 
     let router = app.into_router();
 
-    // 1st request - allowed (remaining: 2)
     let req = Request::builder()
         .uri("/ping")
         .method("GET")
@@ -37,7 +36,6 @@ async fn test_rate_limiter_e2e_via_app() {
         "2"
     );
 
-    // 2nd request - allowed (remaining: 1)
     let req = Request::builder()
         .uri("/ping")
         .method("GET")
@@ -55,7 +53,6 @@ async fn test_rate_limiter_e2e_via_app() {
         "1"
     );
 
-    // 3rd request - allowed (remaining: 0)
     let req = Request::builder()
         .uri("/ping")
         .method("GET")
@@ -73,7 +70,6 @@ async fn test_rate_limiter_e2e_via_app() {
         "0"
     );
 
-    // 4th request - throttled (HTTP 429)
     let req = Request::builder()
         .uri("/ping")
         .method("GET")
@@ -84,7 +80,6 @@ async fn test_rate_limiter_e2e_via_app() {
     assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(resp.headers().contains_key("retry-after"));
 
-    // Distinct client IP is NOT blocked
     let req_other = Request::builder()
         .uri("/ping")
         .method("GET")
@@ -94,7 +89,6 @@ async fn test_rate_limiter_e2e_via_app() {
     let resp_other = router.clone().oneshot(req_other).await.unwrap();
     assert_eq!(resp_other.status(), StatusCode::OK);
 
-    // After window expiration, client is allowed again
     tokio::time::sleep(Duration::from_millis(250)).await;
     let req_reset = Request::builder()
         .uri("/ping")
@@ -108,14 +102,13 @@ async fn test_rate_limiter_e2e_via_app() {
 
 #[tokio::test]
 async fn test_rate_limiter_rejects_spoofed_proxy_header_by_default() {
-    // Default with_rate_limit sets trust_forwarded_headers: false
+
     let app = App::with_config(Config::default())
         .route("/ping", get(|| async { ApiResponse::ok("pong") }))
         .with_rate_limit(2, Duration::from_millis(200));
 
     let router = app.into_router();
 
-    // 1st request
     let req1 = Request::builder()
         .uri("/ping")
         .method("GET")
@@ -127,11 +120,10 @@ async fn test_rate_limiter_rejects_spoofed_proxy_header_by_default() {
         StatusCode::OK
     );
 
-    // 2nd request
     let req2 = Request::builder()
         .uri("/ping")
         .method("GET")
-        .header("x-forwarded-for", "2.2.2.2") // Attacker spoofing a different IP
+        .header("x-forwarded-for", "2.2.2.2")
         .body(Body::empty())
         .unwrap();
     assert_eq!(
@@ -139,11 +131,10 @@ async fn test_rate_limiter_rejects_spoofed_proxy_header_by_default() {
         StatusCode::OK
     );
 
-    // 3rd request with spoofed IP is BLOCKED because proxy headers are untrusted by default
     let req3 = Request::builder()
         .uri("/ping")
         .method("GET")
-        .header("x-forwarded-for", "3.3.3.3") // Attacker spoofing yet another IP
+        .header("x-forwarded-for", "3.3.3.3")
         .body(Body::empty())
         .unwrap();
     let resp3 = router.oneshot(req3).await.unwrap();
@@ -160,7 +151,6 @@ async fn test_csrf_protection_e2e_via_app() {
 
     let router = app.into_router();
 
-    // 1. GET request receives CSRF token in Set-Cookie
     let req_get = Request::builder()
         .uri("/form")
         .method("GET")
@@ -177,14 +167,12 @@ async fn test_csrf_protection_e2e_via_app() {
         .unwrap();
     assert!(cookie_header.contains("_syathir_csrf="));
 
-    // Extract cookie value
     let token = cookie_header
         .split(';')
         .next()
         .unwrap()
         .trim_start_matches("_syathir_csrf=");
 
-    // 2. POST without cookie or token header -> 403 Forbidden
     let req_no_csrf = Request::builder()
         .uri("/submit")
         .method("POST")
@@ -193,7 +181,6 @@ async fn test_csrf_protection_e2e_via_app() {
     let resp_no_csrf = router.clone().oneshot(req_no_csrf).await.unwrap();
     assert_eq!(resp_no_csrf.status(), StatusCode::FORBIDDEN);
 
-    // 3. POST with cookie but mismatched token header -> 403 Forbidden
     let req_bad_token = Request::builder()
         .uri("/submit")
         .method("POST")
@@ -204,7 +191,6 @@ async fn test_csrf_protection_e2e_via_app() {
     let resp_bad_token = router.clone().oneshot(req_bad_token).await.unwrap();
     assert_eq!(resp_bad_token.status(), StatusCode::FORBIDDEN);
 
-    // 4. POST with matching cookie and X-CSRF-Token -> 200 OK
     let req_valid = Request::builder()
         .uri("/submit")
         .method("POST")
@@ -215,7 +201,6 @@ async fn test_csrf_protection_e2e_via_app() {
     let resp_valid = router.clone().oneshot(req_valid).await.unwrap();
     assert_eq!(resp_valid.status(), StatusCode::OK);
 
-    // 5. DELETE with matching token also succeeds
     let req_delete = Request::builder()
         .uri("/delete")
         .method("DELETE")
@@ -241,11 +226,9 @@ async fn test_generic_scope_context_extractor() {
         }))
     }
 
-    // App without any scope injection middleware — fail-closed
     let app_unscoped = App::with_config(Config::default()).route("/workspace-info", get(handler));
     let router_unscoped = app_unscoped.into_router();
 
-    // 1. No scope injected → 401 Unauthorized (Fail-Closed)
     let req_unscoped = Request::builder()
         .uri("/workspace-info")
         .body(Body::empty())
@@ -253,7 +236,6 @@ async fn test_generic_scope_context_extractor() {
     let resp_unscoped = router_unscoped.clone().oneshot(req_unscoped).await.unwrap();
     assert_eq!(resp_unscoped.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. Only organization scope injected → 401 Unauthorized (branch still missing)
     let app_half = App::with_config(Config::default())
         .route("/workspace-info", get(handler))
         .layer(axum::Extension(ScopeContext::<OrganizationScope>::new(
@@ -267,7 +249,6 @@ async fn test_generic_scope_context_extractor() {
     let resp_half = router_half.oneshot(req_half).await.unwrap();
     assert_eq!(resp_half.status(), StatusCode::UNAUTHORIZED);
 
-    // 3. Both scopes injected via extensions (auth middleware pattern) → 200 OK
     let app_scoped = App::with_config(Config::default())
         .route("/workspace-info", get(handler))
         .layer(axum::Extension(ScopeContext::<OrganizationScope>::new(
@@ -292,12 +273,10 @@ async fn test_claims_multi_scope_isolation_extraction() {
         TenantScope,
     };
 
-    // Handler needing tenant only
     async fn tenant_only(tenant: ScopeContext<TenantScope>) -> ApiResponse<String> {
         ApiResponse::ok(tenant.id().to_string())
     }
 
-    // Handler needing tenant + location
     async fn tenant_and_location(
         tenant: ScopeContext<TenantScope>,
         loc: ScopeContext<LocationScope>,
@@ -308,7 +287,6 @@ async fn test_claims_multi_scope_isolation_extraction() {
         }))
     }
 
-    // Handler with optional location
     async fn optional_location(
         tenant: ScopeContext<TenantScope>,
         loc: OptionalScopeContext<LocationScope>,
@@ -319,23 +297,19 @@ async fn test_claims_multi_scope_isolation_extraction() {
         }))
     }
 
-    // Auth middleware simulating JWT verification and claim injection.
-    // In real code: decode JWT, read claims, inject ScopeContext<M> and IsolationScopes.
     async fn fake_auth_middleware(
         mut req: axum::http::Request<axum::body::Body>,
         next: axum::middleware::Next,
     ) -> axum::response::Response {
-        // Claims decoded from verified JWT (tenant_id, location_id):
+
         let tenant_id = "acme";
         let location_id = "branch-5";
 
-        // Inject typed scope contexts — this is what handlers extract from:
         req.extensions_mut()
             .insert(ScopeContext::<TenantScope>::new(tenant_id));
         req.extensions_mut()
             .insert(ScopeContext::<LocationScope>::new(location_id));
 
-        // Also populate IsolationScopes bag for idempotency / audit middleware:
         let mut iso = IsolationScopes::default();
         iso.push(TenantScope::SCOPE_NAME, tenant_id);
         iso.push(LocationScope::SCOPE_NAME, location_id);
@@ -352,7 +326,6 @@ async fn test_claims_multi_scope_isolation_extraction() {
 
     let router = app.into_router();
 
-    // 1. Tenant-only handler extracts "acme" from injected ScopeContext<TenantScope>
     let req1 = Request::builder()
         .uri("/tenant-only")
         .body(Body::empty())
@@ -360,7 +333,6 @@ async fn test_claims_multi_scope_isolation_extraction() {
     let resp1 = router.clone().oneshot(req1).await.unwrap();
     assert_eq!(resp1.status(), StatusCode::OK);
 
-    // 2. Tenant + Location handler extracts both "acme" and "branch-5" from extensions
     let req2 = Request::builder()
         .uri("/tenant-and-loc")
         .body(Body::empty())
@@ -368,7 +340,6 @@ async fn test_claims_multi_scope_isolation_extraction() {
     let resp2 = router.clone().oneshot(req2).await.unwrap();
     assert_eq!(resp2.status(), StatusCode::OK);
 
-    // 3. Optional location works cleanly — LocationScope present, yields Some("branch-5")
     let req3 = Request::builder()
         .uri("/optional-loc")
         .body(Body::empty())
@@ -385,11 +356,9 @@ async fn test_scope_context_rejects_untrusted_header_spoofing() {
         ApiResponse::ok(tenant.id().to_string())
     }
 
-    // Router without fake auth middleware
     let app = App::with_config(Config::default()).route("/protected", get(handler));
     let router = app.into_router();
 
-    // Attacker tries to send X-Tenant-ID header directly
     let req = Request::builder()
         .uri("/protected")
         .header("X-Tenant-ID", "attacker-tenant")
@@ -398,7 +367,7 @@ async fn test_scope_context_rejects_untrusted_header_spoofing() {
         .unwrap();
 
     let resp = router.oneshot(req).await.unwrap();
-    // Must be FAIL-CLOSED: HTTP 401 Unauthorized, header is ignored
+
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -410,7 +379,6 @@ async fn test_service_mesh_scope_explicit_injection() {
         ApiResponse::ok(tenant.id().to_string())
     }
 
-    // Route explicitly using ServiceMeshScope middleware (for internal service-to-service)
     let app = App::with_config(Config::default())
         .route("/internal/action", get(handler))
         .layer(axum::middleware::from_fn(|req, next| {
@@ -441,7 +409,6 @@ async fn test_subdomain_tenancy_without_jwt() {
         .route("/tenant-info", get(tenant_handler));
     let router = app.into_router();
 
-    // 1. Valid subdomain in Host header -> resolves ScopeContext<TenantScope> = "acme" without JWT
     let req1 = Request::builder()
         .uri("/tenant-info")
         .header("Host", "acme.example.com")
@@ -450,7 +417,6 @@ async fn test_subdomain_tenancy_without_jwt() {
     let resp1 = router.clone().oneshot(req1).await.unwrap();
     assert_eq!(resp1.status(), StatusCode::OK);
 
-    // 2. Subdomain via X-Forwarded-Host (reverse proxy / ingress)
     let req2 = Request::builder()
         .uri("/tenant-info")
         .header("X-Forwarded-Host", "acme-branch.example.com:443")
@@ -459,7 +425,6 @@ async fn test_subdomain_tenancy_without_jwt() {
     let resp2 = router.clone().oneshot(req2).await.unwrap();
     assert_eq!(resp2.status(), StatusCode::OK);
 
-    // 3. Reserved subdomain (e.g. www, api) -> does not inject tenant, fails closed (401)
     let req3 = Request::builder()
         .uri("/tenant-info")
         .header("Host", "www.example.com")
@@ -591,14 +556,13 @@ async fn test_body_limit_enforcement() {
     use syathir_core::AppConfig;
 
     let mut app_config = AppConfig::default();
-    app_config.security.body_limit_bytes = 64; // small 64 bytes limit
+    app_config.security.body_limit_bytes = 64;
 
     let app = App::with_app_config(app_config)
         .with_defaults()
         .route("/upload", post(|_body: String| async { StatusCode::OK }));
     let router = app.into_router();
 
-    // 1. Request within limit (32 bytes)
     let payload_ok = "a".repeat(32);
     let req_ok = Request::builder()
         .uri("/upload")
@@ -609,7 +573,6 @@ async fn test_body_limit_enforcement() {
     let resp_ok = router.clone().oneshot(req_ok).await.unwrap();
     assert_eq!(resp_ok.status(), StatusCode::OK);
 
-    // 2. Request exceeding limit (128 bytes)
     let payload_oversized = "a".repeat(128);
     let req_oversized = Request::builder()
         .uri("/upload")

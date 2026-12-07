@@ -1,8 +1,3 @@
-//! Syathir Repl — interactive runtime inspection console & REPL.
-//!
-//! Provides interactive command-line access to introspect models, schemas,
-//! database tables, raw SQL queries, application routes, and compliance audit logs.
-
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -16,10 +11,8 @@ use super::check;
 use super::routes;
 use super::schema::check_schema;
 
-/// Maximum rows rendered for an ad-hoc query.
 const MAX_ROWS: usize = 50;
 
-/// One Repl session: holds a lazily-opened, reused database connection pool.
 struct Session {
     app_root: PathBuf,
     db: Option<Db>,
@@ -40,9 +33,8 @@ impl Session {
     }
 }
 
-/// Run the Repl console either interactively or by executing a one-shot command.
 pub async fn run_repl(app_root: &Path, execute: Option<String>, allow_write: bool) -> Result<()> {
-    // Attempt to load .env from project root if present
+
     let env_file = app_root.join(".env");
     if env_file.exists() {
         let _ = dotenvy::from_path(&env_file);
@@ -73,7 +65,7 @@ pub async fn run_repl(app_root: &Path, execute: Option<String>, allow_write: boo
 
         let mut line = String::new();
         if stdin.lock().read_line(&mut line)? == 0 {
-            // EOF reached (Ctrl+D)
+
             println!("\nGoodbye.");
             break;
         }
@@ -100,18 +92,17 @@ pub async fn run_repl(app_root: &Path, execute: Option<String>, allow_write: boo
 fn print_banner() {
     println!(
         r#"
-   ______              __   __    _     
+   ______              __   __    _
   / __/ /_____ _____ _/ /__/ /_  (_)____
  _\ \/ // / _ `/ __// _  / _ \/ // __/
-/___/\_, /\_,_/\__/ \_,_/_//_/_//_/   
-    /___/ 
+/___/\_, /\_,_/\__/ \_,_/_//_/_//_/
+    /___/
  Syathir Repl REPL — precision in motion
  Type 'help' for available commands, or 'exit' to quit.
 "#
     );
 }
 
-/// Parsed REPL command.
 #[derive(Debug, PartialEq, Eq)]
 enum Command<'a> {
     Help,
@@ -274,20 +265,18 @@ fn is_production() -> bool {
     )
 }
 
-/// Conservative read-only check: anything not provably a single read statement is a write.
 fn is_read_only(sql: &str) -> bool {
     let body = sql.trim().trim_end_matches(';');
     if body.contains(';') {
-        return false; // multiple statements (e.g. `SELECT 1; DELETE ...`)
+        return false;
     }
     let upper = body.to_ascii_uppercase();
     if upper.contains(" INTO ") {
-        return false; // SELECT ... INTO creates/modifies tables
+        return false;
     }
     classify_statement(body) == QueryIntent::Read
 }
 
-/// Statements whose result rows should be displayed even though they are not classified as reads.
 fn returns_rows(sql: &str) -> bool {
     let upper = sql.trim_start().to_ascii_uppercase();
     upper.starts_with("SELECT")
@@ -354,7 +343,6 @@ async fn execute_sql(session: &mut Session, query: &str) -> Result<()> {
     Ok(())
 }
 
-/// Render any column as text, including NULL and types that are not strings.
 fn render_cell(row: &syathir_orm::QueryResult, idx: usize) -> String {
     macro_rules! try_type {
         ($t:ty) => {
@@ -465,7 +453,6 @@ async fn inspect_audit_logs(session: &mut Session, limit: u64) -> Result<()> {
     Ok(())
 }
 
-/// Hide the password component of a connection URL (`scheme://user:pass@host` → `user:********`).
 fn mask_url(url: &str) -> String {
     let Some(scheme_end) = url.find("://").map(|i| i + 3) else {
         return url.to_string();
@@ -493,7 +480,7 @@ mod tests {
             mask_url("postgres://app:s3cr3t@db:5432/app"),
             "postgres://app:********@db:5432/app"
         );
-        // '@' inside the password must not leak the tail of the password.
+
         assert_eq!(
             mask_url("postgres://app:p@ss@db/app"),
             "postgres://app:********@db/app"

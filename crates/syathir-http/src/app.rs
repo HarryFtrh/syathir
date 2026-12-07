@@ -1,5 +1,3 @@
-//! Fluent HTTP application builder (`App`) and server runner.
-
 use crate::*;
 
 use std::convert::Infallible;
@@ -12,9 +10,6 @@ use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::info;
 
-/// Fluent application builder — bootstrap config and register routes.
-///
-/// Module mount lifecycle: `register` → mount routes → `boot`.
 pub struct App {
     state: Arc<AppState>,
     router: Router,
@@ -33,13 +28,11 @@ impl App {
         Self::with_config(config)
     }
 
-    /// Attempt to build an application from `.env` / environment, failing fast if configuration is invalid.
     pub fn try_new() -> Result<Self> {
         let config = Config::from_env()?;
         Ok(Self::with_config(config))
     }
 
-    /// Attempt to build an application from unified [`syathir_core::config::AppConfig`], failing fast on validation error.
     pub fn try_from_env() -> Result<Self> {
         let app_config = syathir_core::config::AppConfig::from_env()?;
         Ok(Self::with_app_config(app_config))
@@ -83,12 +76,10 @@ impl App {
         &self.state.config
     }
 
-    /// Process-wide typed services (also on [`AppState::services`]).
     pub fn services(&self) -> &ServiceContainer {
         &self.state.services
     }
 
-    /// Register a typed service for modules / boot code (`app.services().get::<T>()`).
     pub fn set_service<T>(self, value: T) -> Self
     where
         T: Send + Sync + 'static,
@@ -97,16 +88,6 @@ impl App {
         self
     }
 
-    /// Resolve a service from the application [`ServiceContainer`], returning `None` if not registered.
-    ///
-    /// Use inside [`syathir_module::Module::register`] to pull dependencies that were
-    /// wired by `.with_database()`, `.with_cache()`, etc., before the module was mounted.
-    ///
-    /// ```rust,ignore
-    /// fn register(&self, app: &mut App) {
-    ///     let db = app.resolve::<Db>(); // Option<Arc<Db>>
-    /// }
-    /// ```
     pub fn resolve<T>(&self) -> Option<std::sync::Arc<T>>
     where
         T: Send + Sync + 'static,
@@ -114,19 +95,6 @@ impl App {
         self.state.services.get::<T>()
     }
 
-    /// Resolve a service from the application [`ServiceContainer`], **panicking** if not found.
-    ///
-    /// Designed for use inside [`syathir_module::Module::register`] where a missing
-    /// dependency is always a programmer error caught at boot time, not request time.
-    ///
-    /// ```rust,ignore
-    /// fn register(&self, app: &mut App) {
-    ///     let db: Arc<Db> = app.require::<Db>(); // panics with helpful msg if not wired
-    /// }
-    /// ```
-    ///
-    /// # Panics
-    /// Panics if the service was not registered before this module was mounted.
     pub fn require<T>(&self) -> std::sync::Arc<T>
     where
         T: Send + Sync + 'static,
@@ -142,10 +110,6 @@ impl App {
         })
     }
 
-    /// Attempt to resolve a required service from the [`ServiceContainer`], returning a [`syathir_core::SyathirError::Config`]
-    /// error if not found instead of panicking.
-    ///
-    /// Ideal for modules and startup phases preferring `?` error propagation over panics.
     pub fn try_require<T>(&self) -> Result<std::sync::Arc<T>>
     where
         T: Send + Sync + 'static,
@@ -158,13 +122,11 @@ impl App {
         })
     }
 
-    /// Register a route on the application router.
     pub fn route(mut self, path: &str, method_router: MethodRouter) -> Self {
         self.router = self.router.route(path, method_router);
         self
     }
 
-    /// Shorthand for `GET` route directly on [`App`].
     pub fn get<H, T>(self, path: &str, handler: H) -> Self
     where
         H: axum::handler::Handler<T, ()>,
@@ -173,7 +135,6 @@ impl App {
         self.route(path, get(handler))
     }
 
-    /// Shorthand for `POST` route directly on [`App`].
     pub fn post<H, T>(self, path: &str, handler: H) -> Self
     where
         H: axum::handler::Handler<T, ()>,
@@ -182,7 +143,6 @@ impl App {
         self.route(path, post(handler))
     }
 
-    /// Shorthand for `PUT` route directly on [`App`].
     pub fn put<H, T>(self, path: &str, handler: H) -> Self
     where
         H: axum::handler::Handler<T, ()>,
@@ -191,7 +151,6 @@ impl App {
         self.route(path, put(handler))
     }
 
-    /// Shorthand for `PATCH` route directly on [`App`].
     pub fn patch<H, T>(self, path: &str, handler: H) -> Self
     where
         H: axum::handler::Handler<T, ()>,
@@ -200,7 +159,6 @@ impl App {
         self.route(path, patch(handler))
     }
 
-    /// Shorthand for `DELETE` route directly on [`App`].
     pub fn delete<H, T>(self, path: &str, handler: H) -> Self
     where
         H: axum::handler::Handler<T, ()>,
@@ -209,13 +167,11 @@ impl App {
         self.route(path, delete(handler))
     }
 
-    /// Mount a [`RouteGroup`] (with its prefix, nested groups, and middleware) onto [`App`].
     pub fn routes(mut self, group: RouteGroup) -> Self {
         self.router = self.router.merge(group.into_router());
         self
     }
 
-    /// Define an inline prefixed route group directly on [`App`].
     pub fn prefix<F>(self, prefix: &str, configure: F) -> Self
     where
         F: FnOnce(RouteGroup) -> RouteGroup,
@@ -223,7 +179,6 @@ impl App {
         self.routes(configure(RouteGroup::prefix(prefix)))
     }
 
-    /// Alias for [`App::prefix`] — define an inline route group directly on [`App`].
     pub fn group<F>(self, prefix: &str, configure: F) -> Self
     where
         F: FnOnce(RouteGroup) -> RouteGroup,
@@ -241,7 +196,6 @@ impl App {
         self
     }
 
-    /// Mutating helpers for [`syathir_module::Module::register`].
     pub fn provide<T>(&mut self, value: T) -> &mut Self
     where
         T: Clone + Send + Sync + 'static,
@@ -270,14 +224,12 @@ impl App {
         self
     }
 
-    /// Mount a [`RouteGroup`] via mutable reference (ergonomic inside `Module::register(&mut App)`).
     pub fn routes_mut(&mut self, group: RouteGroup) -> &mut Self {
         let router = std::mem::take(&mut self.router);
         self.router = router.merge(group.into_router());
         self
     }
 
-    /// Push a deferred Tower layer via mutable reference (ergonomic inside `Module::register(&mut App)`).
     pub fn layer_mut<L>(&mut self, layer: L) -> &mut Self
     where
         L: tower::Layer<axum::routing::Route> + Clone + Send + Sync + 'static,
@@ -291,13 +243,11 @@ impl App {
         self
     }
 
-    /// Transform the inner router (auth layers, custom middleware, …).
     pub fn map_router(mut self, f: impl FnOnce(Router) -> Router) -> Self {
         self.router = f(self.router);
         self
     }
 
-    /// Apply a Tower layer (`CorsLayer`, `TraceLayer`, compression, custom, …).
     pub fn layer<L>(mut self, layer: L) -> Self
     where
         L: Layer<Route> + Clone + Send + Sync + 'static,
@@ -311,86 +261,69 @@ impl App {
         self
     }
 
-    /// Log each HTTP request (method, path, status).
     pub fn with_request_log(self) -> Self {
         self.layer(from_fn(log_request))
     }
 
-    /// Enforce end-to-end `X-Request-ID` tracing across logs and response headers.
     pub fn with_request_id(self) -> Self {
         self.layer(from_fn(request_id_middleware))
     }
 
-    /// Enforce W3C Trace Context (`traceparent` / `tracestate`) distributed tracing standard.
     pub fn with_w3c_trace(self) -> Self {
         self.layer(from_fn(w3c_trace_context_middleware))
     }
 
-    /// Enforce RFC 9110 HTTP Caching (`ETag` & `If-None-Match` -> `304 Not Modified`).
     pub fn with_etag(self) -> Self {
         self.layer(from_fn(etag_middleware))
     }
 
-    /// Enforce W3C Server-Timing header performance breakdown.
     pub fn with_server_timing(self) -> Self {
         self.layer(from_fn(server_timing_middleware))
     }
 
-    /// Apply in-memory sliding-window rate limiting with standard defaults.
     pub fn with_rate_limit(self, max_requests: u32, window: std::time::Duration) -> Self {
         let limiter = RateLimiter::new(max_requests, window);
         self.layer(axum::middleware::from_fn(rate_limit_middleware))
             .layer(axum::Extension(limiter))
     }
 
-    /// Apply in-memory sliding-window rate limiting with custom configuration.
     pub fn with_rate_limit_config(self, config: RateLimiterConfig) -> Self {
         let limiter = RateLimiter::with_config(config);
         self.layer(axum::middleware::from_fn(rate_limit_middleware))
             .layer(axum::Extension(limiter))
     }
 
-    /// Apply Double-Submit Cookie CSRF protection.
     pub fn with_csrf(self, config: CsrfConfig) -> Self {
         let csrf = CsrfProtection::with_config(config);
         self.layer(axum::middleware::from_fn(csrf_middleware))
             .layer(axum::Extension(csrf))
     }
 
-    /// Store ACME configuration descriptor in application extensions for companion webroot runners.
     pub fn with_acme(self, config: AcmeConfig) -> Self {
         self.layer(axum::Extension(config))
     }
 
-    /// Mount RFC 8555 ACME HTTP-01 webroot challenge responder at `/.well-known/acme-challenge/{token}`.
     pub fn with_acme_challenge(self, store: AcmeChallengeStore) -> Self {
         self.merge(acme_challenge_router(store))
     }
 
-    /// Mount RFC 9116 `security.txt` endpoint at `/.well-known/security.txt` and `/security.txt`.
     pub fn with_security_txt(self, config: SecurityTxtConfig) -> Self {
         self.merge(security_txt_router(config))
     }
 
-    /// Mount RFC 9309 `robots.txt` endpoint at `/robots.txt`.
     pub fn with_robots_txt(self, config: RobotsConfig) -> Self {
         self.merge(robots_txt_router(config))
     }
 
-    /// Mount sitemaps.org XML sitemap endpoint at `/sitemap.xml`.
     pub fn with_sitemap(self, urls: Vec<SitemapUrl>) -> Self {
         self.merge(sitemap_xml_router(urls))
     }
 
-    /// Enable subdomain-based multi-tenancy isolation (e.g. `acme.example.com` -> tenant "acme").
-    ///
-    /// Resolves tenant context without JWT from `Host` or `X-Forwarded-Host`.
     pub fn with_subdomain_tenancy(self, base_domain: impl Into<String>) -> Self {
         let config = crate::scope::SubdomainTenancyConfig::new(base_domain);
         self.with_subdomain_tenancy_config(config)
     }
 
-    /// Enable subdomain-based multi-tenancy with custom configuration (e.g. reserved subdomains).
     pub fn with_subdomain_tenancy_config(
         self,
         config: crate::scope::SubdomainTenancyConfig,
@@ -401,9 +334,6 @@ impl App {
         }))
     }
 
-    /// Enable trusted reverse proxy / API gateway scope headers (e.g. `X-Tenant-ID`, `X-Location-ID`).
-    ///
-    /// Injects validated gateway headers into `IsolationScopes` and typed `ScopeContext<M>` without requiring JWT.
     pub fn with_trusted_scope_headers(self, headers: &[(&'static str, &'static str)]) -> Self {
         let trusted = crate::scope::TrustedScopeHeaders::from_pairs(headers);
         self.layer(axum::middleware::from_fn(move |req, next| {
@@ -412,7 +342,6 @@ impl App {
         }))
     }
 
-    /// Enable query parameter scope injection (e.g. for webhooks or dev environments).
     pub fn with_query_param_scope(
         self,
         param_name: impl Into<String>,
@@ -427,9 +356,6 @@ impl App {
         }))
     }
 
-    /// Apply RFC 5861 HTTP Stale-While-Revalidate caching headers to responses.
-    ///
-    /// Sets `Cache-Control: public, max-age={fresh_seconds}, stale-while-revalidate={stale_seconds}`.
     pub fn with_swr(self, fresh_seconds: u32, stale_seconds: u32) -> Self {
         self.layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| async move {
@@ -447,7 +373,6 @@ impl App {
         ))
     }
 
-    /// Set custom Content-Security-Policy header on all responses.
     pub fn with_csp(self, csp: impl Into<String>) -> Self {
         let csp_val = csp.into();
         self.layer(axum::middleware::from_fn(
@@ -508,18 +433,16 @@ async fn readyz_handler(
 }
 
 impl App {
-    /// Enable request idempotency tracking for `Idempotency-Key` or `X-Idempotency-Key` headers.
+
     pub fn with_idempotency(self, store: IdempotencyStore) -> Self {
         self.layer(axum::middleware::from_fn(idempotency_middleware))
             .layer(axum::Extension(store))
     }
 
-    /// Enable application maintenance mode checking `storage/down.json`.
     pub fn with_default_maintenance(self) -> Self {
         self.with_maintenance(MaintenanceConfig::default())
     }
 
-    /// Enable application maintenance mode with custom configuration.
     pub fn with_maintenance(self, config: MaintenanceConfig) -> Self {
         self.layer(axum::middleware::from_fn(move |req, next| {
             let cfg = config.clone();
@@ -527,10 +450,6 @@ impl App {
         }))
     }
 
-    /// Register Kubernetes liveness (`/healthz`, `/health/live`) and readiness (`/readyz`, `/health/ready`) probes.
-    ///
-    /// - `/healthz` & `/health/live`: Pure in-memory process check, always returns HTTP 200 OK.
-    /// - `/readyz` & `/health/ready`: Default returns HTTP 200 OK, or executes dependency check configured by [`App::with_readiness_probe`].
     pub fn with_health_checks(self) -> Self {
         self.route("/healthz", crate::routing::get(crate::health::liveness_probe_handler))
             .route("/health/live", crate::routing::get(crate::health::liveness_probe_handler))
@@ -538,10 +457,6 @@ impl App {
             .route("/health/ready", crate::routing::get(readyz_handler))
     }
 
-    /// Register a comprehensive multi-component health registry at `/healthz` and `/health/ready`.
-    ///
-    /// Evaluates all registered dependency checks and returns a detailed JSON diagnostic
-    /// report with HTTP 200 OK or HTTP 503 Service Unavailable.
     pub fn with_health_registry(self, registry: Arc<HealthCheckRegistry>) -> Self {
         let eval_fn = {
             let reg = registry.clone();
@@ -558,10 +473,6 @@ impl App {
             .route("/health/ready", crate::routing::get(eval_fn))
     }
 
-    /// Attach a custom dependency readiness probe (e.g. database ping) to `/readyz`.
-    ///
-    /// If probe returns `Ok(())` -> HTTP 200 OK `{"status":"ready","ready":true}`.
-    /// If probe returns `Err(err)` -> HTTP 503 Service Unavailable `{"status":"unhealthy","ready":false,"error": err}`.
     pub fn with_readiness_probe<F, Fut>(self, probe: F) -> Self
     where
         F: Fn() -> Fut + Clone + Send + Sync + 'static,
@@ -577,12 +488,10 @@ impl App {
         self.layer(Extension(ReadinessProbe(probe_fn)))
     }
 
-    /// Apply standard security headers (X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, Referrer-Policy).
     pub fn with_security_headers(self) -> Self {
         self.layer(from_fn(crate::middleware::security_headers_middleware))
     }
 
-    /// Serve static files from a directory at the given URL prefix (e.g. `"/public"`, `"/assets"`).
     pub fn with_static_dir(mut self, prefix: &str, dir: impl AsRef<std::path::Path>) -> Self {
         use tower_http::services::ServeDir;
         let prefix = if prefix.starts_with('/') {
@@ -594,9 +503,6 @@ impl App {
         self
     }
 
-    /// Serve interactive OpenAPI documentation UI powered by Scalar at `route_path` (e.g. `"/docs"`).
-    ///
-    /// Accepts a URL path to the specification (e.g. `"/openapi.json"`) or an inline JSON spec string.
     pub fn with_openapi_ui(self, route_path: &str, spec_url_or_json: impl Into<String>) -> Self {
         let spec = spec_url_or_json.into();
         let title = self.state.config.app_name.clone();
@@ -607,7 +513,6 @@ impl App {
         }))
     }
 
-    /// Serve interactive Swagger UI documentation at `route_path` (e.g. `"/swagger"`).
     pub fn with_swagger_ui(self, route_path: &str, spec_url_or_json: impl Into<String>) -> Self {
         let spec = spec_url_or_json.into();
         let title = self.state.config.app_name.clone();
@@ -618,7 +523,6 @@ impl App {
         }))
     }
 
-    /// Serve an OpenAPI specification directly as JSON at `route_path` (e.g. `"/openapi.json"`).
     pub fn with_openapi_spec(self, route_path: &str, spec: serde_json::Value) -> Self {
         self.route(route_path, crate::routing::get(move || {
             let s = spec.clone();
@@ -626,10 +530,6 @@ impl App {
         }))
     }
 
-    /// Attach a multi-channel real-time broadcast engine (`BroadcastHub`) and mount SSE route.
-    ///
-    /// Exposes a stream endpoint at `route_path` (e.g. `"/events/{channel}"`).
-    /// Channel authorizations (public vs private/presence channels) are verified automatically.
     pub fn with_broadcast(mut self, hub: std::sync::Arc<broadcast::BroadcastHub>, route_path: &str) -> Self {
         let normalized = if route_path.contains('{') {
             route_path.to_string()
@@ -714,10 +614,6 @@ async fn default_fallback_handler(
 
 impl App {
 
-    /// Automatically serve static files from the `public/` directory (or path from `PUBLIC_DIR` env var) if it exists:
-    /// - Mounted under `/public`
-    /// - Attached as fallback service for root static assets (e.g. `/favicon.ico`, `/favicon.svg`, `/robots.txt`)
-    /// - Unmatched non-static requests invoke a styled 404 page or JSON error envelope.
     pub fn with_public_dir(mut self) -> Self {
         use axum::handler::HandlerWithoutStateExt;
         use tower_http::services::ServeDir;
@@ -737,10 +633,6 @@ impl App {
         self
     }
 
-    /// Attach default middleware stack (Security Headers + CORS + HTTP tracing + Body Limit).
-    ///
-    /// Idempotent: subsequent calls (including inside `serve()` / `serve_on()`) are a no-op so
-    /// user overrides like `.with_body_limit(...)` or `.with_cors_permissive()` are never overwritten.
     pub fn with_defaults(mut self) -> Self {
         if self.defaults_applied {
             return self;
@@ -849,18 +741,11 @@ impl App {
             .layer(TraceLayer::new_for_http())
     }
 
-    /// Configure maximum allowed request body size in bytes to prevent DoS via unbounded payloads.
-    ///
-    /// Safely overrides any default body limit applied by `App::boot()` / `with_defaults()`
-    /// regardless of call order.
     pub fn with_body_limit(mut self, max_bytes: usize) -> Self {
         self.body_limit_bytes = Some(max_bytes);
         self
     }
 
-    /// Explicitly override CORS with a permissive policy allowing all origins, headers, and methods.
-    ///
-    /// Emits a loud security error log if used when `APP_ENV=production`.
     pub fn with_cors_permissive(mut self) -> Self {
         if syathir_core::is_production() {
             tracing::error!(
@@ -871,13 +756,6 @@ impl App {
         self
     }
 
-    /// Explicitly configure CORS with allowed origins (supports exact origins and `https://*.kiri.local` subdomain wildcards).
-    ///
-    /// Safely overrides any default CORS policy applied by `App::boot()` / `with_defaults()`
-    /// regardless of call order.
-    ///
-    /// Security: wildcard `"*"` never enables `Access-Control-Allow-Credentials: true`
-    /// to prevent credentialed cross-origin data theft.
     pub fn with_cors_origins(mut self, origins: &[&str]) -> Self {
         use tower_http::cors::CorsLayer;
 
@@ -911,7 +789,6 @@ impl App {
         self
     }
 
-    /// Generic local development CORS preset allowing standard `localhost` and `127.0.0.1` ports.
     pub fn with_cors_local_dev(self) -> Self {
         self.with_cors_origins(&[
             "http://localhost:3000",
@@ -925,8 +802,6 @@ impl App {
         ])
     }
 
-    /// Opt-in convenience CORS preset for local Kiri container domains (`*.kiri.local`)
-    /// alongside standard `localhost` development ports.
     pub fn with_cors_kiri_local(self) -> Self {
         self.with_cors_origins(&[
             "https://*.kiri.local",
@@ -942,17 +817,16 @@ impl App {
         ])
     }
 
-    /// Finalize router and inject shared `AppState` (extract with `Extension<Arc<AppState>>`).
     pub fn into_router(self) -> Router {
         let mut router = self.router;
-        // Apply body limit inner to user middleware so extractors always see the configured limit.
+
         if let Some(limit) = self.body_limit_bytes {
             router = router.layer(axum::extract::DefaultBodyLimit::max(limit));
         }
         for layer_fn in self.middleware_stack {
             router = layer_fn(router);
         }
-        // Apply CORS outermost so preflight OPTIONS and error responses always receive CORS headers.
+
         if let Some(cors) = self.cors_layer {
             router = router.layer(cors);
         }
@@ -961,7 +835,6 @@ impl App {
             .layer(Extension(self.state))
     }
 
-    /// Bind and serve HTTP.
     pub async fn serve(self) -> Result<()> {
         let addr = self.state.config.try_listen_addr()?;
         let name = self.state.config.app_name.clone();
@@ -969,21 +842,11 @@ impl App {
         serve_router(name, addr, router).await
     }
 
-    /// Run built-in runtime CLI subcommands directly from the compiled application binary.
-    ///
-    /// Supports:
-    /// - `<app>` / `<app> serve` — Start the HTTP server (default)
-    /// - `<app> work` — Run background worker (when registered via [`App::run_cli_with_worker`])
-    /// - `<app> down` — Enable maintenance mode (`storage/down.json`, HTTP 503)
-    /// - `<app> up` — Disable maintenance mode
-    /// - `<app> version` / `--version` / `-V` — Print Syathir framework & app version
-    /// - `<app> help` — Show runtime commands
     pub async fn run_cli(self) -> Result<()> {
         self.run_cli_dispatch::<fn(Arc<AppState>) -> std::future::Ready<Result<()>>, _>(None)
             .await
     }
 
-    /// Same as [`App::run_cli`], with a registered background worker loop invoked by `<app> work`.
     pub async fn run_cli_with_worker<F, Fut>(self, worker: F) -> Result<()>
     where
         F: FnOnce(Arc<AppState>) -> Fut,
@@ -1060,7 +923,6 @@ impl App {
         }
     }
 
-    /// Bind and serve HTTP on custom address (e.g. `"127.0.0.1:3000"` or `SocketAddr`).
     pub async fn serve_on<A>(self, addr: A) -> Result<()>
     where
         A: tokio::net::ToSocketAddrs + std::fmt::Display,
@@ -1135,10 +997,6 @@ async fn shutdown_signal() {
     }
 }
 
-/// Match an HTTP `Origin` header value against an exact origin or a subdomain wildcard pattern
-/// such as `"https://*.kiri.local"` or `"*.kiri.local"`.
-///
-/// Enforces strict dot-boundary checks so `"https://evil-kiri.local"` never matches `"https://*.kiri.local"`.
 pub fn origin_matches_pattern(origin: &str, pattern: &str) -> bool {
     let origin = origin.trim();
     let pattern = pattern.trim();
@@ -1162,7 +1020,7 @@ pub fn origin_matches_pattern(origin: &str, pattern: &str) -> bool {
             return false;
         }
         if let Some(suffix) = pat_rest.strip_prefix("*.") {
-            // Require at least one non-empty subdomain label before `.{suffix}`
+
             return orig_host.len() > suffix.len() + 1
                 && orig_host
                     .to_ascii_lowercase()
@@ -1199,7 +1057,7 @@ mod kiri_cors_tests {
             "http://myapp.kiri.local",
             "https://*.kiri.local"
         ));
-        // Must reject spoofed suffix without dot boundary!
+
         assert!(!origin_matches_pattern(
             "https://evil-kiri.local",
             "https://*.kiri.local"

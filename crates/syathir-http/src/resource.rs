@@ -1,11 +1,6 @@
-//! API Resource — API resource transformers (conditional attrs, wrap, collection, pagination).
-//!
-//! Most Rust stacks stop at `Serialize`. Syathir adds presentation layer.
-
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-/// Build a JSON object with conditional `when` / `merge` helpers.
 #[derive(Debug, Default, Clone)]
 pub struct ResourceObject {
     map: Map<String, Value>,
@@ -26,7 +21,6 @@ impl ResourceObject {
         self
     }
 
-    /// Try to put a field, returning an error if serialization fails.
     pub fn try_put(
         mut self,
         key: impl Into<String>,
@@ -37,7 +31,6 @@ impl ResourceObject {
         Ok(self)
     }
 
-    /// Include `key` only when `cond` is true.
     pub fn when(self, cond: bool, key: impl Into<String>, value: impl Serialize) -> Self {
         if cond {
             self.put(key, value)
@@ -46,7 +39,6 @@ impl ResourceObject {
         }
     }
 
-    /// Lazily compute and include `key` only when `cond` is true.
     pub fn when_with<F, V>(self, cond: bool, key: impl Into<String>, f: F) -> Self
     where
         F: FnOnce() -> V,
@@ -59,7 +51,6 @@ impl ResourceObject {
         }
     }
 
-    /// Include `key` with value `val` only if `opt` is `Some(val)`.
     pub fn when_some<V: Serialize>(self, key: impl Into<String>, opt: Option<V>) -> Self {
         if let Some(val) = opt {
             self.put(key, val)
@@ -68,7 +59,6 @@ impl ResourceObject {
         }
     }
 
-    /// Include `key` only when `cond` is false.
     pub fn when_not(self, cond: bool, key: impl Into<String>, value: impl Serialize) -> Self {
         if !cond {
             self.put(key, value)
@@ -77,7 +67,6 @@ impl ResourceObject {
         }
     }
 
-    /// Lazily compute and include `key` when `is_loaded` is true (e.g. relation loaded).
     pub fn when_loaded<F, V>(self, is_loaded: bool, key: impl Into<String>, f: F) -> Self
     where
         F: FnOnce() -> V,
@@ -90,12 +79,10 @@ impl ResourceObject {
         }
     }
 
-    /// Include `key` with value `val` only if `opt` is `Some(val)` (alias for `when_some`).
     pub fn when_has<V: Serialize>(self, key: impl Into<String>, opt: Option<V>) -> Self {
         self.when_some(key, opt)
     }
 
-    /// Merge another object’s fields.
     pub fn merge(mut self, other: ResourceObject) -> Self {
         for (k, v) in other.map {
             self.map.insert(k, v);
@@ -140,7 +127,6 @@ impl axum::response::IntoResponse for ResourceObject {
     }
 }
 
-/// Transform a domain model into a presentation resource.
 pub trait Resource: Sized {
     type Model;
 
@@ -157,7 +143,6 @@ pub trait Resource: Sized {
         Value::Array(models.into_iter().map(|m| Self::one(m)).collect())
     }
 
-    /// `collection` wrap: `{ "data": [...] }`.
     fn wrap_collection<'a>(models: impl IntoIterator<Item = &'a Self::Model>) -> Value
     where
         Self::Model: 'a,
@@ -169,7 +154,6 @@ pub trait Resource: Sized {
         json!({ "data": Self::one(model) })
     }
 
-    /// Wrap models with pagination metadata: `{ "data": [...], "meta": { ... } }`.
     fn paginated<'a>(
         models: impl IntoIterator<Item = &'a Self::Model>,
         meta: PaginationMeta,
@@ -184,7 +168,6 @@ pub trait Resource: Sized {
     }
 }
 
-/// Query parameters for pagination (`?page=1&per_page=20`).
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct PaginationQuery {
     #[serde(default = "default_page")]
@@ -223,23 +206,18 @@ impl PaginationQuery {
         self.per_page
     }
 
-    /// Returns `per_page` clamped to a safe maximum (default: 100) to prevent
-    /// volumetric memory exhaustion attacks from malicious `?per_page=9999999`.
     pub fn safe_limit(&self) -> u64 {
         self.limit_capped(100)
     }
 
-    /// Returns `per_page` clamped to a custom maximum limit.
     pub fn limit_capped(&self, max_limit: u64) -> u64 {
         self.per_page.clamp(1, max_limit.max(1))
     }
 
-    /// Returns the offset computed with `safe_limit()`.
     pub fn safe_offset(&self) -> u64 {
         self.safe_offset_capped(100)
     }
 
-    /// Returns the offset computed with a custom maximum limit.
     pub fn safe_offset_capped(&self, max_limit: u64) -> u64 {
         let per_page = self.limit_capped(max_limit);
         if self.page <= 1 {
@@ -250,7 +228,6 @@ impl PaginationQuery {
     }
 }
 
-/// Metadata describing a paginated list.
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct PaginationMeta {
     pub page: u64,
@@ -297,7 +274,6 @@ impl PaginationMeta {
     }
 }
 
-/// Standard envelope for paginated resource responses.
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct PaginatedResponse<T> {
     pub data: Vec<T>,
@@ -404,7 +380,6 @@ mod tests {
         assert!(obj.get("avatar").is_none());
         assert!(obj.get("skipped").is_none());
 
-        // Test FromIterator and From<ResourceObject> for Value
         let from_iter = ResourceObject::from_iter(vec![
             ("key1".to_string(), serde_json::json!("val1")),
             ("key2".to_string(), serde_json::json!(100)),
@@ -424,12 +399,11 @@ mod tests {
         assert_eq!(q.safe_limit(), 100);
         assert_eq!(q.safe_offset(), 200);
 
-        // Near overflow check
         let huge = PaginationQuery {
             page: u64::MAX,
             per_page: u64::MAX,
         };
-        // Does not panic or overflow
+
         let _ = huge.offset();
         let _ = huge.safe_offset();
     }

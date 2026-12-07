@@ -1,5 +1,3 @@
-//! Axum middleware integration for Rate Limiter.
-
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::Next;
@@ -8,7 +6,6 @@ use serde_json::json;
 
 use crate::limiter::manager::{Limiter, TieredLimiter};
 
-/// Apply rate limiting as an Axum middleware function.
 pub async fn rate_limit_middleware(
     State(limiter): State<Limiter>,
     req: Request,
@@ -18,7 +15,7 @@ pub async fn rate_limit_middleware(
     let status = match limiter.check(&key).await {
         Ok(s) => s,
         Err(e) => {
-            // In case of limiter backend failure, fail-open or log error
+
             tracing::error!(error = %e, "Rate limiter error; failing open");
             return next.run(req).await;
         }
@@ -39,7 +36,6 @@ pub async fn rate_limit_middleware(
         let mut res = problem.into_response();
         let headers = res.headers_mut();
 
-        // IETF RateLimit Headers (draft-ietf-httpapi-ratelimit-headers)
         headers.insert(
             axum::http::header::HeaderName::from_static("ratelimit-limit"),
             HeaderValue::from(status.limit),
@@ -60,13 +56,11 @@ pub async fn rate_limit_middleware(
             );
         }
 
-        // Standard Retry-After (RFC 9110)
         headers.insert(
             axum::http::header::HeaderName::from_static("retry-after"),
             HeaderValue::from(status.reset_after_secs),
         );
 
-        // Legacy X-RateLimit headers (backward compatibility)
         headers.insert(
             axum::http::header::HeaderName::from_static("x-ratelimit-limit"),
             HeaderValue::from(status.limit),
@@ -86,7 +80,6 @@ pub async fn rate_limit_middleware(
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
 
-    // IETF RateLimit Headers
     headers.insert(
         axum::http::header::HeaderName::from_static("ratelimit-limit"),
         HeaderValue::from(status.limit),
@@ -107,7 +100,6 @@ pub async fn rate_limit_middleware(
         );
     }
 
-    // Legacy headers
     headers.insert(
         axum::http::header::HeaderName::from_static("x-ratelimit-limit"),
         HeaderValue::from(status.limit),
@@ -124,7 +116,6 @@ pub async fn rate_limit_middleware(
     res
 }
 
-/// Apply tiered dynamic rate limiting as an Axum middleware function.
 pub async fn tiered_rate_limit_middleware(
     State(limiter): State<TieredLimiter>,
     req: Request,
@@ -154,7 +145,6 @@ pub async fn tiered_rate_limit_middleware(
         let mut res = problem.into_response();
         let headers = res.headers_mut();
 
-        // IETF RateLimit Headers (draft-ietf-httpapi-ratelimit-headers)
         headers.insert(
             axum::http::header::HeaderName::from_static("ratelimit-limit"),
             HeaderValue::from(status.limit),
@@ -175,13 +165,11 @@ pub async fn tiered_rate_limit_middleware(
             );
         }
 
-        // Standard Retry-After (RFC 9110)
         headers.insert(
             axum::http::header::HeaderName::from_static("retry-after"),
             HeaderValue::from(status.reset_after_secs),
         );
 
-        // Legacy X-RateLimit headers (backward compatibility)
         headers.insert(
             axum::http::header::HeaderName::from_static("x-ratelimit-limit"),
             HeaderValue::from(status.limit),
@@ -201,7 +189,6 @@ pub async fn tiered_rate_limit_middleware(
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
 
-    // IETF RateLimit Headers
     headers.insert(
         axum::http::header::HeaderName::from_static("ratelimit-limit"),
         HeaderValue::from(status.limit),
@@ -222,7 +209,6 @@ pub async fn tiered_rate_limit_middleware(
         );
     }
 
-    // Legacy headers
     headers.insert(
         axum::http::header::HeaderName::from_static("x-ratelimit-limit"),
         HeaderValue::from(status.limit),

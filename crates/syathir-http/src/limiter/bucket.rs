@@ -1,8 +1,3 @@
-//! In-memory sliding window Rate Limiting middleware.
-//!
-//! Protects endpoints against brute-force attacks and volumetric flood.
-//! Sets standard `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `Retry-After` headers.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,15 +11,13 @@ use tokio::sync::Mutex;
 
 #[derive(Debug, Clone)]
 pub struct RateLimiterConfig {
-    /// Maximum number of requests allowed within the window duration.
+
     pub max_requests: u32,
-    /// Duration of the sliding rate-limit window.
+
     pub window: Duration,
-    /// Whether to trust `X-Forwarded-For` and `X-Real-IP` headers.
-    /// Default is `false` to prevent client IP spoofing attacks when directly exposed.
-    /// Set to `true` when explicitly deployed behind a trusted reverse proxy (Caddy, K8s Ingress).
+
     pub trust_forwarded_headers: bool,
-    /// Fallback identifier when peer IP or proxy header is unavailable.
+
     pub fallback_key: String,
 }
 
@@ -71,7 +64,6 @@ pub struct RateLimitDecision {
     pub retry_after_secs: u64,
 }
 
-/// Thread-safe in-memory rate limiter.
 #[derive(Clone)]
 pub struct RateLimiter {
     config: RateLimiterConfig,
@@ -98,23 +90,21 @@ impl RateLimiter {
         }
     }
 
-    /// Check if a request for `key` is permitted under the current rate limit.
     pub async fn check(&self, key: &str) -> RateLimitDecision {
         let mut map = self.buckets.lock().await;
         let now = Instant::now();
 
-        // Prevent memory leak by pruning expired keys when map grows large
         if map.len() > 5000 {
             let window = self.config.window;
             map.retain(|_, b| now.duration_since(b.window_start) < window);
             if map.len() > 10_000 {
                 let max_req = self.config.max_requests;
-                // Identify candidates to evict: prioritize oldest entries that haven't exceeded quota
+
                 let mut candidates: Vec<(String, Instant, bool)> = map
                     .iter()
                     .map(|(k, b)| (k.clone(), b.window_start, b.count >= max_req))
                     .collect();
-                // Sort so non-exceeded entries and oldest window_start come first
+
                 candidates.sort_by(|a, b| match (a.2, b.2) {
                     (false, true) => std::cmp::Ordering::Less,
                     (true, false) => std::cmp::Ordering::Greater,
@@ -162,7 +152,6 @@ impl RateLimiter {
         }
     }
 
-    /// Helper to resolve client key from request headers (`X-Forwarded-For`, `X-Real-IP`, or fallback).
     pub fn extract_client_key(req: &Request) -> String {
         Self::extract_client_key_with_fallback(req, DEFAULT_RATE_LIMIT_FALLBACK_KEY)
     }
@@ -202,7 +191,6 @@ impl RateLimiter {
         )
     }
 
-    /// Resolve client key for rate-limiting, honoring trust_forwarded_headers and trusted proxies.
     pub fn resolve_key(&self, req: &Request) -> String {
         let peer_ip = req
             .extensions()
@@ -238,7 +226,7 @@ impl RateLimiter {
                 &self.config.fallback_key,
             )
         } else {
-            // When proxy headers are explicitly untrusted, fall back strictly to peer socket address
+
             peer_ip
                 .map(|ip| ip.to_string())
                 .unwrap_or_else(|| self.config.fallback_key.clone())
@@ -270,7 +258,6 @@ where
     }
 }
 
-/// Axum middleware function for enforcing rate limits.
 pub async fn rate_limit_middleware(req: Request, next: Next) -> Response {
     let limiter = req
         .extensions()
@@ -292,11 +279,11 @@ pub async fn rate_limit_middleware(req: Request, next: Next) -> Response {
 
         if let Ok(val) = HeaderValue::from_str(&decision.retry_after_secs.to_string()) {
             headers.insert(HeaderName::from_static("retry-after"), val.clone());
-            // Standard IETF RateLimit-Reset
+
             headers.insert(HeaderName::from_static("ratelimit-reset"), val);
         }
         if let Ok(val) = HeaderValue::from_str(&decision.limit.to_string()) {
-            // IETF and legacy headers
+
             headers.insert(HeaderName::from_static("ratelimit-limit"), val.clone());
             headers.insert(HeaderName::from_static("x-ratelimit-limit"), val);
         }
@@ -348,11 +335,9 @@ mod tests {
         assert_eq!(d3.remaining, 0);
         assert!(d3.retry_after_secs >= 1);
 
-        // Different client is not blocked
         let d_b = limiter.check("client_b").await;
         assert!(d_b.allowed);
 
-        // Wait for window reset
         tokio::time::sleep(Duration::from_millis(120)).await;
         let d4 = limiter.check("client_a").await;
         assert!(d4.allowed);

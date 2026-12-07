@@ -1,12 +1,7 @@
-//! Queue / jobs — modular worker system for Syathir applications.
-//!
-//! Provides in-memory, Redis, and database-backed queues behind the unified [`Queue`] trait.
-
 #[cfg(feature = "http")]
 pub mod ui;
 #[cfg(feature = "http")]
 pub use ui::*;
-
 
 pub mod batch;
 pub mod crypto;

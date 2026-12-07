@@ -1,20 +1,14 @@
-//! ACME (Let's Encrypt) TLS configuration descriptor.
-//!
-//! Holds domain and contact email configuration used by ACME webroot challenge companions
-//! or deployment orchestrators.
-
 use std::path::PathBuf;
 
-/// Automated ACME SSL certificate configuration.
 #[derive(Debug, Clone)]
 pub struct AcmeConfig {
-    /// Domain names to request certificates for (e.g. `["example.com", "www.example.com"]`).
+
     pub domains: Vec<String>,
-    /// Contact email address sent to Let's Encrypt for certificate expiry warnings.
+
     pub contact_email: String,
-    /// Directory where issued certificates and account keys are cached on disk.
+
     pub cache_dir: PathBuf,
-    /// Whether to use Let's Encrypt production directory (true) or staging (false).
+
     pub production: bool,
 }
 
@@ -22,8 +16,7 @@ pub const DEFAULT_ACME_CACHE_DIR: &str = "storage/acme";
 pub const DEFAULT_ACME_CONTACT_EMAIL: &str = "admin@example.com";
 
 impl AcmeConfig {
-    /// Load ACME configuration from environment variables with fail-fast validation.
-    /// Requires `ACME_EMAIL` and `ACME_DOMAINS` (comma-separated).
+
     pub fn from_env() -> syathir_core::Result<Self> {
         let contact_email = syathir_core::env_required("ACME_EMAIL")?;
         let domains_str = syathir_core::env_required("ACME_DOMAINS")?;
@@ -55,13 +48,10 @@ impl AcmeConfig {
         })
     }
 
-    /// Create new ACME configuration for a primary domain and contact email.
-    /// Panics if contact_email or domain is empty.
     pub fn new(domain: impl Into<String>, contact_email: impl Into<String>) -> Self {
         Self::try_new(domain, contact_email).unwrap_or_else(|e| panic!("Invalid AcmeConfig: {e}"))
     }
 
-    /// Try to create new ACME configuration with fail-fast validation.
     pub fn try_new(domain: impl Into<String>, contact_email: impl Into<String>) -> syathir_core::Result<Self> {
         let domain = domain.into();
         let contact_email = contact_email.into();
@@ -91,19 +81,16 @@ impl AcmeConfig {
         })
     }
 
-    /// Add an alternative domain name (SAN).
     pub fn with_alt_domain(mut self, domain: impl Into<String>) -> Self {
         self.domains.push(domain.into());
         self
     }
 
-    /// Set custom cache directory for certificates.
     pub fn cache_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.cache_dir = path.into();
         self
     }
 
-    /// Use Let's Encrypt staging environment for local/staging testing.
     pub fn staging(mut self) -> Self {
         self.production = false;
         self
@@ -135,7 +122,6 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 
-/// In-memory & file-based ACME HTTP-01 key authorization storage (RFC 8555 Section 8.3).
 #[derive(Debug, Clone, Default)]
 pub struct AcmeChallengeStore {
     tokens: Arc<RwLock<HashMap<String, String>>>,
@@ -170,13 +156,13 @@ impl AcmeChallengeStore {
         if token.is_empty() || token.contains('/') || token.contains('\\') || token.contains("..") {
             return None;
         }
-        // First check in-memory tokens
+
         if let Ok(lock) = self.tokens.read() {
             if let Some(val) = lock.get(token) {
                 return Some(val.clone());
             }
         }
-        // Then check webroot on disk if configured
+
         if let Some(ref webroot) = self.webroot_dir {
             let challenge_file = webroot.join(".well-known/acme-challenge").join(token);
             if let Ok(content) = std::fs::read_to_string(challenge_file) {
@@ -186,7 +172,6 @@ impl AcmeChallengeStore {
         None
     }
 
-    /// Non-blocking async variant for HTTP handlers (uses `tokio::fs`).
     pub async fn resolve_async(&self, token: &str) -> Option<String> {
         if token.is_empty() || token.contains('/') || token.contains('\\') || token.contains("..") {
             return None;
@@ -206,7 +191,6 @@ impl AcmeChallengeStore {
     }
 }
 
-/// Create an Axum router for RFC 8555 HTTP-01 challenge responder.
 pub fn acme_challenge_router(store: AcmeChallengeStore) -> Router {
     Router::new().route(
         "/.well-known/acme-challenge/{token}",

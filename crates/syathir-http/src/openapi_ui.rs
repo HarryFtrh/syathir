@@ -1,9 +1,3 @@
-//! Interactive OpenAPI UI & Programmatic OpenAPI v3.1 Builder.
-//!
-//! Provides:
-//! - Fluent [`OpenApiBuilder`] for documenting custom manual routes & merging `.syathir` specs
-//! - One-liner mounting of Scalar & Swagger UI directly into Syathir applications.
-
 use std::collections::BTreeMap;
 
 use axum::http::{header, StatusCode};
@@ -12,7 +6,6 @@ use axum::routing::get;
 use axum::Router;
 use serde_json::{json, Map, Value};
 
-/// Location of an OpenAPI operation parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenApiParamIn {
     Path,
@@ -30,7 +23,6 @@ impl OpenApiParamIn {
     }
 }
 
-/// Parameter descriptor for an [`OpenApiOperation`].
 #[derive(Debug, Clone)]
 pub struct OpenApiParam {
     pub name: String,
@@ -54,7 +46,6 @@ impl OpenApiParam {
     }
 }
 
-/// Response descriptor for an [`OpenApiOperation`].
 #[derive(Debug, Clone)]
 pub struct OpenApiResponse {
     pub status: u16,
@@ -62,7 +53,6 @@ pub struct OpenApiResponse {
     pub json_schema: Option<Value>,
 }
 
-/// Fluent descriptor for a single HTTP route operation in OpenAPI 3.1.
 #[derive(Debug, Clone, Default)]
 pub struct OpenApiOperation {
     pub summary: String,
@@ -76,7 +66,7 @@ pub struct OpenApiOperation {
 }
 
 impl OpenApiOperation {
-    /// Create a new OpenAPI operation with a short summary.
+
     pub fn new(summary: impl Into<String>) -> Self {
         Self {
             summary: summary.into(),
@@ -99,7 +89,6 @@ impl OpenApiOperation {
         self
     }
 
-    /// Mark this operation as requiring `bearerAuth`.
     pub fn bearer_secured(mut self) -> Self {
         self.bearer_auth = true;
         self
@@ -110,7 +99,6 @@ impl OpenApiOperation {
         self
     }
 
-    /// Add a required URL path parameter (e.g. `id` of type `"string"` or `"integer"`).
     pub fn path_param(
         self,
         name: impl Into<String>,
@@ -126,7 +114,6 @@ impl OpenApiOperation {
         })
     }
 
-    /// Add a query string parameter.
     pub fn query_param(
         self,
         name: impl Into<String>,
@@ -143,13 +130,11 @@ impl OpenApiOperation {
         })
     }
 
-    /// Set an inline JSON Schema for `application/json` request body.
     pub fn json_body_schema(mut self, schema: Value) -> Self {
         self.request_body_schema = Some(schema);
         self
     }
 
-    /// Reference a named component schema (`#/components/schemas/<name>`) for the JSON request body.
     pub fn json_body_ref(mut self, schema_name: impl AsRef<str>) -> Self {
         self.request_body_schema = Some(json!({
             "$ref": format!("#/components/schemas/{}", schema_name.as_ref())
@@ -157,7 +142,6 @@ impl OpenApiOperation {
         self
     }
 
-    /// Add a documented HTTP status response with optional JSON body schema.
     pub fn response(
         mut self,
         status: u16,
@@ -172,7 +156,6 @@ impl OpenApiOperation {
         self
     }
 
-    /// Add a documented HTTP status response referencing `#/components/schemas/<name>`.
     pub fn response_ref(
         self,
         status: u16,
@@ -249,9 +232,6 @@ impl OpenApiOperation {
     }
 }
 
-/// Programmatic OpenAPI v3.1 specification builder for custom Syathir routes.
-///
-/// Can be used standalone or merged with specs generated from `schema.syathir` via [`OpenApiBuilder::merge_spec`].
 #[derive(Debug, Clone)]
 pub struct OpenApiBuilder {
     title: String,
@@ -264,7 +244,7 @@ pub struct OpenApiBuilder {
 }
 
 impl OpenApiBuilder {
-    /// Start a new OpenAPI 3.1 document.
+
     pub fn new(title: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
             title: title.into(),
@@ -290,7 +270,6 @@ impl OpenApiBuilder {
         self
     }
 
-    /// Enable standard HTTP Bearer (JWT / API token) security scheme (`bearerAuth`).
     pub fn bearer_auth(mut self) -> Self {
         self.security_schemes.insert(
             "bearerAuth".to_string(),
@@ -303,7 +282,6 @@ impl OpenApiBuilder {
         self
     }
 
-    /// Enable custom API key header security scheme (`apiKeyAuth`).
     pub fn api_key_header(mut self, header_name: impl Into<String>) -> Self {
         self.security_schemes.insert(
             "apiKeyAuth".to_string(),
@@ -316,14 +294,11 @@ impl OpenApiBuilder {
         self
     }
 
-    /// Register a reusable component JSON schema (`#/components/schemas/<name>`).
     pub fn schema(mut self, name: impl Into<String>, schema: Value) -> Self {
         self.schemas.insert(name.into(), schema);
         self
     }
 
-    /// Merge paths and component schemas from an existing OpenAPI JSON document
-    /// (for example, generated from `schema.syathir`), allowing custom manual routes to augment it.
     pub fn merge_spec(mut self, spec: &Value) -> Self {
         if let Some(paths) = spec.get("paths").and_then(Value::as_object) {
             for (path, methods_val) in paths {
@@ -350,9 +325,6 @@ impl OpenApiBuilder {
         self
     }
 
-    /// Register an operation for an arbitrary HTTP method and route path.
-    ///
-    /// Axum-style `:id` segments are automatically normalized to OpenAPI `{id}` syntax.
     pub fn route(
         mut self,
         method: &str,
@@ -385,7 +357,6 @@ impl OpenApiBuilder {
         self.route("delete", path, operation)
     }
 
-    /// Build the OpenAPI 3.1 JSON [`Value`].
     pub fn build(&self) -> Value {
         let mut info = Map::new();
         info.insert("title".to_string(), json!(self.title));
@@ -431,15 +402,10 @@ impl OpenApiBuilder {
         Value::Object(doc)
     }
 
-    /// Render the OpenAPI 3.1 specification as a pretty JSON string.
     pub fn to_json_string(&self) -> String {
         serde_json::to_string_pretty(&self.build()).unwrap_or_else(|_| "{}".to_string())
     }
 
-    /// Build an Axum [`Router`] serving:
-    /// - OpenAPI JSON spec at `spec_path` (e.g. `"/openapi.json"`)
-    /// - Interactive Scalar UI at `docs_path` (e.g. `"/docs"`)
-    /// - Swagger UI at `"{docs_path}/swagger"` (e.g. `"/docs/swagger"`)
     pub fn into_router(self, docs_path: &str, spec_path: &str) -> Router {
         let spec_json = self.to_json_string();
         let scalar_html = render_scalar_html(spec_path, &self.title);
@@ -496,9 +462,8 @@ fn normalize_openapi_path(path: &str) -> String {
         .join("/")
 }
 
-/// Render self-contained HTML for the modern [Scalar](https://github.com/scalar/scalar) API reference interface.
 pub fn render_scalar_html(spec_url_or_json: &str, title: &str) -> String {
-    // If the input is valid JSON, embed as inline data attribute; otherwise treat as spec URL
+
     let data_attr = if serde_json::from_str::<Value>(spec_url_or_json).is_ok() {
         format!(r#"data-spec='{}'"#, html_escape_attr(spec_url_or_json))
     } else {
@@ -510,7 +475,6 @@ pub fn render_scalar_html(spec_url_or_json: &str, title: &str) -> String {
         .replace("{{DATA_ATTR}}", &data_attr)
 }
 
-/// Render self-contained HTML for classic [Swagger UI](https://swagger.io/tools/swagger-ui/).
 pub fn render_swagger_html(spec_url_or_json: &str, title: &str) -> String {
     let url_config = if serde_json::from_str::<Value>(spec_url_or_json).is_ok() {
         format!("spec: {},", spec_url_or_json.replace("</", "<\\/"))
@@ -544,14 +508,12 @@ fn html_escape_attr(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// Handler serving Scalar UI.
 pub async fn scalar_handler(
     Html(html): Html<String>,
 ) -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
 }
 
-/// Handler serving Swagger UI.
 pub async fn swagger_handler(
     Html(html): Html<String>,
 ) -> Response {

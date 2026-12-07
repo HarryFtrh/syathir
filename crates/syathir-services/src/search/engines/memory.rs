@@ -1,5 +1,3 @@
-//! In-memory search engine driver for zero-infrastructure testing.
-
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
@@ -10,15 +8,14 @@ use crate::search::document::SearchDocument;
 use crate::search::engine::SearchEngine;
 use crate::search::query::{RawSearchResult, SearchQuery};
 
-/// Thread-safe in-memory search engine.
 #[derive(Clone, Default)]
 pub struct MemoryEngine {
-    // index_name -> (doc_id -> SearchDocument)
+
     indexes: Arc<RwLock<HashMap<String, HashMap<String, SearchDocument>>>>,
 }
 
 impl MemoryEngine {
-    /// Create a new in-memory search engine.
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -53,7 +50,7 @@ impl SearchEngine for MemoryEngine {
         let mut matched: Vec<SearchDocument> = docs_map
             .values()
             .filter(|doc| {
-                // 1. Multi-tenant / Location Scope check (Strict fail-closed match)
+
                 for (scope_k, scope_v) in &query.scopes {
                     match doc.scopes.get(scope_k) {
                         Some(val) if val == scope_v => {}
@@ -61,7 +58,6 @@ impl SearchEngine for MemoryEngine {
                     }
                 }
 
-                // 2. Exact attribute filter check
                 for (filter_k, filter_v) in &query.filters {
                     match doc.fields.get(filter_k) {
                         Some(val) if val == filter_v => {}
@@ -69,7 +65,6 @@ impl SearchEngine for MemoryEngine {
                     }
                 }
 
-                // 3. Keyword / full-text match (all whitespace-delimited tokens must match)
                 if tokens.is_empty() {
                     return true;
                 }
@@ -115,7 +110,6 @@ impl SearchEngine for MemoryEngine {
             .cloned()
             .collect();
 
-        // Sort if requested
         if let Some(ref sort_col) = query.sort_field {
             let asc = query.sort_ascending;
             matched.sort_by(|a, b| {

@@ -1,10 +1,3 @@
-//! Transparent AES-256-GCM at-rest encryption wrapper for any [`Driver`] (`LocalDisk`, `S3Driver`, `MemoryDisk`).
-//!
-//! Wire format: `MAGIC ("SYENC1", 6 bytes) || NONCE (12 random bytes) || CIPHERTEXT + 16-byte GCM tag`.
-//!
-//! Every `put()` generates a fresh cryptographically random 96-bit nonce via `getrandom`, ensuring
-//! semantic security (identical files produce distinct ciphertexts) and tamper detection on `get()`.
-
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use async_trait::async_trait;
@@ -16,7 +9,6 @@ use crate::storage::{resolve_storage_secret, Driver};
 const ENC_MAGIC: &[u8; 6] = b"SYENC1";
 const NONCE_LEN: usize = 12;
 
-/// Wraps any [`Driver`] with transparent AES-256-GCM encryption at rest.
 #[derive(Clone)]
 pub struct EncryptedDisk<D: Driver> {
     inner: D,
@@ -24,12 +16,11 @@ pub struct EncryptedDisk<D: Driver> {
 }
 
 impl<D: Driver> EncryptedDisk<D> {
-    /// Wrap `inner` with an explicit 256-bit key.
+
     pub fn new(inner: D, key: [u8; 32]) -> Self {
         Self { inner, key }
     }
 
-    /// Derive a domain-separated 256-bit AES-GCM key from `secret` via SHA-256.
     pub fn from_secret(inner: D, secret: &str) -> Result<Self> {
         let trimmed = secret.trim();
         if trimmed.is_empty() {
@@ -46,13 +37,11 @@ impl<D: Driver> EncryptedDisk<D> {
         Ok(Self { inner, key })
     }
 
-    /// Build an [`EncryptedDisk`] using `APP_KEY` (fail-closed in production).
     pub fn from_app_key(inner: D) -> Result<Self> {
         let secret = resolve_storage_secret()?;
         Self::from_secret(inner, &secret)
     }
 
-    /// Borrow the underlying raw driver (for inspection or testing).
     pub fn inner(&self) -> &D {
         &self.inner
     }
@@ -162,19 +151,16 @@ mod tests {
         disk.put("invoices/inv-01.pdf", plaintext).await.unwrap();
         disk.put("invoices/inv-02.pdf", plaintext).await.unwrap();
 
-        // Raw bytes in backing store must NOT equal plaintext and must differ per nonce
         let raw1 = disk.inner().get("invoices/inv-01.pdf").await.unwrap();
         let raw2 = disk.inner().get("invoices/inv-02.pdf").await.unwrap();
         assert_ne!(raw1, plaintext);
         assert_ne!(raw1, raw2);
         assert_eq!(&raw1[..6], b"SYENC1");
 
-        // Transparent decrypt returns exact plaintext & O(1) size matches plaintext length
         assert_eq!(disk.size("invoices/inv-01.pdf").await.unwrap(), plaintext.len() as u64);
         let dec = disk.get("invoices/inv-01.pdf").await.unwrap();
         assert_eq!(dec, plaintext);
 
-        // Tampering a single byte must fail GCM authentication
         let mut tampered = raw1;
         let last = tampered.len() - 1;
         tampered[last] ^= 0xFF;

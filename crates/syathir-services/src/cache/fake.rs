@@ -1,5 +1,3 @@
-//! Testing fake for Syathir Cache (`CacheFake` / `Cache::fake()`).
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +7,6 @@ use crate::cache::driver::CacheDriver;
 use crate::cache::drivers::MemoryDriver;
 use crate::cache::manager::Cache;
 
-/// Cache testing fake allowing assertions on cache interactions.
 #[derive(Clone)]
 pub struct CacheFake {
     cache: Cache,
@@ -24,13 +21,12 @@ impl Default for CacheFake {
 }
 
 impl CacheFake {
-    /// Create a new Cache testing fake wrapping an in-memory driver.
+
     pub fn new() -> Self {
         let driver = Arc::new(MemoryDriver::new());
         Self::with_driver(driver)
     }
 
-    /// Create a fake tracking operations over a specific driver.
     pub fn with_driver(driver: Arc<dyn CacheDriver>) -> Self {
         let cache = Cache::new(driver);
         Self {
@@ -40,12 +36,10 @@ impl CacheFake {
         }
     }
 
-    /// Retrieve the underlying configured [`Cache`].
     pub fn cache(&self) -> &Cache {
         &self.cache
     }
 
-    /// Store an item in the cache and record the write operation.
     pub async fn put<T: serde::Serialize>(
         &self,
         key: &str,
@@ -57,14 +51,12 @@ impl CacheFake {
         self.cache.put(key, value, ttl).await
     }
 
-    /// Remove an item from the cache and record the forget operation.
     pub async fn forget(&self, key: &str) -> syathir_core::Result<bool> {
         let mut forgets = self.forgets.write().await;
         forgets.push(key.to_string());
         self.cache.forget(key).await
     }
 
-    /// Assert that the given key exists in the cache.
     pub async fn assert_has(&self, key: &str) {
         assert!(
             self.cache.has(key).await,
@@ -72,7 +64,6 @@ impl CacheFake {
         );
     }
 
-    /// Assert that the given key does NOT exist in the cache.
     pub async fn assert_missing(&self, key: &str) {
         assert!(
             !self.cache.has(key).await,
@@ -80,7 +71,6 @@ impl CacheFake {
         );
     }
 
-    /// Assert that the given key was written to the cache.
     pub async fn assert_written(&self, key: &str) {
         let puts = self.puts.read().await;
         assert!(
@@ -89,7 +79,6 @@ impl CacheFake {
         );
     }
 
-    /// Assert that the given key was written to the cache exactly `times` times.
     pub async fn assert_written_times(&self, key: &str, times: usize) {
         let puts = self.puts.read().await;
         let actual = puts.get(key).copied().unwrap_or(0);
@@ -99,7 +88,6 @@ impl CacheFake {
         );
     }
 
-    /// Assert that the given key was forgotten from the cache.
     pub async fn assert_forgotten(&self, key: &str) {
         let forgets = self.forgets.read().await;
         assert!(
@@ -108,7 +96,6 @@ impl CacheFake {
         );
     }
 
-    /// Assert that no writes were performed on the cache.
     pub async fn assert_nothing_written(&self) {
         let puts = self.puts.read().await;
         assert!(

@@ -1,14 +1,3 @@
-//! Catalog bounded context — modular monolith example.
-//!
-//! Demonstrates:
-//! - SeaORM ActiveModel insert (parameterized, no SQL injection)
-//! - `app.require::<T>()` — zero-field Module, deps resolved from App
-//! - Single `CatalogService` instance registered once in `register()`,
-//!   shared to HTTP handlers via Axum `Extension`
-//! - `CatalogContract` — public surface for cross-module calls
-//! - Cache-aside with `Cache::remember`
-//! - Domain event dispatch via `EventBus`
-
 pub mod contract;
 pub mod entity;
 pub mod seeder;
@@ -20,8 +9,6 @@ use syathir::prelude::*;
 
 use contract::{CatalogContract, ProductSummary};
 
-// ─── Request / Response DTOs ──────────────────────────────────────────────────
-
 #[derive(Clone, serde::Serialize, serde::Deserialize, validator::Validate)]
 pub struct CreateProductRequest {
     #[validate(length(min = 3, message = "Product name must be at least 3 characters"))]
@@ -32,7 +19,6 @@ pub struct CreateProductRequest {
     pub stock: i64,
 }
 
-/// Full product record returned to API clients.
 #[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct ProductRecord {
     pub id: i64,
@@ -40,8 +26,6 @@ pub struct ProductRecord {
     pub price: i64,
     pub stock: i64,
 }
-
-// ─── Domain Events ────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
 pub struct ProductCreatedEvent {
@@ -55,10 +39,6 @@ impl syathir::event::Event for ProductCreatedEvent {
     }
 }
 
-// ─── Service ──────────────────────────────────────────────────────────────────
-
-/// Domain service for the Catalog bounded context.
-/// Holds all cross-cutting infrastructure deps as `Arc<T>` — cheap to clone.
 #[derive(Clone)]
 pub struct CatalogService {
     db: Db,
@@ -71,7 +51,6 @@ impl CatalogService {
         Self { db, cache, event_bus }
     }
 
-    /// Insert a product using Syathir Native Record — fully parameterized, zero SQL injection risk.
     pub async fn create_product(
         &self,
         req: CreateProductRequest,
@@ -91,13 +70,11 @@ impl CatalogService {
             stock: req.stock,
         };
 
-        // Invalidate list cache after insert so next list read fetches fresh data
         let _ = self
             .cache
             .forget("catalog:all_products")
             .await;
 
-        // Dispatch domain event — other modules can listen without direct coupling
         let _ = self
             .event_bus
             .dispatch(ProductCreatedEvent {
@@ -109,7 +86,6 @@ impl CatalogService {
         Ok(product)
     }
 
-    /// List all products with cache-aside (30 s TTL).
     pub async fn list_products(&self) -> syathir::core::Result<Vec<ProductRecord>> {
         self.cache
             .remember("catalog:all_products", std::time::Duration::from_secs(30), {
@@ -135,8 +111,6 @@ impl CatalogService {
     }
 }
 
-// ─── CatalogContract impl ─────────────────────────────────────────────────────
-
 #[async_trait::async_trait]
 impl CatalogContract for CatalogService {
     async fn get_product(&self, id: i64) -> Option<ProductSummary> {
@@ -161,8 +135,6 @@ impl CatalogContract for CatalogService {
             .unwrap_or(0)
     }
 }
-
-// ─── HTTP Handlers ────────────────────────────────────────────────────────────
 
 async fn handle_create_product(
     Extension(service): Extension<Arc<CatalogService>>,
@@ -190,15 +162,6 @@ async fn handle_list_products(
     Ok(Json(serde_json::json!({ "status": "success", "data": items })))
 }
 
-// ─── Module ───────────────────────────────────────────────────────────────────
-
-/// Catalog bounded context.
-///
-/// Dependencies (`Db`, `Cache`, `EventBus`) are resolved from the App
-/// ServiceContainer via `app.require::<T>()` — no manual wiring needed.
-///
-/// The `CatalogService` is instantiated exactly once during `register()`,
-/// cached in `service: OnceCell<Arc<CatalogService>>`, and layered onto `routes()`.
 #[derive(Default)]
 pub struct CatalogModule {
     service: std::sync::OnceLock<Arc<CatalogService>>,
@@ -219,13 +182,8 @@ impl Module for CatalogModule {
         "/catalog"
     }
 
-    /// Phase 1 — instantiate CatalogService ONCE and register it into the
-    /// ServiceContainer AND cache it for the routes layer.
-    ///
-    /// Also exposes `CatalogContract` so other modules can depend on the
-    /// Catalog domain without importing its internals.
     fn register(&self, app: &mut App) {
-        // Resolve pre-wired framework services — panics at boot if not wired (fail-fast)
+
         let db: Db = app.require::<Db>().as_ref().clone();
         let cache: Cache = app.require::<Cache>().as_ref().clone();
         let event_bus: EventBus = app.require::<EventBus>().as_ref().clone();
@@ -233,12 +191,10 @@ impl Module for CatalogModule {
         let service = Arc::new(CatalogService::new(db, cache, event_bus));
         let _ = self.service.set(service.clone());
 
-        // Single registration — ServiceContainer and contract share this exact instance
         app.provide(service.clone());
         app.provide_contract::<dyn CatalogContract>(service);
     }
 
-    /// Phase 2 — routes reference the same service instance via Axum Extension.
     fn routes(&self) -> Router {
         let mut r = Router::new().route(
             "/products",

@@ -1,5 +1,3 @@
-//! Database-backed persistent queue driver via Syathir ORM.
-
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
@@ -38,12 +36,10 @@ impl DatabaseQueue {
         }
     }
 
-    /// Construct a `DatabaseQueue` directly from a [`syathir_orm::Db`] handle.
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self::new(db.conn.clone())
     }
 
-    /// Try to initialize DatabaseQueue from environment (`QUEUE_NAME`, `QUEUE_TABLE`).
     pub fn try_from_env(db: syathir_orm::DatabaseConnection) -> Result<Self> {
         let queue_name = syathir_core::env_or("QUEUE_NAME", syathir_core::config::DEFAULT_QUEUE_NAME);
         let table_name = syathir_core::env_or("QUEUE_TABLE", syathir_core::config::DEFAULT_QUEUE_TABLE_NAME);
@@ -82,7 +78,6 @@ impl DatabaseQueue {
         &self.table_name
     }
 
-    /// Automatically ensure the job queue table and indexes exist.
     pub async fn ensure_table(&self) -> Result<()> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
@@ -98,9 +93,7 @@ impl DatabaseQueue {
             syathir_orm::DatabaseBackend::Postgres => "BIGINT",
             _ => "INTEGER",
         };
-        // Executed as separate statements: Postgres rejects multiple commands inside a
-        // single prepared statement ("cannot insert multiple commands into a prepared statement"),
-        // while MySQL rejects `CREATE INDEX IF NOT EXISTS` (so MySQL declares the index inline).
+
         let failed_table_ddl = format!(
             "CREATE TABLE IF NOT EXISTS {table}_failed (
                 id VARCHAR(64) PRIMARY KEY,
@@ -167,10 +160,6 @@ impl DatabaseQueue {
         self.push_payload_conn(&self.db, name, payload, max_retries).await
     }
 
-    /// Push a job payload within an active database connection or transaction.
-    ///
-    /// Essential for the **Transactional Outbox Pattern**, ensuring business mutations
-    /// and background job dispatches succeed or roll back atomically together.
     pub async fn push_payload_conn<C: syathir_orm::ConnectionTrait>(
         &self,
         conn: &C,
@@ -182,7 +171,6 @@ impl DatabaseQueue {
             .await
     }
 
-    /// Push a job payload with an optional delay in milliseconds within an active connection/transaction.
     pub async fn push_payload_delay_conn<C: syathir_orm::ConnectionTrait>(
         &self,
         conn: &C,
@@ -194,8 +182,7 @@ impl DatabaseQueue {
         use syathir_orm::Statement;
         let now = current_timestamp_ms() as i64;
         let available_at = (current_timestamp_ms().saturating_add(delay_ms)) as i64;
-        // Lexicographically sortable id (`job-<ms>-<seq>-<rand>`) so `ORDER BY available_at, id`
-        // yields FIFO order. A bare UUIDv4 id made the dequeue order effectively random.
+
         let seq = JOB_COUNTER.fetch_add(1, Ordering::SeqCst) % 10_000_000_000;
         let id = format!("job-{now:013}-{seq:010}-{}", &Uuid::new_v4().simple().to_string()[..12]);
         let backend = conn.get_database_backend();
@@ -231,22 +218,6 @@ impl DatabaseQueue {
         Ok(id)
     }
 
-    /// Transactional Outbox: atomically push a Job within an active database transaction.
-    ///
-    /// The job row is written through `tx`, so it becomes visible to workers only if the
-    /// transaction commits; a rollback discards it together with the business mutation.
-    ///
-    /// ```no_run
-    /// # use syathir_services::queue::{DatabaseQueue, Job};
-    /// # use syathir_orm::TransactionTrait;
-    /// # async fn demo(db: syathir_orm::DatabaseConnection, job: Box<dyn Job>) -> syathir_core::Result<()> {
-    /// let queue = DatabaseQueue::new(db.clone());
-    /// let tx = db.begin().await.map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
-    /// // ... business writes through `&tx` ...
-    /// queue.push_in_tx(&tx, job).await?;
-    /// tx.commit().await.map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
-    /// # Ok(()) }
-    /// ```
     pub async fn push_in_tx(
         &self,
         tx: &syathir_orm::DatabaseTransaction,
@@ -282,8 +253,6 @@ impl DatabaseQueue {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
 
-        // MySQL does not support `UPDATE ... RETURNING` or target-table subqueries inside UPDATE;
-        // use an explicit transaction with `SELECT ... FOR UPDATE SKIP LOCKED` + `UPDATE`.
         if backend == syathir_orm::DatabaseBackend::MySql {
             let map_err =
                 |e: syathir_orm::DbErr| SyathirError::Database(format!("Failed to pop MySQL job: {e}"));
@@ -426,7 +395,6 @@ impl DatabaseQueue {
         }
     }
 
-    /// Acknowledge that a job was processed successfully by removing it from the queue table.
     pub async fn ack(&self, id: &str) -> Result<()> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
@@ -447,13 +415,11 @@ impl DatabaseQueue {
         Ok(())
     }
 
-    /// Mark a job as failed, releasing the reservation with exponential backoff or evicting if attempts are exhausted.
     pub async fn fail(&self, id: &str, error: &str, delay_ms: Option<u64>) -> Result<()> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
 
-        // Check if max_attempts is exceeded
         let query_sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => {
                 format!("SELECT attempts, max_attempts FROM {table} WHERE id = $1")
@@ -465,7 +431,7 @@ impl DatabaseQueue {
             let attempts: i64 = row.try_get("", "attempts").unwrap_or(0);
             let max_attempts: i64 = row.try_get("", "max_attempts").unwrap_or(1);
             if attempts >= max_attempts {
-                // Permanently exhausted — move to the dead-letter table.
+
                 return match self.move_to_failed(id, error).await {
                     Ok(()) => Ok(()),
                     Err(e) => {
@@ -511,7 +477,6 @@ impl DatabaseQueue {
         Ok(())
     }
 
-    /// Atomically move a job from the active table into `{table}_failed`, recording `error`.
     async fn move_to_failed(&self, id: &str, error: &str) -> Result<()> {
         use syathir_orm::{Statement, TransactionTrait};
         let backend = self.db.get_database_backend();
@@ -558,7 +523,6 @@ impl DatabaseQueue {
         Ok(())
     }
 
-    /// List dead-lettered jobs for this queue (most recent first).
     pub async fn failed_jobs(&self, limit: u64) -> Result<Vec<FailedJob>> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
@@ -617,8 +581,6 @@ impl DatabaseQueue {
             .collect()
     }
 
-    /// Re-enqueue a dead-lettered job with its attempt counter reset.
-    /// Returns `false` if no failed job with this id exists.
     pub async fn retry_failed(&self, id: &str) -> Result<bool> {
         use syathir_orm::{Statement, TransactionTrait};
         let backend = self.db.get_database_backend();
@@ -670,7 +632,6 @@ impl DatabaseQueue {
         &self.db
     }
 
-    /// Flush all permanently failed jobs from the dead-letter table and return the number of removed jobs.
     pub async fn flush_failed(&self) -> Result<u64> {
         use syathir_orm::Statement;
         let backend = self.db.get_database_backend();
@@ -695,8 +656,6 @@ impl DatabaseQueue {
         Ok(res.rows_affected())
     }
 
-    /// Prune failed jobs from the dead-letter table older than `older_than_ms`.
-    /// Returns the number of pruned jobs.
     pub async fn prune_failed(&self, older_than_ms: u64) -> Result<u64> {
         use syathir_orm::Statement;
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
@@ -922,4 +881,3 @@ impl Queue for DatabaseQueue {
         DatabaseQueue::fail(self, job_id, error, retry_delay_ms).await
     }
 }
-

@@ -1,59 +1,43 @@
-//! W3C Distributed Tracing and Context Propagation standards.
-//!
-//! Complies with official W3C specifications:
-//! - W3C Trace Context: <https://www.w3.org/TR/trace-context/>
-//! - W3C Baggage: <https://www.w3.org/TR/baggage/>
-
 use serde::{Deserialize, Serialize};
 
-/// HTTP header name for W3C Distributed Tracing `traceparent` specification.
 pub const HEADER_TRACEPARENT: &str = "traceparent";
 
-/// HTTP header name for W3C Distributed Tracing `tracestate` specification.
 pub const HEADER_TRACESTATE: &str = "tracestate";
 
-/// HTTP header name for W3C Distributed Tracing `baggage` specification.
 pub const HEADER_BAGGAGE: &str = "baggage";
 
-/// Legacy de-facto header name for request correlation.
 pub const HEADER_REQUEST_ID: &str = "x-request-id";
 
-/// W3C Trace Context (W3C Recommendation for Distributed Tracing).
-///
-/// Format: `version-traceid-parentid-traceflags` (e.g. `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct W3cTraceContext {
-    /// 2-hex character version (currently "00").
+
     pub version: String,
-    /// 32-hex character distributed trace identifier.
+
     pub trace_id: String,
-    /// 16-hex character parent span identifier (if received from upstream).
+
     pub parent_id: Option<String>,
-    /// 16-hex character current hop span identifier.
+
     pub span_id: String,
-    /// 8-bit trace flags (bit 0x01 indicates sampled).
+
     pub trace_flags: u8,
-    /// Optional comma-separated vendor-specific routing state (tracestate).
+
     pub tracestate: Option<String>,
 }
 
 impl W3cTraceContext {
-    /// Return the 32-character hexadecimal trace ID.
+
     pub fn trace_id(&self) -> &str {
         &self.trace_id
     }
 
-    /// Return the 16-character hexadecimal span ID of this server hop.
     pub fn span_id(&self) -> &str {
         &self.span_id
     }
 
-    /// Return true if the sampled flag (0x01) is set.
     pub fn is_sampled(&self) -> bool {
         (self.trace_flags & 0x01) != 0
     }
 
-    /// Format to W3C `traceparent` header string: `00-{trace_id}-{span_id}-{trace_flags:02x}`.
     pub fn to_traceparent(&self) -> String {
         format!(
             "{}-{}-{}-{:02x}",
@@ -61,9 +45,6 @@ impl W3cTraceContext {
         )
     }
 
-    /// Parse an incoming `traceparent` header according to the W3C specification.
-    ///
-    /// Validates version, lengths, non-all-zero constraints, and assigns a new span ID for this hop.
     pub fn parse(traceparent: &str, tracestate: Option<&str>) -> Option<Self> {
         let parts: Vec<&str> = traceparent.trim().split('-').collect();
         if parts.len() != 4 {
@@ -75,7 +56,6 @@ impl W3cTraceContext {
         let parent_id = parts[2];
         let flags = parts[3];
 
-        // Version: 2 hex chars, cannot be ff
         if version.len() != 2
             || !version.chars().all(|c| c.is_ascii_hexdigit())
             || version.eq_ignore_ascii_case("ff")
@@ -83,7 +63,6 @@ impl W3cTraceContext {
             return None;
         }
 
-        // Trace ID: 32 hex chars, cannot be all zeros
         if trace_id.len() != 32
             || !trace_id.chars().all(|c| c.is_ascii_hexdigit())
             || trace_id == "00000000000000000000000000000000"
@@ -91,7 +70,6 @@ impl W3cTraceContext {
             return None;
         }
 
-        // Parent ID: 16 hex chars, cannot be all zeros
         if parent_id.len() != 16
             || !parent_id.chars().all(|c| c.is_ascii_hexdigit())
             || parent_id == "0000000000000000"
@@ -99,13 +77,11 @@ impl W3cTraceContext {
             return None;
         }
 
-        // Flags: 2 hex chars
         if flags.len() != 2 || !flags.chars().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
         let trace_flags = u8::from_str_radix(flags, 16).ok()?;
 
-        // Generate a fresh 16-hex span_id for this hop
         let rand_val = uuid::Uuid::new_v4().as_u128() as u64;
         let span_id = format!("{:016x}", if rand_val == 0 { 1 } else { rand_val });
 
@@ -119,7 +95,6 @@ impl W3cTraceContext {
         })
     }
 
-    /// Generate a fresh root W3C Trace Context.
     pub fn new_root() -> Self {
         let trace_val = uuid::Uuid::new_v4().as_u128();
         let trace_id = format!("{:032x}", if trace_val == 0 { 1 } else { trace_val });
@@ -131,15 +106,11 @@ impl W3cTraceContext {
             trace_id,
             parent_id: None,
             span_id,
-            trace_flags: 0x01, // default sampled
+            trace_flags: 0x01,
             tracestate: None,
         }
     }
 
-    /// Spawn a downstream child context for outbound HTTP/RPC hops.
-    ///
-    /// Preserves `trace_id`, sets `parent_id` to the current `span_id`, generates a fresh
-    /// downstream `span_id`, and retains flags and tracestate.
     pub fn child(&self) -> Self {
         let span_val = uuid::Uuid::new_v4().as_u128() as u64;
         let child_span_id = format!("{:016x}", if span_val == 0 { 1 } else { span_val });
@@ -155,24 +126,19 @@ impl W3cTraceContext {
     }
 }
 
-/// W3C Baggage key-value context container (<https://www.w3.org/TR/baggage/>).
-///
-/// Propagates user-defined or cross-cutting contextual key-value pairs across distributed
-/// service boundaries.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct W3cBaggage {
     entries: Vec<(String, String)>,
 }
 
 impl W3cBaggage {
-    /// Create empty baggage.
+
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
         }
     }
 
-    /// Retrieve a baggage value by key (case-sensitive as per W3C specification).
     pub fn get(&self, key: &str) -> Option<&str> {
         self.entries
             .iter()
@@ -180,7 +146,6 @@ impl W3cBaggage {
             .map(|(_, v)| v.as_str())
     }
 
-    /// Insert or overwrite a baggage key-value pair.
     pub fn insert(&mut self, key: impl Into<String>, value: impl Into<String>) {
         let key_str = key.into();
         let val_str = value.into();
@@ -191,7 +156,6 @@ impl W3cBaggage {
         }
     }
 
-    /// Remove a baggage key.
     pub fn remove(&mut self, key: &str) -> Option<String> {
         if let Some(pos) = self.entries.iter().position(|(k, _)| k == key) {
             Some(self.entries.remove(pos).1)
@@ -200,24 +164,18 @@ impl W3cBaggage {
         }
     }
 
-    /// Return true if no baggage entries exist.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// Number of baggage entries.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Iterate over key-value pairs.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.entries.iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
 
-    /// Parse from an incoming `baggage` HTTP header value.
-    ///
-    /// Ignores optional properties (`;prop=val`) as allowed by W3C baggage specification.
     pub fn parse(header: &str) -> Self {
         let mut baggage = Self::new();
         for item in header.split(',') {
@@ -225,7 +183,7 @@ impl W3cBaggage {
             if item.is_empty() {
                 continue;
             }
-            // Strip metadata properties after ';'
+
             let key_val = item.split(';').next().unwrap_or("").trim();
             if let Some((k, v)) = key_val.split_once('=') {
                 let k = k.trim();
@@ -238,7 +196,6 @@ impl W3cBaggage {
         baggage
     }
 
-    /// Serialize to W3C `baggage` header value: `key1=val1,key2=val2`.
     pub fn to_header_value(&self) -> String {
         self.entries
             .iter()
@@ -277,11 +234,10 @@ mod tests {
         assert!(ctx.is_sampled());
         assert_eq!(ctx.tracestate.as_deref(), Some("rojo=1,congo=2"));
 
-        // Invalid: ff version
         assert!(W3cTraceContext::parse("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", None).is_none());
-        // Invalid: all zero trace id
+
         assert!(W3cTraceContext::parse("00-00000000000000000000000000000000-00f067aa0ba902b7-01", None).is_none());
-        // Invalid: all zero parent id
+
         assert!(W3cTraceContext::parse("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01", None).is_none());
     }
 

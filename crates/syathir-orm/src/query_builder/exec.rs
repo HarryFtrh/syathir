@@ -8,7 +8,7 @@ use syathir_core::{Result, SyathirError};
 use super::{validate_ident, KeysetPage, Page, QueryBuilder, SimplePage, MAX_PER_PAGE};
 
 impl<'a> QueryBuilder<'a> {
-    /// Execute `SELECT` and return raw [`QueryResult`] rows.
+
     pub async fn rows(self) -> Result<Vec<QueryResult>> {
         self.rows_ref().await
     }
@@ -31,7 +31,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(row.and_then(|r| r.i64("cnt")).unwrap_or(0))
     }
 
-    /// Execute `SELECT` and deserialize all rows into `Vec<T>`.
     pub async fn get<T: FromQueryResult>(self) -> Result<Vec<T>> {
         let rows = self.rows().await?;
         rows.iter()
@@ -39,27 +38,23 @@ impl<'a> QueryBuilder<'a> {
             .collect()
     }
 
-    /// Execute `SELECT` and decode all rows into any `#[derive(FromRow)]` or `#[derive(Record)]` DTO.
     pub async fn get_as<T: crate::record::FromRow>(self) -> Result<Vec<T>> {
         let rows = self.rows().await?;
         rows.iter().map(T::from_row).collect()
     }
 
-    /// Execute `SELECT ... LIMIT 1` and decode into `Option<T>` using [`crate::record::FromRow`].
     pub async fn first_as<T: crate::record::FromRow>(mut self) -> Result<Option<T>> {
         self.limit_val = Some(1);
         let mut items = self.get_as::<T>().await?;
         Ok(items.pop())
     }
 
-    /// Execute `SELECT ... LIMIT 1` using [`crate::record::FromRow`], returning `NotFound` if empty.
     pub async fn first_or_fail_as<T: crate::record::FromRow>(self) -> Result<T> {
         self.first_as::<T>()
             .await?
             .ok_or_else(|| SyathirError::NotFound("Record not found".to_string()))
     }
 
-    /// Execute a paginated query decoded via [`crate::record::FromRow`] (ideal for `JOIN` / `GROUP BY` DTOs).
     pub async fn paginate_as<T: crate::record::FromRow>(
         mut self,
         page: u64,
@@ -75,7 +70,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(Page::new(items?, total, safe_page, safe_per_page))
     }
 
-    /// Fetch a single column across all matching rows as `Vec<T>` (e.g. `pluck::<String>("id")`).
     pub async fn pluck<T: TryGetable>(mut self, col: &str) -> Result<Vec<T>> {
         let _ = validate_ident(col)?;
         let alias = col.trim().rsplit('.').next().unwrap_or(col.trim()).to_string();
@@ -95,7 +89,6 @@ impl<'a> QueryBuilder<'a> {
             .collect()
     }
 
-    /// Fetch a single scalar column value from the first matching row (`LIMIT 1`).
     pub async fn value<T: TryGetable>(mut self, col: &str) -> Result<Option<T>> {
         let _ = validate_ident(col)?;
         let alias = col.trim().rsplit('.').next().unwrap_or(col.trim()).to_string();
@@ -116,9 +109,6 @@ impl<'a> QueryBuilder<'a> {
         }
     }
 
-    /// Process matching rows in fixed-size memory-safe batches (`LIMIT size OFFSET ...`).
-    ///
-    /// Stops early if `handler` returns `Ok(false)`. Returns the total number of rows processed.
     pub async fn chunk<F, Fut>(mut self, size: u64, mut handler: F) -> Result<u64>
     where
         F: FnMut(Vec<QueryResult>) -> Fut,
@@ -145,10 +135,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(total)
     }
 
-    /// Process matching rows in O(1) keyset batches (`WHERE <id_col> > last_id ORDER BY <id_col> ASC LIMIT size`).
-    ///
-    /// Unlike `OFFSET`-based [`Self::chunk`], `chunk_by_id` maintains constant performance on
-    /// millions of rows and never skips rows under concurrent inserts/deletes.
     pub async fn chunk_by_id<F, Fut>(
         mut self,
         id_col: &str,
@@ -209,21 +195,18 @@ impl<'a> QueryBuilder<'a> {
         Ok(total)
     }
 
-    /// Execute `SELECT ... LIMIT 1` and deserialize into `Option<T>`.
     pub async fn first<T: FromQueryResult>(mut self) -> Result<Option<T>> {
         self.limit_val = Some(1);
         let mut items = self.get::<T>().await?;
         Ok(items.pop())
     }
 
-    /// Execute `SELECT ... LIMIT 1`, returning [`SyathirError::NotFound`] if no row matches.
     pub async fn first_or_fail<T: FromQueryResult>(self) -> Result<T> {
         self.first::<T>()
             .await?
             .ok_or_else(|| SyathirError::NotFound("Record not found".to_string()))
     }
 
-    /// Find a single record by primary key column value.
     pub async fn find<T: FromQueryResult>(
         self,
         pk_col: &str,
@@ -232,7 +215,6 @@ impl<'a> QueryBuilder<'a> {
         self.where_eq(pk_col, id).first::<T>().await
     }
 
-    /// Find a single record by primary key column value, or return [`SyathirError::NotFound`].
     pub async fn find_or_fail<T: FromQueryResult>(
         self,
         pk_col: &str,
@@ -241,7 +223,6 @@ impl<'a> QueryBuilder<'a> {
         self.where_eq(pk_col, id).first_or_fail::<T>().await
     }
 
-    /// Execute a paginated query (`1`-based `page`, hard-capped to [`MAX_PER_PAGE`]), returning [`Page<T>`].
     pub async fn paginate<T: FromQueryResult>(
         mut self,
         page: u64,
@@ -260,7 +241,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(Page::new(items?, total, safe_page, safe_per_page))
     }
 
-    /// Lightweight Prev/Next pagination (`LIMIT per_page + 1`, no `SELECT COUNT(*)`).
     pub async fn simple_paginate<T: FromQueryResult>(
         mut self,
         page: u64,
@@ -269,7 +249,7 @@ impl<'a> QueryBuilder<'a> {
         let safe_page = page.max(1);
         let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
         self.limit_val = Some(safe_per_page + 1);
-        self.offset_val = Some((safe_page - 1) * safe_per_page);
+        self.offset_val = Some(safe_page.saturating_sub(1).saturating_mul(safe_per_page));
         let mut items = self.get::<T>().await?;
         let has_more = items.len() as u64 > safe_per_page;
         if has_more {
@@ -283,8 +263,6 @@ impl<'a> QueryBuilder<'a> {
         })
     }
 
-    /// O(1) keyset / infinite-scroll pagination (newest first: `WHERE col < after ORDER BY col DESC LIMIT per_page + 1`).
-    /// Zero `OFFSET` and zero `COUNT(*)` — stays fast even on multi-million-row tables.
     pub async fn cursor_paginate<T, K, F>(
         mut self,
         cursor_col: &str,
@@ -320,17 +298,14 @@ impl<'a> QueryBuilder<'a> {
         })
     }
 
-    /// Count matching rows (`SELECT COUNT(*) AS cnt`).
     pub async fn count(self) -> Result<i64> {
         self.count_ref().await
     }
 
-    /// Returns `true` if at least one matching row exists.
     pub async fn exists(self) -> Result<bool> {
         Ok(self.count().await? > 0)
     }
 
-    /// Compute `SUM(col)` as `f64` (returns `0.0` if no matching rows).
     pub async fn sum(self, col: &str) -> Result<f64> {
         let c = validate_ident(col)?;
         let backend = self.conn.backend();
@@ -342,7 +317,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(row.and_then(|r| r.f64("agg_val")).unwrap_or(0.0))
     }
 
-    /// Compute `AVG(col)` as `Option<f64>`.
     pub async fn avg(self, col: &str) -> Result<Option<f64>> {
         let c = validate_ident(col)?;
         let backend = self.conn.backend();
@@ -354,7 +328,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(row.and_then(|r| r.f64("agg_val")))
     }
 
-    /// Compute `MIN(col)` decoded into `Option<T>`.
     pub async fn min<T: TryGetable>(self, col: &str) -> Result<Option<T>> {
         let c = validate_ident(col)?;
         let backend = self.conn.backend();
@@ -371,7 +344,6 @@ impl<'a> QueryBuilder<'a> {
         }
     }
 
-    /// Compute `MAX(col)` decoded into `Option<T>`.
     pub async fn max<T: TryGetable>(self, col: &str) -> Result<Option<T>> {
         let c = validate_ident(col)?;
         let backend = self.conn.backend();
@@ -388,7 +360,6 @@ impl<'a> QueryBuilder<'a> {
         }
     }
 
-    /// Atomically increment a numeric column (`UPDATE table SET col = col + amount WHERE ...`).
     pub async fn increment(self, col: &str, amount: i64) -> Result<u64> {
         let backend = self.conn.backend();
         let table = validate_ident(&self.table)?;
@@ -404,7 +375,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(res.rows_affected())
     }
 
-    /// Atomically decrement a numeric column (`UPDATE table SET col = col - amount WHERE ...`).
     pub async fn decrement(self, col: &str, amount: i64) -> Result<u64> {
         let backend = self.conn.backend();
         let table = validate_ident(&self.table)?;
@@ -420,8 +390,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(res.rows_affected())
     }
 
-    /// Bulk multi-row `INSERT INTO table (cols...) VALUES (...), (...), ...`.
-    /// Returns `0` immediately without executing a query if `rows` is empty.
     pub async fn insert_many(self, columns: &[&str], rows: &[Vec<Value>]) -> Result<u64> {
         if rows.is_empty() {
             return Ok(0);
@@ -468,8 +436,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(res.rows_affected())
     }
 
-    /// Cross-backend `UPSERT` (`ON CONFLICT (...) DO UPDATE SET ...` on Postgres/SQLite,
-    /// `ON DUPLICATE KEY UPDATE ...` on MySQL). If `update_cols` is empty, performs `DO NOTHING`.
     pub async fn upsert(
         self,
         fields: &[(&str, Value)],
@@ -553,7 +519,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(res.rows_affected())
     }
 
-    /// Insert a new row from `(column, Value)` pairs and return `rows_affected`.
     pub async fn insert(self, fields: &[(&str, Value)]) -> Result<u64> {
         if fields.is_empty() {
             return Err(SyathirError::Validation("Insert requires at least 1 field".into()));
@@ -580,9 +545,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(res.rows_affected())
     }
 
-    /// Insert a new row and return its generated `i64` primary key.
-    ///
-    /// Uses `RETURNING <pk_col>` on PostgreSQL and `last_insert_id` on SQLite/MySQL.
     pub async fn insert_returning_id(
         self,
         fields: &[(&str, Value)],
@@ -631,8 +593,6 @@ impl<'a> QueryBuilder<'a> {
         }
     }
 
-    /// Insert a new row and return the inserted [`QueryResult`] row via `RETURNING *`.
-    /// Works on PostgreSQL and SQLite 3.35+ (ideal for UUID primary keys and DB defaults).
     pub async fn insert_returning_row(self, fields: &[(&str, Value)]) -> Result<QueryResult> {
         if fields.is_empty() {
             return Err(SyathirError::Validation(
@@ -660,7 +620,6 @@ impl<'a> QueryBuilder<'a> {
             .ok_or_else(|| SyathirError::Database("INSERT RETURNING * returned no row".into()))
     }
 
-    /// Upsert a row and return the resulting [`QueryResult`] row via `RETURNING *` (PostgreSQL / SQLite).
     pub async fn upsert_returning_row(
         self,
         fields: &[(&str, Value)],
@@ -717,7 +676,6 @@ impl<'a> QueryBuilder<'a> {
             .await
     }
 
-    /// Update matching rows from `(column, Value)` pairs and return `rows_affected`.
     pub async fn update(self, fields: &[(&str, Value)]) -> Result<u64> {
         if fields.is_empty() {
             return Err(SyathirError::Validation("Update requires at least 1 field".into()));
@@ -744,8 +702,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(res.rows_affected())
     }
 
-    /// Update matching rows and return all updated [`QueryResult`] rows via `RETURNING *`
-    /// (PostgreSQL / SQLite 3.35+).
     pub async fn update_returning_rows(
         self,
         fields: &[(&str, Value)],
@@ -778,7 +734,6 @@ impl<'a> QueryBuilder<'a> {
             .await
     }
 
-    /// Soft-delete matching rows by setting `deleted_col = CURRENT_TIMESTAMP`.
     pub async fn soft_delete(self, deleted_col: &str) -> Result<u64> {
         let backend = self.conn.backend();
         let table = validate_ident(&self.table)?;
@@ -792,7 +747,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(res.rows_affected())
     }
 
-    /// Restore soft-deleted matching rows by setting `deleted_col = NULL`.
     pub async fn restore(self, deleted_col: &str) -> Result<u64> {
         let backend = self.conn.backend();
         let table = validate_ident(&self.table)?;
@@ -806,7 +760,6 @@ impl<'a> QueryBuilder<'a> {
         Ok(res.rows_affected())
     }
 
-    /// Delete matching rows and return `rows_affected`.
     pub async fn delete(self) -> Result<u64> {
         let backend = self.conn.backend();
         let table = validate_ident(&self.table)?;

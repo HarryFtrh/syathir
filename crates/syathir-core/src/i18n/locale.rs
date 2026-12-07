@@ -1,18 +1,14 @@
-//! Locale identification and parsing.
-
 use std::fmt::Display;
 
-/// Strongly-typed user or request locale.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Locale(pub String);
 
 impl Locale {
-    /// Create new locale from string slice.
+
     pub fn new(code: impl Into<String>) -> Self {
         Self(code.into())
     }
 
-    /// Return lowercase language code (e.g. "en", "id").
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -24,7 +20,6 @@ impl Display for Locale {
     }
 }
 
-/// Parse Accept-Language header value into an ordered list of language codes.
 pub fn parse_accept_language(header: &str) -> Vec<String> {
     let mut entries: Vec<(String, f32)> = Vec::new();
 
@@ -47,7 +42,7 @@ pub fn parse_accept_language(header: &str) -> Vec<String> {
         if q <= 0.0 || !q.is_finite() {
             continue;
         }
-        // Normalize language code, taking base e.g. "id-ID" -> "id"
+
         let base_lang = lang.split('-').next().unwrap_or(lang).to_lowercase();
         if !base_lang.is_empty()
             && base_lang.len() <= 16

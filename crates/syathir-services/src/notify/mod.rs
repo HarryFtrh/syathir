@@ -1,8 +1,3 @@
-//! Notifications — multi-channel notify.
-//!
-//! Channels: mail + database (log/memory/sql). Apps plug extra channels.
-
-
 pub mod channels;
 pub mod fake;
 pub mod notification;
@@ -221,14 +216,12 @@ mod tests {
             .await
             .unwrap();
 
-        // 1. Verify webhook channel received payload
         let webhooks = webhook_store.all().await;
         assert_eq!(webhooks.len(), 1);
         assert_eq!(webhooks[0].0, "https://api.acme.corp/webhooks");
         assert_eq!(webhooks[0].1["event"], "order.completed");
         assert_eq!(webhooks[0].1["user"], "user-999");
 
-        // 2. Verify custom slack channel received message
         let slack_msgs = slack_channel.messages.read().await;
         assert_eq!(slack_msgs.len(), 1);
         assert_eq!(slack_msgs[0], "User user-999 triggered order.completed");
@@ -256,7 +249,7 @@ mod tests {
         }
 
         fn should_send(&self, _notifiable: &dyn Notifiable, channel: &Channel) -> bool {
-            // Only send to Database, suppress Mail
+
             matches!(channel, Channel::Database)
         }
 
@@ -281,9 +274,8 @@ mod tests {
         let user = User { id: 88, email: "u88@x.com".into() };
         notifier.send(&user, ConditionalNotification).await.unwrap();
 
-        // Mail should NOT have been sent
         assert!(!mail_store.assert_sent_to("u88@x.com").await);
-        // Database notification should have been stored
+
         let rows = db_store.for_user("88").await;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].data["allowed"], true);

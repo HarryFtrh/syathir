@@ -1,7 +1,3 @@
-//! Syathir — opinionated app kit for Rust on Axum.
-//!
-//! See docs/GUIDE.md in the repo for the happy path.
-
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "http")]
@@ -125,27 +121,16 @@ pub use boot::AppFeatureExt;
 pub use boot::{AppBootExt, AppCoreExt, AppFramework};
 
 #[cfg(feature = "http")]
-/// Opinionated one-liner framework boot: auto-loads configuration, database, cache,
-/// queues, event bus, storage, and view engine with full convention-over-configuration.
 pub async fn boot() -> core::Result<syathir_http::App> {
     <syathir_http::App as AppBootExt>::boot().await
 }
 
 #[cfg(feature = "http")]
-/// Boot framework with an explicit [`AppConfig`].
 pub async fn boot_with_config(config: core::AppConfig) -> core::Result<syathir_http::App> {
     <syathir_http::App as AppBootExt>::boot_with_config(config).await
 }
 
 #[cfg(feature = "http")]
-/// Zero-boilerplate 3-line application runner: boots the framework, mounts `routes`, and serves HTTP.
-///
-/// ```ignore
-/// #[syathir::main]
-/// async fn main() -> syathir::Result<()> {
-///     syathir::run(routes::api::routes()).await
-/// }
-/// ```
 pub async fn run(routes: impl Into<syathir_http::Router>) -> core::Result<()> {
     boot().await?.merge(routes.into()).serve().await
 }
@@ -251,7 +236,6 @@ pub use syathir_core::i18n::{
 #[cfg(all(feature = "i18n", feature = "http"))]
 pub use syathir_http::i18n::locale_middleware;
 
-/// Prelude for application crates — import everything common in one go.
 pub mod prelude {
     #[cfg(all(feature = "queue", feature = "schedule"))]
     pub use crate::enqueue;
@@ -338,14 +322,14 @@ pub mod prelude {
     };
     #[cfg(feature = "http")]
     pub use syathir_http::{
-        // Axum routing
+
         any,
         delete,
         from_fn,
         from_fn_with_state,
         get,
         head,
-        // Axum HTTP primitives
+
         header,
         options,
         patch,
@@ -354,7 +338,7 @@ pub mod prelude {
         serve_router,
         serve_router_on,
         trace,
-        // Syathir HTTP framework helpers
+
         bad_request,
         conflict,
         created,
@@ -372,9 +356,9 @@ pub mod prelude {
         ApiResult,
         App,
         CreatedResult,
-        // Axum responses
+
         AppendHeaders,
-        // Axum body & middleware
+
         Body,
         BranchScope,
         BroadcastHub,
@@ -421,7 +405,7 @@ pub mod prelude {
         SfList,
         SfParser,
         SfValue,
-        // Axum extractors
+
         ComponentHealth,
         ConnectInfo,
         CsrfConfig,
@@ -566,7 +550,7 @@ pub mod prelude {
         boot_sqlite,
         migration_status,
         rollback,
-        // Syathir Native ORM & SQL DX (pure sqlx)
+
         blind_index,
         chrono,
         decrypt_field,

@@ -1,8 +1,3 @@
-//! Interactive terminal wizard for `syathir new`.
-//!
-//! Provides an ergonomic setup prompt for developers configuring
-//! frontend engines, mobile clients, and reverse proxy profiles.
-
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use anyhow::Result;
@@ -15,7 +10,6 @@ pub struct WizardConfig {
     pub flutter: bool,
 }
 
-/// Run the interactive CLI wizard prompting for project options.
 pub fn prompt_wizard(default_name: Option<&str>, default_path: &Path) -> Result<WizardConfig> {
     let stdin = io::stdin();
     let mut reader = stdin.lock();
@@ -25,7 +19,6 @@ pub fn prompt_wizard(default_name: Option<&str>, default_path: &Path) -> Result<
     println!("\x1b[1;36m   Syathir Framework — Interactive Project Wizard   \x1b[0m");
     println!("\x1b[1;36m=====================================================\x1b[0m\n");
 
-    // 1. Project Name
     let fallback_name = default_name.unwrap_or("my_app");
     print!("\x1b[1;32m? Project Name\x1b[0m [{fallback_name}]: ");
     stdout.flush()?;
@@ -38,7 +31,6 @@ pub fn prompt_wizard(default_name: Option<&str>, default_path: &Path) -> Result<
         name.to_string()
     };
 
-    // 2. Frontend Framework
     println!("\n\x1b[1;32m? Select Frontend Stack:\x1b[0m");
     println!("  1) Svelte 5 Runes (Recommended — high-performance compiled UI)");
     println!("  2) Vue 3 (Composition API + Inertia.js v2)");
@@ -56,7 +48,6 @@ pub fn prompt_wizard(default_name: Option<&str>, default_path: &Path) -> Result<
     }
     .to_string();
 
-    // 3. Mobile Client (Flutter)
     println!("\n\x1b[1;32m? Scaffold Flutter / Dart Mobile Client?\x1b[0m");
     println!("  1) No (Web / API only)");
     println!("  2) Yes (Scaffold mobile/lib with Dart models, Bearer Auth service, and M3 screens)");
@@ -66,7 +57,6 @@ pub fn prompt_wizard(default_name: Option<&str>, default_path: &Path) -> Result<
     reader.read_line(&mut mobile_input)?;
     let flutter = mobile_input.trim() == "2";
 
-    // 4. Reverse Proxy Profile
     println!("\n\x1b[1;32m? Select Production Reverse Proxy Manifest:\x1b[0m");
     println!("  1) Cloudflare Pingora (Rust-native high-throughput proxy)");
     println!("  2) Caddy 2 (Automatic Let's Encrypt HTTPS)");

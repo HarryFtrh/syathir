@@ -1,9 +1,3 @@
-//! W3C Client Hints and User-Agent Client Hints (RFC 8942).
-//!
-//! Complies with the official [RFC 8942 HTTP Client Hints](https://www.rfc-editor.org/rfc/rfc8942.html)
-//! and W3C User-Agent Client Hints specifications. Modern browsers (Chrome, Edge, Opera, Samsung)
-//! provide privacy-preserving structured headers (`Sec-CH-UA-*`) to replace brittle User-Agent regex parsing.
-
 use std::convert::Infallible;
 
 use axum::extract::{FromRequestParts, Request};
@@ -12,7 +6,6 @@ use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::Response;
 
-/// Standard W3C / IETF Client Hints header names.
 pub const HEADER_ACCEPT_CH: &str = "accept-ch";
 pub const HEADER_SEC_CH_UA: &str = "sec-ch-ua";
 pub const HEADER_SEC_CH_UA_MOBILE: &str = "sec-ch-ua-mobile";
@@ -20,18 +13,17 @@ pub const HEADER_SEC_CH_UA_PLATFORM: &str = "sec-ch-ua-platform";
 pub const HEADER_SEC_CH_DPR: &str = "sec-ch-dpr";
 pub const HEADER_SEC_CH_VIEWPORT_WIDTH: &str = "sec-ch-viewport-width";
 
-/// Extracted Client Hints from incoming request headers.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ClientHints {
-    /// Whether the client is a mobile device (`Sec-CH-UA-Mobile: ?1`).
+
     pub is_mobile: bool,
-    /// Operating system platform (`Sec-CH-UA-Platform: "Windows"`, `"macOS"`, `"Android"`).
+
     pub platform: Option<String>,
-    /// Browser brand declarations from `Sec-CH-UA`.
+
     pub brands: Vec<String>,
-    /// Device Pixel Ratio from `Sec-CH-DPR`.
+
     pub dpr: Option<f32>,
-    /// Viewport width in CSS pixels from `Sec-CH-Viewport-Width`.
+
     pub viewport_width: Option<u32>,
 }
 
@@ -93,10 +85,6 @@ where
     }
 }
 
-/// Middleware that advertises server support for modern Client Hints.
-///
-/// Injects `Accept-CH: Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform, Sec-CH-DPR, Sec-CH-Viewport-Width`
-/// and appends appropriate `Vary` cache directives.
 pub async fn client_hints_middleware(req: Request, next: Next) -> Response {
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
@@ -108,7 +96,6 @@ pub async fn client_hints_middleware(req: Request, next: Next) -> Response {
         ),
     );
 
-    // Ensure intermediate caches differentiate responses based on client device capabilities
     let vary_val = if let Some(existing) = headers.get(VARY).and_then(|v| v.to_str().ok()) {
         if !existing.contains("Sec-CH-UA-Mobile") {
             format!("{existing}, Sec-CH-UA-Mobile, Sec-CH-UA-Platform")

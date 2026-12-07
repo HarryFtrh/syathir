@@ -1,7 +1,3 @@
-//! SQL DDL and migration generator for `.syathir` Schema DSL.
-//!
-//! Consumes the Semantic IR (`ir::Model`) and generates deterministic DDL.
-
 use super::super::ir::{Field, Model, ResolvedDefault, ResolvedType};
 
 pub trait SqlDialect {

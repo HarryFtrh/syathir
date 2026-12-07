@@ -3,8 +3,6 @@ use crate::sql::IntoParam;
 
 use super::types::WhereClause;
 
-/// Nested `WHERE (...)` condition group builder passed to [`QueryBuilder::where_group`]
-/// and [`crate::ModelQuery::where_group`].
 pub struct WhereGroup {
     backend: DatabaseBackend,
     pub(super) clauses: Vec<WhereClause>,
@@ -186,7 +184,6 @@ impl WhereGroup {
         self
     }
 
-    /// Compare two columns (`AND left <op> right`).
     pub fn where_column(mut self, left: &str, op: &str, right: &str) -> Self {
         self.clauses.push(WhereClause::ColOp {
             or: false,
@@ -197,7 +194,6 @@ impl WhereGroup {
         self
     }
 
-    /// Compare two columns (`OR left <op> right`).
     pub fn or_where_column(mut self, left: &str, op: &str, right: &str) -> Self {
         self.clauses.push(WhereClause::ColOp {
             or: true,
@@ -208,7 +204,6 @@ impl WhereGroup {
         self
     }
 
-    /// Add a parameterized raw SQL predicate (`?` placeholders auto-adapt to `$N` on PostgreSQL).
     pub fn where_raw(mut self, sql: &str, params: Vec<Value>) -> Self {
         self.clauses.push(WhereClause::Raw {
             or: false,
@@ -218,7 +213,6 @@ impl WhereGroup {
         self
     }
 
-    /// Add an `OR` parameterized raw SQL predicate (`?` placeholders auto-adapt to `$N` on PostgreSQL).
     pub fn or_where_raw(mut self, sql: &str, params: Vec<Value>) -> Self {
         self.clauses.push(WhereClause::Raw {
             or: true,
@@ -228,4 +222,3 @@ impl WhereGroup {
         self
     }
 }
-

@@ -1,11 +1,8 @@
-//! HTTP middleware helpers.
-
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 use tracing::info;
 
-/// Simple request logger middleware (method + path + status).
 pub async fn log_request(req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
@@ -14,14 +11,6 @@ pub async fn log_request(req: Request, next: Next) -> Response {
     response
 }
 
-/// Security headers middleware (OWASP standard).
-/// Enforces configured or standard defaults for:
-/// - `X-Content-Type-Options: nosniff`
-/// - `X-Frame-Options`
-/// - `X-XSS-Protection: 0`
-/// - `Referrer-Policy`
-/// - `Strict-Transport-Security`
-/// - `Permissions-Policy`
 pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
     let sec_config = req
         .extensions()
@@ -129,7 +118,6 @@ pub use syathir_core::{
     HEADER_TRACESTATE,
 };
 
-/// Strongly typed request ID wrapper stored in request extensions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestId(pub String);
 
@@ -139,13 +127,6 @@ impl std::fmt::Display for RequestId {
     }
 }
 
-/// W3C Trace Context & Request ID distributed tracing middleware.
-///
-/// 1. Inspects incoming W3C `traceparent` (and optional `tracestate`, `baggage`) headers.
-/// 2. If absent, falls back to legacy `x-request-id` or generates a fresh root W3C Trace Context.
-/// 3. Injects [`W3cTraceContext`], [`W3cBaggage`], and [`RequestId`] into request extensions for handlers to access.
-/// 4. Wraps request execution inside an instrumented tracing span `http_request` with fields `trace_id` and `span_id`.
-/// 5. Emits W3C `traceparent`, `tracestate`, `baggage`, and legacy `x-request-id` headers in the outgoing response.
 pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
     let traceparent_header = req
         .headers()
@@ -172,7 +153,7 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
         let clean = legacy_id.trim();
         if !clean.is_empty() && clean.len() <= 64 && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             let mut ctx = W3cTraceContext::new_root();
-            // If legacy ID is a 32-hex string or uuid, map it into trace_id
+
             let hex_only: String = clean.chars().filter(|c| c.is_ascii_hexdigit()).collect();
             if hex_only.len() == 32 {
                 ctx.trace_id = hex_only.to_lowercase();
@@ -248,7 +229,6 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
     response
 }
 
-/// Alias for [`request_id_middleware`] emphasizing W3C Trace Context standard.
 pub use request_id_middleware as w3c_trace_context_middleware;
 
 #[cfg(test)]
@@ -282,7 +262,6 @@ mod tests {
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.status(), axum::http::StatusCode::OK);
 
-        // Verify W3C traceparent header format: 00-{32 hex}-{16 hex}-01
         let tp = res.headers().get("traceparent").unwrap().to_str().unwrap();
         let parts: Vec<&str> = tp.split('-').collect();
         assert_eq!(parts.len(), 4);
@@ -291,7 +270,6 @@ mod tests {
         assert_eq!(parts[2].len(), 16);
         assert_eq!(parts[3], "01");
 
-        // Legacy x-request-id also matches trace_id
         let req_id = res.headers().get("x-request-id").unwrap().to_str().unwrap();
         assert_eq!(req_id, parts[1]);
     }
@@ -320,13 +298,11 @@ mod tests {
         let tp = res.headers().get("traceparent").unwrap().to_str().unwrap();
         let parts: Vec<&str> = tp.split('-').collect();
 
-        // Trace ID is preserved across hops
         assert_eq!(parts[1], "4bf92f3577b34da6a3ce929d0e0e4736");
-        // Span ID is freshly generated for this hop (different from parent)
+
         assert_ne!(parts[2], "00f067aa0ba902b7");
         assert_eq!(parts[2].len(), 16);
 
-        // Tracestate is propagated
         let ts = res.headers().get("tracestate").unwrap().to_str().unwrap();
         assert_eq!(ts, "rojo=1,congo=2");
     }

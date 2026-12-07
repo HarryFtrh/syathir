@@ -1,8 +1,3 @@
-//! Framework-facing extension traits on [`App`] — unifying database, auth, inertia, view, and services.
-//!
-//! Rather than a single monolithic "god trait", Syathir provides modular, feature-gated
-//! extension traits for each application capability while unifying them under [`AppFramework`].
-
 use std::sync::Arc;
 use axum::Extension;
 use syathir_http::App;
@@ -58,9 +53,8 @@ use syathir_services::search::Search;
 #[cfg(feature = "schedule")]
 use syathir_services::schedule::Schedule;
 
-/// Core application extension trait for general typed state wiring.
 pub trait AppCoreExt {
-    /// Attach any `Clone + Send + Sync` value as an Axum extension and service container entry.
+
     fn with_extension<T>(self, value: T) -> Self
     where
         T: Clone + Send + Sync + 'static;
@@ -76,9 +70,8 @@ impl AppCoreExt for App {
 }
 
 #[cfg(feature = "auth")]
-/// Authentication extension methods on [`App`].
 pub trait AppAuthExt {
-    /// Mount `/auth/login` + `/auth/me` + `/auth/logout`, inject [`Auth`], and run [`bearer_auth`].
+
     fn with_auth(self, auth: Auth) -> Self;
 }
 
@@ -105,10 +98,8 @@ impl AppAuthExt for App {
 }
 
 #[cfg(feature = "orm")]
-/// Database and persistence extension methods on [`App`].
 pub trait AppDatabaseExt {
-    /// Wire database connection: registers `Db` in container & extensions,
-    /// and automatically attaches a `/readyz` readiness probe checking `db.ping()`.
+
     fn with_database(self, db: Db) -> Self;
 }
 
@@ -116,13 +107,14 @@ pub trait AppDatabaseExt {
 impl AppDatabaseExt for App {
     fn with_database(self, db: Db) -> Self {
         let db_for_probe = db.clone();
+        let config_is_prod = self.app_config().server.env.is_production();
         self.set_service(db.clone())
             .with_extension(db)
             .with_readiness_probe(move || {
                 let db = db_for_probe.clone();
                 async move {
                     db.ping().await.map_err(|e| {
-                        if syathir_core::is_production() {
+                        if config_is_prod || syathir_core::is_production() {
                             tracing::error!(error = %e, "Database readiness probe failed");
                             "database unavailable".to_string()
                         } else {
@@ -135,12 +127,10 @@ impl AppDatabaseExt for App {
 }
 
 #[cfg(feature = "inertia")]
-/// Inertia.js protocol extension methods on [`App`].
 pub trait AppInertiaExt {
-    /// Configure Inertia.js server protocol with custom [`InertiaConfig`].
+
     fn with_inertia(self, config: InertiaConfig) -> Self;
 
-    /// Configure Inertia.js server protocol with a specific asset version string.
     fn with_inertia_version(self, version: impl Into<String>) -> Self;
 }
 
@@ -193,20 +183,16 @@ where
 }
 
 #[cfg(feature = "queue")]
-/// Asynchronous job queue extension methods on [`App`].
 pub trait AppQueueExt {
-    /// Wire in-memory queue: registers [`MemoryQueue`] in container & extensions.
+
     fn with_memory_queue(self, queue: MemoryQueue) -> Self;
 
     #[cfg(feature = "redis-queue")]
-    /// Wire Redis distributed queue: registers [`RedisQueue`] in container & extensions.
     fn with_redis_queue(self, queue: RedisQueue) -> Self;
 
     #[cfg(feature = "database-queue")]
-    /// Wire database queue: registers [`DatabaseQueue`] in container & extensions.
     fn with_database_queue(self, queue: DatabaseQueue) -> Self;
 
-    /// Mount Syathir Queue Monitor Dashboard at the given path prefix (e.g. `"/queue"` or `"/admin/jobs"`).
     fn with_queue_dashboard(self, prefix: &str, queue: Arc<dyn syathir_services::queue::Queue>, app_name: &str) -> Self;
 }
 
@@ -233,13 +219,11 @@ impl AppQueueExt for App {
 }
 
 #[cfg(feature = "notify")]
-/// Real-time and persistent notification extension methods on [`App`].
 pub trait AppNotifyExt {
-    /// Wire notification dispatcher: registers [`Notifier`] in container & extensions.
+
     fn with_notifier(self, notifier: Notifier) -> Self;
 
     #[cfg(feature = "database-notification")]
-    /// Wire persistent database notifications using the active [`Db`] connection.
     fn with_database_notifications(self, db: &Db) -> Self;
 }
 
@@ -262,12 +246,10 @@ impl AppNotifyExt for App {
 }
 
 #[cfg(feature = "limiter")]
-/// Rate limiter extension methods on [`App`].
 pub trait AppLimiterExt {
-    /// Wire rate limiter: registers [`Limiter`] in container & extensions.
+
     fn with_limiter(self, limiter: Limiter) -> Self;
 
-    /// Wire tiered rate limiter: registers [`TieredLimiter`] in container & extensions.
     fn with_tiered_limiter(self, limiter: TieredLimiter) -> Self;
 }
 
@@ -287,9 +269,8 @@ impl AppLimiterExt for App {
 }
 
 #[cfg(feature = "i18n")]
-/// Internationalization extension methods on [`App`].
 pub trait AppI18nExt {
-    /// Wire translator: registers [`Translator`] in container & extensions.
+
     fn with_i18n(self, translator: Translator) -> Self;
 }
 
@@ -302,18 +283,10 @@ impl AppI18nExt for App {
 }
 
 #[cfg(feature = "telemetry")]
-/// Observability and Prometheus telemetry extension methods on [`App`].
 pub trait AppTelemetryExt {
-    /// Wire telemetry: registers [`MetricsRegistry`] in container & extensions,
-    /// mounts `GET /metrics` Prometheus exposition endpoint, and attaches metrics recording middleware.
+
     fn with_telemetry(self, registry: Arc<MetricsRegistry>) -> Self;
 
-    /// Register Syathir Inspector DevTools profiler and inspection dashboard.
-    ///
-    /// Mounts:
-    /// - `GET /__syathir/inspector` (Interactive DevTools Dashboard)
-    /// - `GET /__syathir/inspector/api/entries`
-    /// - `DELETE /__syathir/inspector/api/clear`
     fn with_inspector(self, inspector: Arc<syathir_http::telemetry::Inspector>) -> Self;
 }
 
@@ -321,6 +294,7 @@ pub trait AppTelemetryExt {
 impl AppTelemetryExt for App {
     fn with_telemetry(self, registry: Arc<MetricsRegistry>) -> Self {
         let reg_for_handler = registry.clone();
+        let config_is_prod = self.app_config().server.env.is_production();
         self.with_extension(registry.clone())
             .route(
                 "/metrics",
@@ -328,7 +302,7 @@ impl AppTelemetryExt for App {
                     let r = reg_for_handler.clone();
                     async move {
                         use axum::response::IntoResponse;
-                        if syathir_core::is_production()
+                        if (config_is_prod || syathir_core::is_production())
                             && !syathir_core::env_bool("METRICS_PUBLIC", false)
                         {
                             let expected = std::env::var("METRICS_TOKEN")
@@ -342,20 +316,12 @@ impl AppTelemetryExt for App {
                             let provided = headers
                                 .get(axum::http::header::AUTHORIZATION)
                                 .and_then(|v| v.to_str().ok())
-                                .and_then(|v| {
-                                    v.strip_prefix("Bearer ")
-                                        .or_else(|| v.strip_prefix("bearer "))
-                                })
-                                .map(str::trim)
+                                .and_then(syathir_core::proxy::extract_bearer_token)
                                 .unwrap_or("");
-                            let ok = provided.len() == expected_token.len()
-                                && provided
-                                    .as_bytes()
-                                    .iter()
-                                    .zip(expected_token.as_bytes())
-                                    .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-                                    == 0;
-                            if !ok {
+                            if !syathir_core::proxy::constant_time_eq_bytes(
+                                provided.as_bytes(),
+                                expected_token.as_bytes(),
+                            ) {
                                 return (axum::http::StatusCode::UNAUTHORIZED, "Unauthorized")
                                     .into_response();
                             }
@@ -385,17 +351,14 @@ impl AppTelemetryExt for App {
     }
 }
 
-/// Unified umbrella integration trait for [`App`].
 pub trait AppFramework: AppCoreExt + Sized {}
 
 impl AppFramework for App {}
 
-/// Automated, opinionated application bootstrapping trait.
 pub trait AppBootExt {
-    /// Boot an application instance with full convention-over-configuration auto-wiring.
+
     fn boot() -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>;
 
-    /// Boot an application instance using an explicit [`syathir_core::config::AppConfig`].
     fn boot_with_config(
         config: syathir_core::config::AppConfig,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>;
@@ -415,7 +378,6 @@ impl AppBootExt for App {
         Box::pin(async move {
             let mut app = App::with_app_config(config.clone()).with_health_checks();
 
-            // 1. Storage
             #[cfg(feature = "storage")]
             {
                 let mut storage = syathir_services::storage::Storage::with_local(&config.storage.local_root);
@@ -470,7 +432,6 @@ impl AppBootExt for App {
                 app = app.with_storage(storage);
             }
 
-            // 2. Database
             #[cfg(feature = "orm")]
             let maybe_db: Option<syathir_orm::Db> = if let Some(ref db_url) = config.database.url {
                 if !db_url.trim().is_empty() {
@@ -493,7 +454,6 @@ impl AppBootExt for App {
                 None
             };
 
-            // 3. Cache
             #[cfg(feature = "cache")]
             {
                 let cache_driver = config.cache.driver.trim().to_ascii_lowercase();
@@ -525,7 +485,6 @@ impl AppBootExt for App {
                 app = app.with_cache(cache);
             }
 
-            // 4. Job Queue (explicit driver selection via `config.queue.driver`)
             #[cfg(feature = "queue")]
             let job_registry = syathir_services::queue::JobRegistry::new();
             #[cfg(feature = "queue")]
@@ -585,7 +544,6 @@ impl AppBootExt for App {
                 }
             }
 
-            // 5. Event Bus
             #[cfg(feature = "event")]
             {
                 let mut bus = syathir_services::event::EventBus::new();
@@ -599,13 +557,11 @@ impl AppBootExt for App {
                 app = app.with_event_bus(bus);
             }
 
-            // 6. Inertia.js protocol
             #[cfg(feature = "inertia")]
             {
                 app = app.with_inertia(syathir_http::inertia::InertiaConfig::default());
             }
 
-            // 6. View Engine & optional default welcome landing page
             #[cfg(feature = "view")]
             {
                 let engine = syathir_http::view::ViewEngine::default();
@@ -619,6 +575,7 @@ impl AppBootExt for App {
                     use axum::response::IntoResponse;
                     let engine_clone = engine;
                     let app_name = config.server.name.clone();
+                    let config_is_prod = config.server.env.is_production();
 
                     app = app.route(
                         "/",
@@ -654,7 +611,7 @@ impl AppBootExt for App {
                                         }),
                                     )
                                     .unwrap_or_else(|e| {
-                                        if syathir_core::is_production() {
+                                        if config_is_prod || syathir_core::is_production() {
                                             tracing::error!(error = %e, "Failed to render welcome template");
                                             "<h1>Internal Server Error</h1>".to_string()
                                         } else {
@@ -671,14 +628,12 @@ impl AppBootExt for App {
                 }
             }
 
-            // 7. i18n
             #[cfg(feature = "i18n")]
             {
                 let translator = syathir_core::i18n::Translator::from_config(&config.i18n);
                 app = app.with_i18n(translator);
             }
 
-            // 8. Auth (auto-wires persistent database auth when DATABASE_URL is configured)
             #[cfg(feature = "auth")]
             {
                 let is_prod =
@@ -721,7 +676,6 @@ impl AppBootExt for App {
                 }
             }
 
-            // 9. Mail Service
             #[cfg(feature = "mail")]
             {
                 let mail = syathir_services::mail::Mail::from_config(&config.mail)?;
@@ -730,7 +684,6 @@ impl AppBootExt for App {
                 app = app.with_mail(mail);
             }
 
-            // 10. Rate Limiter (supports memory, database, and redis drivers via LIMITER_DRIVER)
             #[cfg(feature = "limiter")]
             {
                 let limiter_driver = std::env::var("LIMITER_DRIVER")
@@ -796,7 +749,6 @@ impl AppBootExt for App {
                 app = app.with_limiter(limiter);
             }
 
-            // 11. Telemetry & Metrics (/metrics) and Inspector Profiler (/__syathir/inspector)
             #[cfg(feature = "telemetry")]
             {
                 let registry = std::sync::Arc::new(syathir_http::telemetry::MetricsRegistry::new());
@@ -810,7 +762,6 @@ impl AppBootExt for App {
                 }
             }
 
-            // 12. Task Scheduler (auto-wires distributed DB/Redis lock driver when configured)
             #[cfg(feature = "schedule")]
             {
                 let lock_driver = std::env::var("SCHEDULE_LOCK_DRIVER")
@@ -883,7 +834,6 @@ impl AppBootExt for App {
                 app = app.with_scheduler(scheduler);
             }
 
-            // 13. Full-text Search (Search)
             #[cfg(feature = "search")]
             {
                 #[cfg(feature = "orm")]
@@ -903,10 +853,8 @@ impl AppBootExt for App {
                 app = app.with_search(search);
             }
 
-            // 14. Standard Defaults: Security Headers + CORS + HTTP tracing + Body Limit + Maintenance Mode
             app = app.with_defaults().with_default_maintenance();
 
-            // 15. Public static assets auto-serving (public/ mounted to /public and root assets fallback)
             app = app.with_public_dir();
 
             Ok(app)
@@ -933,7 +881,6 @@ mod tests {
             app = app.with_auth(auth);
         }
 
-        // Register a route AFTER `.with_extension` and `.with_auth`
         app = app.route(
             "/after-boot",
             get(|Extension(svc): Extension<CustomService>, syathir_auth::MaybeUser(user): syathir_auth::MaybeUser| async move {
@@ -971,20 +918,11 @@ fn auto_crud_default_per_page() -> u64 {
 }
 
 #[cfg(all(feature = "http", feature = "orm"))]
-/// Extension trait adding one-line [`RouteGroupAutoCrudExt::auto_crud`] for any [`syathir_orm::Record`] model.
-///
-/// Automatically mounts 5 safe, hard-capped REST endpoints under `prefix`:
-/// - `GET    {prefix}`      → paginated `Page<M>` (`?page=1&per_page=20`, capped at 100)
-/// - `POST   {prefix}`      → `201 Created { "id": <i64> }`
-/// - `GET    {prefix}/{id}` → `M::find_or_fail(&db, id)` (auto 404)
-/// - `PUT    {prefix}/{id}` → updates non-PK fields matching URL `{id}`
-/// - `DELETE {prefix}/{id}` → `M::delete_by_id(&db, id)`
 pub trait RouteGroupAutoCrudExt {
     fn auto_crud<M>(self, prefix: &str) -> Self
     where
         M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static;
 
-    /// Same as [`Self::auto_crud`], plus supports `?q=...` full-text/multi-word search across `search_cols`.
     fn auto_crud_searchable<M>(self, prefix: &str, search_cols: &'static [&'static str]) -> Self
     where
         M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static;

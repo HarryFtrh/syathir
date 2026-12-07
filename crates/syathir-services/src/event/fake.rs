@@ -1,10 +1,7 @@
-//! Testing fake for Domain Event Bus (`EventFake` / `Event::fake()`).
-
 use crate::event::bus::EventBus;
 use crate::event::Event;
 use std::sync::Arc;
 
-/// Event testing fake allowing assertions on dispatched domain events.
 #[derive(Clone)]
 pub struct EventFake {
     inner: EventBus,
@@ -17,44 +14,37 @@ impl Default for EventFake {
 }
 
 impl EventFake {
-    /// Create a new Event testing fake with recording mode pre-activated.
+
     pub fn new() -> Self {
         let bus = EventBus::new();
         bus.fake();
         Self { inner: bus }
     }
 
-    /// Access the underlying configured EventBus.
     pub fn bus(&self) -> &EventBus {
         &self.inner
     }
 
-    /// Dispatch an event through the fake bus.
     pub async fn dispatch<E: Event>(&self, event: E) -> syathir_core::Result<()> {
         self.inner.dispatch(event).await
     }
 
-    /// Assert that an event of type E was dispatched.
     pub fn assert_dispatched<E: Event>(&self) {
         self.inner.assert_dispatched::<E>();
     }
 
-    /// Assert that an event of type E was NOT dispatched.
     pub fn assert_not_dispatched<E: Event>(&self) {
         self.inner.assert_not_dispatched::<E>();
     }
 
-    /// Assert that an event of type E was dispatched exactly `times` times.
     pub fn assert_dispatched_times<E: Event>(&self, times: usize) {
         self.inner.assert_dispatched_times::<E>(times);
     }
 
-    /// Assert that no events were dispatched.
     pub fn assert_nothing_dispatched(&self) {
         self.inner.assert_nothing_dispatched();
     }
 
-    /// Retrieve recorded events of type E.
     pub fn dispatched_events<E: Event>(&self) -> Vec<Arc<E>> {
         self.inner.dispatched_events::<E>()
     }

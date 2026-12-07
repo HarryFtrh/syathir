@@ -1,10 +1,3 @@
-//! IETF RFC 9421 HTTP Message Signatures.
-//!
-//! Complies with the official [RFC 9421](https://www.rfc-editor.org/rfc/rfc9421.html) specification
-//! (published Feb 2024, superseding Cavage HTTP Signatures).
-//! Provides cryptographic origin authentication and message integrity for inter-service RPC,
-//! Open Banking, and cloud API gateways using the `Signature-Input` and `Signature` HTTP headers.
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -15,20 +8,15 @@ use syathir_core::{Result, SyathirError};
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Standard RFC 9421 header names.
 pub const HEADER_SIGNATURE_INPUT: &str = "signature-input";
 pub const HEADER_SIGNATURE: &str = "signature";
 
-/// Default expiration / drift tolerance in seconds (300 seconds / 5 minutes).
 pub const DEFAULT_SIGNATURE_TOLERANCE_SECS: u64 = 300;
 
-/// Utilities for creating and validating RFC 9421 HTTP Message Signatures.
 pub struct HttpMessageSigner;
 
 impl HttpMessageSigner {
-    /// Generate an RFC 9421 `Signature-Input` and `Signature` header pair.
-    ///
-    /// Signs `@method`, `@path`, and `@authority` using HMAC-SHA256 with the provided secret key.
+
     pub fn sign(
         key_id: &str,
         secret: &[u8],
@@ -46,7 +34,6 @@ impl HttpMessageSigner {
             "(\"@method\" \"@path\" \"@authority\");created={created};keyid=\"{key_id}\""
         );
 
-        // Build canonical signature base per RFC 9421 Section 2.5
         let base_string = format!(
             "\"@method\": {}\n\"@path\": {}\n\"@authority\": {}\n\"@signature-params\": {}",
             method.to_uppercase(),
@@ -61,14 +48,12 @@ impl HttpMessageSigner {
         let sig_bytes = mac.finalize().into_bytes();
         let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig_bytes);
 
-        // RFC 8941 structured byte sequence format :<base64>:
         let signature_val = format!("{label}=:{sig_b64}:");
         let input_val = format!("{label}={sig_params}");
 
         Ok((input_val, signature_val))
     }
 
-    /// Verify an incoming request's RFC 9421 `Signature-Input` and `Signature` headers.
     #[allow(clippy::too_many_arguments)]
     pub fn verify(
         secret: &[u8],
@@ -85,7 +70,6 @@ impl HttpMessageSigner {
             return Ok(false);
         };
 
-        // Extract created timestamp
         let created_str = sig_params
             .split(';')
             .find(|part| part.starts_with("created="))
@@ -107,7 +91,6 @@ impl HttpMessageSigner {
             )));
         }
 
-        // Enforce optional `expires=` parameter per RFC 9421 Section 2.3
         if let Some(exp_str) = sig_params
             .split(';')
             .find(|part| part.starts_with("expires="))
@@ -123,7 +106,6 @@ impl HttpMessageSigner {
             }
         }
 
-        // Extract signature bytes from :<base64>:
         let Some(sig_entry) = signature_hdr.strip_prefix(&prefix) else {
             return Ok(false);
         };
@@ -132,7 +114,6 @@ impl HttpMessageSigner {
             .decode(trimmed_sig)
             .map_err(|_| SyathirError::Validation("Invalid base64 in signature header".to_string()))?;
 
-        // Reconstruct base string
         let base_string = format!(
             "\"@method\": {}\n\"@path\": {}\n\"@authority\": {}\n\"@signature-params\": {}",
             method.to_uppercase(),
@@ -149,8 +130,6 @@ impl HttpMessageSigner {
         Ok(bool::from(expected_bytes.as_slice().ct_eq(computed.as_slice())))
     }
 
-    /// Generate an RFC 9421 signature covering `@method`, `@path`, `@query`, `@authority`,
-    /// and `content-digest` (SHA-256 of the request body) with an explicit `expires` timestamp.
     #[allow(clippy::too_many_arguments)]
     pub fn sign_full(
         key_id: &str,
@@ -207,8 +186,6 @@ impl HttpMessageSigner {
         ))
     }
 
-    /// Verify a full RFC 9421 signature covering `@method`, `@path`, `@query`, `@authority`,
-    /// `content-digest` (recomputed from `body`), and `expires`.
     #[allow(clippy::too_many_arguments)]
     pub fn verify_full(
         secret: &[u8],
@@ -309,7 +286,6 @@ mod tests {
         assert!(sig_input.starts_with("sig1=(\"@method\" \"@path\" \"@authority\");created="));
         assert!(signature.starts_with("sig1=:"));
 
-        // Valid verification
         let ok = HttpMessageSigner::verify(
             secret,
             label,
@@ -323,7 +299,6 @@ mod tests {
         .unwrap();
         assert!(ok);
 
-        // Tampered path fails
         let tampered = HttpMessageSigner::verify(
             secret,
             label,

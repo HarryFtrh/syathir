@@ -1,14 +1,3 @@
-//! Syathir Inertia — Inertia.js v2 protocol adapter for Rust on Axum.
-//!
-//! Conforms strictly to the modern Inertia.js protocol specification:
-//! - Full initial browser requests return HTML bootstraps with `<div id="app" data-page="...">`.
-//! - Subsequent navigation returns JSON with `X-Inertia: true`, `X-Inertia-Version`, and `Vary: X-Inertia`.
-//! - Stale client asset versions on GET requests automatically trigger `409 Conflict` with `X-Inertia-Location`.
-//! - Mutating operations (`POST`, `PUT`, `PATCH`, `DELETE`) redirect using `303 See Other`.
-//! - Hard window reload and external boundaries handled via `Inertia::location(...)`.
-//! - Serialization failures cleanly propagated without silent `null` coercions.
-
-
 pub mod config;
 pub mod error;
 pub mod extractor;
@@ -95,9 +84,9 @@ mod tests {
         let inertia = Inertia {
             is_inertia: true,
             url: "/orders".into(),
-            request_version: Some("v1.0".into()), // Stale version
+            request_version: Some("v1.0".into()),
             method: Method::GET,
-            config: Arc::new(InertiaConfig::new("v2.0")), // Current server version
+            config: Arc::new(InertiaConfig::new("v2.0")),
             ..Default::default()
         };
 
@@ -153,7 +142,7 @@ mod tests {
         };
 
         let resp = inertia_post.redirect("/orders/42");
-        assert_eq!(resp.status(), StatusCode::SEE_OTHER); // 303 See Other required by Inertia
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
         assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/orders/42");
         assert_eq!(resp.headers().get(&X_INERTIA).unwrap(), "true");
     }
@@ -206,7 +195,7 @@ mod tests {
             .unwrap();
 
         let props = &resp.page.props;
-        // Only "orders" should be present; "heavy_stats" and "user" filtered out
+
         assert!(props.get("orders").is_some());
         assert!(props.get("heavy_stats").is_none());
         assert!(props.get("user").is_none());
@@ -237,7 +226,7 @@ mod tests {
             .unwrap();
 
         let props = &resp.page.props;
-        // "heavy_stats" excluded, others preserved
+
         assert!(props.get("orders").is_some());
         assert!(props.get("user").is_some());
         assert!(props.get("heavy_stats").is_none());
@@ -269,12 +258,10 @@ mod tests {
             .with_clear_history(true)
             .with_encrypt_history(true);
 
-        // Page props: analytics is deferred so omitted from initial payload
         assert!(resp.page.props.get("orders").is_some());
         assert!(resp.page.props.get("recent_activity").is_some());
         assert!(resp.page.props.get("analytics").is_none());
 
-        // Inertia v2 protocol fields
         assert_eq!(resp.page.clear_history, Some(true));
         assert_eq!(resp.page.encrypt_history, Some(true));
         assert_eq!(resp.page.merge_props, Some(vec!["orders".to_string()]));
@@ -285,7 +272,6 @@ mod tests {
             &vec!["analytics".to_string()]
         );
 
-        // Verify JSON serialization uses camelCase matching Inertia 2.0 protocol
         let json_str = serde_json::to_string(&resp.page).unwrap();
         assert!(json_str.contains(r#""clearHistory":true"#));
         assert!(json_str.contains(r#""encryptHistory":true"#));
@@ -317,7 +303,6 @@ mod tests {
             .unwrap()
             .with_defer("analytics");
 
-        // When client performs partial reload for "analytics", it must NOT be stripped by with_defer!
         assert_eq!(resp.page.props.get("analytics"), Some(&json!({ "revenue": 1000 })));
         assert!(resp.page.props.get("orders").is_none());
         assert!(resp.page.deferred_props.is_none());
@@ -336,7 +321,6 @@ mod tests {
             ..Default::default()
         };
 
-        // 1. Test build_ssr_html interpolation
         let resp = inertia.render("Dashboard", json!({ "user": "Alice" })).unwrap();
         let head = vec!["<title>Dashboard</title>".to_string(), "<meta name=\"description\">".to_string()];
         let body = "<div id=\"app\" data-page=\"...\"><h1>Hello SSR</h1></div>";
@@ -345,7 +329,6 @@ mod tests {
         assert!(ssr_html.contains("<meta name=\"description\">"));
         assert!(ssr_html.contains("<h1>Hello SSR</h1>"));
 
-        // 2. Test render_ssr graceful fallback when SSR server is unreachable
         let ssr_resp = inertia.render_ssr("Dashboard", json!({ "user": "Alice" })).await.unwrap();
         let http_res = ssr_resp.into_response();
         assert_eq!(http_res.status(), StatusCode::OK);

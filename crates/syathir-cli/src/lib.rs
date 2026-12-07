@@ -1,12 +1,3 @@
-//! Syathir CLI — scaffolding and project tooling.
-//!
-//!   syathir new <name>          create an app
-//!   syathir add <kind> <name>   scaffold a piece (controller, model, …)
-//!   syathir serve               run the HTTP server (hint)
-//!   syathir migrate             run migrations
-//!   syathir work                start a queue worker
-//!   syathir about               framework info
-
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -37,411 +28,377 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Show framework identity and CLI map
+
     About,
 
-    /// Start Language Server Protocol (LSP) stdio daemon for .syathir editor integration
     Lsp,
 
-    /// Start local documentation server for offline browsing
     #[command(name = "docs", alias = "docs:serve")]
     Docs {
-        /// Port to bind the documentation server (default: 3333)
+
         #[arg(short, long, default_value_t = 3333)]
         port: u16,
-        /// Host address to bind (default: 127.0.0.1)
+
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
-        /// Project app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Scaffold production Dockerfile (cargo-chef multi-stage), compose.yml, and .dockerignore
     #[command(name = "docker", alias = "docker:init", visible_alias = "kiri:init")]
     Docker {
-        /// Application name (defaults to current directory name)
+
         #[arg(long)]
         name: Option<String>,
-        /// Target project root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Overwrite existing files
+
         #[arg(long, short)]
         force: bool,
     },
 
-    /// Manage containers via Kiri (`libracoder/kiri` Rust container runtime, with Docker/Podman fallback)
     #[command(name = "kiri", visible_alias = "container")]
     Kiri {
         #[command(subcommand)]
         action: Option<KiriAction>,
-        /// Target project root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Scaffold Linux systemd service unit files for web and background worker
     #[command(name = "deploy:systemd", alias = "systemd")]
     DeploySystemd {
-        /// Application name (defaults to current directory name)
+
         #[arg(long)]
         name: Option<String>,
-        /// Linux service user (default: www-data)
+
         #[arg(long, default_value = "www-data")]
         user: String,
-        /// Target project root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Run static pre-flight diagnostics on application schema, RLS, and module boundaries
     Check {
-        /// Target app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Path to schema file (default: schema.syathir)
+
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
     },
 
-    /// List registered application routes, handlers, and security scopes
     #[command(name = "route:list", alias = "routes")]
     RouteList {
-        /// Target app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Create a new Syathir application
     New {
-        /// Application crate / folder name (omit to launch interactive wizard)
+
         name: Option<String>,
-        /// Parent directory (default: current dir)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Frontend framework: svelte (default), vue, react, or api (lean REST API without frontend)
+
         #[arg(long, default_value = "svelte")]
         frontend: String,
-        /// Scaffold a lean JSON REST API without Vite/Inertia/View frontend files
+
         #[arg(long)]
         api: bool,
-        /// Reverse proxy profile: pingora (default), caddy, traefik, haproxy, or nginx
+
         #[arg(long, default_value = "pingora")]
         proxy: String,
-        /// Launch interactive CLI setup wizard
+
         #[arg(short, long)]
         interactive: bool,
     },
 
-    /// Scaffold a project piece (`syathir add <kind> <name>` / `syathir gen <kind> <name>`)
     #[command(visible_alias = "gen")]
     Add {
-        /// What to scaffold
+
         kind: AddKind,
-        /// Name, e.g. User or users_controller
+
         name: String,
-        /// Target module under src/modules/<module>/ (modular monolith)
+
         #[arg(long, short = 'm')]
         module: Option<String>,
-        /// SQL dialect for migrations (postgres | sqlite). Auto-detected from .env if omitted.
+
         #[arg(long)]
         dialect: Option<String>,
-        /// Target app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Scaffold a project piece (`make:<kind>` syntax)
     Make {
-        /// What to scaffold (controller, model, migration, job, event, mail, middleware, request, policy, resource, seeder)
+
         kind: AddKind,
-        /// Name, e.g. User or users_controller
+
         name: String,
-        /// Target app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Legacy `make:<kind>` scaffolding commands (prefer `syathir gen <kind> <name>`)
     #[command(flatten)]
     MakeLegacy(Box<MakeLegacyCommands>),
 
-    /// Generate a secure 32-byte cryptographic application key and set it in .env
     #[command(name = "key:generate")]
     KeyGenerate {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Encrypt an environment file using AES-256-GCM
     #[command(name = "env:encrypt")]
     EnvEncrypt {
-        /// Cryptographic encryption key (uses APP_KEY or auto-generates if not specified)
+
         #[arg(long)]
         key: Option<String>,
-        /// Input environment file (default: .env)
+
         #[arg(long, default_value = ".env")]
         env_file: PathBuf,
-        /// Output encrypted file (default: .env.encrypted)
+
         #[arg(long, default_value = ".env.encrypted")]
         output: PathBuf,
-        /// Project root directory (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Decrypt an encrypted environment file using AES-256-GCM
     #[command(name = "env:decrypt")]
     EnvDecrypt {
-        /// Cryptographic encryption key (uses APP_KEY env variable if not specified)
+
         #[arg(long)]
         key: Option<String>,
-        /// Input encrypted environment file (default: .env.encrypted)
+
         #[arg(long, default_value = ".env.encrypted")]
         env_file: PathBuf,
-        /// Output decrypted file (default: .env)
+
         #[arg(long, default_value = ".env")]
         output: PathBuf,
-        /// Overwrite existing destination file without asking
+
         #[arg(long, short)]
         force: bool,
-        /// Project root directory (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Put the application into maintenance mode (HTTP 503)
     Down {
-        /// Secret bypass token (bypasses 503 when visited at /<secret> or via X-Syathir-Bypass header)
+
         #[arg(long)]
         secret: Option<String>,
-        /// Retry-After duration in seconds sent to clients (default: 60)
+
         #[arg(long, default_value_t = 60)]
         retry: u64,
-        /// Custom maintenance message displayed to visitors
+
         #[arg(long)]
         message: Option<String>,
-        /// Project root directory (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Bring the application out of maintenance mode
     Up {
-        /// Project root directory (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Drop all tables and re-run all migrations from scratch
     #[command(name = "migrate:fresh")]
     MigrateFresh {
-        /// Run database seeders after migrating
+
         #[arg(long)]
         seed: bool,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Drop all tables, views, and database objects completely
     #[command(name = "db:wipe", alias = "migrate:wipe")]
     DbWipe {
-        /// Force wipe in production or without confirmation
+
         #[arg(long, short)]
         force: bool,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Create a link from public/storage to storage/app/public
     #[command(name = "storage:link")]
     StorageLink {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Flush the application cache
     #[command(name = "cache:clear")]
     CacheClear {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Clear all cached bootstrap and temporary files
     #[command(name = "optimize:clear")]
     OptimizeClear {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Hint: how to run the HTTP server for this app
     Serve {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Watch `src/` and `Cargo.toml`, auto-rebuilding backend + Vite frontend + optional queue worker
     #[command(alias = "watch")]
     Dev {
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Extra arguments passed to the app binary (default: serve)
+
         #[arg(long, default_value = "serve")]
         args: String,
-        /// Also spawn the background queue worker (`cargo run -- work`) alongside the server
+
         #[arg(long, default_value_t = false)]
         with_worker: bool,
-        /// Disable automatic Vite frontend (`npm run dev`) startup
+
         #[arg(long, default_value_t = false)]
         no_frontend: bool,
     },
 
-    /// Generate migrations, models, requests, resources, and Inertia frontend pages from schema.syathir
     #[command(alias = "codegen")]
     Generate {
-        /// Path to schema file (default: schema.syathir)
+
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
-        /// Project app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Database dialect (sqlite or postgres)
+
         #[arg(long, default_value = "postgres")]
         dialect: String,
-        /// Generate Inertia.js frontend pages (Svelte, Vue, or React) and TypeScript types
+
         #[arg(long)]
         inertia: bool,
-        /// Generate backend only (Headless mode: skips frontend pages & TypeScript types)
+
         #[arg(long)]
         api: bool,
-        /// Generate domain-driven modular layout (src/modules/<domain>/, default)
+
         #[arg(long)]
         modular: bool,
-        /// Generate legacy flat MVC layout (src/models/, src/http/, src/resources/) instead of modular
+
         #[arg(long)]
         flat: bool,
-        /// Generate Flutter / Dart models, services, and screens
+
         #[arg(long)]
         flutter: bool,
-        /// Custom stubs directory (default: <project_root>/stubs)
+
         #[arg(long)]
         stubs: Option<PathBuf>,
     },
 
-    /// Publish customizable stub templates to the local project
     #[command(name = "stub:publish", alias = "stub-publish")]
     StubPublish {
-        /// Target app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Force overwrite existing published stubs
+
         #[arg(long, short)]
         force: bool,
     },
 
-    /// Export OpenAPI v3.1 JSON specification from schema.syathir
     #[command(name = "openapi:export", alias = "openapi-export")]
     OpenApiExport {
-        /// Path to schema file (default: schema.syathir)
+
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
-        /// Output path for OpenAPI JSON specification (default: openapi.json)
+
         #[arg(short, long, default_value = "openapi.json")]
         output: PathBuf,
-        /// API Title
+
         #[arg(long, default_value = "Syathir Application API")]
         title: String,
-        /// API Version
+
         #[arg(long, default_value = "1.0.0")]
         version: String,
-        /// App root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Manage and compile `.syathir` Schema DSL (check, generate)
     Schema {
         #[command(subcommand)]
         action: SchemaCmd,
     },
 
-    /// Run database migrations
     Migrate {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Generate incremental SQL migration by diffing schema against .syathir.lock
     #[command(name = "migrate:diff", alias = "migrate-diff")]
     MigrateDiff {
-        /// Optional name for the migration
+
         #[arg(short, long)]
         name: Option<String>,
-        /// Path to schema file (default: schema.syathir)
+
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
-        /// Project app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Database dialect (sqlite or postgres)
+
         #[arg(long, default_value = "postgres")]
         dialect: String,
     },
 
-    /// View migration status (applied vs pending)
     #[command(name = "migration:status", alias = "migration-status", alias = "migrate:status")]
     MigrationStatus {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Roll back the last migration batch
     #[command(name = "rollback", alias = "migrate:rollback")]
     Rollback {
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Number of batches to roll back
+
         #[arg(long, default_value_t = 1)]
         steps: u32,
     },
 
-    /// Start a queue worker
     Work {
-        /// Queue name to consume from (default: "default")
+
         #[arg(long, default_value = "default")]
         queue: String,
-        /// Application root directory (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Number of concurrent worker tasks in the pool
+
         #[arg(short, long, default_value_t = 1)]
         concurrency: usize,
-        /// Exit gracefully after processing N jobs
+
         #[arg(long)]
         max_jobs: Option<usize>,
-        /// Exit gracefully after running for N seconds
+
         #[arg(long)]
         max_time: Option<u64>,
-        /// Exit gracefully if RSS memory exceeds N megabytes
+
         #[arg(long)]
         memory: Option<usize>,
-        /// Per-job execution timeout in seconds
+
         #[arg(long)]
         timeout: Option<u64>,
-        /// Graceful shutdown drain timeout for in-flight jobs in seconds
+
         #[arg(long)]
         drain_timeout: Option<u64>,
-        /// Idle poll interval in milliseconds when queue is empty
+
         #[arg(long)]
         sleep: Option<u64>,
     },
 
-    /// Legacy `queue:<action>` commands (prefer `syathir queue <action>`)
     #[command(flatten)]
     QueueLegacy(Box<QueueLegacyCommands>),
 
-    /// Task scheduler (list / run due jobs)
     Schedule {
         #[command(subcommand)]
         action: ScheduleCmd,
@@ -449,135 +406,120 @@ enum Commands {
         path: PathBuf,
     },
 
-    /// Run database seeders
     #[command(name = "db:seed", alias = "seed")]
     Seed {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Load static database fixtures from JSON and CSV files (e.g. database/fixtures)
     #[command(name = "db:fixtures", alias = "fixtures")]
     DbFixtures {
-        /// Fixtures directory relative to project root (default: database/fixtures)
+
         #[arg(long, default_value = "database/fixtures")]
         dir: PathBuf,
-        /// Project app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Generate ClickHouse DDL (MaterializedPostgreSQL & Federated tables)
     #[command(name = "clickhouse:ddl", alias = "clickhouse")]
     ClickHouse {
-        /// Target database name in ClickHouse
+
         #[arg(long, default_value = "analytics", env = "CLICKHOUSE_DB")]
         database: String,
-        /// PostgreSQL host
+
         #[arg(long, default_value = "127.0.0.1", env = "PGHOST")]
         pg_host: String,
-        /// PostgreSQL port
+
         #[arg(long, default_value_t = 5432, env = "PGPORT")]
         pg_port: u16,
-        /// PostgreSQL database name
+
         #[arg(long, default_value = "syathir", env = "PGDATABASE")]
         pg_db: String,
-        /// PostgreSQL username
+
         #[arg(long, default_value = "postgres", env = "PGUSER")]
         pg_user: String,
-        /// PostgreSQL password
+
         #[arg(long, default_value = "postgres", env = "PGPASSWORD")]
         pg_password: String,
     },
 
-    /// Extract a module into a standalone service scaffold (modular monolith → service)
     Split {
-        /// What to split (currently: module)
+
         kind: SplitKind,
-        /// Module name, e.g. payments
+
         name: String,
-        /// App root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Flush all documents from a Search search index
     #[command(name = "search:flush")]
     SearchFlush {
-        /// The index name to flush
+
         index: String,
-        /// Target app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Trigger re-indexing of documents into Search
     #[command(name = "search:index")]
     SearchIndex {
-        /// The model or index name to index
+
         index: String,
-        /// Target app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    /// Interactive CLI REPL / inspection console (database, routes, schema, health)
     #[command(name = "repl")]
     Repl {
-        /// Project app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Optional command to execute non-interactively and exit
+
         #[arg(short, long)]
         execute: Option<String>,
-        /// Allow write SQL statements when APP_ENV=production without confirmation
+
         #[arg(long)]
         allow_write: bool,
     },
 
-    /// Database operations (`syathir db migrate | fresh | rollback | status | diff | seed | fixtures | wipe`)
     Db {
         #[command(subcommand)]
         action: Box<DbCmd>,
     },
 
-    /// Queue operations (`syathir queue work | stats | failed | retry | flush | restart | pause | resume | monitor | prune`)
     Queue {
         #[command(subcommand)]
         action: Box<QueueCmd>,
     },
 
-    /// Environment & secret key operations (`syathir env key | encrypt | decrypt`)
     Env {
         #[command(subcommand)]
         action: Box<EnvCmd>,
     },
 
-    /// Cache & bootstrap cleanup (`syathir cache clear | clear-all`)
     Cache {
         #[command(subcommand)]
         action: Box<CacheCmd>,
     },
 
-    /// Storage operations (`syathir storage link`)
     Storage {
         #[command(subcommand)]
         action: Box<StorageCmd>,
     },
 
-    /// Search index operations (`syathir search index | flush`)
     Search {
         #[command(subcommand)]
         action: Box<SearchCmd>,
     },
 
-    /// Zero-downtime VPS deployment (`syathir deploy init | run | rollback`)
     Deploy {
         #[command(subcommand)]
         action: Box<DeployCmd>,
     },
 
-    /// Encrypted database backup & restore with retention (`syathir backup run | restore`)
     Backup {
         #[command(subcommand)]
         action: Box<BackupCmd>,
@@ -586,31 +528,31 @@ enum Commands {
 
 #[derive(Subcommand, Debug)]
 enum BackupCmd {
-    /// Dump database, encrypt with AES-256-GCM, and prune old backups
+
     Run {
-        /// Output directory for encrypted backups (default: storage/backups)
+
         #[arg(long, default_value = "storage/backups")]
         output_dir: PathBuf,
-        /// Number of newest encrypted backups to retain (default: 7)
+
         #[arg(long, default_value_t = 7)]
         keep: usize,
-        /// Encryption secret key (defaults to APP_KEY from env or .env)
+
         #[arg(long)]
         key: Option<String>,
-        /// Database URL override (defaults to DATABASE_URL from env or .env)
+
         #[arg(long)]
         database_url: Option<String>,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Decrypt a `.enc` backup file back to a SQL or SQLite file
+
     Restore {
-        /// Path to the encrypted `.enc` backup file
+
         file: PathBuf,
-        /// Output destination path for the decrypted file
+
         #[arg(short, long)]
         output: PathBuf,
-        /// Decryption secret key (defaults to APP_KEY from env or .env)
+
         #[arg(long)]
         key: Option<String>,
         #[arg(long, default_value = ".")]
@@ -620,37 +562,37 @@ enum BackupCmd {
 
 #[derive(Subcommand, Debug)]
 enum DeployCmd {
-    /// Generate starter `deploy.toml` configuration
+
     Init {
-        /// Application name (defaults to current directory name)
+
         #[arg(long)]
         name: Option<String>,
-        /// Overwrite existing deploy.toml
+
         #[arg(long, short)]
         force: bool,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Build, upload, atomically swap binary, and verify `/readyz` (auto-rollback on failure)
+
     Run {
-        /// Path to deploy.toml (default: deploy.toml)
+
         #[arg(long, default_value = "deploy.toml")]
         config: PathBuf,
-        /// Skip local `cargo build --release`
+
         #[arg(long)]
         skip_build: bool,
-        /// Print deployment plan without executing build or SSH commands
+
         #[arg(long)]
         dry_run: bool,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Roll back remote VPS binary to `<binary>.prev`
+
     Rollback {
-        /// Path to deploy.toml (default: deploy.toml)
+
         #[arg(long, default_value = "deploy.toml")]
         config: PathBuf,
-        /// Print rollback command without executing SSH
+
         #[arg(long)]
         dry_run: bool,
         #[arg(long, default_value = ".")]
@@ -802,64 +744,64 @@ enum QueueLegacyCommands {
 
 #[derive(Subcommand, Debug)]
 enum DbCmd {
-    /// Run pending database migrations
+
     Migrate {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Drop all tables and re-run all migrations from scratch
+
     Fresh {
-        /// Run database seeders after migrating
+
         #[arg(long)]
         seed: bool,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Roll back the last migration batch
+
     Rollback {
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Number of batches to roll back
+
         #[arg(long, default_value_t = 1)]
         steps: u32,
     },
-    /// View migration status (applied vs pending)
+
     Status {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Generate incremental SQL migration by diffing schema against .syathir.lock
+
     Diff {
-        /// Optional name for the migration
+
         #[arg(short, long)]
         name: Option<String>,
-        /// Path to schema file (default: schema.syathir)
+
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
-        /// Project app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Database dialect (sqlite or postgres)
+
         #[arg(long, default_value = "postgres")]
         dialect: String,
     },
-    /// Run database seeders
+
     Seed {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Load static database fixtures from JSON and CSV files
+
     Fixtures {
-        /// Fixtures directory relative to project root (default: database/fixtures)
+
         #[arg(long, default_value = "database/fixtures")]
         dir: PathBuf,
-        /// Project app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Drop all tables, views, and database objects completely
+
     Wipe {
-        /// Force wipe in production or without confirmation
+
         #[arg(long, short)]
         force: bool,
         #[arg(long, default_value = ".")]
@@ -869,7 +811,7 @@ enum DbCmd {
 
 #[derive(Subcommand, Debug)]
 enum QueueCmd {
-    /// Start a queue worker
+
     Work {
         #[arg(long, default_value = "default")]
         queue: String,
@@ -890,7 +832,7 @@ enum QueueCmd {
         #[arg(long)]
         sleep: Option<u64>,
     },
-    /// Inspect current queue statistics (pending, in-flight, failed)
+
     #[command(alias = "status")]
     Stats {
         #[arg(long, default_value = "default")]
@@ -898,7 +840,7 @@ enum QueueCmd {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// List permanently failed jobs in the dead-letter queue
+
     Failed {
         #[arg(long, default_value = "default")]
         queue: String,
@@ -907,7 +849,7 @@ enum QueueCmd {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Retry a permanently failed job (or "all")
+
     Retry {
         id: String,
         #[arg(long, default_value = "default")]
@@ -915,29 +857,29 @@ enum QueueCmd {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Flush / clear all permanently failed jobs
+
     Flush {
         #[arg(long, default_value = "default")]
         queue: String,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Gracefully restart all queue workers after their current job
+
     Restart {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Pause all queue workers
+
     Pause {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Resume all paused queue workers
+
     Resume {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Monitor queue backlogs against alert thresholds
+
     Monitor {
         #[arg(long, default_values_t = vec!["default".to_string()])]
         queues: Vec<String>,
@@ -948,7 +890,7 @@ enum QueueCmd {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Prune old failed jobs and completed batches
+
     Prune {
         #[arg(long, default_value_t = 7)]
         days: u64,
@@ -961,13 +903,13 @@ enum QueueCmd {
 
 #[derive(Subcommand, Debug)]
 enum EnvCmd {
-    /// Generate a secure 32-byte APP_KEY and write it to .env
+
     #[command(alias = "keygen")]
     Key {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Encrypt an environment file using AES-256-GCM
+
     Encrypt {
         #[arg(long)]
         key: Option<String>,
@@ -978,7 +920,7 @@ enum EnvCmd {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Decrypt an encrypted environment file using AES-256-GCM
+
     Decrypt {
         #[arg(long)]
         key: Option<String>,
@@ -995,12 +937,12 @@ enum EnvCmd {
 
 #[derive(Subcommand, Debug)]
 enum CacheCmd {
-    /// Flush the application cache
+
     Clear {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Clear all cached bootstrap and temporary files
+
     #[command(name = "clear-all", alias = "optimize-clear")]
     ClearAll {
         #[arg(long, default_value = ".")]
@@ -1010,7 +952,7 @@ enum CacheCmd {
 
 #[derive(Subcommand, Debug)]
 enum StorageCmd {
-    /// Create a link from public/storage to storage/app/public
+
     Link {
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -1019,13 +961,13 @@ enum StorageCmd {
 
 #[derive(Subcommand, Debug)]
 enum SearchCmd {
-    /// Trigger re-indexing of documents into Search
+
     Index {
         index: String,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Flush all documents from a Search index
+
     Flush {
         index: String,
         #[arg(long, default_value = ".")]
@@ -1035,11 +977,11 @@ enum SearchCmd {
 
 #[derive(Subcommand)]
 enum ScheduleCmd {
-    /// List registered schedule entries (demo registry)
+
     List,
-    /// Run due tasks once
+
     Run {
-        /// Run all tasks ignoring cron window
+
         #[arg(long)]
         force: bool,
     },
@@ -1047,76 +989,76 @@ enum ScheduleCmd {
 
 #[derive(Subcommand)]
 enum SchemaCmd {
-    /// Check syntax and semantic validity of schema.syathir
+
     Check {
-        /// Path to schema file (default: schema.syathir)
+
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
-        /// Target app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Compile schema.syathir into SQL migrations and Rust artifacts
+
     Generate {
-        /// Path to schema file (default: schema.syathir)
+
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
-        /// Project app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Database dialect (sqlite or postgres)
+
         #[arg(long, default_value = "postgres")]
         dialect: String,
-        /// Generate Inertia.js frontend pages (Svelte, Vue, or React) and TypeScript types
+
         #[arg(long)]
         inertia: bool,
-        /// Generate backend only (Headless mode: skips frontend pages & TypeScript types)
+
         #[arg(long)]
         api: bool,
-        /// Generate domain-driven modular layout (src/modules/<domain>/, default)
+
         #[arg(long)]
         modular: bool,
-        /// Generate legacy flat MVC layout (src/models/, src/http/, src/resources/) instead of modular
+
         #[arg(long)]
         flat: bool,
-        /// Generate Flutter / Dart models, services, and screens
+
         #[arg(long)]
         flutter: bool,
-        /// Custom stubs directory (default: <project_root>/stubs)
+
         #[arg(long)]
         stubs: Option<PathBuf>,
     },
-    /// Export OpenAPI v3.1 JSON specification from schema.syathir
+
     #[command(name = "export-openapi", alias = "openapi")]
     ExportOpenApi {
-        /// Path to schema file (default: schema.syathir)
+
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
-        /// Output path for OpenAPI JSON specification (default: openapi.json)
+
         #[arg(short, long, default_value = "openapi.json")]
         output: PathBuf,
-        /// API Title
+
         #[arg(long, default_value = "Syathir Application API")]
         title: String,
-        /// API Version
+
         #[arg(long, default_value = "1.0.0")]
         version: String,
-        /// App root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Generate incremental SQL migration by diffing schema against .syathir.lock
+
     Diff {
-        /// Optional name for the migration
+
         #[arg(short, long)]
         name: Option<String>,
-        /// Path to schema file (default: schema.syathir)
+
         #[arg(long, default_value = "schema.syathir")]
         schema: PathBuf,
-        /// Project app root (default: .)
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Database dialect (sqlite or postgres)
+
         #[arg(long, default_value = "postgres")]
         dialect: String,
     },
@@ -1124,7 +1066,7 @@ enum SchemaCmd {
 
 #[derive(Clone, ValueEnum)]
 enum SplitKind {
-    /// Bounded context module → services/<name>
+
     Module,
 }
 
@@ -1139,81 +1081,81 @@ enum AddKind {
     Mail,
     Notification,
     Middleware,
-    /// ergonomic authorized + validated request
+
     Request,
-    /// Resource policy
+
     Policy,
-    /// API Resource transformer
+
     Resource,
-    /// Model factory
+
     Factory,
-    /// Database seeder
+
     Seeder,
-    /// Bounded context module (modular monolith)
+
     Module,
-    /// CLI Console Command
+
     Command,
-    /// Cross-module Decoupled Contract
+
     Contract,
-    /// Custom Notification Channel
+
     Channel,
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 enum KiriAction {
-    /// Scaffold Kiri & OCI compatible Dockerfile, compose.yml (*.kiri.local), and .dockerignore
+
     Init {
-        /// Application name (defaults to current directory name)
+
         #[arg(long)]
         name: Option<String>,
-        /// Overwrite existing files
+
         #[arg(long, short)]
         force: bool,
     },
-    /// Start services using Kiri Compose (`kiri compose up -d`)
+
     Up {
-        /// Run in foreground instead of detached mode
+
         #[arg(long)]
         foreground: bool,
-        /// Rebuild images before starting
+
         #[arg(long)]
         build: bool,
-        /// Optional compose file path
+
         #[arg(short, long)]
         file: Option<String>,
     },
-    /// Stop and remove Compose services (`kiri compose down`)
+
     Down {
-        /// Also remove named volumes
+
         #[arg(short, long)]
         volumes: bool,
-        /// Optional compose file path
+
         #[arg(short, long)]
         file: Option<String>,
     },
-    /// Stream container logs (`kiri compose logs`)
+
     Logs {
-        /// Follow log output
+
         #[arg(short, long)]
         follow: bool,
-        /// Optional compose file path
+
         #[arg(short, long)]
         file: Option<String>,
     },
-    /// Inspect Kiri daemon socket (`/run/kiri/docker.sock`) and running containers
+
     Status,
-    /// Expose local application port over Kiri's public HTTPS tunnel (`kiri share <port>`)
+
     Share {
-        /// Local HTTP port to share (default: 8000)
+
         #[arg(default_value_t = 8000)]
         port: u16,
-        /// Optional custom subdomain name
+
         #[arg(long)]
         name: Option<String>,
     },
-    /// Manage Kiri's integrated single-node Kubernetes cluster (`start`, `stop`, `status`, `delete`)
+
     K8s {
-        /// Cluster action: start, stop, status, or delete
+
         #[arg(default_value = "status")]
         cmd: String,
     },
@@ -1221,8 +1163,7 @@ enum KiriAction {
 
 pub fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().collect();
-    // If invoked as a cargo subcommand (`cargo syathir ...`),
-    // Cargo passes ["cargo-syathir", "syathir", ...]. Strip the redundant "syathir".
+
     if args.len() > 1 && args[1] == "syathir" {
         args.remove(1);
     }
@@ -1967,8 +1908,6 @@ fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()> {
     Ok(())
 }
 
-
-/// `search:flush <index>` — really remove every document from the configured search engine.
 async fn search_flush_cmd(path: PathBuf, index: String) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
@@ -2009,8 +1948,6 @@ async fn search_flush_cmd(path: PathBuf, index: String) -> Result<()> {
     Ok(())
 }
 
-/// `search:index <index>` — re-indexing needs the app's `Searchable` models, so it is delegated
-/// to an app-provided `search_index` binary instead of pretending to succeed.
 fn search_index_cmd(path: &Path, index: &str) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let bin = ["search_index", "search-index"]
@@ -3337,7 +3274,6 @@ async fn index() -> Json<serde_json::Value> {{
     Ok(())
 }
 
-/// Insert `.module(&modules::{slug}::{Type})` before `.with_auth` / `.serve` when possible.
 fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) -> Result<bool> {
     let main_path = root.join("src/main.rs");
     if !main_path.exists() {
@@ -3345,7 +3281,7 @@ fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) -> Result<boo
     }
     let mut src = fs::read_to_string(&main_path)?;
     let mount = format!(".module(&modules::{slug}::{type_name})");
-    // Only treat the module as already wired if it appears on a non-comment line.
+
     if src.lines().any(|line| {
         let trimmed = line.trim();
         !trimmed.starts_with("//") && trimmed.contains(&mount)
@@ -3353,7 +3289,6 @@ fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) -> Result<boo
         return Ok(true);
     }
 
-    // Prefer uncommenting the `syathir new` scaffold placeholder cleanly.
     let scaffold_let_comment = format!("// let app = app.module(&modules::{slug}::{type_name});");
     let generic_let_comment = "// let app = app.module(&modules::orders::OrdersModule);";
     let live_let = format!("let app = app.module(&modules::{slug}::{type_name});");
@@ -3582,7 +3517,7 @@ fn dev_watch_cmd(
     with_frontend: bool,
 ) -> Result<()> {
     let base = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    // Support both single-root apps (`Cargo.toml`) and monorepo apps (`backend/Cargo.toml` + `frontend/package.json`)
+
     let root = if base.join("Cargo.toml").exists() {
         base.clone()
     } else if base.join("backend/Cargo.toml").exists() {
@@ -3599,7 +3534,6 @@ fn dev_watch_cmd(
         with_frontend
     );
 
-    // Optionally spawn Vite frontend dev server if package.json is present
     let _frontend_child: Option<std::process::Child> = if with_frontend {
         let fe_dir = if base.join("frontend/package.json").exists() {
             Some(base.join("frontend"))
@@ -3685,7 +3619,7 @@ fn seed_cmd(path: &Path) -> Result<()> {
     if !root.join("Cargo.toml").exists() {
         bail!("no Cargo.toml in {}", root.display());
     }
-    // Prefer `cargo run --bin seed` when the app defines it.
+
     let has_seed_bin = root.join("src/bin/seed.rs").exists();
     println!("syathir seed — @ {}", root.display());
     let mut cmd = std::process::Command::new("cargo");
@@ -3986,7 +3920,7 @@ async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
     use syathir_orm::{ConnectionTrait, DatabaseBackend, Db, Statement, resolve_database_url};
 
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
-    // Load project .env BEFORE checking APP_ENV so production guard cannot be bypassed.
+
     let _ = dotenvy::from_path(root.join(".env"));
 
     let env_is_prod = std::env::var("APP_ENV")
@@ -4237,12 +4171,11 @@ mod tests {
         assert!(app_dir.join("resources/js/Pages/Dashboard.svelte").exists());
         assert!(app_dir.join("resources/js/Pages/Auth/Login.svelte").exists());
         assert!(app_dir.join("resources/css/app.css").exists());
-        // Clean modular monolith: no bloat bins or proxy dumps by default
+
         assert!(!app_dir.join("src/bin").exists());
         assert!(!app_dir.join("deploy").exists());
         assert!(!app_dir.join("Dockerfile").exists());
 
-        // Also test API-only preset
         let api_res = new_app("api-app", &temp_dir, "api", "pingora");
         assert!(api_res.is_ok(), "new_app api failed: {:?}", api_res.err());
         let api_dir = temp_dir.join("api_app");
@@ -4251,7 +4184,6 @@ mod tests {
         assert!(!api_dir.join("package.json").exists());
         assert!(!api_dir.join("public").exists());
 
-        // Also test Vue scaffolding + default modular schema generate
         let vue_res = new_app("vue-app", &temp_dir, "vue", "caddy");
         assert!(vue_res.is_ok(), "new_app vue failed: {:?}", vue_res.err());
         let vue_dir = temp_dir.join("vue_app");
@@ -4279,7 +4211,6 @@ mod tests {
         assert!(!vue_dir.join("src/resources").exists());
         assert!(!vue_dir.join("src/factories").exists());
 
-        // Also test React scaffolding
         let react_res = new_app("react-app", &temp_dir, "react", "pingora");
         assert!(
             react_res.is_ok(),
@@ -4292,7 +4223,6 @@ mod tests {
         assert!(react_dir.join("resources/js/Pages/Dashboard.tsx").exists());
         assert!(react_dir.join("resources/js/Pages/Auth/Login.tsx").exists());
 
-        // Test key:generate produces 44-char standard Base64 (32 bytes)
         key_generate_cmd(&react_dir).unwrap();
         let env_after = fs::read_to_string(react_dir.join(".env")).unwrap();
         let key_line = env_after
@@ -4303,7 +4233,6 @@ mod tests {
         assert_eq!(b64_part.len(), 44);
         assert!(b64_part.ends_with('='));
 
-        // Test module-scoped add commands (Module/ItemName)
         add_event("Billing/InvoicePaid", &react_dir).unwrap();
         assert!(react_dir.join("src/modules/billing/invoice_paid.rs").exists());
         let event_code =
@@ -4430,7 +4359,6 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let root = temp_dir.path();
 
-        // 1. Test down command creates storage/down.json
         down_cmd(root, Some("bypass-token-123".into()), 45, Some("Server upgrade in progress".into())).unwrap();
         let down_file = root.join("storage/down.json");
         assert!(down_file.exists());
@@ -4439,17 +4367,14 @@ mod tests {
         assert!(content.contains("Server upgrade in progress"));
         assert!(content.contains("45"));
 
-        // 2. Test up command removes storage/down.json
         up_cmd(root).unwrap();
         assert!(!down_file.exists());
 
-        // 2b. queue:restart writes a timestamp marker workers can detect
         queue_restart_cmd(root).unwrap();
         let marker = root.join(syathir_services::queue::DEFAULT_RESTART_SIGNAL_FILE);
         assert!(marker.exists());
         assert!(syathir_services::queue::restart_requested_since(&marker, 0));
 
-        // 2c. queue:pause and queue:resume lifecycle
         queue_pause_cmd(root).unwrap();
         let pause_marker = root.join(syathir_services::queue::DEFAULT_PAUSE_SIGNAL_FILE);
         assert!(pause_marker.exists());
@@ -4459,7 +4384,6 @@ mod tests {
         assert!(!pause_marker.exists());
         assert!(!syathir_services::queue::is_queue_paused(&pause_marker));
 
-        // 3. Test env:encrypt and env:decrypt
         let env_file = root.join(".env");
         fs::write(&env_file, "DATABASE_URL=postgres://user:pass@localhost:5432/mydb\nSECRET_KEY=mysecret\n").unwrap();
         let encrypted_file = root.join(".env.encrypted");
@@ -4476,7 +4400,6 @@ mod tests {
         let restored_content = fs::read_to_string(&restored_file).unwrap();
         assert_eq!(restored_content, "DATABASE_URL=postgres://user:pass@localhost:5432/mydb\nSECRET_KEY=mysecret\n");
 
-        // 4. Test make:notification scaffold
         add(AddKind::Notification, "InvoicePaid", root).unwrap();
         let notif_file = root.join("src/notifications/invoice_paid.rs");
         assert!(notif_file.exists());
@@ -4484,7 +4407,6 @@ mod tests {
         assert!(notif_content.contains("pub struct InvoicePaid"));
         assert!(notif_content.contains("impl Notification for InvoicePaid"));
 
-        // 5. Test make:command scaffold
         add(AddKind::Command, "PruneOldAudits", root).unwrap();
         let cmd_file = root.join("src/commands/prune_old_audits.rs");
         assert!(cmd_file.exists());
@@ -4492,14 +4414,12 @@ mod tests {
         assert!(cmd_content.contains("pub struct PruneOldAudits"));
         assert!(cmd_content.contains("pub async fn handle(&self) -> Result<()>"));
 
-        // 6. Test make:contract scaffold
         add(AddKind::Contract, "PaymentGateway", root).unwrap();
         let contract_file = root.join("src/contracts/payment_gateway.rs");
         assert!(contract_file.exists());
         let contract_content = fs::read_to_string(&contract_file).unwrap();
         assert!(contract_content.contains("pub trait PaymentGateway: ServiceContract"));
 
-        // 7. Test make:channel scaffold
         add(AddKind::Channel, "PusherChannel", root).unwrap();
         let channel_file = root.join("src/channels/pusher_channel.rs");
         assert!(channel_file.exists());
@@ -4715,4 +4635,3 @@ mod tests {
         ));
     }
 }
-

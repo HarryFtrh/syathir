@@ -1,5 +1,3 @@
-//! Auth — bearer and cookie sessions, extractors, Gate/Policy (familiar web-app conventions).
-
 #![forbid(unsafe_code)]
 
 pub mod enterprise;
@@ -67,10 +65,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use syathir_core::{Result, SyathirError};
 
-/// Handler for dispatching password reset instructions (e.g. sending emails or notifications).
 #[async_trait]
 pub trait PasswordResetSender: Send + Sync {
-    /// Send password reset instructions containing `token` to `email`.
+
     async fn send_reset_instructions(&self, email: &str, token: &str) -> Result<()>;
 }
 
@@ -85,10 +82,6 @@ where
     }
 }
 
-/// Auth manager — `attempt` / `login` / `logout` / resolve token / session throttling.
-///
-/// Holds a [`UserProvider`] (who can log in), a [`TokenStore`] (where
-/// hashed tokens live), and a [`LoginThrottler`] (brute force protection).
 #[derive(Clone)]
 pub struct Auth {
     users: Arc<dyn UserProvider>,
@@ -109,13 +102,11 @@ impl std::fmt::Debug for Auth {
     }
 }
 
-/// Validate that APP_KEY meets length and entropy criteria.
-/// Rejects known development placeholders in production.
 pub fn validate_app_key(secret: &str, is_prod: bool) -> Result<()> {
     let trimmed = secret.trim();
     if is_prod {
         let lower = trimmed.to_ascii_lowercase();
-        // Known insecure placeholder patterns — reject all in production
+
         let banned = [
             "dev_secret_key_change_in_production",
             "placeholder",
@@ -141,42 +132,33 @@ pub fn validate_app_key(secret: &str, is_prod: bool) -> Result<()> {
     Ok(())
 }
 
-/// 30-day remember-me TTL as a Duration (aligns with `syathir_core::config::DEFAULT_TOKEN_TTL_SECS`).
 pub const DEFAULT_REMEMBER_ME_TTL: std::time::Duration =
     std::time::Duration::from_secs(syathir_core::config::DEFAULT_TOKEN_TTL_SECS);
-/// Standard 24-hour session TTL as a Duration (aligns with `syathir_core::config::DEFAULT_SESSION_TTL_SECS`).
+
 pub const DEFAULT_SESSION_TTL: std::time::Duration =
     std::time::Duration::from_secs(syathir_core::config::DEFAULT_SESSION_TTL_SECS);
-/// 30-day remember-me max-age in seconds for cookie `Max-Age` header.
+
 pub const DEFAULT_REMEMBER_ME_MAX_AGE_SECS: u64 = syathir_core::config::DEFAULT_TOKEN_TTL_SECS;
-/// 24-hour session max-age in seconds for cookie `Max-Age` header.
+
 pub const DEFAULT_SESSION_MAX_AGE_SECS: u64 = syathir_core::config::DEFAULT_SESSION_TTL_SECS;
-/// 1-hour password reset token TTL in seconds (aligns with `syathir_core::config::DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS`).
+
 pub const DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS: u64 =
     syathir_core::config::DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS;
 
 impl Auth {
-    /// Users + in-memory token store (single process).
-    ///
-    /// Returns `Err` if `APP_KEY` is not configured or fails validation.
+
     pub fn new(users: Arc<dyn UserProvider>) -> Result<Self> {
         Self::with_store(users, Arc::new(MemoryTokenStore::new()))
     }
 
-    /// Try to construct Auth with in-memory token store (alias for [`Auth::new`]).
     pub fn try_new(users: Arc<dyn UserProvider>) -> Result<Self> {
         Self::new(users)
     }
 
-    /// Full control — swap token driver without changing login flow.
-    ///
-    /// Returns `Err` if `APP_KEY` is not configured or fails validation.
     pub fn with_store(users: Arc<dyn UserProvider>, tokens: Arc<dyn TokenStore>) -> Result<Self> {
         Self::try_with_store(users, tokens)
     }
 
-    /// Attempt to build Auth with explicit environment secret checks.
-    /// Fails fast if APP_KEY is missing or insecure.
     pub fn try_with_store(
         users: Arc<dyn UserProvider>,
         tokens: Arc<dyn TokenStore>,
@@ -205,7 +187,6 @@ impl Auth {
         })
     }
 
-    /// Create auth instance with custom throttler and HMAC secret.
     pub fn with_all(
         users: Arc<dyn UserProvider>,
         tokens: Arc<dyn TokenStore>,
@@ -225,30 +206,25 @@ impl Auth {
         }
     }
 
-    /// Register a custom password reset dispatcher (e.g., mailer or notification sender).
     pub fn with_password_reset_sender(mut self, sender: Arc<dyn PasswordResetSender>) -> Self {
         self.password_reset_sender = Some(sender);
         self
     }
 
-    /// Access the registered password reset dispatcher, if configured.
     pub fn password_reset_sender(&self) -> Option<&Arc<dyn PasswordResetSender>> {
         self.password_reset_sender.as_ref()
     }
 
-    /// Access typed authentication configuration.
     pub fn config(&self) -> &syathir_core::config::AuthConfig {
         &self.config
     }
 
-    /// Attach custom typed authentication configuration.
     pub fn with_config(mut self, config: syathir_core::config::AuthConfig) -> Self {
         self.cookie_name = config.cookie_name.clone();
         self.config = config;
         self
     }
 
-    /// Set custom session cookie name (default: `_syathir_session`).
     pub fn with_cookie_name(mut self, name: impl Into<String>) -> Self {
         let name = name.into();
         self.config.cookie_name = name.clone();
@@ -256,7 +232,6 @@ impl Auth {
         self
     }
 
-    /// Name of the session cookie for this auth instance.
     pub fn cookie_name(&self) -> &str {
         &self.cookie_name
     }
@@ -270,7 +245,6 @@ impl Auth {
         )
     }
 
-    /// One local user — handy for scaffolds and demos.
     pub fn memory_user(
         email: impl Into<String>,
         name: impl Into<String>,
@@ -283,11 +257,6 @@ impl Auth {
     }
 
     #[cfg(feature = "database")]
-    /// Resolve the HMAC signing secret from `APP_KEY` when configured.
-    ///
-    /// In production (`APP_ENV=production`), calls [`validate_app_key`] and panics fail-closed if
-    /// `APP_KEY` is missing, weak, or a known placeholder. In local dev/test, falls back to an
-    /// ephemeral CSPRNG secret when `APP_KEY` is unset.
     fn resolve_database_secret() -> String {
         let raw = std::env::var("APP_KEY")
             .ok()
@@ -311,7 +280,6 @@ impl Auth {
     }
 
     #[cfg(feature = "database")]
-    /// Create an auth service backed by a relational database token store with a custom [`UserProvider`].
     pub fn database(
         db: Arc<syathir_orm::DatabaseConnection>,
         users: Arc<dyn UserProvider>,
@@ -325,12 +293,6 @@ impl Auth {
     }
 
     #[cfg(feature = "database")]
-    /// Create a full database-backed auth service using both [`DatabaseUserProvider`] and
-    /// [`DatabaseTokenStore`].
-    ///
-    /// Persists users and hashed opaque tokens across restarts and shares sessions across
-    /// multiple horizontally-scaled instances. Call [`Auth::from_database_ready`] if you also
-    /// want the `users` and `auth_tokens` tables ensured automatically at startup.
     pub fn from_database(db: Arc<syathir_orm::DatabaseConnection>) -> Self {
         let users = Arc::new(DatabaseUserProvider::new((*db).clone()));
         let tokens = Arc::new(DatabaseTokenStore::new(db));
@@ -343,8 +305,6 @@ impl Auth {
     }
 
     #[cfg(feature = "database")]
-    /// Create a full database-backed auth service and ensure the `users` and `auth_tokens`
-    /// tables exist in the database.
     pub async fn from_database_ready(db: Arc<syathir_orm::DatabaseConnection>) -> Result<Self> {
         let users = DatabaseUserProvider::new((*db).clone());
         users.ensure_table().await?;
@@ -361,13 +321,11 @@ impl Auth {
     }
 
     #[cfg(feature = "database")]
-    /// Ergonomic shorthand for [`Auth::from_database`] taking `&syathir_orm::Db` directly.
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self::from_database(Arc::new(db.conn.clone()))
     }
 
     #[cfg(feature = "database")]
-    /// Ergonomic shorthand for [`Auth::from_database_ready`] taking `&syathir_orm::Db` directly.
     pub async fn from_db_ready(db: &syathir_orm::Db) -> Result<Self> {
         Self::from_database_ready(Arc::new(db.conn.clone())).await
     }
@@ -398,13 +356,10 @@ impl Auth {
         self
     }
 
-    /// Validate credentials and issue an opaque token with standard 24h expiration.
     pub async fn attempt(&self, creds: &Credentials) -> Result<(String, User)> {
         self.attempt_with_remember(creds, false).await
     }
 
-    /// Validate credentials and issue an opaque token with optional remember-me (30-day) TTL.
-    /// Checks and updates brute-force throttling counters.
     pub async fn attempt_with_remember(
         &self,
         creds: &Credentials,
@@ -412,12 +367,10 @@ impl Auth {
     ) -> Result<(String, User)> {
         let email_key = creds.email.trim().to_lowercase();
 
-        // 1. Check brute-force lockout
         if let Err(retry_after) = self.throttler.check(&email_key).await {
             return Err(SyathirError::TooManyRequests(retry_after));
         }
 
-        // 2. Find user (mitigate user enumeration timing side-channels when user does not exist)
         let Some(record) = self.users.find_by_email(&email_key).await? else {
             static DUMMY_HASH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
                 crate::hasher::hash_password("syathir_dummy_timing_equalization_password")
@@ -429,22 +382,18 @@ impl Auth {
             return Err(SyathirError::Unauthorized);
         };
 
-        // 3. Verify password
         if !self.users.verify_password(&record, &creds.password).await? {
             self.throttler.record_failure(&email_key).await;
             return Err(SyathirError::Unauthorized);
         }
 
-        // 4. Verify account is active
         if !record.user.is_active {
             self.throttler.record_failure(&email_key).await;
             return Err(SyathirError::Forbidden);
         }
 
-        // 5. Clear throttle on success
         self.throttler.clear(&email_key).await;
 
-        // 6. Issue token
         let user = record.user;
         let ttl = if remember_me {
             Some(std::time::Duration::from_secs(
@@ -464,13 +413,10 @@ impl Auth {
         self.tokens.revoke(token).await
     }
 
-    /// Revoke all active sessions for the given user (multi-device logout).
     pub async fn logout_all(&self, user: &User) -> Result<usize> {
         self.tokens.revoke_all_for_subject(&user.subject()).await
     }
 
-    /// Resolve token → subject → user via [`UserProvider`].
-    /// Automatically revokes the token and returns `Ok(None)` if the user account has been deactivated.
     pub async fn user_from_token(&self, token: &str) -> Result<Option<User>> {
         let Some(subject) = self.tokens.subject(token).await? else {
             return Ok(None);
@@ -665,7 +611,7 @@ mod tests {
 
     #[test]
     fn test_validate_app_key_scenarios() {
-        // 1. Placeholder rejected in production
+
         let res_prod = validate_app_key(
             "base64:dev_secret_key_change_in_production_32bytes_minimum",
             true,
@@ -673,19 +619,16 @@ mod tests {
         assert!(res_prod.is_err());
         assert!(res_prod.unwrap_err().to_string().contains("CRITICAL SECURITY MISCONFIGURATION"));
 
-        // 2. Placeholder allowed in local development
         let res_local = validate_app_key(
             "base64:dev_secret_key_change_in_production_32bytes_minimum",
             false,
         );
         assert!(res_local.is_ok());
 
-        // 3. Short secret rejected anywhere
         let res_short = validate_app_key("short_secret", false);
         assert!(res_short.is_err());
         assert!(res_short.unwrap_err().to_string().contains("at least 32 bytes"));
 
-        // 4. Strong key accepted in production
         let res_valid = validate_app_key(
             "super_secure_randomly_generated_production_secret_key_2026",
             true,
@@ -697,7 +640,6 @@ mod tests {
     fn test_gate_and_authorizable_rbac() {
         let gate = Gate::new();
 
-        // 1. Superadmin before-hook bypass
         gate.before(Arc::new(|user, _ability| {
             if let Some(u) = user {
                 if u.has_role("superadmin") {
@@ -723,7 +665,7 @@ mod tests {
         assert!(normal_user.can(&gate, "posts.edit"));
         assert!(!guest_user.can(&gate, "posts.edit"));
         assert!(super_admin.can(&gate, "posts.edit"));
-        assert!(super_admin.can(&gate, "billing.nuclear_wipe")); // Bypassed by before hook!
+        assert!(super_admin.can(&gate, "billing.nuclear_wipe"));
 
         assert!(normal_user.has_role("editor"));
         assert!(normal_user.has_any_role(&["admin", "editor"]));
@@ -757,15 +699,12 @@ mod tests {
             .unwrap();
         assert!(auth.user_from_token(&token).await.unwrap().is_some());
 
-        // Deactivate user after token was issued
         provider
             .insert(active_user.with_active(false), "password123")
             .await;
 
         assert!(auth.user_from_token(&token).await.unwrap().is_none());
-        // Token must also be revoked in the underlying store
+
         assert!(store.subject(&token).await.unwrap().is_none());
     }
 }
-
-

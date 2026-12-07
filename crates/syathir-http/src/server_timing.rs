@@ -1,9 +1,3 @@
-//! W3C Server-Timing header specification (`Server-Timing`).
-//!
-//! Complies with the W3C Recommendation: https://www.w3.org/TR/server-timing/
-//! Enables browsers (Chrome DevTools, Firefox) and OpenTelemetry collectors to inspect
-//! granular server-side execution performance breakdown visually in the Network tab.
-
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -11,10 +5,8 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 
-/// Standard W3C Server-Timing response header name.
 pub const HEADER_SERVER_TIMING: &str = "server-timing";
 
-/// Individual entry in the W3C Server-Timing header.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerTimingMetric {
     pub name: String,
@@ -41,14 +33,13 @@ impl ServerTimingMetric {
         self
     }
 
-    /// Render to W3C metric token string (e.g. `db;dur=12.4;desc="PostgreSQL Query"`).
     pub fn format_entry(&self) -> String {
         let mut out = self.name.clone();
         if let Some(dur) = self.dur_ms {
             out.push_str(&format!(";dur={:.2}", dur));
         }
         if let Some(ref desc) = self.desc {
-            // Escape any quotes in description
+
             let clean = desc.replace('"', "\\\"");
             out.push_str(&format!(";desc=\"{}\"", clean));
         }
@@ -56,7 +47,6 @@ impl ServerTimingMetric {
     }
 }
 
-/// Request-scoped container collecting server timing metrics.
 #[derive(Debug, Clone, Default)]
 pub struct ServerTiming {
     entries: Arc<Mutex<Vec<ServerTimingMetric>>>,
@@ -67,7 +57,6 @@ impl ServerTiming {
         Self::default()
     }
 
-    /// Record a named duration metric in milliseconds with an optional description.
     pub fn record(&self, name: impl Into<String>, dur_ms: f64, desc: Option<&str>) {
         let mut metric = ServerTimingMetric::new(name).with_duration(dur_ms);
         if let Some(d) = desc {
@@ -78,7 +67,6 @@ impl ServerTiming {
         }
     }
 
-    /// Synchronously measure the duration of a closure and record it.
     pub fn time<T, F: FnOnce() -> T>(&self, name: &str, desc: Option<&str>, f: F) -> T {
         let start = Instant::now();
         let result = f();
@@ -87,7 +75,6 @@ impl ServerTiming {
         result
     }
 
-    /// Asynchronously measure the duration of a future and record it.
     pub async fn time_async<F, Fut, T>(&self, name: &str, desc: Option<&str>, f: F) -> T
     where
         F: FnOnce() -> Fut,
@@ -100,7 +87,6 @@ impl ServerTiming {
         result
     }
 
-    /// Format all recorded metrics into a single comma-separated `Server-Timing` header value.
     pub fn to_header_value(&self) -> Option<String> {
         let lock = self.entries.lock().ok()?;
         if lock.is_empty() {
@@ -116,8 +102,6 @@ impl ServerTiming {
     }
 }
 
-/// Middleware that injects [`ServerTiming`] into request extensions, measures total
-/// request time, and appends the standard W3C `Server-Timing` header to the response.
 pub async fn server_timing_middleware(mut req: Request, next: Next) -> Response {
     let timing = ServerTiming::new();
     req.extensions_mut().insert(timing.clone());

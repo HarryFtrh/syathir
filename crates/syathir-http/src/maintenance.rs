@@ -1,9 +1,3 @@
-//! Application Maintenance Mode (HTTP 503 with secret bypass).
-//!
-//! Provides enterprise zero-downtime maintenance support conforming to
-//! RFC 7231 (HTTP 503 Service Unavailable with Retry-After header) and
-//! URL cookie-based secret bypass.
-
 use std::path::PathBuf;
 use axum::{
     body::Body,
@@ -14,25 +8,23 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Payload structure written by `syathir down` into `storage/down.json`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MaintenancePayload {
-    /// Unix timestamp when maintenance was activated
+
     pub time: u64,
-    /// Human-readable maintenance message displayed to visitors
+
     pub message: String,
-    /// Estimated downtime in seconds sent in Retry-After header
+
     pub retry: Option<u64>,
-    /// Secret bypass token (bypasses 503 when visited or sent via header)
+
     pub secret: Option<String>,
 }
 
-/// Configuration for application maintenance mode middleware.
 #[derive(Clone, Debug)]
 pub struct MaintenanceConfig {
-    /// Path to down descriptor file (default: "storage/down.json")
+
     pub down_file: PathBuf,
-    /// Cookie name for storing secret bypass session (default: "syathir_maintenance_bypass")
+
     pub bypass_cookie_name: String,
 }
 
@@ -46,7 +38,7 @@ impl Default for MaintenanceConfig {
 }
 
 impl MaintenanceConfig {
-    /// Create new maintenance config with custom file path.
+
     pub fn new(down_file: impl Into<PathBuf>) -> Self {
         Self {
             down_file: down_file.into(),
@@ -54,7 +46,6 @@ impl MaintenanceConfig {
         }
     }
 
-    /// Set custom bypass cookie name.
     pub fn with_cookie_name(mut self, name: impl Into<String>) -> Self {
         self.bypass_cookie_name = name.into();
         self
@@ -86,13 +77,12 @@ fn cookie_matches_secret(cookie_header: &str, cookie_name: &str, secret: &str) -
     false
 }
 
-/// Axum middleware intercepting requests when application is in maintenance mode.
 pub async fn maintenance_middleware(
     config: MaintenanceConfig,
     req: Request,
     next: Next,
 ) -> Response {
-    // Always keep Kubernetes/proxy liveness probes responsive during maintenance.
+
     if matches!(req.uri().path(), "/healthz" | "/health/live") {
         return next.run(req).await;
     }
@@ -109,7 +99,7 @@ pub async fn maintenance_middleware(
     if let Some(payload) = &payload {
         if let Some(secret) = &payload.secret {
             if !secret.is_empty() {
-                // Check if request path matches /<secret> to grant bypass cookie
+
                 let current_path = req.uri().path().trim_start_matches('/');
                 if ct_eq(current_path, secret) {
                     let secure_attr = if syathir_core::is_production() {
@@ -129,14 +119,12 @@ pub async fn maintenance_middleware(
                         .unwrap_or_else(|_| (StatusCode::FOUND, "").into_response());
                 }
 
-                // Check Cookie header (exact cookie pair + constant-time compare)
                 if let Some(cookie_val) = req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok()) {
                     if cookie_matches_secret(cookie_val, &config.bypass_cookie_name, secret) {
                         return next.run(req).await;
                     }
                 }
 
-                // Check custom header Syathir-Bypass or X-Syathir-Bypass
                 if let Some(hdr_val) = req
                     .headers()
                     .get("Syathir-Bypass")
@@ -250,14 +238,12 @@ mod tests {
                 async move { maintenance_middleware(cfg, req, next).await }
             }));
 
-        // 1. Normal request passes
         let req = Request::builder().uri("/").body(Body::empty()).unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
         assert_eq!(&bytes[..], b"Hello Live World!");
 
-        // 2. Put app down
         let payload = MaintenancePayload {
             time: 1700000000,
             message: "Upgrading database".to_string(),
@@ -266,7 +252,6 @@ mod tests {
         };
         std::fs::write(&down_file, serde_json::to_string(&payload).unwrap()).unwrap();
 
-        // 3. Request without bypass receives HTTP 503
         let req = Request::builder()
             .uri("/")
             .header(header::ACCEPT, "application/json")
@@ -282,7 +267,6 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["message"], "Upgrading database");
 
-        // 4. Secret URL visit sets cookie and redirects
         let req = Request::builder()
             .uri("/super-secret-bypass")
             .body(Body::empty())
@@ -292,7 +276,6 @@ mod tests {
         let cookie_header = res.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
         assert!(cookie_header.contains("syathir_maintenance_bypass=super-secret-bypass"));
 
-        // 5. Request with secret bypass header passes through
         let req = Request::builder()
             .uri("/")
             .header("X-Syathir-Bypass", "super-secret-bypass")
@@ -301,7 +284,6 @@ mod tests {
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // 6. Request with bypass cookie passes through
         let req = Request::builder()
             .uri("/")
             .header(header::COOKIE, "syathir_maintenance_bypass=super-secret-bypass")
@@ -310,7 +292,6 @@ mod tests {
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // 7. Put app back up (remove file)
         std::fs::remove_file(&down_file).unwrap();
         let req = Request::builder().uri("/").body(Body::empty()).unwrap();
         let res = app.oneshot(req).await.unwrap();

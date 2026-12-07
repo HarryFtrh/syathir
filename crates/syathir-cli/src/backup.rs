@@ -1,7 +1,3 @@
-//! Automated AES-256-GCM encrypted database backup & restore with retention (`syathir backup`).
-//!
-//! File format: `SYBK1` (5-byte magic) || 12-byte random nonce || AES-256-GCM ciphertext+tag.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,7 +18,6 @@ fn derive_key(secret: &str) -> [u8; 32] {
     key
 }
 
-/// Encrypt raw backup bytes using AES-256-GCM with a fresh OS-random 96-bit nonce.
 pub fn encrypt_backup_bytes(plaintext: &[u8], secret: &str) -> Result<Vec<u8>> {
     if secret.trim().len() < 16 {
         bail!("Backup encryption key must be at least 16 characters");
@@ -47,7 +42,6 @@ pub fn encrypt_backup_bytes(plaintext: &[u8], secret: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Decrypt an encrypted `.enc` backup file, verifying magic header and AEAD integrity tag.
 pub fn decrypt_backup_bytes(payload: &[u8], secret: &str) -> Result<Vec<u8>> {
     if payload.len() < BACKUP_MAGIC.len() + 12 + 16 || &payload[..5] != BACKUP_MAGIC {
         bail!("Invalid or corrupted Syathir backup file (bad header)");
@@ -126,7 +120,7 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
     }
 
     if database_url.starts_with("postgres://") || database_url.starts_with("postgresql://") {
-        // Extract password into `PGPASSWORD` env var so it is never visible in `ps aux` argv.
+
         let (sanitized_url, extracted_pw) = strip_pg_url_password(database_url);
         let mut cmd = Command::new("pg_dump");
         cmd.arg("--no-owner").arg("--no-acl").arg(&sanitized_url);
@@ -146,7 +140,6 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
     bail!("Unsupported DATABASE_URL scheme for backup")
 }
 
-/// Percent-decode a URL component (e.g. `p%40ss` -> `p@ss`) for `PGPASSWORD`.
 fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -167,8 +160,6 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Remove embedded password from `postgres://user:pass@host/db?password=...` (both userinfo
-/// and query string), percent-decoding it so it can be passed safely via `PGPASSWORD`.
 fn strip_pg_url_password(url: &str) -> (String, Option<String>) {
     let Some(scheme_end) = url.find("://") else {
         return (url.to_string(), None);
@@ -194,7 +185,6 @@ fn strip_pg_url_password(url: &str) -> (String, Option<String>) {
         authority.to_string()
     };
 
-    // Strip any `?password=...` or `&password=...` from query string as well.
     let clean_tail = if let Some(q_pos) = tail.find('?') {
         let path_part = &tail[..q_pos];
         let after_q = &tail[q_pos + 1..];
@@ -229,7 +219,6 @@ fn strip_pg_url_password(url: &str) -> (String, Option<String>) {
     (format!("{scheme}://{clean_authority}{clean_tail}"), extracted_pw)
 }
 
-/// Prune oldest `*.enc` backups in `dir`, retaining at most `keep` newest files.
 pub fn enforce_retention(dir: &Path, keep: usize) -> Result<usize> {
     if keep == 0 || !dir.exists() {
         return Ok(0);
@@ -250,7 +239,6 @@ pub fn enforce_retention(dir: &Path, keep: usize) -> Result<usize> {
     Ok(removed)
 }
 
-/// Run an encrypted backup and enforce retention.
 pub fn run_backup(
     project_root: &Path,
     output_dir: &Path,
@@ -284,7 +272,6 @@ pub fn run_backup(
     Ok(file_path)
 }
 
-/// Decrypt a `.enc` backup file to `output_path`.
 pub fn run_restore(
     project_root: &Path,
     backup_file: &Path,
@@ -335,16 +322,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         let b3 = run_backup(dir.path(), Path::new("backups"), 2, Some(secret), Some(&db_url)).unwrap();
 
-        // Retention keep=2 pruned the oldest backup (b1)
         assert!(!b1.exists());
         assert!(b3.exists());
 
-        // Restore with right key recovers exact original bytes
         let restored = dir.path().join("restored.sqlite");
         run_restore(dir.path(), &b3, &restored, Some(secret)).unwrap();
         assert_eq!(fs::read(&restored).unwrap(), b"SQLite format 3\0test-payload-data");
 
-        // Wrong key must fail AEAD verification
         assert!(run_restore(dir.path(), &b3, &restored, Some("wrong-secret-key-1234567890")).is_err());
     }
 }

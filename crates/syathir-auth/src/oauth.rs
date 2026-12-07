@@ -1,12 +1,7 @@
-//! OAuth: OAuth2 social authentication client (Google & GitHub).
-//!
-//! Provides an ergonomic OAuth2 social login API with state verification.
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syathir_core::{Result, SyathirError};
 
-/// Standardized social user profile returned after OAuth2 token exchange.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SocialUser {
     pub id: String,
@@ -30,7 +25,6 @@ impl std::fmt::Debug for SocialUser {
     }
 }
 
-/// Supported social authentication providers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SocialProvider {
     Google,
@@ -42,7 +36,6 @@ pub enum SocialProvider {
     },
 }
 
-/// OAuth OAuth2 coordinator.
 #[derive(Clone)]
 pub struct OAuth {
     provider: SocialProvider,
@@ -74,38 +67,16 @@ impl reqwest::dns::Resolve for SafeOAuthDnsResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let addrs = tokio::net::lookup_host((host.as_str(), 0))
+            let addrs = syathir_core::proxy::resolve_safe_host(&host)
                 .await
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
-            let mut safe_addrs: Vec<std::net::SocketAddr> = Vec::new();
-            for sock in addrs {
-                if syathir_core::proxy::is_private_or_reserved_ip(&sock.ip()) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!(
-                            "SSRF protection: OAuth endpoint '{host}' resolved to private/reserved IP '{}'",
-                            sock.ip()
-                        ),
-                    )) as Box<dyn std::error::Error + Send + Sync>);
-                }
-                safe_addrs.push(sock);
-            }
-            if safe_addrs.is_empty() {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::AddrNotAvailable,
-                    format!("SSRF protection: OAuth endpoint '{host}' resolved to no addresses"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
-            }
-            Ok(Box::new(safe_addrs.into_iter()) as reqwest::dns::Addrs)
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }
 
 impl OAuth {
-    /// Construct a new `OAuth` instance for the given provider.
-    ///
-    /// Uses connection-time SSRF DNS validation and disables HTTP redirects so OAuth2
-    /// `client_secret` and `access_token` credentials are never leaked to redirect targets.
+
     pub fn new(
         provider: SocialProvider,
         client_id: impl Into<String>,
@@ -132,12 +103,10 @@ impl OAuth {
         }
     }
 
-    /// Generate a cryptographically random CSRF `state` token for OAuth2 authorization redirects.
     pub fn generate_state() -> String {
         crate::token::generate_secure_token()
     }
 
-    /// Generate an RFC 7636 PKCE `(code_verifier, code_challenge)` pair using `S256` (SHA-256 + base64url).
     pub fn generate_pkce() -> (String, String) {
         use base64::Engine;
         use sha2::{Digest, Sha256};
@@ -147,7 +116,6 @@ impl OAuth {
         (verifier, challenge)
     }
 
-    /// Verify the returned OAuth2 `state` parameter against the expected session state using constant-time comparison.
     pub fn verify_state(expected: &str, actual: &str) -> Result<()> {
         if expected.is_empty()
             || actual.is_empty()
@@ -158,7 +126,6 @@ impl OAuth {
         Ok(())
     }
 
-    /// Create Google OAuth2 client.
     pub fn google(
         client_id: impl Into<String>,
         client_secret: impl Into<String>,
@@ -177,7 +144,6 @@ impl OAuth {
         )
     }
 
-    /// Create GitHub OAuth2 client.
     pub fn github(
         client_id: impl Into<String>,
         client_secret: impl Into<String>,
@@ -192,7 +158,6 @@ impl OAuth {
         )
     }
 
-    /// Create a custom generic OAuth2 / OpenID Connect (OIDC) client.
     pub fn custom(
         client_id: impl Into<String>,
         client_secret: impl Into<String>,
@@ -218,28 +183,23 @@ impl OAuth {
         )
     }
 
-    /// Override OAuth2 scopes.
     pub fn with_scopes(mut self, scopes: Vec<String>) -> Self {
         self.scopes = scopes;
         self
     }
 
-    /// Return the configured OAuth2 client ID.
     pub fn client_id(&self) -> &str {
         &self.client_id
     }
 
-    /// Return the configured OAuth2 client secret.
     pub fn client_secret(&self) -> &str {
         &self.client_secret
     }
 
-    /// Return the configured OAuth2 redirect URI.
     pub fn redirect_uri(&self) -> &str {
         &self.redirect_uri
     }
 
-    /// Generate authorization redirect URL for client browser.
     pub fn redirect_url(&self, state: &str) -> String {
         let scope_str = self.scopes.join(" ");
         match self.provider {
@@ -274,7 +234,6 @@ impl OAuth {
         }
     }
 
-    /// Generate authorization redirect URL with RFC 7636 PKCE (`S256`) challenge.
     pub fn redirect_url_with_pkce(&self, state: &str, code_challenge: &str) -> String {
         let base = self.redirect_url(state);
         format!(
@@ -283,13 +242,11 @@ impl OAuth {
         )
     }
 
-    /// Exchange authorization `code` for an access token and fetch user profile.
     #[cfg(feature = "oauth")]
     pub async fn user_from_code(&self, code: &str) -> Result<SocialUser> {
         self.user_from_code_internal(code, None).await
     }
 
-    /// Exchange authorization `code` with RFC 7636 PKCE `code_verifier` and fetch user profile.
     #[cfg(feature = "oauth")]
     pub async fn user_from_code_with_pkce(
         &self,
@@ -370,7 +327,7 @@ impl OAuth {
 
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
-        // Only trust verified emails from custom OIDC/OAuth2 providers to prevent account takeover.
+
         let email = if profile["email_verified"].as_bool() == Some(true) {
             profile["email"]
                 .as_str()
@@ -439,7 +396,7 @@ impl OAuth {
 
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
-        // Only trust verified emails to prevent account takeover from unverified provider claims
+
         let email = if profile["email_verified"].as_bool() == Some(true) {
             profile["email"].as_str().map(|s| s.to_string())
         } else {
@@ -504,8 +461,6 @@ impl OAuth {
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
 
-        // Always verify GitHub email via `/user/emails` (`verified == true`) instead of trusting
-        // the public `profile["email"]` field which can be unverified.
         let mut email = None;
         if let Ok(resp) = http
             .get("https://api.github.com/user/emails")
@@ -546,7 +501,6 @@ impl OAuth {
     }
 }
 
-/// Extract and validate the provider user ID from a JSON profile payload.
 pub fn extract_profile_id(profile: &Value) -> Result<String> {
     let raw_id = if let Some(s) = profile["sub"].as_str() {
         s.trim().to_string()

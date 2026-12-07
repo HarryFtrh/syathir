@@ -1,28 +1,39 @@
-//! HTTP-based Mail Driver (`HttpMailer`) for cloud environments where SMTP ports (25/587) are blocked.
-//!
-//! Supports **Resend**, **Postmark**, **Mailgun**, and custom JSON webhook endpoints over HTTPS.
-
 use async_trait::async_trait;
 use base64::Engine as _;
 use serde_json::{json, Value};
 use syathir_core::{Result, SyathirError};
 
-use crate::mail::{Mailer, Message};
+use crate::mail::{sanitize_email_address, Mailer, Message};
 
-/// Supported transactional HTTP email providers.
+fn validate_mailgun_domain(domain: &str) -> Result<String> {
+    let trimmed = domain.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return Err(SyathirError::Config(
+            "Invalid Mailgun domain: must contain only [A-Za-z0-9.-] without '/', '?', '#', '@', or '..'".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpMailProvider {
-    /// Resend (`POST https://api.resend.com/emails`)
+
     Resend,
-    /// Postmark (`POST https://api.postmarkapp.com/email`)
+
     Postmark,
-    /// Mailgun (`POST https://api.mailgun.net/v3/{domain}/messages`)
+
     Mailgun { domain: String },
-    /// Custom JSON endpoint (`POST <endpoint>` with `Authorization: Bearer <token>`)
+
     Custom { endpoint: String },
 }
 
-/// Transactional HTTP email driver implementing [`Mailer`].
 #[derive(Clone)]
 pub struct HttpMailer {
     provider: HttpMailProvider,
@@ -44,8 +55,8 @@ impl HttpMailer {
                 "HttpMailer API key cannot be empty".into(),
             ));
         }
-        let from = default_from.into();
-        if from.trim().is_empty() {
+        let from = sanitize_email_address(&default_from.into());
+        if from.is_empty() {
             return Err(SyathirError::Config(
                 "HttpMailer default_from address cannot be empty".into(),
             ));
@@ -64,12 +75,10 @@ impl HttpMailer {
         })
     }
 
-    /// Create an [`HttpMailer`] backed by **Resend**.
     pub fn resend(api_key: impl Into<String>, default_from: impl Into<String>) -> Result<Self> {
         Self::build(HttpMailProvider::Resend, api_key, default_from)
     }
 
-    /// Create an [`HttpMailer`] backed by **Postmark**.
     pub fn postmark(
         server_token: impl Into<String>,
         default_from: impl Into<String>,
@@ -77,22 +86,15 @@ impl HttpMailer {
         Self::build(HttpMailProvider::Postmark, server_token, default_from)
     }
 
-    /// Create an [`HttpMailer`] backed by **Mailgun**.
     pub fn mailgun(
         domain: impl Into<String>,
         api_key: impl Into<String>,
         default_from: impl Into<String>,
     ) -> Result<Self> {
-        let dom = domain.into();
-        if dom.trim().is_empty() {
-            return Err(SyathirError::Config(
-                "Mailgun domain cannot be empty".into(),
-            ));
-        }
+        let dom = validate_mailgun_domain(&domain.into())?;
         Self::build(HttpMailProvider::Mailgun { domain: dom }, api_key, default_from)
     }
 
-    /// Create an [`HttpMailer`] posting standard JSON payloads to a custom HTTPS endpoint.
     pub fn custom(
         endpoint: impl Into<String>,
         bearer_token: impl Into<String>,
@@ -107,13 +109,11 @@ impl HttpMailer {
         )
     }
 
-    /// Override the provider API endpoint URL (useful for EU regions or local mock servers).
     pub fn with_endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.endpoint_override = Some(endpoint.into());
         self
     }
 
-    /// Resolved target URL for this mailer.
     pub fn endpoint(&self) -> String {
         if let Some(ref ov) = self.endpoint_override {
             return ov.clone();
@@ -128,8 +128,8 @@ impl HttpMailer {
         }
     }
 
-    /// Build the provider-specific JSON payload for `msg`.
     pub fn build_payload(&self, msg: &Message) -> Value {
+        let msg = msg.sanitized();
         let from = msg
             .from
             .as_deref()
@@ -235,6 +235,7 @@ impl HttpMailer {
 #[async_trait]
 impl Mailer for HttpMailer {
     async fn send(&self, msg: Message) -> Result<()> {
+        let msg = msg.sanitized();
         if msg.to.is_empty() {
             return Err(SyathirError::Validation(
                 "Email message must have at least one recipient".into(),
@@ -363,5 +364,45 @@ mod tests {
         assert!(captured.contains("POST /emails HTTP/1.1"));
         assert!(captured.to_ascii_lowercase().contains("authorization: bearer re_live_secret"));
         assert!(captured.contains("harry@example.com"));
+    }
+
+    #[test]
+    fn validates_mailgun_domain_and_resanitizes_deserialized_message() {
+        for bad in [
+            "",
+            "   ",
+            "mg.example.com/evil",
+            "mg.example.com?foo=bar",
+            "mg.example.com#frag",
+            "user@mg.example.com",
+            "mg..example.com",
+            ".mg.example.com",
+            "mg.example.com.",
+        ] {
+            assert!(
+                HttpMailer::mailgun(bad, "key-123", "no-reply@example.com").is_err(),
+                "expected Mailgun domain '{bad}' to be rejected"
+            );
+        }
+
+        let raw_json = r#"{
+            "to": ["victim@a.com, attacker@b.com\r\n"],
+            "cc": ["cc@a.com, evil@b.com"],
+            "bcc": [],
+            "from": "sender@a.com\r\n, evil@b.com",
+            "reply_to": null,
+            "subject": "Hello\r\nX-Evil: 1",
+            "body": "Body",
+            "html": false,
+            "attachments": []
+        }"#;
+        let msg: Message = serde_json::from_str(raw_json).unwrap();
+        let postmark = HttpMailer::postmark("pm_tok", "billing@example.com").unwrap();
+        let pp = postmark.build_payload(&msg);
+        assert!(!pp["To"].as_str().unwrap().contains(','));
+        assert!(!pp["To"].as_str().unwrap().contains('\r'));
+        assert!(!pp["Cc"].as_str().unwrap().contains(','));
+        assert!(!pp["From"].as_str().unwrap().contains(','));
+        assert!(!pp["Subject"].as_str().unwrap().contains('\r'));
     }
 }

@@ -1,18 +1,10 @@
-//! IETF RFC 9209 The `Proxy-Status` HTTP Response Header.
-//!
-//! Complies with the official [RFC 9209](https://www.rfc-editor.org/rfc/rfc9209.html) specification.
-//! Provides standardized diagnostic information when reverse proxies, API gateways, or downstream
-//! services encounter connectivity, DNS, TLS, or routing failures.
-
 use std::fmt;
 
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::response::Response;
 
-/// Standard IETF RFC 9209 header name.
 pub const HEADER_PROXY_STATUS: &str = "proxy-status";
 
-/// Standardized RFC 9209 Proxy-Status error parameter types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxyStatusError {
     DnsTimeout,
@@ -32,7 +24,7 @@ pub enum ProxyStatusError {
 }
 
 impl ProxyStatusError {
-    /// Return the exact IETF RFC 9209 string token.
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::DnsTimeout => "dns_timeout",
@@ -59,21 +51,20 @@ impl fmt::Display for ProxyStatusError {
     }
 }
 
-/// Structured representation of an RFC 9209 Proxy-Status header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyStatus {
-    /// Identifier of the proxy or gateway emitting the header (e.g. `"syathir"`, `"api-gateway"`).
+
     pub proxy_name: String,
-    /// Standardized error classification if a failure occurred.
+
     pub error: Option<ProxyStatusError>,
-    /// Network address of the downstream next-hop.
+
     pub next_hop: Option<String>,
-    /// Human-readable explanation.
+
     pub details: Option<String>,
 }
 
 impl ProxyStatus {
-    /// Create a new ProxyStatus entry with the given gateway name.
+
     pub fn new(proxy_name: impl Into<String>) -> Self {
         Self {
             proxy_name: proxy_name.into(),
@@ -83,25 +74,21 @@ impl ProxyStatus {
         }
     }
 
-    /// Set standard error classification.
     pub fn error(mut self, error: ProxyStatusError) -> Self {
         self.error = Some(error);
         self
     }
 
-    /// Set downstream next-hop network address.
     pub fn next_hop(mut self, hop: impl Into<String>) -> Self {
         self.next_hop = Some(hop.into());
         self
     }
 
-    /// Set diagnostic details string.
     pub fn details(mut self, details: impl Into<String>) -> Self {
         self.details = Some(details.into());
         self
     }
 
-    /// Convert into standard Axum `HeaderValue`.
     pub fn to_header_value(&self) -> HeaderValue {
         HeaderValue::from_str(&self.to_string())
             .unwrap_or_else(|_| HeaderValue::from_static("syathir"))
@@ -126,9 +113,8 @@ impl fmt::Display for ProxyStatus {
     }
 }
 
-/// Extension trait for attaching RFC 9209 `Proxy-Status` headers to responses.
 pub trait WithProxyStatus {
-    /// Append an RFC 9209 `Proxy-Status` header.
+
     fn with_proxy_status(self, ps: ProxyStatus) -> Self;
 }
 

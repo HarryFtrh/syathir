@@ -1,7 +1,3 @@
-//! Environment file encryption & decryption (AES-256-GCM).
-//!
-//! Provides `syathir env:encrypt` and `syathir env:decrypt` to safely store `.env` in git.
-
 use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
@@ -13,7 +9,6 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 
-/// Derive a 32-byte AES-256 key from an arbitrary key string or base64 key.
 pub fn derive_cipher_key(raw_key: &str) -> [u8; 32] {
     let clean = raw_key.trim();
     if let Some(stripped) = clean.strip_prefix("base64:") {
@@ -25,7 +20,7 @@ pub fn derive_cipher_key(raw_key: &str) -> [u8; 32] {
             }
         }
     }
-    // Hash key with SHA-256 to produce uniform 32-byte key
+
     let mut hasher = Sha256::new();
     hasher.update(clean.as_bytes());
     let res = hasher.finalize();
@@ -34,13 +29,11 @@ pub fn derive_cipher_key(raw_key: &str) -> [u8; 32] {
     out
 }
 
-/// Encrypt plaintext into base64-encoded AES-256-GCM envelope (nonce + ciphertext + tag).
 pub fn encrypt_string(plaintext: &str, key: &str) -> Result<String> {
     let cipher_key = derive_cipher_key(key);
     let cipher = Aes256Gcm::new_from_slice(&cipher_key)
         .map_err(|e| anyhow::anyhow!("Cipher init failed: {e}"))?;
 
-    // Generate cryptographically random 12-byte nonce via OS CSPRNG
     let mut nonce_bytes = [0u8; 12];
     getrandom::fill(&mut nonce_bytes)
         .map_err(|e| anyhow::anyhow!("CSPRNG failure generating nonce: {e}"))?;
@@ -57,7 +50,6 @@ pub fn encrypt_string(plaintext: &str, key: &str) -> Result<String> {
     Ok(BASE64.encode(payload))
 }
 
-/// Decrypt base64-encoded AES-256-GCM envelope into original plaintext.
 pub fn decrypt_string(encrypted_base64: &str, key: &str) -> Result<String> {
     let raw = BASE64
         .decode(encrypted_base64.trim())
@@ -83,7 +75,6 @@ pub fn decrypt_string(encrypted_base64: &str, key: &str) -> Result<String> {
     Ok(plaintext)
 }
 
-/// Encrypt a `.env` file to `.env.encrypted`.
 pub fn encrypt_env_file(input_path: &Path, output_path: &Path, key: &str) -> Result<()> {
     let content = fs::read_to_string(input_path)
         .with_context(|| format!("Failed to read env file from {:?}", input_path))?;
@@ -93,7 +84,6 @@ pub fn encrypt_env_file(input_path: &Path, output_path: &Path, key: &str) -> Res
     Ok(())
 }
 
-/// Decrypt a `.env.encrypted` file back to `.env`.
 pub fn decrypt_env_file(input_path: &Path, output_path: &Path, key: &str) -> Result<()> {
     let content = fs::read_to_string(input_path)
         .with_context(|| format!("Failed to read encrypted file from {:?}", input_path))?;

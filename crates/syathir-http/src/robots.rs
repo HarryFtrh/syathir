@@ -1,14 +1,8 @@
-//! RFC 9309 — Robots Exclusion Protocol (`/robots.txt`) and Sitemaps.
-//!
-//! Provides automated rendering of `/robots.txt` complying with the official
-//! IETF RFC 9309 specification, alongside XML Sitemaps (sitemaps.org).
-
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 
-/// Directives for a specific crawler or User-Agent group in RFC 9309.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RobotsGroup {
     pub user_agent: String,
@@ -18,7 +12,7 @@ pub struct RobotsGroup {
 }
 
 impl RobotsGroup {
-    /// Create a new rule group for a specific user-agent (e.g. `Googlebot`, `*`).
+
     pub fn new(user_agent: impl Into<String>) -> Self {
         Self {
             user_agent: user_agent.into(),
@@ -28,31 +22,26 @@ impl RobotsGroup {
         }
     }
 
-    /// Default group for all crawlers (`User-agent: *`).
     pub fn all() -> Self {
         Self::new("*")
     }
 
-    /// Add an `Allow:` pattern.
     pub fn allow(mut self, path: impl Into<String>) -> Self {
         self.allow.push(path.into());
         self
     }
 
-    /// Add a `Disallow:` pattern.
     pub fn disallow(mut self, path: impl Into<String>) -> Self {
         self.disallow.push(path.into());
         self
     }
 
-    /// Set an optional `Crawl-delay:` in seconds.
     pub fn crawl_delay(mut self, delay_seconds: u32) -> Self {
         self.crawl_delay = Some(delay_seconds);
         self
     }
 }
 
-/// Configuration descriptor for RFC 9309 `/robots.txt`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RobotsConfig {
     pub groups: Vec<RobotsGroup>,
@@ -61,40 +50,34 @@ pub struct RobotsConfig {
 }
 
 impl RobotsConfig {
-    /// Create an empty robots configuration.
+
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Helper to allow all crawlers access to entire site.
     pub fn allow_all() -> Self {
         Self::new().with_group(RobotsGroup::all().allow("/"))
     }
 
-    /// Helper to disallow all crawlers from entire site.
     pub fn disallow_all() -> Self {
         Self::new().with_group(RobotsGroup::all().disallow("/"))
     }
 
-    /// Add a robot group.
     pub fn with_group(mut self, group: RobotsGroup) -> Self {
         self.groups.push(group);
         self
     }
 
-    /// Add an XML sitemap URL directive (`Sitemap: ...`).
     pub fn with_sitemap(mut self, sitemap_url: impl Into<String>) -> Self {
         self.sitemaps.push(sitemap_url.into());
         self
     }
 
-    /// Set default Host header.
     pub fn with_host(mut self, host: impl Into<String>) -> Self {
         self.host = Some(host.into());
         self
     }
 
-    /// Render standard RFC 9309 text formatted payload.
     pub fn render(&self) -> String {
         let mut out = String::with_capacity(512);
 
@@ -124,7 +107,6 @@ impl RobotsConfig {
     }
 }
 
-/// Router mounting `GET /robots.txt`.
 pub fn robots_txt_router(config: RobotsConfig) -> Router {
     Router::new().route(
         "/robots.txt",
@@ -142,7 +124,6 @@ pub fn robots_txt_router(config: RobotsConfig) -> Router {
     )
 }
 
-/// A single URL entry in an XML sitemap complying with the sitemaps.org protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SitemapUrl {
     pub loc: String,
@@ -152,7 +133,7 @@ pub struct SitemapUrl {
 }
 
 impl SitemapUrl {
-    /// Create a new sitemap URL entry.
+
     pub fn new(loc: impl Into<String>) -> Self {
         Self {
             loc: loc.into(),
@@ -162,19 +143,16 @@ impl SitemapUrl {
         }
     }
 
-    /// Set last modification date in ISO-8601 / W3C format (e.g. `2026-10-30`).
     pub fn lastmod(mut self, date_iso8601: impl Into<String>) -> Self {
         self.lastmod = Some(date_iso8601.into());
         self
     }
 
-    /// Set change frequency (`always`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `never`).
     pub fn changefreq(mut self, freq: impl Into<String>) -> Self {
         self.changefreq = Some(freq.into());
         self
     }
 
-    /// Set crawl priority from `0.0` to `1.0`.
     pub fn priority(mut self, priority: impl Into<String>) -> Self {
         self.priority = Some(priority.into());
         self
@@ -189,7 +167,6 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// Render a collection of [`SitemapUrl`] as XML compliant with sitemaps.org standard.
 pub fn render_sitemap_xml(urls: &[SitemapUrl]) -> String {
     let mut xml = String::with_capacity(1024);
     xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -214,7 +191,6 @@ pub fn render_sitemap_xml(urls: &[SitemapUrl]) -> String {
     xml
 }
 
-/// Router mounting `GET /sitemap.xml`.
 pub fn sitemap_xml_router(urls: Vec<SitemapUrl>) -> Router {
     Router::new().route(
         "/sitemap.xml",

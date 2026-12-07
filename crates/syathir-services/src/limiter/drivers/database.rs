@@ -1,5 +1,3 @@
-//! Database rate limiter driver backed by Syathir ORM.
-
 use std::time::Duration;
 use async_trait::async_trait;
 use syathir_orm::{ConnectionTrait, Statement};
@@ -8,7 +6,6 @@ use crate::limiter::driver::{LimiterDriver, RateLimitStatus};
 
 pub const DEFAULT_LIMITER_TABLE: &str = "rate_limits";
 
-/// SQL database sliding window rate limiter driver via Syathir ORM.
 #[derive(Clone)]
 pub struct DatabaseLimiter {
     db: syathir_orm::DatabaseConnection,
@@ -23,7 +20,6 @@ impl DatabaseLimiter {
         }
     }
 
-    /// Construct directly from a [`syathir_orm::Db`] handle.
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self::new(db.conn.clone())
     }
@@ -33,7 +29,6 @@ impl DatabaseLimiter {
         self
     }
 
-    /// Ensure the rate_limits table and index exist in the database.
     pub async fn ensure_table(&self) -> Result<()> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
@@ -71,7 +66,6 @@ impl LimiterDriver for DatabaseLimiter {
         let window_start = now.saturating_sub(window_ms);
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
-        // 1. Purge expired entries for this key
         let del_sql = if pg {
             format!("DELETE FROM {table} WHERE key = $1 AND timestamp_ms < $2")
         } else {
@@ -86,7 +80,6 @@ impl LimiterDriver for DatabaseLimiter {
             ))
             .await;
 
-        // 2. Count active hits within the sliding window
         let count_sql = if pg {
             format!("SELECT COUNT(*) AS cnt, MIN(timestamp_ms) AS oldest_ts FROM {table} WHERE key = $1 AND timestamp_ms >= $2")
         } else {
@@ -123,7 +116,7 @@ impl LimiterDriver for DatabaseLimiter {
                 reset_after_secs,
             })
         } else {
-            // 3. Record new hit
+
             let ins_sql = if pg {
                 format!("INSERT INTO {table} (key, timestamp_ms) VALUES ($1, $2)")
             } else {
@@ -187,22 +180,18 @@ mod tests {
         let window = Duration::from_secs(60);
         let key = "ip:192.168.1.1";
 
-        // Hit 1: allowed
         let res1 = limiter.hit(key, 2, window).await.unwrap();
         assert!(res1.allowed);
         assert_eq!(res1.remaining, 1);
 
-        // Hit 2: allowed
         let res2 = limiter.hit(key, 2, window).await.unwrap();
         assert!(res2.allowed);
         assert_eq!(res2.remaining, 0);
 
-        // Hit 3: throttled
         let res3 = limiter.hit(key, 2, window).await.unwrap();
         assert!(!res3.allowed);
         assert_eq!(res3.remaining, 0);
 
-        // Reset
         limiter.reset(key).await.unwrap();
         let res_after = limiter.hit(key, 2, window).await.unwrap();
         assert!(res_after.allowed);

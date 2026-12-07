@@ -1,9 +1,3 @@
-//! Pure `sqlx 0.8` database engine for Syathir ORM (zero SeaORM dependency).
-//!
-//! Provides native multi-backend pooling (`SQLite`, `PostgreSQL`, `MySQL`), ACID transactions,
-//! typed parameter binding ([`Value`]), ergonomic row decoding ([`QueryResult`], [`TryGetable`]),
-//! and [`ConnectionTrait`] / [`TransactionTrait`].
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -13,7 +7,6 @@ use tokio::sync::Mutex;
 
 use crate::db::DbOptions;
 
-/// Supported SQL database engines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DatabaseBackend {
     Sqlite,
@@ -21,7 +14,6 @@ pub enum DatabaseBackend {
     MySql,
 }
 
-/// Native database error returned by low-level driver methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbErr(pub String);
 
@@ -45,7 +37,6 @@ impl From<sqlx::Error> for DbErr {
     }
 }
 
-/// Typed SQL parameter value bound to prepared statements.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Bool(Option<bool>),
@@ -127,7 +118,6 @@ impl From<Option<&str>> for Value {
     fn from(v: Option<&str>) -> Self { Self::String(v.map(|s| Box::new(s.to_owned()))) }
 }
 
-/// Parameterized SQL statement ready for execution on any backend.
 #[derive(Debug, Clone)]
 pub struct Statement {
     pub db_backend: DatabaseBackend,
@@ -160,7 +150,6 @@ impl Statement {
     }
 }
 
-/// Execution metadata returned by write statements (`INSERT`, `UPDATE`, `DELETE`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExecResult {
     rows_affected: u64,
@@ -186,7 +175,6 @@ enum RowInner {
     MySql(sqlx::mysql::MySqlRow),
 }
 
-/// A single row returned from a SQL query on any supported backend.
 pub struct QueryResult {
     inner: RowInner,
 }
@@ -200,7 +188,7 @@ impl fmt::Debug for QueryResult {
 }
 
 impl QueryResult {
-    /// Extract a typed column value by name (with optional prefix `pre`).
+
     pub fn try_get<T: TryGetable>(&self, pre: &str, col: &str) -> std::result::Result<T, DbErr> {
         let name = if pre.is_empty() {
             col.to_string()
@@ -210,17 +198,14 @@ impl QueryResult {
         T::try_get_by_name(self, &name)
     }
 
-    /// Extract a typed column value by 0-based column index.
     pub fn try_get_by_index<T: TryGetable>(&self, idx: usize) -> std::result::Result<T, DbErr> {
         T::try_get_by_idx(self, idx)
     }
 
-    /// Return `true` if the named column is SQL `NULL`.
     pub fn is_null(&self, col: &str) -> bool {
         is_col_null_by_name(self, col)
     }
 
-    /// Return all column names present in this row.
     pub fn column_names(&self) -> Vec<String> {
         match &self.inner {
             #[cfg(feature = "sqlite")]
@@ -235,17 +220,14 @@ impl QueryResult {
     }
 }
 
-/// Trait for deserializing a single column from a [`QueryResult`].
 pub trait TryGetable: Sized {
     fn try_get_by_name(row: &QueryResult, col: &str) -> std::result::Result<Self, DbErr>;
     fn try_get_by_idx(row: &QueryResult, idx: usize) -> std::result::Result<Self, DbErr>;
 }
 
-/// Trait for deserializing an entire [`QueryResult`] row into a struct.
 pub trait FromQueryResult: Sized {
     fn from_query_result(res: &QueryResult, pre: &str) -> std::result::Result<Self, DbErr>;
 
-    /// Execute a [`Statement`] and deserialize rows into `Self` via `.all(conn)` or `.one(conn)`.
     fn find_by_statement(stmt: Statement) -> StatementFinder<Self> {
         StatementFinder {
             stmt,
@@ -254,7 +236,6 @@ pub trait FromQueryResult: Sized {
     }
 }
 
-/// Fluent statement executor returned by [`FromQueryResult::find_by_statement`].
 pub struct StatementFinder<T> {
     stmt: Statement,
     _marker: std::marker::PhantomData<T>,
@@ -321,7 +302,6 @@ impl_try_get_direct!(Vec<u8>);
 impl_try_get_direct!(chrono::NaiveDate);
 impl_try_get_direct!(chrono::NaiveDateTime);
 
-/// Decode PostgreSQL 16-byte binary UUID wire format into canonical lowercase hyphenated string.
 #[cfg(any(feature = "postgres", test))]
 fn decode_pg_uuid_bytes(bytes: &[u8]) -> std::result::Result<String, DbErr> {
     if bytes.len() != 16 {
@@ -340,8 +320,6 @@ fn decode_pg_uuid_bytes(bytes: &[u8]) -> std::result::Result<String, DbErr> {
     ))
 }
 
-/// Decode PostgreSQL binary `NUMERIC` wire format (base-10000 groups) into an exact decimal string
-/// with zero floating-point precision loss and full `dscale` preservation.
 #[cfg(any(feature = "postgres", test))]
 fn decode_pg_numeric_bytes(bytes: &[u8]) -> std::result::Result<String, DbErr> {
     if bytes.len() < 8 {
@@ -379,7 +357,6 @@ fn decode_pg_numeric_bytes(bytes: &[u8]) -> std::result::Result<String, DbErr> {
         out.push('-');
     }
 
-    // Integer part: groups from index 0..=weight
     if ndigits == 0 || weight < 0 {
         out.push('0');
     } else {
@@ -393,7 +370,6 @@ fn decode_pg_numeric_bytes(bytes: &[u8]) -> std::result::Result<String, DbErr> {
         }
     }
 
-    // Fractional part: groups after index `weight`, padded/trimmed to `dscale`
     if dscale > 0 {
         out.push('.');
         let mut frac = String::new();
@@ -778,8 +754,6 @@ define_binder!(
     v => v.as_deref()
 );
 
-/// Core async SQL execution trait implemented for [`DatabaseConnection`], [`DatabaseTransaction`],
-/// and [`crate::ReplicatedDb`].
 #[async_trait]
 pub trait ConnectionTrait: Send + Sync {
     fn get_database_backend(&self) -> DatabaseBackend;
@@ -793,7 +767,6 @@ pub trait ConnectionTrait: Send + Sync {
     async fn query_all(&self, stmt: Statement) -> std::result::Result<Vec<QueryResult>, DbErr>;
 }
 
-/// Trait for starting an ACID [`DatabaseTransaction`].
 #[async_trait]
 pub trait TransactionTrait: Send + Sync {
     async fn begin(&self) -> std::result::Result<DatabaseTransaction, DbErr>;
@@ -809,7 +782,6 @@ enum PoolInner {
     MySql(sqlx::MySqlPool),
 }
 
-/// Pooled database connection backed directly by `sqlx`.
 #[derive(Clone)]
 pub struct DatabaseConnection {
     inner: PoolInner,
@@ -847,25 +819,103 @@ macro_rules! connect_backend_pool {
     }};
 }
 
+fn redact_url_credentials(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some(scheme_end) = trimmed.find("://") {
+        let after_scheme = &trimmed[scheme_end + 3..];
+        let authority_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            let prefix = &trimmed[..scheme_end + 3];
+            let rest = &after_scheme[at_pos + 1..];
+            return format!("{prefix}***@{rest}");
+        }
+    }
+    trimmed.to_string()
+}
+
+fn normalize_url_scheme(trimmed: &str) -> String {
+    if let Some(scheme_len) = trimmed.find("://") {
+        format!(
+            "{}{}",
+            trimmed[..scheme_len].to_ascii_lowercase(),
+            &trimmed[scheme_len..]
+        )
+    } else {
+        trimmed.to_string()
+    }
+}
+
 impl DatabaseConnection {
     pub(crate) async fn connect_sqlx(
         url: &str,
         opts: &DbOptions,
     ) -> std::result::Result<Self, DbErr> {
-        if url.starts_with("sqlite:") {
-            connect_backend_pool!("sqlite", sqlx::sqlite::SqlitePoolOptions, Sqlite, url, opts);
+        let trimmed = url.trim();
+        let lower = trimmed.to_ascii_lowercase();
+
+        if lower.starts_with("sqlite:") {
+            #[cfg(feature = "sqlite")]
+            {
+                use std::str::FromStr;
+                let normalized = format!("sqlite:{}", &trimmed["sqlite:".len()..]);
+                let is_memory = lower.starts_with("sqlite::memory:") || lower.contains(":memory:");
+                let mut connect_opts = sqlx::sqlite::SqliteConnectOptions::from_str(&normalized)
+                    .map_err(DbErr::from)?
+                    .foreign_keys(true)
+                    .busy_timeout(std::time::Duration::from_secs(5));
+                if !is_memory {
+                    connect_opts =
+                        connect_opts.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+                }
+                let mut pool_opts = sqlx::sqlite::SqlitePoolOptions::new()
+                    .max_connections(opts.max_connections)
+                    .min_connections(opts.min_connections)
+                    .acquire_timeout(opts.connect_timeout);
+                if let Some(idle) = opts.idle_timeout {
+                    pool_opts = pool_opts.idle_timeout(idle);
+                }
+                if let Some(life) = opts.max_lifetime {
+                    pool_opts = pool_opts.max_lifetime(life);
+                }
+                let pool = pool_opts
+                    .connect_with(connect_opts)
+                    .await
+                    .map_err(DbErr::from)?;
+                return Ok(Self {
+                    inner: PoolInner::Sqlite(pool),
+                });
+            }
+            #[cfg(not(feature = "sqlite"))]
+            return Err(DbErr::custom("sqlite feature is not enabled"));
         }
-        if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-            connect_backend_pool!("postgres", sqlx::postgres::PgPoolOptions, Postgres, url, opts);
+        if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
+            connect_backend_pool!(
+                "postgres",
+                sqlx::postgres::PgPoolOptions,
+                Postgres,
+                &normalize_url_scheme(trimmed),
+                opts
+            );
         }
-        if url.starts_with("mysql://") || url.starts_with("mariadb://") {
-            connect_backend_pool!("mysql", sqlx::mysql::MySqlPoolOptions, MySql, url, opts);
+        if lower.starts_with("mysql://") || lower.starts_with("mariadb://") {
+            connect_backend_pool!(
+                "mysql",
+                sqlx::mysql::MySqlPoolOptions,
+                MySql,
+                &normalize_url_scheme(trimmed),
+                opts
+            );
         }
 
-        Err(DbErr::custom(format!("Unsupported DATABASE_URL scheme: {url}")))
+        let redacted = redact_url_credentials(trimmed);
+        Err(DbErr::custom(format!(
+            "Unsupported DATABASE_URL scheme: {redacted}"
+        )))
     }
 
-    /// Gracefully close the underlying connection pool.
     pub async fn close(self) -> std::result::Result<(), DbErr> {
         match self.inner {
             #[cfg(feature = "sqlite")]
@@ -1048,9 +1098,6 @@ enum TxInner {
     MySql(sqlx::Transaction<'static, sqlx::MySql>),
 }
 
-/// Active ACID database transaction backed directly by `sqlx::Transaction`.
-///
-/// Automatically rolls back when dropped if [`DatabaseTransaction::commit`] was not called.
 pub struct DatabaseTransaction {
     backend: DatabaseBackend,
     inner: Arc<Mutex<Option<TxInner>>>,
@@ -1065,7 +1112,7 @@ impl fmt::Debug for DatabaseTransaction {
 }
 
 impl DatabaseTransaction {
-    /// Commit this transaction atomically.
+
     pub async fn commit(self) -> std::result::Result<(), DbErr> {
         let mut guard = self.inner.lock().await;
         let tx = guard
@@ -1081,7 +1128,6 @@ impl DatabaseTransaction {
         }
     }
 
-    /// Roll back this transaction explicitly.
     pub async fn rollback(self) -> std::result::Result<(), DbErr> {
         let mut guard = self.inner.lock().await;
         let tx = guard
@@ -1109,14 +1155,12 @@ impl DatabaseTransaction {
         Ok(name)
     }
 
-    /// Create a named nested transaction `SAVEPOINT`.
     pub async fn savepoint(&self, name: &str) -> std::result::Result<(), DbErr> {
         let sp = Self::validate_savepoint_name(name)?;
         self.execute_unprepared(&format!("SAVEPOINT {sp}")).await?;
         Ok(())
     }
 
-    /// Commit / release a named `SAVEPOINT`.
     pub async fn release_savepoint(&self, name: &str) -> std::result::Result<(), DbErr> {
         let sp = Self::validate_savepoint_name(name)?;
         self.execute_unprepared(&format!("RELEASE SAVEPOINT {sp}"))
@@ -1124,7 +1168,6 @@ impl DatabaseTransaction {
         Ok(())
     }
 
-    /// Roll back partial changes to a named `SAVEPOINT` while keeping the outer transaction active.
     pub async fn rollback_to_savepoint(&self, name: &str) -> std::result::Result<(), DbErr> {
         let sp = Self::validate_savepoint_name(name)?;
         self.execute_unprepared(&format!("ROLLBACK TO SAVEPOINT {sp}"))
@@ -1132,8 +1175,6 @@ impl DatabaseTransaction {
         Ok(())
     }
 
-    /// Execute an async block inside a named `SAVEPOINT`.
-    /// Automatically releases on `Ok` and rolls back to the savepoint on `Err`.
     pub async fn with_savepoint<T, E, Fut>(
         &self,
         name: &str,
@@ -1276,29 +1317,88 @@ mod pg_decode_tests {
 
     #[test]
     fn decodes_pg_numeric_binary_exact_precision() {
-        // 0.00
+
         assert_eq!(decode_pg_numeric_bytes(&pg_num(0, 0x0000, 2, &[])).unwrap(), "0.00");
-        // 12500.00 -> weight=1, digits=[1, 2500], dscale=2
+
         assert_eq!(
             decode_pg_numeric_bytes(&pg_num(1, 0x0000, 2, &[1, 2500])).unwrap(),
             "12500.00"
         );
-        // -42.75 -> weight=0, sign=0x4000, digits=[42, 7500], dscale=2
+
         assert_eq!(
             decode_pg_numeric_bytes(&pg_num(0, 0x4000, 2, &[42, 7500])).unwrap(),
             "-42.75"
         );
-        // 0.0005 -> weight=-1, digits=[5], dscale=4
+
         assert_eq!(
             decode_pg_numeric_bytes(&pg_num(-1, 0x0000, 4, &[5])).unwrap(),
             "0.0005"
         );
-        // 9999999999999999.99 -> weight=3, digits=[9999, 9999, 9999, 9999, 9900], dscale=2
+
         assert_eq!(
             decode_pg_numeric_bytes(&pg_num(3, 0x0000, 2, &[9999, 9999, 9999, 9999, 9900])).unwrap(),
             "9999999999999999.99"
         );
-        // NaN
+
         assert_eq!(decode_pg_numeric_bytes(&pg_num(0, 0xC000, 0, &[])).unwrap(), "NaN");
+    }
+
+    #[test]
+    fn redacts_credentials_in_unsupported_url_error() {
+        assert_eq!(
+            redact_url_credentials("  oracle://admin:s3cr3t@db.example.com:1521/orcl  "),
+            "oracle://***@db.example.com:1521/orcl"
+        );
+        assert_eq!(
+            redact_url_credentials("custom://user:p@ss@host/db?ssl=1"),
+            "custom://***@host/db?ssl=1"
+        );
+        assert_eq!(
+            redact_url_credentials("invalid-scheme:no-creds"),
+            "invalid-scheme:no-creds"
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_sqlx_case_insensitive_and_redacts_unsupported() {
+        let err = DatabaseConnection::connect_sqlx(
+            "  ORACLE://secret_user:top_secret@db.internal/prod ",
+            &DbOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("Unsupported DATABASE_URL scheme"), "{msg}");
+        assert!(!msg.contains("secret_user"), "{msg}");
+        assert!(!msg.contains("top_secret"), "{msg}");
+        assert!(msg.contains("ORACLE://***@db.internal/prod"), "{msg}");
+
+        #[cfg(feature = "sqlite")]
+        {
+            let conn = DatabaseConnection::connect_sqlx(
+                "  SQLITE::memory:  ",
+                &DbOptions::default().max_connections(1).min_connections(1),
+            )
+            .await
+            .unwrap();
+            let fk = conn
+                .query_one(Statement::from_string(
+                    DatabaseBackend::Sqlite,
+                    "PRAGMA foreign_keys",
+                ))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(fk.try_get_by_index::<i64>(0).unwrap(), 1);
+            let bt = conn
+                .query_one(Statement::from_string(
+                    DatabaseBackend::Sqlite,
+                    "PRAGMA busy_timeout",
+                ))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(bt.try_get_by_index::<i64>(0).unwrap(), 5000);
+        }
     }
 }

@@ -1,35 +1,27 @@
-//! IETF RFC 7517: JSON Web Key Set (JWKS).
-//!
-//! Provides data structures and serialization for JSON Web Keys (JWK)
-//! and JSON Web Key Sets (JWKS) to enable public key distribution and token verification.
-
 use serde::{Deserialize, Serialize};
 
-/// Cryptographic public key representation complying with RFC 7517.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JwksKey {
-    /// Key Type (e.g., `"RSA"`, `"EC"`, `"OKP"`, `"oct"`).
+
     pub kty: String,
-    /// Intended usage (`"sig"` for signature verification, `"enc"` for encryption).
+
     #[serde(rename = "use", skip_serializing_if = "Option::is_none")]
     pub use_: Option<String>,
-    /// Permitted operations (e.g. `["verify"]`, `["sign"]`).
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_ops: Option<Vec<String>>,
-    /// Target cryptographic algorithm (e.g. `"RS256"`, `"ES256"`, `"EdDSA"`).
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alg: Option<String>,
-    /// Unique Key ID to match JWT `kid` header parameter.
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kid: Option<String>,
 
-    // RSA specific parameters (Base64urlUInt-encoded)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub n: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub e: Option<String>,
 
-    // Elliptic Curve & Edwards-curve parameters
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crv: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -39,7 +31,7 @@ pub struct JwksKey {
 }
 
 impl JwksKey {
-    /// Create a public RSA JWK from modulus `n` and exponent `e`.
+
     pub fn rsa(
         kid: impl Into<String>,
         alg: impl Into<String>,
@@ -60,7 +52,6 @@ impl JwksKey {
         }
     }
 
-    /// Create a public EC (Elliptic Curve, e.g. P-256) JWK.
     pub fn ec(
         kid: impl Into<String>,
         alg: impl Into<String>,
@@ -82,7 +73,6 @@ impl JwksKey {
         }
     }
 
-    /// Create an OKP (Octet Key Pair, e.g. Ed25519) JWK.
     pub fn okp(
         kid: impl Into<String>,
         alg: impl Into<String>,
@@ -104,31 +94,27 @@ impl JwksKey {
     }
 }
 
-/// JSON Web Key Set (JWKS) containing a collection of public keys.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JwksSet {
     pub keys: Vec<JwksKey>,
 }
 
 impl JwksSet {
-    /// Create an empty JWKS.
+
     pub fn new() -> Self {
         Self { keys: Vec::new() }
     }
 
-    /// Add a key and return `self` for builder chaining.
     pub fn with_key(mut self, key: JwksKey) -> Self {
         self.keys.push(key);
         self
     }
 
-    /// Append a key in-place.
     pub fn add_key(&mut self, key: JwksKey) -> &mut Self {
         self.keys.push(key);
         self
     }
 
-    /// Find a key by its Key ID (`kid`).
     pub fn find_by_kid(&self, kid: &str) -> Option<&JwksKey> {
         self.keys.iter().find(|k| k.kid.as_deref() == Some(kid))
     }

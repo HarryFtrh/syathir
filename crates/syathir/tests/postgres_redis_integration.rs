@@ -1,25 +1,14 @@
-//! Live PostgreSQL & Redis integration tests (run in CI with Postgres 17 + Redis 7 services,
-//! or locally by setting `TEST_POSTGRES_URL` and/or `TEST_REDIS_URL`).
-//!
-//! Covers:
-//! - PostgreSQL Fail-Closed Row Level Security (RLS) tenant isolation
-//! - `FOR UPDATE SKIP LOCKED` row-level locking
-//! - Native PostgreSQL JSONB queries (`where_json_eq`, `where_json_has_key`)
-//! - PostgreSQL Full-Text Search (`where_fulltext`)
-//! - Redis Cache, Feature Flags, and Rate Limiter (when `redis` features enabled)
-
 use syathir::orm::{ConnectionTrait, DatabaseBackend, Db, SqlExt, Statement, Value};
 
 #[tokio::test]
 async fn test_postgres_rls_jsonb_fts_and_skip_locked() {
     let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
-        // Cleanly skip when no live Postgres instance is configured locally
+
         return;
     };
 
     let db = Db::postgres(&pg_url).await.expect("connect to TEST_POSTGRES_URL");
 
-    // 1. Setup isolated test table with JSONB + RLS
     db.exec("DROP TABLE IF EXISTS _syathir_ci_items", ())
         .await
         .unwrap();
@@ -50,7 +39,6 @@ async fn test_postgres_rls_jsonb_fts_and_skip_locked() {
     .await
     .unwrap();
 
-    // Insert under tenant 101 & tenant 202
     db.with_tenant_transaction("101", |txn| {
         Box::pin(async move {
             txn.execute(Statement::from_sql_and_values(
@@ -89,7 +77,6 @@ async fn test_postgres_rls_jsonb_fts_and_skip_locked() {
     .await
     .unwrap();
 
-    // 2. Verify Fail-Closed RLS isolation + JSONB + FTS + FOR UPDATE SKIP LOCKED inside tenant 101 scope
     db.with_tenant_transaction("101", |txn| {
         Box::pin(async move {
             let rows = ConnectionTrait::query_all(
@@ -116,7 +103,6 @@ async fn test_postgres_rls_jsonb_fts_and_skip_locked() {
     .await
     .unwrap();
 
-    // Cleanup
     let _ = db.exec("DROP TABLE IF EXISTS _syathir_ci_items", ()).await;
 }
 

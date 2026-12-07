@@ -1,16 +1,3 @@
-//! Lightweight HTML view renderer & Inertia.js shell layer for Syathir.
-//!
-//! Provides:
-//! - Full-stack Inertia.js protocol adapter (re-exported from [`syathir_inertia`])
-//! - Fast, zero-overhead HTML view renderer supporting template interpolation (`{{ key }}`),
-//!   safe HTML escaping, template inclusion (`@include('header')`), and layout rendering.
-//!
-//! # Architecture & Scope
-//! This crate is intentionally a deterministic, fast HTML layout and shell renderer designed for
-//! server-rendered base pages (e.g. `app.html` root template for Inertia, login shells, error pages,
-//! and transactional emails). For complex dynamic user interfaces, Syathir recommends using the
-//! first-class Inertia.js adapter ([`syathir_inertia`]) with Svelte 5, Vue 3, or React TSX.
-
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
@@ -26,17 +13,6 @@ pub use super::{
     X_INERTIA_PARTIAL_EXCEPT, X_INERTIA_RESET, X_INERTIA_VERSION,
 };
 
-/// A server-rendered HTML view response with fluent builder.
-///
-/// Implements `IntoResponse`, so it can be returned directly from HTTP handlers:
-///
-/// ```rust,no_run
-/// use syathir_http::view::View;
-///
-/// async fn home() -> View {
-///     View::make("welcome").with("title", "Welcome to Syathir")
-/// }
-/// ```
 #[derive(Debug, Clone)]
 pub struct View {
     name: String,
@@ -46,7 +22,7 @@ pub struct View {
 }
 
 impl View {
-    /// Create a new server-rendered view response for the named template.
+
     pub fn make(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -56,7 +32,6 @@ impl View {
         }
     }
 
-    /// Bind a single key-value parameter into the view context.
     pub fn with(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
         if let Ok(v) = serde_json::to_value(value) {
             self.data.insert(key.into(), v);
@@ -64,7 +39,6 @@ impl View {
         self
     }
 
-    /// Merge a serializable struct or map into the view context.
     pub fn with_data<T: Serialize>(mut self, data: &T) -> Self {
         if let Ok(Value::Object(map)) = serde_json::to_value(data) {
             self.data.extend(map);
@@ -72,13 +46,11 @@ impl View {
         self
     }
 
-    /// Set a custom HTTP status code (default: 200 OK).
     pub fn status(mut self, status: StatusCode) -> Self {
         self.status = status;
         self
     }
 
-    /// Attach a custom HTTP response header (e.g. `Cache-Control`).
     pub fn with_header(
         mut self,
         name: header::HeaderName,
@@ -120,7 +92,6 @@ impl IntoResponse for View {
     }
 }
 
-/// Registry of HTML templates for server-rendered views.
 #[derive(Debug, Clone)]
 pub struct ViewEngine {
     templates: Arc<RwLock<HashMap<String, String>>>,
@@ -147,16 +118,13 @@ impl Default for ViewEngine {
 }
 
 impl ViewEngine {
-    /// Create a new empty ViewEngine.
+
     pub fn new() -> Self {
         Self {
             templates: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
-    /// Automatically scan a directory and register all `.html` files as named templates.
-    /// E.g. `views/welcome.html` -> registered as `"welcome"`.
-    /// `views/auth/login.html` -> registered as `"auth/login"` and `"auth.login"`.
     pub fn load_directory(&self, dir_path: impl AsRef<std::path::Path>) {
         let dir = dir_path.as_ref();
         if !dir.exists() || !dir.is_dir() {
@@ -188,7 +156,6 @@ impl ViewEngine {
         }
     }
 
-    /// Register a template string by name.
     pub fn register(&self, name: impl Into<String>, content: impl Into<String>) {
         self.templates
             .write()
@@ -196,7 +163,6 @@ impl ViewEngine {
             .insert(name.into(), content.into());
     }
 
-    /// Check if a template is registered.
     pub fn has(&self, name: &str) -> bool {
         self.templates
             .read()
@@ -204,7 +170,6 @@ impl ViewEngine {
             .contains_key(name)
     }
 
-    /// Render a registered template with serializable data.
     pub fn render<T: Serialize>(&self, name: &str, data: &T) -> Result<String> {
         let lock = self.templates.read().unwrap_or_else(|e| e.into_inner());
 
@@ -219,7 +184,6 @@ impl ViewEngine {
         Ok(render_template(&expanded, &val))
     }
 
-    /// Render an ad-hoc template string with serializable data and include/extends resolution.
     pub fn render_string<T: Serialize>(&self, template_str: &str, data: &T) -> Result<String> {
         let lock = self.templates.read().unwrap_or_else(|e| e.into_inner());
         let val = serde_json::to_value(data)
@@ -231,7 +195,6 @@ impl ViewEngine {
 
 const MAX_INCLUDE_DEPTH: usize = 10;
 
-/// Parse `@section('name', 'val')` or `@section('name')...@endsection` from template.
 fn parse_sections(child: &str) -> HashMap<String, String> {
     let mut sections = HashMap::new();
     let mut rest = child;
@@ -250,7 +213,6 @@ fn parse_sections(child: &str) -> HashMap<String, String> {
         let section_name = &inner[..end_quote];
         let after_name = inner[end_quote + 1..].trim_start();
 
-        // Check if inline: @section('title', 'Inline Title')
         if let Some(comma_rest) = after_name.strip_prefix(',') {
             let comma_trimmed = comma_rest.trim_start();
             if let Some(val_quote) = comma_trimmed.chars().next().filter(|&c| c == '\'' || c == '"') {
@@ -266,7 +228,6 @@ fn parse_sections(child: &str) -> HashMap<String, String> {
             }
         }
 
-        // Block form: @section('name') ... @endsection
         if let Some(close_paren) = after_name.find(')') {
             let block_content_start = &after_name[close_paren + 1..];
             if let Some(end_section_idx) = block_content_start.find("@endsection") {
@@ -283,7 +244,6 @@ fn parse_sections(child: &str) -> HashMap<String, String> {
     sections
 }
 
-/// Replace `@yield('name')` or `@yield('name', 'default')` directives in layout.
 fn apply_yields(layout: &str, sections: &HashMap<String, String>) -> String {
     let mut out = String::with_capacity(layout.len());
     let mut chars = layout.char_indices().peekable();
@@ -344,7 +304,6 @@ fn apply_yields(layout: &str, sections: &HashMap<String, String>) -> String {
     out
 }
 
-/// Recursively resolves `@extends('layout')` before expanding `@include`s.
 fn resolve_extends_and_includes(
     template: &str,
     templates: &HashMap<String, String>,
@@ -382,7 +341,6 @@ fn resolve_extends_and_includes(
     expand_includes(template, templates, depth)
 }
 
-/// Recursively expands `@include('partial')` and `@include("partial")` directives.
 fn expand_includes(
     template: &str,
     templates: &HashMap<String, String>,
@@ -443,18 +401,15 @@ fn expand_includes(
 static DEFAULT_ENGINE: std::sync::LazyLock<ViewEngine> =
     std::sync::LazyLock::new(ViewEngine::default);
 
-/// Render a named view using the default ViewEngine.
 pub fn render<T: Serialize>(name: &str, data: &T) -> Result<String> {
     DEFAULT_ENGINE.render(name, data)
 }
 
-/// Convenience helper: render a named view directly into an Axum `Html<String>` response.
 pub fn view<T: Serialize>(name: &str, data: &T) -> Result<axum::response::Html<String>> {
     let content = render(name, data)?;
     Ok(axum::response::Html(content))
 }
 
-/// Escape HTML special characters to prevent XSS.
 pub fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -467,7 +422,7 @@ fn get_json_value<'a>(data: &'a serde_json::Value, path: &str) -> Option<&'a ser
     if path.is_empty() {
         return None;
     }
-    // Direct lookup first (for keys that contain dots)
+
     if let serde_json::Value::Object(map) = data {
         if let Some(val) = map.get(path) {
             return Some(val);
@@ -647,14 +602,6 @@ fn is_directive_boundary(after: &str) -> bool {
     }
 }
 
-/// Render a raw template string with control-flow directives (`@if`/`@else`/`@endif`,
-/// `@unless`/`@endunless`, `@foreach`/`@empty`/`@endforeach`) and JSON value interpolation:
-///
-/// - `{{ key }}`: Safely HTML-escaped output (XSS-safe).
-/// - `{{{ key }}}` or `{!! key !!}`: Raw unescaped HTML output.
-///
-/// Uses a single-pass variable scanner per scope to completely prevent secondary template injection
-/// (e.g. user input containing `{{ secret }}` or `@if(...)` will NEVER be evaluated).
 pub fn render_template(template: &str, data: &serde_json::Value) -> String {
     render_scoped(template, data, 0)
 }
@@ -670,7 +617,6 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
     while i < template.len() {
         let remainder = &template[i..];
 
-        // 1. @if(cond) ... [@else ...] @endif
         if remainder.starts_with("@if(") {
             if let Some(close_paren) = find_matching_paren(&remainder[3..]) {
                 let cond_expr = &remainder[4..3 + close_paren];
@@ -694,7 +640,6 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
             }
         }
 
-        // 2. @unless(cond) ... @endunless
         if remainder.starts_with("@unless(") {
             if let Some(close_paren) = find_matching_paren(&remainder[7..]) {
                 let cond_expr = &remainder[8..7 + close_paren];
@@ -710,7 +655,6 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
             }
         }
 
-        // 3. @foreach(items as item) ... [@empty ...] @endforeach
         if remainder.starts_with("@foreach(") {
             if let Some(close_paren) = find_matching_paren(&remainder[8..]) {
                 let header_expr = &remainder[9..8 + close_paren];
@@ -761,7 +705,6 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
             }
         }
 
-        // Advance to next `@` directive candidate or end of string, interpolating variables in the plain chunk
         let next_at = remainder[1..]
             .find('@')
             .map(|offset| 1 + offset)
@@ -780,7 +723,6 @@ fn interpolate_variables(template: &str, data: &serde_json::Value) -> String {
     while let Some((i, c)) = chars.next() {
         let remainder = &template[i..];
 
-        // 1. Raw unescaped: {{{ key }}}
         if let Some(stripped) = remainder.strip_prefix("{{{") {
             if let Some(end) = stripped.find("}}}") {
                 let skip_len = 3 + end + 3;
@@ -806,7 +748,6 @@ fn interpolate_variables(template: &str, data: &serde_json::Value) -> String {
             }
         }
 
-        // 2. Raw unescaped: {!! key !!}
         if let Some(stripped) = remainder.strip_prefix("{!!") {
             if let Some(end) = stripped.find("!!}") {
                 let skip_len = 3 + end + 3;
@@ -832,7 +773,6 @@ fn interpolate_variables(template: &str, data: &serde_json::Value) -> String {
             }
         }
 
-        // 3. Escaped: {{ key }}
         if let Some(stripped) = remainder.strip_prefix("{{") {
             if let Some(end) = stripped.find("}}") {
                 let skip_len = 2 + end + 2;
@@ -931,7 +871,6 @@ mod tests {
             "<span>Admin: &lt;Alice&gt;</span>|ACTIVE|<ul><li data-i=\"1\">*Rust &amp; Axum</li><li data-i=\"2\">Syathir</li></ul>|<span>NONE</span>"
         );
 
-        // Ensure secondary SSTI/directive injection inside user variables is NEVER evaluated
         let ssti_data = json!({
             "user": { "name": "@if(true){{ secret }}@endif", "role": "member", "suspended": true },
             "secret": "LEAKED",
@@ -953,11 +892,9 @@ mod tests {
         let template = "Escaped: {{ bio }} | Raw: {{{ raw_html }}} | Bang: {!! raw_html !!}";
         let rendered = render_template(template, &data);
 
-        // Assert escaped
         assert!(rendered.contains("&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;"));
         assert!(!rendered.contains("<script>"));
 
-        // Assert raw
         assert!(rendered.contains("Raw: <strong>safe badge</strong>"));
         assert!(rendered.contains("Bang: <strong>safe badge</strong>"));
     }
@@ -973,7 +910,6 @@ mod tests {
         let template = "User says: {{ user_comment }}";
         let rendered = render_template(template, &data);
 
-        // The template placeholders inside user_comment must NOT be evaluated or leaked!
         assert!(!rendered.contains("EXPOSED_SUPER_SECRET_123"));
         assert!(!rendered.contains("EXPOSED_ADMIN_456"));
         assert!(rendered.contains("User says: Malicious payload: {{ secret_token }} and {{{ admin_secret }}}"));
@@ -1008,7 +944,6 @@ mod tests {
         let res = engine.render("page", &json!({ "brand": "Syathir Enterprise" })).unwrap();
         assert_eq!(res, "<div><nav>Brand: Syathir Enterprise</nav><main>Welcome</main><footer>Copyright 2026</footer></div>");
 
-        // Test circular recursion limit
         let circular_engine = ViewEngine::new();
         circular_engine.register("a", "@include('b')");
         circular_engine.register("b", "@include('a')");

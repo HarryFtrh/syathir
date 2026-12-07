@@ -1,8 +1,3 @@
-//! Cloud-native Prometheus and OpenMetrics exporter middleware.
-//!
-//! Provides lock-free, atomic metrics collection for HTTP throughput, request latency histograms,
-//! in-flight request gauges, and application uptime without external runtime overhead.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -14,22 +9,20 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use tokio::sync::RwLock;
 
-/// Standard histogram latency buckets in seconds (5ms to 10s).
 pub const DEFAULT_LATENCY_BUCKETS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
-/// Lock-free metric counter and histogram accumulator.
 #[derive(Debug)]
 pub struct PrometheusMetrics {
     start_time: Instant,
     in_flight: AtomicU64,
-    // (method, status) -> request count
+
     request_counts: Arc<RwLock<HashMap<(String, u16), AtomicU64>>>,
-    // Latency bucket upper bounds (seconds) and their hit counts
+
     buckets: Vec<f64>,
     bucket_counts: Vec<AtomicU64>,
-    // Duration sum stored as microseconds for atomic updates
+
     duration_micros_sum: AtomicU64,
     total_samples: AtomicU64,
 }
@@ -41,7 +34,7 @@ impl Default for PrometheusMetrics {
 }
 
 impl PrometheusMetrics {
-    /// Create a new Prometheus metrics collector with standard latency buckets.
+
     pub fn new() -> Self {
         let buckets = DEFAULT_LATENCY_BUCKETS.to_vec();
         let bucket_counts = (0..buckets.len()).map(|_| AtomicU64::new(0)).collect();
@@ -57,14 +50,13 @@ impl PrometheusMetrics {
         }
     }
 
-    /// Record a completed HTTP request with its method, HTTP status code, and elapsed duration.
     pub async fn record(&self, method: &str, status: u16, duration_seconds: f64) {
-        // Cap label cardinality to known HTTP verbs to prevent OOM DoS via arbitrary methods.
+
         let safe_method = match method {
             "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" => method,
             _ => "OTHER",
         };
-        // 1. Record status counter
+
         {
             let counts = self.request_counts.read().await;
             if let Some(counter) = counts.get(&(safe_method.to_string(), status)) {
@@ -79,44 +71,36 @@ impl PrometheusMetrics {
             }
         }
 
-        // 2. Record histogram buckets
         for (i, &bound) in self.buckets.iter().enumerate() {
             if duration_seconds <= bound {
                 self.bucket_counts[i].fetch_add(1, Ordering::Relaxed);
             }
         }
 
-        // 3. Record sum and total count
         let micros = (duration_seconds * 1_000_000.0) as u64;
         self.duration_micros_sum.fetch_add(micros, Ordering::Relaxed);
         self.total_samples.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Number of requests currently in flight.
     pub fn in_flight(&self) -> u64 {
         self.in_flight.load(Ordering::Relaxed)
     }
 
-    /// Total application uptime in seconds.
     pub fn uptime_seconds(&self) -> f64 {
         self.start_time.elapsed().as_secs_f64()
     }
 
-    /// Render metrics in standard Prometheus / OpenMetrics text exposition format.
     pub async fn render(&self) -> String {
         let mut out = String::with_capacity(2048);
 
-        // Header comments and process uptime
         out.push_str("# HELP process_uptime_seconds Total application process uptime in seconds.\n");
         out.push_str("# TYPE process_uptime_seconds gauge\n");
         out.push_str(&format!("process_uptime_seconds {:.3}\n\n", self.uptime_seconds()));
 
-        // In-flight requests gauge
         out.push_str("# HELP http_requests_in_flight Current number of HTTP requests being processed.\n");
         out.push_str("# TYPE http_requests_in_flight gauge\n");
         out.push_str(&format!("http_requests_in_flight {}\n\n", self.in_flight.load(Ordering::Relaxed)));
 
-        // Request counts counter
         out.push_str("# HELP http_requests_total Total number of HTTP requests processed.\n");
         out.push_str("# TYPE http_requests_total counter\n");
         {
@@ -132,7 +116,6 @@ impl PrometheusMetrics {
         }
         out.push('\n');
 
-        // Latency histogram
         out.push_str("# HELP http_request_duration_seconds HTTP request execution latency in seconds.\n");
         out.push_str("# TYPE http_request_duration_seconds histogram\n");
 
@@ -163,7 +146,6 @@ impl Drop for InFlightGuard<'_> {
     }
 }
 
-/// Axum middleware measuring latency and request counts for Prometheus scraping.
 pub async fn prometheus_metrics_middleware(
     metrics: Arc<PrometheusMetrics>,
     req: Request,
@@ -185,7 +167,6 @@ pub async fn prometheus_metrics_middleware(
     response
 }
 
-/// Handler serving metrics endpoint `GET /metrics`.
 pub async fn prometheus_metrics_handler(
     metrics: Arc<PrometheusMetrics>,
 ) -> impl IntoResponse {

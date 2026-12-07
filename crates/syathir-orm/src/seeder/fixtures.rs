@@ -1,9 +1,3 @@
-//! Static database fixtures loader from JSON and CSV files.
-//!
-//! Automatically populates database tables from static reference files
-//! (e.g. `database/fixtures/countries.json` or `database/fixtures/roles.csv`)
-//! without requiring manual seeder code.
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,18 +6,16 @@ use crate::driver::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statem
 use serde_json::Value as JsonValue;
 use syathir_core::{Result, SyathirError};
 
-/// Summary report of loaded fixtures.
 #[derive(Clone, Debug, Default)]
 pub struct FixtureReport {
-    /// Number of tables populated
+
     pub tables_count: usize,
-    /// Total number of rows inserted across all tables
+
     pub total_rows: usize,
-    /// Per-table row counts: table_name -> row_count
+
     pub details: HashMap<String, usize>,
 }
 
-/// A parsed fixture table containing rows of key-value pairs.
 #[derive(Clone, Debug)]
 pub struct FixtureTable {
     pub table_name: String,
@@ -31,7 +23,7 @@ pub struct FixtureTable {
 }
 
 impl FixtureTable {
-    /// Parse a JSON file containing an array of objects.
+
     pub fn from_json_file(path: &Path) -> Result<Self> {
         let content = fs::read_to_string(path)
             .map_err(|e| SyathirError::Config(format!("Failed to read fixture file {:?}: {e}", path)))?;
@@ -65,7 +57,6 @@ impl FixtureTable {
         Ok(Self { table_name, rows })
     }
 
-    /// Parse a CSV file (first row is headers).
     pub fn from_csv_file(path: &Path) -> Result<Self> {
         let content = fs::read_to_string(path)
             .map_err(|e| SyathirError::Config(format!("Failed to read CSV {:?}: {e}", path)))?;
@@ -101,7 +92,6 @@ impl FixtureTable {
     }
 }
 
-/// Helper to parse a single line of CSV supporting double quotes.
 fn parse_csv_line(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
     let mut current = String::new();
@@ -134,7 +124,6 @@ fn parse_csv_line(line: &str) -> Vec<String> {
     fields
 }
 
-/// Infer primitive JSON types from CSV string values.
 fn parse_inferred_value(s: &str) -> JsonValue {
     let trimmed = s.trim();
     if trimmed.eq_ignore_ascii_case("true") {
@@ -157,11 +146,10 @@ fn parse_inferred_value(s: &str) -> JsonValue {
     JsonValue::String(trimmed.to_string())
 }
 
-/// Loader engine for reading and inserting fixtures into a database connection.
 pub struct FixtureLoader;
 
 impl FixtureLoader {
-    /// Load all `.json` and `.csv` fixtures from a directory.
+
     pub async fn load_directory(
         db: &DatabaseConnection,
         dir_path: &Path,
@@ -182,7 +170,6 @@ impl FixtureLoader {
             })
             .collect();
 
-        // Sort alphabetically so fixtures load in deterministic order
         entries.sort();
 
         let mut report = FixtureReport::default();
@@ -211,7 +198,6 @@ impl FixtureLoader {
         Ok(report)
     }
 
-    /// Insert rows of a single fixture table into database.
     pub async fn insert_table(
         db: &DatabaseConnection,
         table: &FixtureTable,

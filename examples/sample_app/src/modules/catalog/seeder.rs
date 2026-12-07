@@ -1,12 +1,9 @@
-//! Database seeder for Catalog domain products.
-
 use async_trait::async_trait;
 use syathir::prelude::*;
 use syathir::seeder::Seeder;
 
 use super::entity;
 
-/// Seeds initial dummy catalog inventory for development and testing.
 #[derive(Default)]
 pub struct ProductSeeder;
 

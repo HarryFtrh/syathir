@@ -11,7 +11,6 @@ use crate::notify::channels::{
 };
 use crate::notify::notification::{Channel, DatabaseNotification, Notifiable, Notification};
 
-/// Dispatcher — `Notification::send(user, n)`.
 #[derive(Clone)]
 pub struct Notifier {
     mail: Option<Mail>,
@@ -30,7 +29,6 @@ impl Notifier {
         }
     }
 
-    /// Create an isolated testing fake with in-memory persistence.
     pub fn fake() -> (Self, crate::notify::fake::NotifierFake) {
         let fake = crate::notify::fake::NotifierFake::new();
         let notifier = fake.notifier();
@@ -54,7 +52,6 @@ impl Notifier {
     }
 
     #[cfg(feature = "database-notification")]
-    /// Attach a SQL database notification channel directly from a [`syathir_orm::Db`] handle.
     pub fn with_db(self, db: &syathir_orm::Db) -> Self {
         self.with_sql_database(db.conn.clone())
     }

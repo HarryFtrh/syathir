@@ -69,7 +69,6 @@ pub fn get_default_docs() -> Vec<DocItem> {
 pub fn collect_all_docs(project_root: &Path) -> Vec<DocItem> {
     let mut docs = get_default_docs();
 
-    // Check if local docs directory exists and read additional files
     let local_docs_dir = project_root.join("docs");
     if local_docs_dir.is_dir() {
         if let Ok(entries) = std::fs::read_dir(&local_docs_dir) {
@@ -77,7 +76,7 @@ pub fn collect_all_docs(project_root: &Path) -> Vec<DocItem> {
                 let p = entry.path();
                 if p.is_file() && p.extension().map(|e| e == "md").unwrap_or(false) {
                     let file_stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-                    // If not already in default docs, add it under Project Docs
+
                     if !docs.iter().any(|d| d.slug == file_stem) {
                         if let Ok(content) = std::fs::read_to_string(&p) {
                             let title = content
@@ -104,7 +103,6 @@ pub fn collect_all_docs(project_root: &Path) -> Vec<DocItem> {
 pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
     let active_doc = docs.iter().find(|d| d.slug == active_slug).unwrap_or(&docs[0]);
 
-    // Group docs by category
     let mut categorized: BTreeMap<&str, Vec<&DocItem>> = BTreeMap::new();
     for doc in docs {
         categorized.entry(&doc.category).or_default().push(doc);

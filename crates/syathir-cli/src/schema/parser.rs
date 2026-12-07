@@ -1,8 +1,3 @@
-//! Parser for `.syathir` Schema DSL.
-//!
-//! Transforms a stream of tokens into a domain-neutral AST (`Schema`).
-//! Parser enforces syntactic grammar only; semantic validity is verified by `validate.rs`.
-
 use super::ast::{
     Attribute, DefaultValue, EnumDef, FieldDef, FieldType, ForeignKeyRef, ModelDef, Position,
     Schema, ScopeDef, Span, Spanned,
@@ -35,7 +30,6 @@ impl Parser {
             }
         }
 
-        // Implicit scope declaration for legacy @tenant directive
         if models.iter().any(|m| m.is_tenant_scoped) {
             if !scopes.iter().any(|s| s.name == "tenant") {
                 scopes.push(ScopeDef {
@@ -269,7 +263,6 @@ impl Parser {
         let name = self.expect_ident()?;
         let start_pos = name_tok.span.start;
 
-        // Check for shorthand `id` keyword
         let is_shorthand_id = if name == "id" {
             if let Some(next_tok) = self.peek() {
                 next_tok.span.start.line > start_pos.line || next_tok.kind == TokenKind::RBrace
@@ -715,7 +708,6 @@ impl Parser {
             .boxed())
         }
     }
-
 
     fn expect_ident(&mut self) -> DiagnosticResult<String> {
         if let Some(tok) = self.peek() {

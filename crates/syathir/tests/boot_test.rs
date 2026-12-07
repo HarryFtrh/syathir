@@ -17,7 +17,6 @@ async fn test_boot_with_config_happy_path() {
 
     let client = TestClient::new(app.into_router());
 
-    // Verify health checks are wired and responsive
     let resp = client.get("/healthz").await;
     resp.assert_status(axum::http::StatusCode::OK);
 }

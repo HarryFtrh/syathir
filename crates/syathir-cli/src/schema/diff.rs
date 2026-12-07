@@ -1,8 +1,3 @@
-//! Schema evolution and migration diff engine for `.syathir` Schema DSL.
-//!
-//! Compares baseline `ir::Schema` (from `.syathir.lock`) with the target `ir::Schema`
-//! and produces structured delta operations for migration generation.
-
 use super::ir::{Field, Model, Schema};
 use std::collections::HashMap;
 
@@ -55,7 +50,6 @@ pub struct IndexDiff {
     pub is_unique: bool,
 }
 
-/// Compute differences between an older schema baseline and a newer schema.
 pub fn diff_schemas(old: &Schema, new: &Schema) -> SchemaDiff {
     let mut old_models: HashMap<&str, &Model> = HashMap::new();
     for m in &old.models {
@@ -71,7 +65,6 @@ pub fn diff_schemas(old: &Schema, new: &Schema) -> SchemaDiff {
     let mut dropped_models = Vec::new();
     let mut altered_models = Vec::new();
 
-    // 1. Detect created or altered models
     for new_m in &new.models {
         if let Some(old_m) = old_models.get(new_m.name.as_str()) {
             let m_diff = diff_model(old_m, new_m);
@@ -83,7 +76,6 @@ pub fn diff_schemas(old: &Schema, new: &Schema) -> SchemaDiff {
         }
     }
 
-    // 2. Detect dropped models (preserving old model definitions for reversible down-migration)
     for old_m in &old.models {
         if !new_models.contains_key(old_m.name.as_str()) {
             dropped_models.push((*old_m).clone());
@@ -111,14 +103,14 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
 
     for new_f in &new.fields {
         if let Some(old_f) = old_fields.get(new_f.name.as_str()) {
-            // Check index additions
+
             if (new_f.is_unique && !old_f.is_unique) || (new_f.is_indexed && !old_f.is_indexed) {
                 added_indexes.push(IndexDiff {
                     column_name: new_f.name.clone(),
                     is_unique: new_f.is_unique,
                 });
             }
-            // Check index removals
+
             if (!new_f.is_unique && old_f.is_unique) || (!new_f.is_indexed && old_f.is_indexed) {
                 dropped_indexes.push(IndexDiff {
                     column_name: new_f.name.clone(),
@@ -126,7 +118,6 @@ fn diff_model(old: &Model, new: &Model) -> ModelDiff {
                 });
             }
 
-            // Check field alteration: type, nullability, or default value change
             if new_f.field_type != old_f.field_type
                 || new_f.optional != old_f.optional
                 || new_f.default_value != old_f.default_value

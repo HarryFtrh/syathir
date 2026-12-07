@@ -1,5 +1,3 @@
-//! Standardized pagination, sorting, and filtering components.
-
 pub mod params;
 pub mod response;
 

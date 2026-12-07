@@ -1,5 +1,3 @@
-//! Read/Write replica splitting connection manager with automatic statement routing.
-
 pub mod db;
 pub mod router;
 pub mod traits;
@@ -44,16 +42,13 @@ mod tests {
         let replica = Db::memory().await.unwrap();
         let replicated = ReplicatedDb::new(primary, Some(replica));
 
-        // Initial state: not sticky
         assert!(!replicated.is_sticky());
 
-        // 1. Read query via ConnectionTrait does not trigger sticky
         let select_stmt =
             Statement::from_string(DatabaseBackend::Sqlite, "SELECT 1".to_string());
         let _ = replicated.query_all(select_stmt).await;
         assert!(!replicated.is_sticky());
 
-        // 2. Write query via ConnectionTrait automatically triggers sticky!
         let insert_stmt = Statement::from_string(
             DatabaseBackend::Sqlite,
             "CREATE TABLE dummy (id INTEGER PRIMARY KEY)".to_string(),
@@ -61,11 +56,9 @@ mod tests {
         let _ = replicated.execute(insert_stmt).await;
         assert!(replicated.is_sticky());
 
-        // 3. Reset sticky flag
         replicated.reset_sticky();
         assert!(!replicated.is_sticky());
 
-        // 4. Request-scoped instance maintains independent sticky isolation
         let req_a = replicated.scoped();
         let req_b = replicated.scoped();
         assert!(!req_a.is_sticky());
@@ -73,6 +66,6 @@ mod tests {
 
         req_a.mark_written();
         assert!(req_a.is_sticky());
-        assert!(!req_b.is_sticky()); // req_b remains untouched!
+        assert!(!req_b.is_sticky());
     }
 }

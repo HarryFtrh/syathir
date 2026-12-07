@@ -1,26 +1,21 @@
-//! Brute-force login protection — rate-limiting and lockout per key (IP / Email).
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
-/// Maximum tracked keys before prune of expired login lockout records.
 pub const MAX_THROTTLE_CACHE_SIZE: usize = 10_000;
 
-/// Default auth throttle parameters referencing core configuration.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = syathir_core::DEFAULT_AUTH_THROTTLE_MAX_ATTEMPTS;
 pub const DEFAULT_WINDOW_SECS: u64 = syathir_core::DEFAULT_AUTH_THROTTLE_WINDOW_SECS;
 pub const DEFAULT_LOCKOUT_SECS: u64 = syathir_core::DEFAULT_AUTH_THROTTLE_LOCKOUT_SECS;
 
-/// Configuration for login rate-limiting and lockout.
 #[derive(Debug, Clone)]
 pub struct ThrottleConfig {
-    /// Maximum allowed failed attempts within `window` before lockout (default: 5).
+
     pub max_attempts: u32,
-    /// Observation window (default: 60 seconds).
+
     pub window: Duration,
-    /// Lockout duration once max attempts is exceeded (default: 900s / 15 minutes).
+
     pub lockout: Duration,
 }
 
@@ -49,7 +44,6 @@ struct AttemptRecord {
     locked_until: Option<Instant>,
 }
 
-/// In-memory sliding window login throttler.
 #[derive(Debug, Clone)]
 pub struct LoginThrottler {
     config: ThrottleConfig,
@@ -72,9 +66,6 @@ impl LoginThrottler {
         }
     }
 
-    /// Check if a key (e.g. IP or email) is currently locked out.
-    ///
-    /// Returns `Ok(())` if allowed, or `Err(remaining_seconds)` if locked out.
     pub async fn check(&self, key: &str) -> std::result::Result<(), u64> {
         let now = Instant::now();
         let records = self.records.read().await;
@@ -89,14 +80,10 @@ impl LoginThrottler {
         Ok(())
     }
 
-    /// Record a failed attempt for `key`.
-    ///
-    /// Returns `true` if this failure triggered a lockout.
     pub async fn record_failure(&self, key: &str) -> bool {
         let now = Instant::now();
         let mut records = self.records.write().await;
 
-        // Bounded memory protection: prune expired entries when map reaches capacity
         if !records.contains_key(key) && records.len() >= MAX_THROTTLE_CACHE_SIZE {
             *self.last_pruned.write().await = now;
             let window = self.config.window;
@@ -110,8 +97,7 @@ impl LoginThrottler {
                 }
             });
             if records.len() >= MAX_THROTTLE_CACHE_SIZE {
-                // Prefer evicting unlocked records ordered by oldest window start first,
-                // so an attacker cannot evict locked-out victim accounts by flooding random keys.
+
                 let target_remove = (records.len() - MAX_THROTTLE_CACHE_SIZE + 1).max(256);
                 let mut unlocked_candidates: Vec<(String, Instant)> = records
                     .iter()
@@ -146,14 +132,12 @@ impl LoginThrottler {
                 locked_until: None,
             });
 
-        // Clear expired lockout if past expiry
         if let Some(locked) = entry.locked_until {
             if now >= locked {
                 entry.locked_until = None;
             }
         }
 
-        // Clean up attempts outside the sliding window
         entry
             .attempts
             .retain(|&t| now.duration_since(t) <= self.config.window);
@@ -168,7 +152,6 @@ impl LoginThrottler {
         }
     }
 
-    /// Clear failed attempts upon successful login.
     pub async fn clear(&self, key: &str) {
         let mut records = self.records.write().await;
         records.remove(key);
@@ -196,13 +179,11 @@ mod tests {
         assert!(!throttler.record_failure(key).await);
         assert!(throttler.check(key).await.is_ok());
 
-        // 3rd failure triggers lockout
         assert!(throttler.record_failure(key).await);
         let res = throttler.check(key).await;
         assert!(res.is_err());
         assert!(res.unwrap_err() <= 60);
 
-        // Clear resets the lockout
         throttler.clear(key).await;
         assert!(throttler.check(key).await.is_ok());
     }
@@ -215,19 +196,16 @@ mod tests {
             lockout: Duration::from_secs(300),
         });
 
-        // Lock out victim account
         let victim = "victim@example.com";
         assert!(!throttler.record_failure(victim).await);
         assert!(throttler.record_failure(victim).await);
         assert!(throttler.check(victim).await.is_err());
 
-        // Flood with MAX_THROTTLE_CACHE_SIZE + 50 single-attempt unlocked keys
         for i in 0..(MAX_THROTTLE_CACHE_SIZE + 50) {
             let random_key = format!("attacker-flood-{i}");
             throttler.record_failure(&random_key).await;
         }
 
-        // Victim must still be locked out!
         assert!(throttler.check(victim).await.is_err());
     }
 }

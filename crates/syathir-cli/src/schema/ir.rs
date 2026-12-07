@@ -1,8 +1,3 @@
-//! Semantic Intermediate Representation (IR) for `.syathir` Schema DSL.
-//!
-//! Unlike syntax AST, Semantic IR contains fully resolved identifiers,
-//! cross-model foreign key links, typed default values, and validated metadata.
-
 use super::ast::Span;
 use super::symbols::{FieldId, ModelId};
 

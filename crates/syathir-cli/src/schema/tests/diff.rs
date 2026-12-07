@@ -61,7 +61,6 @@ fn test_diff_add_column_alter_table() {
     assert_eq!(p_diff.added_fields[0].name, "sku");
     assert_eq!(p_diff.added_fields[1].name, "stock");
 
-    // Test SQLite evolution
     let sqlite_sql =
         generate_diff_migration_sql(&diff, "add_sku_and_stock_to_products", &SqliteDialect);
     assert!(sqlite_sql.contains("ALTER TABLE products ADD COLUMN sku VARCHAR(50) NOT NULL UNIQUE;"));
@@ -71,7 +70,6 @@ fn test_diff_add_column_alter_table() {
     assert!(sqlite_sql.contains("ALTER TABLE products DROP COLUMN sku;"));
     assert!(sqlite_sql.contains("ALTER TABLE products DROP COLUMN stock;"));
 
-    // Test Postgres evolution
     let pg_sql =
         generate_diff_migration_sql(&diff, "add_sku_and_stock_to_products", &PostgresDialect);
     assert!(pg_sql.contains("ALTER TABLE products ADD COLUMN sku VARCHAR(50) NOT NULL UNIQUE;"));
@@ -92,7 +90,7 @@ fn test_diff_drop_model() {
 
     let sql = generate_diff_migration_sql(&diff, "drop_obsolete", &PostgresDialect);
     assert!(sql.contains("DROP TABLE IF EXISTS obsoletes;"));
-    // Truly reversible: down migration recreates the dropped table!
+
     assert!(sql.contains("CREATE TABLE obsoletes ("));
 }
 
@@ -126,10 +124,10 @@ fn test_diff_altered_field_type_and_dropped_index() {
     assert_eq!(m_diff.dropped_indexes.len(), 1);
 
     let pg_sql = generate_diff_migration_sql(&diff, "alter_item_fields", &PostgresDialect);
-    // Up migration alters column type and drops unique index
+
     assert!(pg_sql.contains("ALTER TABLE items ALTER COLUMN description TYPE TEXT;"));
     assert!(pg_sql.contains("DROP INDEX IF EXISTS idx_items_description;"));
-    // Truly reversible down migration alters type back and restores index
+
     assert!(pg_sql.contains("ALTER TABLE items ALTER COLUMN description TYPE VARCHAR(100);"));
     assert!(pg_sql.contains("CREATE UNIQUE INDEX idx_items_description ON items (description);"));
 }
@@ -189,11 +187,9 @@ fn test_diff_altered_default_value_in_postgres() {
     let diff = diff_schemas(&v1_schema, &v2_schema);
     let sql = generate_diff_migration_sql(&diff, "alter_setting_defaults", &PostgresDialect);
 
-    // Up migration sets new defaults
     assert!(sql.contains("ALTER TABLE settings ALTER COLUMN active SET DEFAULT TRUE;"));
     assert!(sql.contains("ALTER TABLE settings ALTER COLUMN count SET DEFAULT 10;"));
 
-    // Down migration restores old default or drops added default
     assert!(sql.contains("ALTER TABLE settings ALTER COLUMN active SET DEFAULT FALSE;"));
     assert!(sql.contains("ALTER TABLE settings ALTER COLUMN count DROP DEFAULT;"));
 }
@@ -222,13 +218,11 @@ fn test_diff_altered_field_sqlite_table_rebuild() {
     let diff = diff_schemas(&v1_schema, &v2_schema);
     let sql = generate_diff_migration_sql(&diff, "alter_profile_bio", &SqliteDialect);
 
-    // Up migration generates executable SQLite table rebuild
     assert!(sql.contains("CREATE TABLE profiles_dg_tmp ("));
     assert!(sql.contains("INSERT INTO profiles_dg_tmp (id, bio) SELECT id, bio FROM profiles;"));
     assert!(sql.contains("DROP TABLE profiles;"));
     assert!(sql.contains("ALTER TABLE profiles_dg_tmp RENAME TO profiles;"));
 
-    // Down migration generates reverse executable SQLite table rebuild
     assert!(sql.contains("-- migrate:down"));
     assert!(sql.contains("CREATE TABLE profiles_dg_tmp ("));
 }

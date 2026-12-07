@@ -1,10 +1,3 @@
-//! Svelte 5 (Runes) component code generator for Syathir Inertia.js stack.
-//!
-//! Generates:
-//! - `resources/js/Pages/<Model>/Index.svelte`: Data table listing with search & actions
-//! - `resources/js/Pages/<Model>/Show.svelte`: Detailed view card with badges
-//! - `resources/js/Pages/<Model>/Form.svelte`: Reactive Svelte 5 `$state` form with Inertia submission
-
 use super::super::ir::{Field, Model, ResolvedType};
 use super::rust::to_snake;
 use super::sql::to_snake_plural;
@@ -29,7 +22,6 @@ fn is_editable_field(f: &Field) -> bool {
         && f.scope.is_none()
 }
 
-/// Generate `Index.svelte` data table page using Svelte 5 Runes (`$props()`, `$state()`).
 pub fn generate_svelte_index(model: &Model) -> String {
     let name = &model.name;
     let plural = to_snake_plural(name);
@@ -126,7 +118,6 @@ pub fn generate_svelte_index(model: &Model) -> String {
     )
 }
 
-/// Generate `Show.svelte` detail page using Svelte 5 Runes (`$props()`).
 pub fn generate_svelte_show(model: &Model) -> String {
     let name = &model.name;
     let snake = to_snake(name);
@@ -174,7 +165,6 @@ pub fn generate_svelte_show(model: &Model) -> String {
     )
 }
 
-/// Generate `Form.svelte` create/edit form using Svelte 5 Runes (`$props()`, `$state()`).
 pub fn generate_svelte_form(model: &Model) -> String {
     let name = &model.name;
     let snake = to_snake(name);

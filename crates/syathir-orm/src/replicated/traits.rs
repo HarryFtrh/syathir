@@ -1,13 +1,9 @@
-//! SeaORM ConnectionTrait implementation for automatic statement routing.
-
 use async_trait::async_trait;
 use crate::driver::{ConnectionTrait, DatabaseBackend, DbErr, ExecResult, QueryResult, Statement};
 
 use crate::replicated::db::ReplicatedDb;
 use crate::replicated::router::{classify_statement, QueryIntent};
 
-/// Only fall back from replica to primary on transport/connection/pool errors,
-/// NOT on SQL syntax, constraint, permission, or query timeout errors (prevents blind primary DoS).
 fn is_replica_connectivity_error(err: &DbErr) -> bool {
     let msg = err.to_string().to_ascii_lowercase();
     msg.contains("connection")
@@ -20,6 +16,29 @@ fn is_replica_connectivity_error(err: &DbErr) -> bool {
         || msg.contains("unreachable")
 }
 
+macro_rules! route_replicated {
+    ($self:expr, $sql:expr, $method:ident, $arg:expr) => {{
+        let intent = classify_statement($sql);
+        if intent == QueryIntent::Write || $self.is_sticky() {
+            if intent == QueryIntent::Write {
+                $self.mark_written();
+            }
+            $self.primary.conn.$method($arg).await
+        } else if let Some(ref replica) = $self.replica {
+            match replica.conn.$method($arg.clone()).await {
+                Ok(res) => Ok(res),
+                Err(err) if is_replica_connectivity_error(&err) => {
+                    tracing::warn!(error = %err, "Read replica connection error; falling back to primary");
+                    $self.primary.conn.$method($arg).await
+                }
+                Err(err) => Err(err),
+            }
+        } else {
+            $self.primary.conn.$method($arg).await
+        }
+    }};
+}
+
 #[async_trait]
 impl ConnectionTrait for ReplicatedDb {
     fn get_database_backend(&self) -> DatabaseBackend {
@@ -27,86 +46,21 @@ impl ConnectionTrait for ReplicatedDb {
     }
 
     async fn execute(&self, stmt: Statement) -> std::result::Result<ExecResult, DbErr> {
-        let intent = classify_statement(&stmt.sql);
-        if intent == QueryIntent::Write {
-            self.mark_written();
-            self.primary.conn.execute(stmt).await
-        } else if self.is_sticky() {
-            self.primary.conn.execute(stmt).await
-        } else if let Some(ref replica) = self.replica {
-            match replica.conn.execute(stmt.clone()).await {
-                Ok(res) => Ok(res),
-                Err(err) if is_replica_connectivity_error(&err) => {
-                    tracing::warn!(error = %err, "Read replica connection error; falling back to primary");
-                    self.primary.conn.execute(stmt).await
-                }
-                Err(err) => Err(err),
-            }
-        } else {
-            self.primary.conn.execute(stmt).await
-        }
+        let sql = stmt.sql.clone();
+        route_replicated!(self, &sql, execute, stmt)
     }
 
     async fn execute_unprepared(&self, sql: &str) -> std::result::Result<ExecResult, DbErr> {
-        let intent = classify_statement(sql);
-        if intent == QueryIntent::Write {
-            self.mark_written();
-            self.primary.conn.execute_unprepared(sql).await
-        } else if self.is_sticky() {
-            self.primary.conn.execute_unprepared(sql).await
-        } else if let Some(ref replica) = self.replica {
-            match replica.conn.execute_unprepared(sql).await {
-                Ok(res) => Ok(res),
-                Err(err) if is_replica_connectivity_error(&err) => {
-                    tracing::warn!(error = %err, "Read replica connection error; falling back to primary");
-                    self.primary.conn.execute_unprepared(sql).await
-                }
-                Err(err) => Err(err),
-            }
-        } else {
-            self.primary.conn.execute_unprepared(sql).await
-        }
+        route_replicated!(self, sql, execute_unprepared, sql)
     }
 
     async fn query_one(&self, stmt: Statement) -> std::result::Result<Option<QueryResult>, DbErr> {
-        let intent = classify_statement(&stmt.sql);
-        if intent == QueryIntent::Write || self.is_sticky() {
-            if intent == QueryIntent::Write {
-                self.mark_written();
-            }
-            self.primary.conn.query_one(stmt).await
-        } else if let Some(ref replica) = self.replica {
-            match replica.conn.query_one(stmt.clone()).await {
-                Ok(res) => Ok(res),
-                Err(err) if is_replica_connectivity_error(&err) => {
-                    tracing::warn!(error = %err, "Read replica connection error; falling back to primary");
-                    self.primary.conn.query_one(stmt).await
-                }
-                Err(err) => Err(err),
-            }
-        } else {
-            self.primary.conn.query_one(stmt).await
-        }
+        let sql = stmt.sql.clone();
+        route_replicated!(self, &sql, query_one, stmt)
     }
 
     async fn query_all(&self, stmt: Statement) -> std::result::Result<Vec<QueryResult>, DbErr> {
-        let intent = classify_statement(&stmt.sql);
-        if intent == QueryIntent::Write || self.is_sticky() {
-            if intent == QueryIntent::Write {
-                self.mark_written();
-            }
-            self.primary.conn.query_all(stmt).await
-        } else if let Some(ref replica) = self.replica {
-            match replica.conn.query_all(stmt.clone()).await {
-                Ok(res) => Ok(res),
-                Err(err) if is_replica_connectivity_error(&err) => {
-                    tracing::warn!(error = %err, "Read replica connection error; falling back to primary");
-                    self.primary.conn.query_all(stmt).await
-                }
-                Err(err) => Err(err),
-            }
-        } else {
-            self.primary.conn.query_all(stmt).await
-        }
+        let sql = stmt.sql.clone();
+        route_replicated!(self, &sql, query_all, stmt)
     }
 }

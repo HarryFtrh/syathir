@@ -1,23 +1,19 @@
-//! High-performance Prometheus metrics registry and collector.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-/// Standard latency buckets for HTTP request duration (in seconds).
 pub const DEFAULT_BUCKETS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
-/// Maximum number of distinct metric label sets to prevent unbounded memory growth / DoS.
 pub const DEFAULT_MAX_METRICS_CARDINALITY: usize = 5000;
 
 #[derive(Default)]
 struct HistogramData {
     buckets: Vec<f64>,
     counts: Vec<AtomicU64>,
-    sum: AtomicU64, // Stored as scaled microsecond integer to allow atomic addition
+    sum: AtomicU64,
     total_count: AtomicU64,
 }
 
@@ -49,7 +45,6 @@ impl HistogramData {
     }
 }
 
-/// Thread-safe registry that stores application & HTTP metrics.
 #[derive(Clone, Default)]
 pub struct MetricsRegistry {
     requests_in_flight: Arc<AtomicI64>,
@@ -61,12 +56,11 @@ pub struct MetricsRegistry {
 }
 
 impl MetricsRegistry {
-    /// Create a new empty metrics registry.
+
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Format a metric identifier with labels in Prometheus format.
     fn format_metric_key(name: &str, labels: &[(&str, &str)]) -> String {
         let clean_name = Self::escape_prometheus_label(name);
         if labels.is_empty() {
@@ -86,7 +80,6 @@ impl MetricsRegistry {
         }
     }
 
-    /// Increment a custom Prometheus counter by a given amount.
     pub async fn inc_counter(&self, name: &str, labels: &[(&str, &str)], amount: u64) {
         let key = Self::format_metric_key(name, labels);
         let counter = self.custom_counters.read().await.get(&key).cloned();
@@ -99,7 +92,6 @@ impl MetricsRegistry {
         }
     }
 
-    /// Set a custom Prometheus gauge value.
     pub async fn set_gauge(&self, name: &str, labels: &[(&str, &str)], value: i64) {
         let key = Self::format_metric_key(name, labels);
         let gauge = self.custom_gauges.read().await.get(&key).cloned();
@@ -112,7 +104,6 @@ impl MetricsRegistry {
         }
     }
 
-    /// Increment a custom Prometheus gauge.
     pub async fn inc_gauge(&self, name: &str, labels: &[(&str, &str)], amount: i64) {
         let key = Self::format_metric_key(name, labels);
         let gauge = self.custom_gauges.read().await.get(&key).cloned();
@@ -125,7 +116,6 @@ impl MetricsRegistry {
         }
     }
 
-    /// Decrement a custom Prometheus gauge.
     pub async fn dec_gauge(&self, name: &str, labels: &[(&str, &str)], amount: i64) {
         let key = Self::format_metric_key(name, labels);
         let gauge = self.custom_gauges.read().await.get(&key).cloned();
@@ -138,7 +128,6 @@ impl MetricsRegistry {
         }
     }
 
-    /// Observe a value in a custom Prometheus histogram.
     pub async fn observe_histogram(&self, name: &str, labels: &[(&str, &str)], value_secs: f64) {
         if !value_secs.is_finite() || value_secs < 0.0 {
             return;
@@ -156,17 +145,14 @@ impl MetricsRegistry {
         }
     }
 
-    /// Increment in-flight requests gauge.
     pub fn inc_in_flight(&self) {
         self.requests_in_flight.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Decrement in-flight requests gauge.
     pub fn dec_in_flight(&self) {
         self.requests_in_flight.fetch_sub(1, Ordering::Relaxed);
     }
 
-    /// Get current in-flight requests.
     pub fn in_flight(&self) -> i64 {
         self.requests_in_flight.load(Ordering::Relaxed)
     }
@@ -178,7 +164,6 @@ impl MetricsRegistry {
             .replace('\r', "")
     }
 
-    /// Increment HTTP request counter.
     pub async fn inc_request(&self, method: &str, path: &str, status: u16) {
         let clean_method = Self::escape_prometheus_label(method);
         let clean_path = Self::escape_prometheus_label(path);
@@ -209,7 +194,6 @@ impl MetricsRegistry {
         }
     }
 
-    /// Record HTTP request duration in seconds.
     pub async fn observe_request_duration(&self, method: &str, path: &str, duration_secs: f64) {
         if !duration_secs.is_finite() || duration_secs < 0.0 {
             return;
@@ -238,11 +222,9 @@ impl MetricsRegistry {
         }
     }
 
-    /// Render metrics in standard Prometheus exposition format v0.0.4.
     pub async fn render_prometheus(&self) -> String {
         let mut out = String::with_capacity(4096);
 
-        // In-flight gauge
         out.push_str("# HELP http_requests_in_flight Number of currently active HTTP requests.\n");
         out.push_str("# TYPE http_requests_in_flight gauge\n");
         out.push_str(&format!(
@@ -250,7 +232,6 @@ impl MetricsRegistry {
             self.requests_in_flight.load(Ordering::Relaxed)
         ));
 
-        // Total requests counters
         out.push_str("# HELP http_requests_total Total number of HTTP requests processed.\n");
         out.push_str("# TYPE http_requests_total counter\n");
         {
@@ -261,7 +242,6 @@ impl MetricsRegistry {
         }
         out.push('\n');
 
-        // Latency histogram
         out.push_str("# HELP http_request_duration_seconds HTTP request latencies in seconds.\n");
         out.push_str("# TYPE http_request_duration_seconds histogram\n");
         {
@@ -287,7 +267,6 @@ impl MetricsRegistry {
             }
         }
 
-        // Custom application counters
         {
             let counters = self.custom_counters.read().await;
             if !counters.is_empty() {
@@ -298,7 +277,6 @@ impl MetricsRegistry {
             }
         }
 
-        // Custom application gauges
         {
             let gauges = self.custom_gauges.read().await;
             if !gauges.is_empty() {
@@ -309,7 +287,6 @@ impl MetricsRegistry {
             }
         }
 
-        // Custom application histograms
         {
             let hists = self.custom_histograms.read().await;
             if !hists.is_empty() {

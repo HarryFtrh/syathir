@@ -1,7 +1,3 @@
-//! Edge-case macro tests for `#[derive(Record)]`, `#[derive(FromRow)]`,
-//! `#[cast]`, `#[version]`, `Option<Uuid>`, `#[soft_delete]`, `#[timestamps]`,
-//! `#[pk(manual)]`, `#[col]`, `#[skip]`, and `#[syathir::controller]`.
-
 use serde::{Deserialize, Serialize};
 use syathir::orm::{Db, Record, Uuid};
 use syathir::prelude::*;
@@ -73,7 +69,6 @@ async fn test_record_macro_manual_pk_option_uuid_version_soft_delete_timestamps_
     assert!(created.created_at.is_some());
     assert!(created.updated_at.is_some());
 
-    // Optimistic locking succeeds on matching version
     let mut updated = created.clone();
     updated.title = "Spec v2".to_string();
     updated.update(&db).await.unwrap();
@@ -82,13 +77,11 @@ async fn test_record_macro_manual_pk_option_uuid_version_soft_delete_timestamps_
     assert_eq!(reloaded.title, "Spec v2");
     assert_eq!(reloaded.version, 2);
 
-    // Stale version fails with Conflict
     let mut stale = created.clone();
     stale.title = "Stale overwrite".to_string();
     let err = stale.update(&db).await.unwrap_err();
     assert!(matches!(err, SyathirError::Conflict(_)));
 
-    // Soft delete hides record from default query()
     reloaded.delete(&db).await.unwrap();
     assert_eq!(EdgeDoc::query(&db).count().await.unwrap(), 0);
     assert_eq!(EdgeDoc::query_with_trashed(&db).count().await.unwrap(), 1);
@@ -118,7 +111,7 @@ struct SkipInsertItem {
 
 #[tokio::test]
 async fn test_record_macro_cast_sql_and_skip_insert() {
-    // Verify Postgres `#[cast("TEXT")]` generates explicit cast projection
+
     assert!(PgCastSpec::SELECT_COLS.contains(&"amount_label::TEXT AS amount_label"));
 
     let db = Db::memory().await.unwrap();

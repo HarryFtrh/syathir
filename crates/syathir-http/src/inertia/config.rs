@@ -1,17 +1,14 @@
-//! Inertia application-wide server configuration.
-
 use std::sync::Arc;
 
-/// Global configuration for Inertia.js protocol adapter.
 #[derive(Debug, Clone)]
 pub struct InertiaConfig {
-    /// Server asset version. Sent in `X-Inertia-Version` response headers.
+
     pub version: String,
-    /// Root HTML template used for initial cold browser visits.
+
     pub root_template: String,
-    /// Whether SSR (Server-Side Rendering) is enabled.
+
     pub ssr_enabled: bool,
-    /// URL of the Node/Inertia SSR server (default: `http://127.0.0.1:13714/render`).
+
     pub ssr_url: String,
 }
 
@@ -30,7 +27,7 @@ impl Default for InertiaConfig {
 }
 
 impl InertiaConfig {
-    /// Create a new configuration with a specific server asset version.
+
     pub fn new(version: impl Into<String>) -> Self {
         Self {
             version: version.into(),
@@ -40,36 +37,26 @@ impl InertiaConfig {
         }
     }
 
-    /// Set a custom root HTML template containing `@inertia` placeholder.
     pub fn with_root_template(mut self, template: impl Into<String>) -> Self {
         self.root_template = template.into();
         self
     }
 
-    /// Enable or disable SSR rendering gateway.
     pub fn with_ssr(mut self, enabled: bool) -> Self {
         self.ssr_enabled = enabled;
         self
     }
 
-    /// Set custom SSR server endpoint URL.
     pub fn with_ssr_url(mut self, url: impl Into<String>) -> Self {
         self.ssr_url = url.into();
         self
     }
 
-    /// Wrap into an `Arc` for Axum Extension sharing.
     pub fn into_arc(self) -> Arc<Self> {
         Arc::new(self)
     }
 }
 
-/// Resolve Vite `<link>` and `<script type="module">` tags automatically.
-///
-/// 1. Production / built assets: reads `public/build/.vite/manifest.json` (or `public/build/manifest.json`)
-///    and emits `<link rel="stylesheet" href="/build/...">` + `<script type="module" src="/build/...">`.
-/// 2. Development fallback (when no manifest is built yet): emits Vite HMR dev server tags pointing to
-///    `VITE_DEV_SERVER_URL` (default `http://localhost:5173`) for `resources/js/app.tsx` or `resources/js/app.js`.
 pub fn resolve_vite_assets() -> String {
     let manifest_paths = [
         std::path::Path::new("public/build/.vite/manifest.json"),
@@ -102,7 +89,6 @@ pub fn resolve_vite_assets() -> String {
     )
 }
 
-/// Parse a Vite manifest JSON string and render `<link>` + `<script>` tags for the entry chunk.
 pub fn render_tags_from_manifest(manifest_json: &str) -> Option<String> {
     let parsed: serde_json::Value = serde_json::from_str(manifest_json).ok()?;
     let obj = parsed.as_object()?;
@@ -140,7 +126,6 @@ pub fn render_tags_from_manifest(manifest_json: &str) -> Option<String> {
     }
 }
 
-/// Default clean, modern HTML bootstrap template with automatic `@vite` asset injection.
 pub fn default_root_template() -> String {
     r#"<!DOCTYPE html>
 <html lang="en">

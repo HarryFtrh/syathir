@@ -1,12 +1,9 @@
-//! Incremental migration generator from `SchemaDiff`.
-
 use super::super::diff::SchemaDiff;
 use super::sql::{
     build_rls_policy_expr, format_default_clause, generate_column_def,
     generate_column_def_with_composite, to_snake_plural, SqlDialect,
 };
 
-/// Generate full SQL migration file containing `-- migrate:up` and `-- migrate:down` blocks.
 pub fn generate_diff_migration_sql(
     diff: &SchemaDiff,
     migration_name: &str,
@@ -15,7 +12,6 @@ pub fn generate_diff_migration_sql(
     let mut up_lines = Vec::new();
     let mut down_lines = Vec::new();
 
-    // 1. Created models
     for model in &diff.created_models {
         let table_name = to_snake_plural(&model.name);
         let is_composite = model.primary_keys.len() > 1;
@@ -58,7 +54,6 @@ pub fn generate_diff_migration_sql(
         ));
         down_lines.push(format!("DROP TABLE IF EXISTS {table_name};"));
 
-        // Non-unique indexes for newly created model (inline UNIQUE is already in column def)
         for field in &model.fields {
             if field.is_indexed && !field.is_primary && !field.is_unique {
                 let idx_name = format!("idx_{table_name}_{}", field.name);
@@ -101,7 +96,6 @@ pub fn generate_diff_migration_sql(
             down_lines.insert(0, format!("DROP TABLE IF EXISTS {pivot_name};"));
         }
 
-        // Fail-Closed PostgreSQL Row Level Security (RLS)
         if model.is_scoped() && dialect.name() == "postgres" {
             let policy_expr = build_rls_policy_expr(model);
             up_lines.push(format!(
@@ -115,13 +109,11 @@ pub fn generate_diff_migration_sql(
         }
     }
 
-    // 2. Dropped models (truly reversible down-migration)
     for model in &diff.dropped_models {
         let table_name = to_snake_plural(&model.name);
         let is_composite = model.primary_keys.len() > 1;
         up_lines.push(format!("DROP TABLE IF EXISTS {table_name};"));
 
-        // Rollback: Re-create dropped table with all its original columns & constraints
         let mut col_defs = Vec::new();
         for field in &model.fields {
             let is_pk_field = model.primary_keys.contains(&field.name) || field.is_primary;
@@ -177,11 +169,9 @@ pub fn generate_diff_migration_sql(
         }
     }
 
-    // 3. Altered models
     for model_diff in &diff.altered_models {
         let table_name = to_snake_plural(&model_diff.model_name);
 
-        // Added columns
         for field in &model_diff.added_fields {
             let col_def = generate_column_def(field, dialect);
             up_lines.push(format!("ALTER TABLE {table_name} ADD COLUMN {col_def};"));
@@ -201,7 +191,6 @@ pub fn generate_diff_migration_sql(
             }
         }
 
-        // Dropped columns (truly reversible down-migration)
         for field in &model_diff.dropped_fields {
             up_lines.push(format!(
                 "ALTER TABLE {table_name} DROP COLUMN {};",
@@ -220,7 +209,6 @@ pub fn generate_diff_migration_sql(
             }
         }
 
-        // Altered columns (type, nullability & default value changes)
         if dialect.name() == "postgres" {
             for alter in &model_diff.altered_fields {
                 let new_type = dialect.sql_type(&alter.new_field.field_type);
@@ -308,7 +296,7 @@ pub fn generate_diff_migration_sql(
                 }
             }
         } else if !model_diff.altered_fields.is_empty() {
-            // Executable SQLite table rebuild pattern for altered columns
+
             let temp_table = format!("{table_name}_dg_tmp");
             let common_cols: Vec<&str> = model_diff
                 .new_model
@@ -359,7 +347,6 @@ PRAGMA foreign_keys=on;"
             );
         }
 
-        // Added indexes
         for idx in &model_diff.added_indexes {
             let idx_name = format!("idx_{table_name}_{}", idx.column_name);
             let unique = if idx.is_unique { "UNIQUE " } else { "" };
@@ -370,7 +357,6 @@ PRAGMA foreign_keys=on;"
             down_lines.insert(0, format!("DROP INDEX IF EXISTS {idx_name};"));
         }
 
-        // Dropped indexes
         for idx in &model_diff.dropped_indexes {
             let idx_name = format!("idx_{table_name}_{}", idx.column_name);
             let unique = if idx.is_unique { "UNIQUE " } else { "" };

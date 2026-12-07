@@ -1,5 +1,3 @@
-//! Driver implementations.
-
 pub mod memory;
 #[cfg(feature = "redis-cache")]
 pub mod redis;

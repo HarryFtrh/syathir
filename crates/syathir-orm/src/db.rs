@@ -1,18 +1,3 @@
-//! Database drivers via SeaORM / sqlx.
-//!
-//! Enable backends with Cargo features on `syathir-orm`:
-//! - `sqlite` (default)
-//! - `postgres` (default)
-//! - `mysql` (opt-in: `syathir-orm = { features = ["mysql"] }` or `full`)
-//!
-//! ```text
-//! DATABASE_URL examples
-//!   sqlite:database/syathir.sqlite?mode=rwc
-//!   sqlite::memory:
-//!   postgres://user:pass@localhost:5432/syathir
-//!   mysql://user:pass@localhost:3306/syathir
-//! ```
-
 use std::time::Duration;
 
 use crate::driver::{
@@ -21,7 +6,6 @@ use crate::driver::{
 };
 use syathir_core::{Result, SyathirError};
 
-/// Thin wrapper around [`DatabaseConnection`].
 #[derive(Clone)]
 pub struct Db {
     pub conn: DatabaseConnection,
@@ -42,7 +26,6 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Db {
     }
 }
 
-/// Pool / timeout knobs.
 #[derive(Debug, Clone)]
 pub struct DbOptions {
     pub max_connections: u32,
@@ -53,17 +36,15 @@ pub struct DbOptions {
     pub sqlx_logging: bool,
 }
 
-/// Default database connection pool configurations.
-/// Values directly alias the central `syathir_core::config::DEFAULT_DB_*` constants.
 pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = syathir_core::config::DEFAULT_DB_MAX_CONNECTIONS;
 pub const DEFAULT_DB_MIN_CONNECTIONS: u32 = syathir_core::config::DEFAULT_DB_MIN_CONNECTIONS;
-/// Default connect timeout — configurable via `DB_CONNECT_TIMEOUT` env.
+
 pub const DEFAULT_CONNECT_TIMEOUT: Duration =
     Duration::from_secs(syathir_core::config::DEFAULT_DB_CONNECT_TIMEOUT_SECS);
-/// Default idle timeout — configurable via `DB_IDLE_TIMEOUT` env.
+
 pub const DEFAULT_IDLE_TIMEOUT: Duration =
     Duration::from_secs(syathir_core::config::DEFAULT_DB_IDLE_TIMEOUT_SECS);
-/// Default max connection lifetime — configurable via `DB_MAX_LIFETIME` env.
+
 pub const DEFAULT_MAX_LIFETIME: Duration =
     Duration::from_secs(syathir_core::config::DEFAULT_DB_MAX_LIFETIME_SECS);
 
@@ -107,46 +88,31 @@ impl DbOptions {
 }
 
 impl Db {
-    /// Connect with a SeaORM / sqlx URL and default pool options.
+
     pub async fn connect(url: &str) -> Result<Self> {
         Self::connect_with(url, DbOptions::default()).await
     }
 
-    /// Connect with explicit pool / timeout options.
     pub async fn connect_with(url: &str, mut opts: DbOptions) -> Result<Self> {
         ensure_driver(url)?;
-        if url.starts_with("sqlite::memory:") || url.contains(":memory:") {
+        let lower = url.trim().to_ascii_lowercase();
+        if lower.starts_with("sqlite::memory:") || lower.contains(":memory:") {
             opts.max_connections = 1;
             opts.min_connections = 1;
         }
+
         let conn = DatabaseConnection::connect_sqlx(url, &opts)
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
-
-        // On SQLite, enable WAL mode (for file DBs), active foreign key enforcement, and busy_timeout
-        if url.starts_with("sqlite:") {
-            let is_memory = url.starts_with("sqlite::memory:") || url.contains(":memory:");
-            if !is_memory {
-                let _ = conn
-                    .execute_unprepared("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
-                    .await;
-            } else {
-                let _ = conn
-                    .execute_unprepared("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
-                    .await;
-            }
-        }
 
         tracing::info!(backend = %Backend::from_url(url).as_str(), "database connected");
         Ok(Self { conn })
     }
 
-    /// Connect with explicit pool / timeout options (alias for [`Db::connect_with`]).
     pub async fn connect_with_options(url: &str, opts: DbOptions) -> Result<Self> {
         Self::connect_with(url, opts).await
     }
 
-    /// In-memory SQLite — ideal for tests.
     #[cfg(feature = "sqlite")]
     pub async fn memory() -> Result<Self> {
         Self::connect_with(
@@ -156,7 +122,6 @@ impl Db {
         .await
     }
 
-    /// Convenience: SQLite file (creates parent dirs if needed via migrator helpers).
     #[cfg(feature = "sqlite")]
     pub async fn sqlite(path: &str) -> Result<Self> {
         let url = if path.contains("://") || path.starts_with("sqlite:") {
@@ -195,7 +160,6 @@ impl Db {
         }
     }
 
-    /// Ping the database (`SELECT 1`).
     pub async fn ping(&self) -> Result<()> {
         self.conn
             .execute_unprepared("SELECT 1")
@@ -204,8 +168,6 @@ impl Db {
         Ok(())
     }
 
-    /// Begin an ergonomic ACID transaction ([`crate::Tx`]) without `Box::pin` boilerplate.
-    /// Automatically rolls back if dropped before calling `tx.commit().await?`.
     pub async fn begin(&self) -> Result<crate::Tx> {
         let txn = self
             .conn
@@ -215,14 +177,10 @@ impl Db {
         Ok(crate::Tx(txn))
     }
 
-    /// Start a fluent, SQL-injection-safe query builder on `table` (e.g. `db.table("users").where_eq("active", true).get()`).
     pub fn table(&self, table: impl Into<String>) -> crate::QueryBuilder<'_> {
         crate::QueryBuilder::new(&self.conn, table)
     }
 
-    /// Execute closure inside an ACID database transaction.
-    /// If the closure returns `Err`, the transaction is automatically rolled back.
-    /// If it returns `Ok`, changes are committed.
     pub async fn transaction<F, T>(&self, f: F) -> Result<T>
     where
         F: for<'c> FnOnce(
@@ -250,18 +208,6 @@ impl Db {
         }
     }
 
-    /// Execute a transaction, automatically retrying on transient concurrency failures
-    /// (deadlocks / serialization failures / SQLite busy locks) with exponential backoff + jitter.
-    ///
-    /// The closure must be re-runnable (`Fn`) because it may execute multiple times.
-    /// Non-transient errors are returned immediately without retrying.
-    ///
-    /// ```rust,ignore
-    /// db.transaction_with_retry(3, Duration::from_millis(50), |txn| Box::pin(async move {
-    ///     // ... debit / credit balances ...
-    ///     Ok(())
-    /// })).await?;
-    /// ```
     pub async fn transaction_with_retry<F, T>(
         &self,
         max_attempts: u32,
@@ -297,12 +243,6 @@ impl Db {
         }
     }
 
-    /// Execute closure inside a generic scope-scoped transaction.
-    ///
-    /// For every `(scope_name, scope_value)` in `scopes`, on PostgreSQL this dynamically executes:
-    /// `SELECT set_config($1, $2, true)` with `app.current_<scope_name>_id`,
-    /// enforcing fail-closed Row Level Security for any defined scope hierarchy
-    /// (e.g. `[("organization", "12"), ("branch", "34")]` or `[("tenant", "1"), ("location", "2")]`).
     pub async fn with_scope_transaction<F, T>(&self, scopes: &[(&str, &str)], f: F) -> Result<T>
     where
         F: for<'c> FnOnce(
@@ -362,10 +302,6 @@ impl Db {
         }
     }
 
-    /// Execute closure inside an isolation-scoped transaction.
-    ///
-    /// Directly applies all scope pairs from [`syathir_core::scope::IsolationScopes`]
-    /// into PostgreSQL Fail-Closed RLS settings (`app.current_<scope>_id`).
     pub async fn with_isolation_transaction<F, T>(
         &self,
         isolation: &syathir_core::scope::IsolationScopes,
@@ -381,8 +317,6 @@ impl Db {
         self.with_scope_transaction(&isolation.as_slice(), f).await
     }
 
-    /// Execute closure inside a tenant-scoped transaction.
-    /// Sets `set_config('app.current_tenant_id', $1, true)` on PostgreSQL to enforce Fail-Closed RLS.
     pub async fn with_tenant_transaction<F, T>(&self, tenant_id: &str, f: F) -> Result<T>
     where
         F: for<'c> FnOnce(
@@ -405,7 +339,7 @@ pub enum Backend {
 
 impl Backend {
     pub fn from_url(url: &str) -> Self {
-        let lower = url.to_ascii_lowercase();
+        let lower = url.trim().to_ascii_lowercase();
         if lower.starts_with("postgres") {
             Self::Postgres
         } else if lower.starts_with("mysql") {
@@ -423,7 +357,6 @@ impl Backend {
         }
     }
 
-    /// Whether this workspace build compiled the driver feature.
     pub fn is_enabled(self) -> bool {
         match self {
             Self::Sqlite => cfg!(feature = "sqlite"),
@@ -451,10 +384,6 @@ fn ensure_driver(url: &str) -> Result<()> {
     )))
 }
 
-/// Whether a database error represents a transient concurrency failure that is safe to retry.
-///
-/// Recognises PostgreSQL `40P01` (deadlock) / `40001` (serialization failure),
-/// MySQL `1213` (deadlock) / `1205` (lock wait timeout), and SQLite `SQLITE_BUSY` / locked.
 pub fn is_retryable_tx_error(err: &SyathirError) -> bool {
     let msg = match err {
         SyathirError::Database(m) => m.to_ascii_lowercase(),
@@ -476,7 +405,6 @@ pub fn is_retryable_tx_error(err: &SyathirError) -> bool {
     MARKERS.iter().any(|m| msg.contains(m))
 }
 
-/// Exponential backoff (`base * 2^(attempt-1)`, capped at 5s) plus up to 50% pseudo-random jitter.
 fn retry_backoff_delay(base: Duration, attempt: u32) -> Duration {
     let exp = base.saturating_mul(1u32 << attempt.saturating_sub(1).min(10));
     let capped = exp.min(Duration::from_secs(5));
@@ -544,7 +472,6 @@ mod tests {
         assert_eq!(out, 3);
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
-        // Non-retryable errors fail immediately.
         let calls2 = Arc::new(AtomicU32::new(0));
         let c2 = calls2.clone();
         let res: Result<()> = db

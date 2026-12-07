@@ -1,5 +1,3 @@
-//! Database search engine driver (PostgreSQL full-text search / MySQL / SQLite fallback).
-
 #[cfg(feature = "database-search")]
 use async_trait::async_trait;
 #[cfg(feature = "database-search")]
@@ -14,7 +12,6 @@ use crate::search::engine::SearchEngine;
 #[cfg(feature = "database-search")]
 use crate::search::query::{RawSearchResult, SearchQuery};
 
-/// Database-backed search engine leveraging native SQL and PostgreSQL full-text search.
 #[cfg(feature = "database-search")]
 #[derive(Clone)]
 pub struct DatabaseEngine {
@@ -23,12 +20,11 @@ pub struct DatabaseEngine {
 
 #[cfg(feature = "database-search")]
 impl DatabaseEngine {
-    /// Create a new database search engine from a connection pool.
+
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
     }
 
-    /// Create a new database search engine directly from a [`syathir_orm::Db`] handle.
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self::new(db.conn.clone())
     }
@@ -40,7 +36,6 @@ impl DatabaseEngine {
         }
     }
 
-    /// Ensure the internal `search_documents` table exists.
     pub async fn ensure_table(&self) -> Result<()> {
         let backend = self.db.get_database_backend();
 
@@ -243,8 +238,6 @@ impl SearchEngine for DatabaseEngine {
             ));
         }
 
-        // When custom scopes, exact field filters, or custom sort fields are specified,
-        // fetch candidate rows with a safe upper limit to prevent volumetric memory exhaustion.
         let candidate_limit = ((query.page + 5) * query.per_page).clamp(1000, 5000);
         let query_sql = format!(
             "SELECT document_id, scopes_json, fields_json FROM search_documents WHERE {where_clause} ORDER BY document_id ASC LIMIT {candidate_limit}"
@@ -278,7 +271,6 @@ impl SearchEngine for DatabaseEngine {
                 fields,
             };
 
-            // 1. Fail-closed check for all scopes (including custom scopes beyond tenant/location)
             let scopes_ok = query
                 .scopes
                 .iter()
@@ -287,7 +279,6 @@ impl SearchEngine for DatabaseEngine {
                 continue;
             }
 
-            // 2. Exact attribute filter check
             let filters_ok = query
                 .filters
                 .iter()
@@ -537,17 +528,15 @@ mod tests {
             .await
             .unwrap();
 
-        // 1. Custom scope ("organization" = "org-a") must strictly exclude doc-2 ("org-b")
         let q_scope = SearchQuery::new("books", "rust")
             .with_scope("tenant", "t1")
             .with_scope("organization", "org-a")
             .sort_asc("price");
         let res = engine.search(&q_scope).await.unwrap();
         assert_eq!(res.total, 2);
-        assert_eq!(res.documents[0].id, "doc-3"); // price 5
-        assert_eq!(res.documents[1].id, "doc-1"); // price 20
+        assert_eq!(res.documents[0].id, "doc-3");
+        assert_eq!(res.documents[1].id, "doc-1");
 
-        // 2. Search by array token ("systems") + exact filter ("price" = 5)
         let q_filter = SearchQuery::new("books", "systems")
             .with_scope("tenant", "t1")
             .filter("price", 5);
@@ -555,7 +544,6 @@ mod tests {
         assert_eq!(res_filter.total, 1);
         assert_eq!(res_filter.documents[0].id, "doc-3");
 
-        // 3. Multi-word tokenized search ("Rust systems") matches doc-1 and doc-3 across non-adjacent tokens
         let q_multi = SearchQuery::new("books", "Rust systems").with_scope("tenant", "t1");
         let res_multi = engine.search(&q_multi).await.unwrap();
         assert_eq!(res_multi.total, 2);

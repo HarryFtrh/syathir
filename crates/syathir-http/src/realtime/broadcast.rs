@@ -1,8 +1,3 @@
-//! Real-time multi-channel broadcast engine with Server-Sent Events (SSE).
-//!
-//! Provides channel-based publish/subscribe capabilities (`orders`, `notifications`, `chat`)
-//! and streams events directly to web and mobile clients using standard HTTP SSE.
-
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -18,10 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{broadcast, RwLock};
 
-/// Default capacity for per-channel broadcast buffers.
 pub const DEFAULT_CHANNEL_BUFFER_CAPACITY: usize = 256;
 
-/// Message transmitted across broadcast channels.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BroadcastMessage {
     pub channel: String,
@@ -29,21 +22,18 @@ pub struct BroadcastMessage {
     pub data: Value,
 }
 
-/// Envelope used on distributed Pub/Sub buses (e.g. Redis) to prevent self-echo loops.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ClusterEnvelope {
     pub origin_node: String,
     pub message: BroadcastMessage,
 }
 
-/// Pluggable channel authorization strategy (for private-* and presence-* channels).
 #[async_trait]
 pub trait ChannelAuthorizer: Send + Sync {
-    /// Verify whether `auth_token` has access to `channel`.
+
     async fn authorize(&self, channel: &str, token: Option<&str>) -> bool;
 }
 
-/// Simple closure-based channel authorizer.
 pub struct CallbackChannelAuthorizer<F>(pub F)
 where
     F: Fn(&str, Option<&str>) -> bool + Send + Sync + 'static;
@@ -58,14 +48,12 @@ where
     }
 }
 
-/// Pluggable driver for distributed multi-pod broadcast synchronization.
 #[async_trait]
 pub trait BroadcastClusterDriver: Send + Sync {
-    /// Publish message across the cluster.
+
     async fn publish(&self, channel: &str, message: &BroadcastMessage) -> std::result::Result<(), String>;
 }
 
-/// Redis-backed Pub/Sub driver for cross-pod cluster broadcasting.
 #[cfg(feature = "redis")]
 pub struct RedisBroadcastClusterDriver {
     client: redis::Client,
@@ -124,7 +112,6 @@ impl BroadcastClusterDriver for RedisBroadcastClusterDriver {
     }
 }
 
-/// Central multi-channel pub/sub broker.
 #[derive(Clone)]
 pub struct BroadcastHub {
     node_id: String,
@@ -141,7 +128,7 @@ impl Default for BroadcastHub {
 }
 
 impl BroadcastHub {
-    /// Create a new broadcast hub with default buffer capacity and a unique cluster `node_id`.
+
     pub fn new() -> Self {
         Self {
             node_id: uuid::Uuid::new_v4().to_string(),
@@ -152,39 +139,31 @@ impl BroadcastHub {
         }
     }
 
-    /// Unique identifier for this node (used to suppress self-echo on Redis Pub/Sub).
     pub fn node_id(&self) -> &str {
         &self.node_id
     }
 
-    /// Set custom per-channel buffer capacity.
     pub fn with_capacity(mut self, capacity: usize) -> Self {
         self.buffer_capacity = capacity.max(16);
         self
     }
 
-    /// Register a channel authorizer for private and presence channels.
     pub fn with_authorizer<A: ChannelAuthorizer + 'static>(mut self, authorizer: A) -> Self {
         self.authorizer = Some(Arc::new(authorizer));
         self
     }
 
-    /// Connect a cluster distribution driver (e.g. Redis Pub/Sub).
     pub fn with_cluster<D: BroadcastClusterDriver + 'static>(mut self, driver: D) -> Self {
         self.cluster = Some(Arc::new(driver));
         self
     }
 
-    /// Enable Redis Pub/Sub cluster broadcasting with a Redis connection URL.
     #[cfg(feature = "redis")]
     pub fn with_redis_cluster(self, redis_url: &str) -> std::result::Result<Self, String> {
         let driver = RedisBroadcastClusterDriver::new_with_node_id(redis_url, self.node_id.clone())?;
         Ok(self.with_cluster(driver))
     }
 
-    /// Spawn a resilient background Redis Pub/Sub subscriber (`PSUBSCRIBE syathir:broadcast:*`)
-    /// that relays events from peer nodes into this hub's local subscribers while ignoring
-    /// self-originated events (`origin_node == self.node_id`).
     #[cfg(feature = "redis")]
     pub fn spawn_redis_subscriber(
         &self,
@@ -240,12 +219,10 @@ impl BroadcastHub {
         })
     }
 
-    /// Check if channel requires authorization (prefixes `private-` or `presence-`).
     pub fn is_protected_channel(channel: &str) -> bool {
         channel.starts_with("private-") || channel.starts_with("presence-")
     }
 
-    /// Check authorization for a subscription request.
     pub async fn can_access(&self, channel: &str, token: Option<&str>) -> bool {
         if !Self::is_protected_channel(channel) {
             return true;
@@ -257,7 +234,6 @@ impl BroadcastHub {
         }
     }
 
-    /// Publish an event ONLY to local subscribers on this node (does not re-broadcast to cluster).
     pub async fn publish_local(&self, channel: &str, event: &str, data: Value) -> usize {
         let msg = BroadcastMessage {
             channel: channel.to_string(),
@@ -272,7 +248,6 @@ impl BroadcastHub {
         }
     }
 
-    /// Publish an event and JSON payload to a named channel (local + cluster if configured).
     pub async fn publish(&self, channel: &str, event: &str, data: Value) -> usize {
         let msg = BroadcastMessage {
             channel: channel.to_string(),
@@ -297,8 +272,6 @@ impl BroadcastHub {
         }
     }
 
-    /// Subscribe to a named channel, returning a broadcast receiver.
-    /// Automatically sweeps disconnected dynamic channels when channel map grows above threshold.
     pub async fn subscribe(&self, channel: &str) -> broadcast::Receiver<BroadcastMessage> {
         let mut guard = self.channels.write().await;
         if guard.len() >= 128 && !guard.contains_key(channel) {
@@ -310,7 +283,6 @@ impl BroadcastHub {
         tx.subscribe()
     }
 
-    /// Spawn a background Tokio task that periodically prunes empty broadcast channels.
     pub fn spawn_auto_pruner(&self, interval: Duration) -> tokio::task::JoinHandle<()> {
         let hub = self.clone();
         tokio::spawn(async move {
@@ -322,12 +294,10 @@ impl BroadcastHub {
         })
     }
 
-    /// Number of active subscriber channels.
     pub async fn channel_count(&self) -> usize {
         self.channels.read().await.len()
     }
 
-    /// Prune channels that have zero active subscribers, reclaiming memory.
     pub async fn prune_empty(&self) -> usize {
         let mut guard = self.channels.write().await;
         let initial_len = guard.len();
@@ -336,7 +306,6 @@ impl BroadcastHub {
     }
 }
 
-/// Handler serving SSE stream for a specific channel.
 pub async fn sse_channel_handler(
     State(hub): State<Arc<BroadcastHub>>,
     Path(channel): Path<String>,
@@ -383,7 +352,6 @@ fn extract_cookie_session_token(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-/// Handler serving SSE stream with real-time channel authorization checks.
 pub async fn authorized_sse_channel_handler(
     State(hub): State<Arc<BroadcastHub>>,
     Path(channel): Path<String>,
@@ -409,7 +377,6 @@ pub async fn authorized_sse_channel_handler(
     sse_channel_handler(State(hub), Path(channel)).await.into_response()
 }
 
-/// Request payload for `/broadcasting/auth` (Pusher-compatible private/presence channel auth).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BroadcastAuthRequest {
     pub channel_name: String,
@@ -417,7 +384,6 @@ pub struct BroadcastAuthRequest {
     pub socket_id: Option<String>,
 }
 
-/// Response payload for `/broadcasting/auth`.
 #[derive(Debug, Clone, Serialize)]
 pub struct BroadcastAuthResponse {
     pub auth: String,
@@ -425,7 +391,6 @@ pub struct BroadcastAuthResponse {
     pub channel_data: Option<String>,
 }
 
-/// Handler serving `/broadcasting/auth` endpoint for private and presence channel authorization.
 pub async fn broadcasting_auth_handler(
     State(hub): State<Arc<BroadcastHub>>,
     headers: HeaderMap,
@@ -465,14 +430,12 @@ pub async fn broadcasting_auth_handler(
     axum::Json(resp).into_response()
 }
 
-/// Member in a presence channel.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PresenceMember {
     pub user_id: String,
     pub user_info: Value,
 }
 
-/// Presence channel manager for tracking active users across rooms.
 #[derive(Clone, Default)]
 pub struct PresenceManager {
     rooms: Arc<RwLock<HashMap<String, HashMap<String, PresenceMember>>>>,
@@ -483,7 +446,6 @@ impl PresenceManager {
         Self::default()
     }
 
-    /// User joins a presence channel. Returns (member_count, was_new_join).
     pub async fn join(&self, channel: &str, user_id: &str, user_info: Value) -> (usize, bool) {
         let mut rooms = self.rooms.write().await;
         let members = rooms.entry(channel.to_string()).or_default();
@@ -498,7 +460,6 @@ impl PresenceManager {
         (members.len(), is_new)
     }
 
-    /// User leaves a presence channel. Returns (remaining_count, was_present).
     pub async fn leave(&self, channel: &str, user_id: &str) -> (usize, bool) {
         let mut rooms = self.rooms.write().await;
         if let Some(members) = rooms.get_mut(channel) {
@@ -513,7 +474,6 @@ impl PresenceManager {
         }
     }
 
-    /// List all active members in a presence channel.
     pub async fn members(&self, channel: &str) -> Vec<PresenceMember> {
         let rooms = self.rooms.read().await;
         rooms
@@ -555,11 +515,9 @@ mod tests {
         let rx = hub.subscribe("temp_channel").await;
         assert_eq!(hub.channel_count().await, 1);
 
-        // Pruning while receiver exists should not prune
         assert_eq!(hub.prune_empty().await, 0);
         assert_eq!(hub.channel_count().await, 1);
 
-        // Drop receiver and prune
         drop(rx);
         assert_eq!(hub.prune_empty().await, 1);
         assert_eq!(hub.channel_count().await, 0);
@@ -577,20 +535,15 @@ mod tests {
 
         let hub = BroadcastHub::new().with_authorizer(authorizer);
 
-        // 1. Public channels are allowed without token
         assert!(hub.can_access("public-news", None).await);
         assert!(hub.can_access("chat-room", None).await);
 
-        // 2. Private channel without token is denied
         assert!(!hub.can_access("private-user.100", None).await);
 
-        // 3. Private channel with wrong token is denied
         assert!(!hub.can_access("private-user.100", Some("wrong-token")).await);
 
-        // 4. Private channel with valid token is granted
         assert!(hub.can_access("private-user.100", Some("valid-secret-token")).await);
 
-        // 5. Unknown private channel is denied
         assert!(!hub.can_access("private-admin", Some("valid-secret-token")).await);
     }
 

@@ -1,5 +1,3 @@
-//! User lookup — plug Syathir ORM / DB behind this trait (auth never imports ORM).
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -16,11 +14,10 @@ pub struct Credentials {
     pub password: String,
 }
 
-/// Stored user + password material.
 #[derive(Clone)]
 pub struct UserRecord {
     pub user: User,
-    /// Dev/test: plaintext or password hash string.
+
     pub(crate) password: String,
 }
 
@@ -50,17 +47,12 @@ pub trait UserProvider: Send + Sync {
         .await)
     }
 
-    /// Update user password hash. Default returns false (unsupported).
     async fn update_password(&self, email: &str, new_password_hash: &str) -> Result<bool> {
         let _ = (email, new_password_hash);
         Ok(false)
     }
 }
 
-/// Constant-time byte slice comparison to mitigate timing side-channel attacks.
-///
-/// Uses standard audited `subtle::ConstantTimeEq` across SHA-256 digests and input lengths
-/// to guarantee execution invariance against compiler optimizations.
 pub fn constant_time_compare(a: &str, b: &str) -> bool {
     use sha2::{Digest, Sha256};
     use subtle::ConstantTimeEq;
@@ -74,7 +66,6 @@ pub fn constant_time_compare(a: &str, b: &str) -> bool {
     (hashes_equal & lens_equal).into()
 }
 
-/// In-memory users — ideal for tests and early modular monolith demos.
 #[derive(Clone, Default)]
 pub struct MemoryUserProvider {
     by_email: Arc<RwLock<HashMap<String, UserRecord>>>,
@@ -148,7 +139,6 @@ impl UserProvider for MemoryUserProvider {
 pub const DEFAULT_USER_TABLE: &str = "users";
 
 #[cfg(feature = "database")]
-/// Database user provider backed by Syathir ORM connection for SQL databases.
 #[derive(Clone)]
 pub struct DatabaseUserProvider {
     db: syathir_orm::DatabaseConnection,
@@ -163,7 +153,7 @@ pub struct DatabaseUserProvider {
 
 #[cfg(feature = "database")]
 impl DatabaseUserProvider {
-    /// Create new `DatabaseUserProvider` with default column names.
+
     pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
         Self {
             db,
@@ -177,18 +167,15 @@ impl DatabaseUserProvider {
         }
     }
 
-    /// Set custom users table name.
     pub fn with_table(mut self, table_name: impl Into<String>) -> Self {
         self.table_name = table_name.into();
         self
     }
 
-    /// Construct directly from a [`syathir_orm::Db`] handle.
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self::new(db.conn.clone())
     }
 
-    /// Set custom column names.
     pub fn with_columns(
         mut self,
         id_col: impl Into<String>,
@@ -207,7 +194,6 @@ impl DatabaseUserProvider {
         self
     }
 
-    /// Ensure users table exists in database (convenience helper for test environments).
     pub async fn ensure_table(&self) -> Result<()> {
         use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
@@ -258,6 +244,22 @@ impl DatabaseUserProvider {
             .map_err(|e| syathir_core::SyathirError::Database(format!("Failed to create {table} table: {e}")))?;
 
         Ok(())
+    }
+}
+
+fn decode_is_active(row: &syathir_orm::QueryResult, col: &str) -> bool {
+    if let Ok(b) = row.try_get::<bool>("", col) {
+        b
+    } else if let Ok(i) = row.try_get::<i64>("", col) {
+        i != 0
+    } else if let Ok(i) = row.try_get::<i32>("", col) {
+        i != 0
+    } else if let Ok(i) = row.try_get::<i16>("", col) {
+        i != 0
+    } else if let Ok(i) = row.try_get::<i8>("", col) {
+        i != 0
+    } else {
+        false
     }
 }
 
@@ -316,20 +318,7 @@ impl UserProvider for DatabaseUserProvider {
             .try_get("", &self.role_column)
             .unwrap_or_default();
 
-        // Fail-closed: NULL or unreadable `is_active` defaults to `false`.
-        let is_active = if let Ok(b) = row.try_get::<bool>("", &self.is_active_column) {
-            b
-        } else if let Ok(i) = row.try_get::<i64>("", &self.is_active_column) {
-            i != 0
-        } else if let Ok(i) = row.try_get::<i32>("", &self.is_active_column) {
-            i != 0
-        } else if let Ok(i) = row.try_get::<i16>("", &self.is_active_column) {
-            i != 0
-        } else if let Ok(i) = row.try_get::<i8>("", &self.is_active_column) {
-            i != 0
-        } else {
-            false
-        };
+        let is_active = decode_is_active(&row, &self.is_active_column);
 
         let mut user = User::new(id, user_email, name);
         user.role = role.clone();
@@ -383,20 +372,7 @@ impl UserProvider for DatabaseUserProvider {
             .try_get("", &self.role_column)
             .unwrap_or_default();
 
-        // Fail-closed: NULL or unreadable `is_active` defaults to `false`.
-        let is_active = if let Ok(b) = row.try_get::<bool>("", &self.is_active_column) {
-            b
-        } else if let Ok(i) = row.try_get::<i64>("", &self.is_active_column) {
-            i != 0
-        } else if let Ok(i) = row.try_get::<i32>("", &self.is_active_column) {
-            i != 0
-        } else if let Ok(i) = row.try_get::<i16>("", &self.is_active_column) {
-            i != 0
-        } else if let Ok(i) = row.try_get::<i8>("", &self.is_active_column) {
-            i != 0
-        } else {
-            false
-        };
+        let is_active = decode_is_active(&row, &self.is_active_column);
 
         let mut user = User::new(user_id, user_email, name);
         user.role = role.clone();
@@ -457,7 +433,6 @@ mod tests {
         .await
         .unwrap();
 
-        // 1. find_by_email (case-insensitive)
         let record = provider.find_by_email("DEV@SYATHIR.DEV").await.unwrap().expect("User should exist");
         assert_eq!(record.user.email, "dev@syathir.dev");
         assert_eq!(record.user.name, "Developer");
@@ -465,17 +440,14 @@ mod tests {
         assert!(record.user.is_active);
         assert_eq!(record.password(), "hashed_pass_123");
 
-        // 2. find_by_id
         let user = provider.find_by_id(record.user.id).await.unwrap().expect("User should be found by id");
         assert_eq!(user.email, "dev@syathir.dev");
 
-        // 3. update_password
         let updated = provider.update_password("dev@syathir.dev", "new_hashed_secret").await.unwrap();
         assert!(updated);
         let record_updated = provider.find_by_email("dev@syathir.dev").await.unwrap().unwrap();
         assert_eq!(record_updated.password(), "new_hashed_secret");
 
-        // Non-existent user
         assert!(provider.find_by_email("ghost@syathir.dev").await.unwrap().is_none());
         assert!(provider.find_by_id(99999).await.unwrap().is_none());
     }

@@ -1,5 +1,3 @@
-//! Limiter storage drivers.
-
 #[cfg(feature = "redis-limiter")]
 pub mod redis;
 #[cfg(feature = "database-limiter")]

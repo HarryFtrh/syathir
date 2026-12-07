@@ -1,7 +1,3 @@
-//! PostgreSQL-specific enterprise primitives:
-//! - Bulk ingest via `COPY <table> (<cols>) FROM STDIN` (10–50x faster than batch `INSERT`)
-//! - Real-time `LISTEN` / `NOTIFY` (`PgEventListener` & `pg_notify`) without requiring Redis
-
 #[cfg(feature = "postgres")]
 use syathir_core::{Result, SyathirError};
 
@@ -23,7 +19,6 @@ fn validate_pg_ident(ident: &str) -> Result<&str> {
     Ok(ident)
 }
 
-/// Build a safe `COPY table (col1, col2) FROM STDIN WITH (FORMAT csv)` SQL statement.
 #[cfg(feature = "postgres")]
 pub fn build_copy_from_stdin_sql(table: &str, columns: &[&str], has_header: bool) -> Result<String> {
     let tbl = validate_pg_ident(table)?;
@@ -43,8 +38,6 @@ pub fn build_copy_from_stdin_sql(table: &str, columns: &[&str], has_header: bool
     ))
 }
 
-/// Stream CSV bytes directly into PostgreSQL via `COPY ... FROM STDIN` (10–50x faster than `INSERT`).
-/// Returns the number of rows ingested.
 #[cfg(feature = "postgres")]
 pub async fn pg_copy_csv_in(
     db: &Db,
@@ -75,7 +68,6 @@ pub async fn pg_copy_csv_in(
     Ok(rows)
 }
 
-/// Emit a PostgreSQL `NOTIFY <channel>, <payload>` signal (parameterized via `pg_notify`).
 #[cfg(feature = "postgres")]
 pub async fn pg_notify(db: &Db, channel: &str, payload: &str) -> Result<()> {
     let _ = validate_pg_ident(channel)?;
@@ -91,7 +83,6 @@ pub async fn pg_notify(db: &Db, channel: &str, payload: &str) -> Result<()> {
     Ok(())
 }
 
-/// Received PostgreSQL `LISTEN`/`NOTIFY` message.
 #[cfg(feature = "postgres")]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PgNotification {
@@ -100,7 +91,6 @@ pub struct PgNotification {
     pub process_id: u32,
 }
 
-/// Real-time PostgreSQL `LISTEN`/`NOTIFY` subscriber backed directly by `sqlx::postgres::PgListener`.
 #[cfg(feature = "postgres")]
 pub struct PgEventListener {
     inner: sqlx::postgres::PgListener,
@@ -108,7 +98,7 @@ pub struct PgEventListener {
 
 #[cfg(feature = "postgres")]
 impl PgEventListener {
-    /// Connect a dedicated listener to the PostgreSQL pool on `db`.
+
     pub async fn connect(db: &Db) -> Result<Self> {
         let pool = db.conn.as_pg_pool().ok_or_else(|| {
             SyathirError::Config("PgEventListener requires a PostgreSQL connection".into())
@@ -119,7 +109,6 @@ impl PgEventListener {
         Ok(Self { inner })
     }
 
-    /// Subscribe to notifications on `channel`.
     pub async fn listen(&mut self, channel: &str) -> Result<()> {
         let ch = validate_pg_ident(channel)?;
         self.inner
@@ -128,7 +117,6 @@ impl PgEventListener {
             .map_err(|e| SyathirError::Database(e.to_string()))
     }
 
-    /// Unsubscribe from `channel`.
     pub async fn unlisten(&mut self, channel: &str) -> Result<()> {
         let ch = validate_pg_ident(channel)?;
         self.inner
@@ -137,7 +125,6 @@ impl PgEventListener {
             .map_err(|e| SyathirError::Database(e.to_string()))
     }
 
-    /// Wait for the next notification on any listened channel.
     pub async fn recv(&mut self) -> Result<PgNotification> {
         let n = self
             .inner

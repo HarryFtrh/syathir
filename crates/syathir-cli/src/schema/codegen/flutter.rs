@@ -1,10 +1,3 @@
-//! Flutter / Dart code generator for Syathir Schema DSL.
-//!
-//! Generates:
-//! - `models/<name>.dart`: Type-safe Dart classes with JSON serialization and `copyWith`
-//! - `services/<name>_service.dart`: REST API client with Bearer auth and full CRUD operations
-//! - `screens/<name>_list_screen.dart`: Complete Flutter Material 3 screen with search, refresh, and delete
-
 use super::super::ir::{Enum, Field, Model, ResolvedType};
 use super::rust::to_snake;
 use super::sql::to_snake_plural;
@@ -142,7 +135,6 @@ fn dart_to_json(f: &Field) -> String {
     }
 }
 
-/// Generate modern Dart enum definition.
 pub fn generate_dart_enum(def: &Enum) -> String {
     let name = &def.name;
     let mut variants = Vec::new();
@@ -172,7 +164,6 @@ pub fn generate_dart_enum(def: &Enum) -> String {
     )
 }
 
-/// Generate modern type-safe Dart model class with `fromJson`, `toJson`, and `copyWith`.
 pub fn generate_dart_model(model: &Model) -> String {
     let name = &model.name;
     let mut field_decls = Vec::new();
@@ -237,7 +228,6 @@ pub fn generate_dart_model(model: &Model) -> String {
     )
 }
 
-/// Generate Dart REST API client service for communicating with Syathir backend.
 pub fn generate_dart_service(model: &Model) -> String {
     let name = &model.name;
     let snake = to_snake(name);
@@ -341,14 +331,12 @@ class {name}Service {{
     )
 }
 
-/// Generate a complete Flutter Material 3 screen for browsing, searching, and managing the model.
 pub fn generate_flutter_screen(model: &Model) -> String {
     let name = &model.name;
     let snake = to_snake(name);
     let plural = to_snake_plural(name);
     let title_plural = to_title(&plural);
 
-    // Pick first string field for display in ListTile title
     let title_field = model
         .fields
         .iter()
@@ -512,7 +500,6 @@ class _{name}ListScreenState extends State<{name}ListScreen> {{
     )
 }
 
-/// Generate modern Dart API Client with Bearer token injection and 401 interception.
 pub fn generate_dart_api_client(app_name: &str) -> String {
     format!(
         r#"//! Auto-generated API client for {app_name} Syathir Backend.
@@ -594,7 +581,6 @@ class ApiClient {{
     )
 }
 
-/// Generate Token Storage abstraction for persistence across app restarts.
 pub fn generate_dart_token_storage() -> String {
     r#"//! Token storage manager for Flutter client.
 
@@ -617,7 +603,6 @@ class TokenStorage {
     .to_string()
 }
 
-/// Generate global Auth State ChangeNotifier (Provider / Riverpod compatible).
 pub fn generate_dart_auth_state() -> String {
     r#"//! Global authentication state management for Flutter.
 

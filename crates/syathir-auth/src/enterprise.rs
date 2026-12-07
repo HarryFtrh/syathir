@@ -1,8 +1,3 @@
-//! SaaS & ERP auth primitives:
-//! - Device/Session tracking & per-device revocation ([`DeviceSession`], [`SessionRegistry`])
-//! - Audited support impersonation ([`ImpersonationContext`], [`ImpersonationAuditEvent`])
-//! - HMAC-signed Magic Link & Email Verification tokens (constant-time verified, zero DB required)
-
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
@@ -16,7 +11,6 @@ use syathir_core::{Result, SyathirError};
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Metadata for an active authenticated device session.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeviceSession {
     pub session_id: String,
@@ -28,7 +22,6 @@ pub struct DeviceSession {
     pub last_used_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Thread-safe device/session registry supporting multi-device listing, touch, and selective revocation.
 #[derive(Clone, Default)]
 pub struct SessionRegistry {
     sessions: Arc<RwLock<HashMap<String, DeviceSession>>>,
@@ -39,7 +32,6 @@ impl SessionRegistry {
         Self::default()
     }
 
-    /// Register a newly authenticated device session.
     pub fn register(
         &self,
         session_id: impl Into<String>,
@@ -65,7 +57,6 @@ impl SessionRegistry {
         rec
     }
 
-    /// Update `last_used_at` for an active session.
     pub fn touch(&self, session_id: &str) -> bool {
         let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = map.get_mut(session_id) {
@@ -76,7 +67,6 @@ impl SessionRegistry {
         }
     }
 
-    /// List all active sessions for `user_id`.
     pub fn list_for_user(&self, user_id: i64) -> Vec<DeviceSession> {
         self.sessions
             .read()
@@ -87,7 +77,6 @@ impl SessionRegistry {
             .collect()
     }
 
-    /// Revoke a single device session by ID.
     pub fn revoke(&self, session_id: &str) -> bool {
         self.sessions
             .write()
@@ -96,7 +85,6 @@ impl SessionRegistry {
             .is_some()
     }
 
-    /// Revoke all sessions for `user_id` except `keep_session_id` (useful for "Log out other devices").
     pub fn revoke_others(&self, user_id: i64, keep_session_id: &str) -> usize {
         let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         let before = map.len();
@@ -105,7 +93,6 @@ impl SessionRegistry {
     }
 }
 
-/// Audited impersonation context when an admin/support actor operates as another user.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImpersonationContext {
     pub actor_user_id: i64,
@@ -114,7 +101,6 @@ pub struct ImpersonationContext {
     pub started_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Structured audit record emitted when impersonation starts or ends.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImpersonationAuditEvent {
     pub action: String,
@@ -206,17 +192,14 @@ fn verify_purpose_token(purpose: &str, token: &str, secret: &str) -> Result<Stri
     String::from_utf8(subject_bytes).map_err(|_| SyathirError::Unauthorized)
 }
 
-/// Generate a time-limited, HMAC-signed passwordless magic-link token for `email`.
 pub fn generate_magic_link_token(email: &str, ttl_secs: u64, secret: &str) -> Result<String> {
     sign_purpose_token("magic_link", email, ttl_secs, secret)
 }
 
-/// Verify a magic-link token and return the authenticated email address.
 pub fn verify_magic_link_token(token: &str, secret: &str) -> Result<String> {
     verify_purpose_token("magic_link", token, secret)
 }
 
-/// Generate a time-limited, HMAC-signed email verification token for `email`.
 pub fn generate_email_verification_token(
     email: &str,
     ttl_secs: u64,
@@ -225,7 +208,6 @@ pub fn generate_email_verification_token(
     sign_purpose_token("email_verify", email, ttl_secs, secret)
 }
 
-/// Verify an email verification token and return the verified email address.
 pub fn verify_email_verification_token(token: &str, secret: &str) -> Result<String> {
     verify_purpose_token("email_verify", token, secret)
 }
@@ -267,7 +249,7 @@ mod tests {
         let secret = "super-secret-32-byte-signing-key-for-tests";
         let magic = generate_magic_link_token("alice@example.com", 300, secret).unwrap();
         assert_eq!(verify_magic_link_token(&magic, secret).unwrap(), "alice@example.com");
-        // Must not be accepted as an email verification token (purpose separation)
+
         assert!(verify_email_verification_token(&magic, secret).is_err());
 
         let verify = generate_email_verification_token("bob@example.com", 300, secret).unwrap();

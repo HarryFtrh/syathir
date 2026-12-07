@@ -1,14 +1,3 @@
-//! Route scanner and table inspector (`syathir route:list`).
-//!
-//! Introspects application source files to extract registered HTTP endpoints,
-//! controllers, methods, and security scopes.
-//!
-//! This is a static, best-effort scan (no compilation): it understands multi-line
-//! `.route(...)` / `.nest(...)` chains, method-router chains such as
-//! `get(a).post(b)`, nested prefixes, and module `prefix()` values. Routers that are
-//! built in another function and mounted via `.nest("/x", other())` are reported as a
-//! single `NEST` row because their contents cannot be resolved statically.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -26,11 +15,9 @@ const HTTP_METHODS: &[&str] = &[
     "get", "post", "put", "patch", "delete", "head", "options", "trace", "any",
 ];
 
-/// Scan application directory for registered routes and controller endpoints.
 pub fn scan_routes(app_root: &Path) -> Result<Vec<RouteEntry>> {
     let mut routes = Vec::new();
 
-    // Default system routes always present in Syathir App
     routes.push(RouteEntry {
         method: "GET".into(),
         path: "/healthz".into(),
@@ -50,7 +37,6 @@ pub fn scan_routes(app_root: &Path) -> Result<Vec<RouteEntry>> {
         scope: "Internal".into(),
     });
 
-    // Include auto-mounted Auth routes when `syathir::boot` or `with_auth` is present in main.rs
     let main_src = fs::read_to_string(app_root.join("src/main.rs")).unwrap_or_default();
     if main_src.contains("syathir::boot") || main_src.contains("with_auth") {
         routes.push(RouteEntry {
@@ -76,7 +62,6 @@ pub fn scan_routes(app_root: &Path) -> Result<Vec<RouteEntry>> {
     let src = app_root.join("src");
     let modules_dir = src.join("modules");
 
-    // Top-level application files (main.rs, lib.rs, routes.rs, http/**, …), excluding modules.
     let mut files = Vec::new();
     collect_rs_files(&src, Some(&modules_dir), &mut files);
     files.sort();
@@ -91,7 +76,6 @@ pub fn scan_routes(app_root: &Path) -> Result<Vec<RouteEntry>> {
         }
     }
 
-    // Bounded-context modules: every file under src/modules/<name>/, prefixed by `fn prefix()`.
     if let Ok(entries) = fs::read_dir(&modules_dir) {
         let mut mod_dirs: Vec<PathBuf> = entries
             .flatten()
@@ -131,7 +115,6 @@ pub fn scan_routes(app_root: &Path) -> Result<Vec<RouteEntry>> {
                 }
             }
 
-            // Fallback for conventional controllers without an explicit router.
             if routes.len() == before {
                 if let Some(controller) = mod_files.iter().find(|f| f.ends_with("controller.rs")) {
                     if let Ok(content) = fs::read_to_string(controller) {
@@ -162,7 +145,6 @@ fn collect_rs_files(dir: &Path, exclude: Option<&Path>, out: &mut Vec<PathBuf>) 
     }
 }
 
-/// Extract `"/x"` from `fn prefix(&self) -> &'static str { "/x" }`.
 fn extract_module_prefix(content: &str) -> Option<String> {
     let idx = content.find("fn prefix(")?;
     let body_start = idx + content[idx..].find('{')?;
@@ -186,7 +168,7 @@ fn parse_route_calls_with_prefix(
     let bytes = code.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        // Byte-wise matching: `i` may sit inside a multi-byte UTF-8 char, so never slice `code[i..]`.
+
         let rest = &bytes[i..];
         let (is_route, kw_len) = if rest.starts_with(b".route(") {
             (true, ".route(".len())
@@ -201,7 +183,7 @@ fn parse_route_calls_with_prefix(
         let Some(close) = matching_paren(bytes, open) else {
             break;
         };
-        // Use original text for string literals, masked text for structure.
+
         let args_code = &code[open + 1..close];
         let args_src = &content[open + 1..close];
         let (first_arg_len, second_start) = split_first_arg(args_code);
@@ -263,8 +245,6 @@ fn join_paths(prefix: &str, path: &str) -> String {
     }
 }
 
-/// Replace the contents of comments, string and char literals with spaces (keeping quotes
-/// and byte offsets), so structural scanning never trips over `(`, `,` or `.route(` inside them.
 fn mask_non_code(src: &str) -> String {
     let b = src.as_bytes();
     let mut out = b.to_vec();
@@ -304,7 +284,7 @@ fn mask_non_code(src: &str) -> String {
             b'r' if matches!(b.get(i + 1), Some(b'"') | Some(b'#'))
                 && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) =>
             {
-                // Raw string r"..." / r#"..."#
+
                 let mut j = i + 1;
                 let mut hashes = 0;
                 while b.get(j) == Some(&b'#') {
@@ -348,7 +328,7 @@ fn mask_non_code(src: &str) -> String {
                 i += 1;
             }
             b'\'' => {
-                // Char literal ('x', '\n', '\'') vs lifetime ('a): only mask real literals.
+
                 if b.get(i + 1) == Some(&b'\\') {
                     if let Some(end) = b[i + 2..].iter().position(|&c| c == b'\'') {
                         out[i + 1..i + 2 + end].fill(b' ');
@@ -368,7 +348,6 @@ fn mask_non_code(src: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| src.to_string())
 }
 
-/// Index of the `)` matching the `(` at `open`, in masked code.
 fn matching_paren(b: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0i32;
     for (k, &c) in b.iter().enumerate().skip(open) {
@@ -386,7 +365,6 @@ fn matching_paren(b: &[u8], open: usize) -> Option<usize> {
     None
 }
 
-/// Returns (length of first argument, start offset of second argument).
 fn split_first_arg(args: &str) -> (usize, Option<usize>) {
     let mut depth = 0i32;
     for (k, c) in args.bytes().enumerate() {
@@ -400,9 +378,6 @@ fn split_first_arg(args: &str) -> (usize, Option<usize>) {
     (args.len(), None)
 }
 
-/// Method-router calls at the top level of the handler expression, e.g.
-/// `get(a).post(b)` or `axum::routing::delete(c)`. Calls nested inside closures or
-/// handler bodies (such as `headers.get(..)`) are ignored because they are not at depth 0.
 fn top_level_methods(expr: &str) -> Vec<String> {
     let b = expr.as_bytes();
     let mut methods = Vec::new();
@@ -473,7 +448,6 @@ fn extract_first_quoted_string(s: &str) -> Option<String> {
     Some(s[start..end].to_string())
 }
 
-/// Print formatted table of routes to terminal.
 pub fn print_route_table(routes: &[RouteEntry]) {
     println!("\n+--------+------------------------------------+--------------------------------+-----------------+");
     println!("| METHOD | URI PATH                           | HANDLER                        | SCOPE           |");
@@ -519,8 +493,7 @@ mod tests {
 
     #[test]
     fn test_multiline_route_with_chained_methods_and_inner_get() {
-        // Mirrors examples/sample_app/src/lib.rs: path on the next line, `headers.get(..)`
-        // inside the handler body must not be mistaken for a GET router.
+
         let content = r#"
             .route(
                 "/storage/file",

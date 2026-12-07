@@ -1,5 +1,3 @@
-//! Symbol table and indexed identifiers for `.syathir` Schema DSL.
-
 use super::ast::{FieldType, Span};
 use std::collections::HashMap;
 

@@ -1,9 +1,3 @@
-//! Multi-tab aware real-time presence tracking (online users, active document viewers, typing state).
-//!
-//! Reference-counts connections per `(channel, user_id)` so a user with two open browser tabs
-//! remains online until all tabs disconnect, emitting [`PresenceDiff`] events suitable for
-//! broadcasting over [`BroadcastHub`].
-
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,7 +14,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Snapshot of a user currently present in a channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PresenceMember {
     pub user_id: String,
@@ -29,7 +22,6 @@ pub struct PresenceMember {
     pub connections: usize,
 }
 
-/// Incremental join/leave diff emitted on presence state transitions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PresenceDiff {
     pub channel: String,
@@ -43,10 +35,9 @@ impl PresenceDiff {
     }
 }
 
-/// Thread-safe presence tracker across named real-time channels/rooms.
 #[derive(Clone, Default)]
 pub struct PresenceTracker {
-    // channel -> (user_id -> PresenceMember)
+
     channels: Arc<RwLock<HashMap<String, HashMap<String, PresenceMember>>>>,
 }
 
@@ -55,10 +46,6 @@ impl PresenceTracker {
         Self::default()
     }
 
-    /// Record a connection joining `channel` for `user_id` with optional metadata.
-    ///
-    /// If `user_id` is already present (e.g. second browser tab), increments `connections`
-    /// and updates `meta`, returning an empty diff (no duplicate "joined" event).
     pub fn join(
         &self,
         channel: impl Into<String>,
@@ -96,9 +83,6 @@ impl PresenceTracker {
         }
     }
 
-    /// Record a connection leaving `channel` for `user_id`.
-    ///
-    /// Emits a `leave` entry only when the user's last active connection disconnects.
     pub fn leave(&self, channel: &str, user_id: &str) -> PresenceDiff {
         let mut guard = self.channels.write().unwrap_or_else(|e| e.into_inner());
         let mut leaves = Vec::new();
@@ -134,7 +118,6 @@ impl PresenceTracker {
         }
     }
 
-    /// List all users currently present in `channel`, sorted by `joined_at_ms`.
     pub fn list(&self, channel: &str) -> Vec<PresenceMember> {
         let guard = self.channels.read().unwrap_or_else(|e| e.into_inner());
         let mut members: Vec<PresenceMember> = guard
@@ -145,7 +128,6 @@ impl PresenceTracker {
         members
     }
 
-    /// Count distinct online users in `channel`.
     pub fn count(&self, channel: &str) -> usize {
         self.channels
             .read()
@@ -155,7 +137,6 @@ impl PresenceTracker {
             .unwrap_or(0)
     }
 
-    /// Returns `true` if `user_id` has at least one active connection in `channel`.
     pub fn is_online(&self, channel: &str, user_id: &str) -> bool {
         self.channels
             .read()
@@ -164,7 +145,6 @@ impl PresenceTracker {
             .is_some_and(|r| r.contains_key(user_id))
     }
 
-    /// Broadcast a non-empty [`PresenceDiff`] to subscribers of `diff.channel` via [`BroadcastHub`].
     pub async fn broadcast_diff(hub: &BroadcastHub, diff: &PresenceDiff) {
         if diff.is_empty() {
             return;
@@ -189,24 +169,20 @@ mod tests {
     fn presence_refcounts_multiple_tabs_and_emits_diffs() {
         let tracker = PresenceTracker::new();
 
-        // Tab 1 joins -> emits join
         let d1 = tracker.join("invoice:102", "user-1", json!({ "name": "Budi" }));
         assert_eq!(d1.joins.len(), 1);
         assert!(d1.leaves.is_empty());
         assert_eq!(tracker.count("invoice:102"), 1);
         assert!(tracker.is_online("invoice:102", "user-1"));
 
-        // Tab 2 joins -> no duplicate join diff, refcount = 2
         let d2 = tracker.join("invoice:102", "user-1", json!({ "name": "Budi", "editing": true }));
         assert!(d2.is_empty());
         assert_eq!(tracker.list("invoice:102")[0].connections, 2);
 
-        // Tab 1 leaves -> still online (refcount = 1), no leave diff
         let d3 = tracker.leave("invoice:102", "user-1");
         assert!(d3.is_empty());
         assert!(tracker.is_online("invoice:102", "user-1"));
 
-        // Tab 2 leaves -> offline, emits leave diff & cleans empty room
         let d4 = tracker.leave("invoice:102", "user-1");
         assert_eq!(d4.leaves.len(), 1);
         assert_eq!(d4.leaves[0].user_id, "user-1");

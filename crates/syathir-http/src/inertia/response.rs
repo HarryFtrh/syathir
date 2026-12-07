@@ -1,5 +1,3 @@
-//! Inertia response builder and conversion to Axum Response.
-
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use serde::Serialize;
@@ -9,7 +7,6 @@ use super::extractor::Inertia;
 use super::headers::{X_INERTIA, X_INERTIA_LOCATION, X_INERTIA_VERSION};
 use super::page::InertiaPage;
 
-/// Response payload from an Inertia SSR render server.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct SsrResponse {
     #[serde(default)]
@@ -28,7 +25,6 @@ fn ssr_http_client() -> &'static reqwest::Client {
     })
 }
 
-/// Inertia response representation satisfying the full protocol specification.
 #[derive(Debug, Clone)]
 pub struct InertiaResponse {
     pub page: InertiaPage,
@@ -43,7 +39,7 @@ pub struct InertiaResponse {
 }
 
 impl InertiaResponse {
-    /// Construct a 409 Conflict version mismatch response.
+
     pub fn version_mismatch(url: &str, version: &str) -> Self {
         Self {
             page: InertiaPage::new("", serde_json::Value::Null, url, version),
@@ -58,19 +54,16 @@ impl InertiaResponse {
         }
     }
 
-    /// Override the root HTML template for full-page renders.
     pub fn with_template(mut self, template: impl Into<String>) -> Self {
         self.root_template = template.into();
         self
     }
 
-    /// Inject pre-rendered SSR HTML into this response.
     pub fn with_ssr_rendered(mut self, rendered_html: impl Into<String>) -> Self {
         self.ssr_rendered = Some(rendered_html.into());
         self
     }
 
-    /// Format full HTML document with SSR head elements and rendered DOM body.
     pub fn build_ssr_html(&self, head: &[String], body: &str) -> String {
         let head_content = head.join("\n    ");
         let mut html = self.root_template.clone();
@@ -93,27 +86,20 @@ impl InertiaResponse {
         }
     }
 
-    /// Instruct the client to clear navigation history (Inertia v2).
     pub fn with_clear_history(mut self, clear: bool) -> Self {
         self.page = self.page.with_clear_history(clear);
         self
     }
 
-    /// Instruct the client to encrypt page state in browser history (Inertia v2).
     pub fn with_encrypt_history(mut self, encrypt: bool) -> Self {
         self.page = self.page.with_encrypt_history(encrypt);
         self
     }
 
-    /// Mark a prop as deferred in the default group (Inertia v2).
-    ///
-    /// Deferred props are excluded from the initial render and loaded
-    /// asynchronously in the background by the client.
     pub fn with_defer(self, prop: &str) -> Self {
         self.with_deferred_group("default", prop)
     }
 
-    /// Mark a prop as deferred in a specific group bundle (Inertia v2).
     pub fn with_deferred_group(mut self, group: &str, prop: &str) -> Self {
         if self.is_partial {
             if let serde_json::Value::Object(ref mut map) = self.page.props {
@@ -134,11 +120,6 @@ impl InertiaResponse {
         self
     }
 
-    /// Mark a prop to be merged/appended on the client (Inertia v2).
-    ///
-    /// Ideal for infinite scrolling, pagination, and activity feeds.
-    /// If the client included `prop` in `X-Inertia-Reset`, it is omitted from `mergeProps`
-    /// so the client replaces rather than merges the prop.
     pub fn with_merge(mut self, prop: impl Into<String>) -> Self {
         let prop_name = prop.into();
         if !self.reset_props.iter().any(|r| r == &prop_name) {
@@ -149,11 +130,7 @@ impl InertiaResponse {
 }
 
 impl Inertia {
-    /// Render an Inertia component with props.
-    ///
-    /// - Evaluates asset version mismatch on `GET` requests; if mismatched, returns HTTP 409 Conflict.
-    /// - Supports Inertia v2 partial reloads: `only` (`X-Inertia-Partial-Data`) and `except` (`X-Inertia-Partial-Except`).
-    /// - Propagates serialization errors explicitly via `Result<..., InertiaError>` (no silent nulls).
+
     pub fn render<T: Serialize>(
         &self,
         component: &str,
@@ -179,11 +156,11 @@ impl Inertia {
             && (!self.partial_data.is_empty() || !self.partial_except.is_empty());
         if is_partial {
             if let serde_json::Value::Object(ref mut map) = props_val {
-                // 1. Partial reload "only"
+
                 if !self.partial_data.is_empty() {
                     map.retain(|k, _| self.partial_data.iter().any(|d| d == k));
                 } else if !self.partial_except.is_empty() {
-                    // 2. Partial reload "except" (Inertia v2)
+
                     map.retain(|k, _| !self.partial_except.iter().any(|e| e == k));
                 }
             }
@@ -204,12 +181,6 @@ impl Inertia {
         })
     }
 
-    /// Render Inertia component with SSR gateway integration.
-    ///
-    /// If `ssr_enabled` is true and this is an initial cold visit (`!is_inertia`),
-    /// it dispatches an HTTP POST request to the SSR server (`ssr_url`).
-    /// If SSR fails (server unreachable or error), it gracefully falls back
-    /// to standard client-side hydration without failing the request.
     pub async fn render_ssr<T: Serialize>(
         &self,
         component: &str,
@@ -262,7 +233,7 @@ impl Inertia {
 
 impl IntoResponse for InertiaResponse {
     fn into_response(self) -> Response {
-        // 1. Asset Version Mismatch: 409 Conflict with X-Inertia-Location header
+
         if self.is_version_mismatch {
             let mut res = Response::builder()
                 .status(StatusCode::CONFLICT)
@@ -283,7 +254,6 @@ impl IntoResponse for InertiaResponse {
             Err(e) => return InertiaError::SerializePage(e).into_response(),
         };
 
-        // 2. Subsequent Inertia SPA request: return JSON + X-Inertia + X-Inertia-Version
         if self.is_inertia {
             let mut res = Response::builder()
                 .status(StatusCode::OK)
@@ -299,7 +269,7 @@ impl IntoResponse for InertiaResponse {
             }
             res
         } else {
-            // 3. Initial browser cold request: return HTML page containing app container (or SSR)
+
             if let Some(rendered) = self.ssr_rendered {
                 return Html(rendered).into_response();
             }
@@ -325,7 +295,6 @@ impl IntoResponse for InertiaResponse {
     }
 }
 
-/// Escape text for safe placement inside single-quoted HTML attributes.
 fn escape_html_attribute(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")

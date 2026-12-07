@@ -1,8 +1,3 @@
-//! Idempotency primitive for mutation requests.
-//!
-//! Handles `Idempotency-Key` or `X-Idempotency-Key` HTTP headers to prevent
-//! duplicate execution on client network timeouts and retries.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -15,12 +10,11 @@ use tokio::sync::RwLock;
 
 use crate::scope::IsolationScopes;
 
-/// Lifecycle state of an idempotent request.
 #[derive(Clone, Debug)]
 pub enum IdempotencyRecord {
-    /// Request is currently being processed by another worker/thread.
+
     Processing,
-    /// Request completed previously; cached status code, headers, and body.
+
     Completed {
         status_code: u16,
         headers: Vec<(String, String)>,
@@ -28,21 +22,17 @@ pub enum IdempotencyRecord {
     },
 }
 
-/// Entry with creation timestamp for TTL eviction.
 #[derive(Clone, Debug)]
 pub struct StoredRecord {
     pub record: IdempotencyRecord,
     pub created_at: std::time::Instant,
 }
 
-/// Default TTL for idempotency records (24 hours in seconds).
 pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 =
     syathir_core::config::DEFAULT_IDEMPOTENCY_TTL_SECS;
 
-/// Maximum number of entries retained in the in-memory idempotency store.
 pub const MAX_IDEMPOTENCY_ENTRIES: usize = 10_000;
 
-/// Maximum total cached response body bytes retained in the in-memory idempotency store (64 MiB).
 pub const MAX_IDEMPOTENCY_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Default)]
@@ -78,7 +68,6 @@ impl IdempotencyInner {
         self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
     }
 
-    /// Evict oldest `Completed` entry ONLY — never evicts in-flight `Processing` locks.
     fn evict_oldest_completed(&mut self) -> bool {
         let oldest_completed_key = self
             .records
@@ -95,7 +84,6 @@ impl IdempotencyInner {
     }
 }
 
-/// Thread-safe in-memory store for tracking request idempotency.
 #[derive(Clone)]
 pub struct IdempotencyStore {
     inner: Arc<RwLock<IdempotencyInner>>,
@@ -125,7 +113,6 @@ impl IdempotencyStore {
         }
     }
 
-    /// Check if a key exists and return its current record status if not expired.
     pub async fn get(&self, key: &str) -> Option<IdempotencyRecord> {
         let read = self.inner.read().await;
         if let Some(stored) = read.records.get(key) {
@@ -136,13 +123,6 @@ impl IdempotencyStore {
         None
     }
 
-    /// Atomically look up an existing non-expired record OR acquire a new `Processing` lock
-    /// under a single write lock (eliminates the `get()` -> `acquire()` TOCTOU race).
-    ///
-    /// Returns:
-    /// - `Ok(None)` — lock acquired; caller should execute the handler and call `complete()`.
-    /// - `Ok(Some(record))` — existing `Processing` or `Completed` record found.
-    /// - `Err(())` — store is completely full of active `Processing` locks (fail closed).
     pub async fn get_or_acquire(&self, key: &str) -> Result<Option<IdempotencyRecord>, ()> {
         let mut state = self.inner.write().await;
         let now = std::time::Instant::now();
@@ -168,14 +148,10 @@ impl IdempotencyStore {
         Ok(None)
     }
 
-    /// Try to acquire an in-flight processing lock for the given idempotency key.
-    /// Prunes expired entries and returns `true` if lock acquired, `false` if active
-    /// or if the store is full of active in-flight `Processing` locks (never evicts `Processing`).
     pub async fn acquire(&self, key: &str) -> bool {
         matches!(self.get_or_acquire(key).await, Ok(None))
     }
 
-    /// Save the finished response for a key while enforcing the total-byte memory cap.
     pub async fn complete(
         &self,
         key: &str,
@@ -188,7 +164,7 @@ impl IdempotencyStore {
 
         let body_len = body.len();
         if body_len > MAX_IDEMPOTENCY_TOTAL_BYTES {
-            // Response body alone exceeds the entire store memory budget; do not cache.
+
             return;
         }
         while state.total_bytes.saturating_add(body_len) > MAX_IDEMPOTENCY_TOTAL_BYTES {
@@ -211,13 +187,11 @@ impl IdempotencyStore {
         );
     }
 
-    /// Clear a key (e.g. if processing panicked or failed).
     pub async fn clear(&self, key: &str) {
         let mut state = self.inner.write().await;
         state.remove_key(key);
     }
 
-    /// Prune expired records older than TTL.
     pub async fn prune_expired(&self) {
         let mut state = self.inner.write().await;
         state.prune_expired(self.ttl);
@@ -242,10 +216,8 @@ where
     }
 }
 
-/// Middleware that inspects `Idempotency-Key` or `X-Idempotency-Key` headers.
-/// Scopes keys per-tenant, per-location (branch), per-subject, and per-endpoint.
 pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
-    // Skip safe/read-only HTTP methods immediately without acquiring an idempotency slot
+
     if matches!(
         *req.method(),
         axum::http::Method::GET
@@ -270,13 +242,10 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         .filter(|s| !s.is_empty());
 
     let Some(idempotency_key) = key else {
-        // No idempotency header present; pass through normally
+
         return next.run(req).await;
     };
 
-    // Build the scope isolation prefix from whatever IsolationScopes the auth /
-    // scope middleware has populated. Works for any scope marker — Tenant,
-    // Location, Organization, Branch, custom — with zero hardcoding here.
     let isolation_prefix = req
         .extensions()
         .get::<IsolationScopes>()
@@ -354,7 +323,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     let method = req_parts.method.as_str();
     let path = req_parts.uri.path();
     let query = req_parts.uri.query().unwrap_or("");
-    // Length-prefix every component so embedded delimiters (e.g. `:`) cannot cause key collisions.
+
     let scoped_key = format!(
         "{}:{isolation_prefix}|{}:{hashed_auth_scope}|{}:{method}|{}:{path}|{}:{query}|{}:{body_hash}|{}:{idempotency_key}",
         isolation_prefix.len(),
@@ -368,7 +337,6 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
 
     let req = axum::extract::Request::from_parts(req_parts, axum::body::Body::from(req_body_bytes));
 
-    // Atomically check existing record or acquire Processing lock under a single write lock.
     match store.get_or_acquire(&scoped_key).await {
         Ok(None) => {}
         Ok(Some(IdempotencyRecord::Processing)) | Err(()) => {
@@ -415,11 +383,9 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         completed: false,
     };
 
-    // Execute the request
     let response = next.run(req).await;
     let status_code = response.status().as_u16();
 
-    // Collect response headers to cache (excluding security-sensitive or hop-by-hop headers)
     let mut cached_headers = Vec::new();
     for (k, v) in response.headers() {
         let name_lower = k.as_str().to_ascii_lowercase();
@@ -436,7 +402,6 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         }
     }
 
-    // Buffer response body bytes to cache and return
     let (parts, body) = response.into_parts();
     let max_body_bytes = std::env::var("IDEMPOTENCY_MAX_BODY_BYTES")
         .ok()
@@ -455,7 +420,6 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         }
     };
 
-    // Do not cache transient server errors (5xx); clear the key so client can retry
     if (500..=599).contains(&status_code) {
         lock_guard.completed = true;
         store.clear(&scoped_key).await;
@@ -469,13 +433,11 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         return final_resp;
     }
 
-    // Store completed result for non-5xx responses (2xx, 3xx, 4xx)
     lock_guard.completed = true;
     store
         .complete(&scoped_key, status_code, cached_headers, body_bytes.clone())
         .await;
 
-    // Reconstruct response for caller
     let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
     final_resp
         .headers_mut()
@@ -513,13 +475,10 @@ mod tests {
     async fn test_idempotency_store_lifecycle() {
         let store = IdempotencyStore::new();
 
-        // 1. Initial acquire succeeds
         assert!(store.acquire("key-1").await);
 
-        // 2. Concurrent acquire fails
         assert!(!store.acquire("key-1").await);
 
-        // 3. Complete stores result
         store
             .complete(
                 "key-1",
@@ -540,7 +499,6 @@ mod tests {
             _ => panic!("Expected Completed record"),
         }
 
-        // 4. Clear key allows re-acquiring
         store.clear("key-1").await;
         assert!(store.acquire("key-1").await);
     }
@@ -556,8 +514,6 @@ mod tests {
         let store = IdempotencyStore::new();
         let counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
 
-        // Build two separate apps — each pre-loaded with a different tenant scope
-        // (simulating what auth middleware would inject after verifying a JWT)
         let make_app = |tenant_id: &'static str| {
             let c = counter.clone();
             let store = store.clone();
@@ -583,7 +539,6 @@ mod tests {
         let app1 = make_app("tenant-1");
         let app2 = make_app("tenant-2");
 
-        // Tenant 1 makes request with key "tx-123"
         let req1 = Request::builder()
             .uri("/pay")
             .method("POST")
@@ -597,7 +552,6 @@ mod tests {
             "saved"
         );
 
-        // Tenant 2 makes request with SAME key — must NOT get tenant 1's cached response
         let req2 = Request::builder()
             .uri("/pay")
             .method("POST")
@@ -655,7 +609,6 @@ mod tests {
         let app_branch_a = make_app("branch-a");
         let app_branch_b = make_app("branch-b");
 
-        // Branch A makes request with key "inv-001"
         let req1 = Request::builder()
             .uri("/order")
             .method("POST")
@@ -665,7 +618,6 @@ mod tests {
         let resp1 = app_branch_a.oneshot(req1).await.unwrap();
         assert_eq!(resp1.status(), StatusCode::OK);
 
-        // Branch B same key — must NOT get branch A's cached response
         let req2 = Request::builder()
             .uri("/order")
             .method("POST")
@@ -691,9 +643,9 @@ mod tests {
 
         assert!(store.get("temp-key").await.is_some());
         tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-        // Expired after 60ms (> 50ms TTL)
+
         assert!(store.get("temp-key").await.is_none());
-        // Can re-acquire after expiration
+
         assert!(store.acquire("temp-key").await);
     }
 }

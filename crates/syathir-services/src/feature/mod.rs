@@ -1,28 +1,3 @@
-//! Feature flags and gradual rollout engine for Syathir (Feature-flag).
-//!
-//! Provides runtime feature toggles, A/B testing, deterministic percentage-based
-//! gradual rollouts, scope-based activation (e.g. per-user or per-tenant), and
-//! testing fakes (`Feature::fake()`).
-//!
-//! # Example
-//!
-//! ```rust
-//! use syathir_services::feature::{Feature, FeatureManager};
-//!
-//! # #[tokio::main(flavor = "current_thread")] async fn main() {
-//! let features = FeatureManager::new();
-//!
-//! // 1. Simple global flag
-//! features.activate("new_ui").await;
-//! assert!(features.active("new_ui").await);
-//!
-//! // 2. Deterministic 30% gradual rollout for user IDs
-//! features.define_percentage("beta_checkout", 30).await;
-//! let is_enabled = features.active_for("beta_checkout", "user_1024").await;
-//! # }
-//! ```
-
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -36,18 +11,16 @@ use tokio::sync::RwLock;
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub type ResolverFn = Arc<dyn Fn(Option<String>) -> BoxFuture<Value> + Send + Sync>;
 
-/// Pluggable storage driver for feature flag values.
 #[async_trait]
 pub trait FeatureDriver: Send + Sync {
-    /// Retrieve stored feature value for an optional scope (e.g. user ID or tenant).
+
     async fn get(&self, feature: &str, scope: Option<&str>) -> Option<Value>;
-    /// Store a feature value.
+
     async fn set(&self, feature: &str, scope: Option<&str>, value: Value) -> Result<(), String>;
-    /// Purge stored values for a feature.
+
     async fn purge(&self, feature: &str) -> Result<(), String>;
 }
 
-/// In-memory feature driver for local development and testing.
 #[derive(Default, Clone)]
 pub struct MemoryFeatureDriver {
     store: Arc<RwLock<HashMap<String, Value>>>,
@@ -90,12 +63,9 @@ impl FeatureDriver for MemoryFeatureDriver {
 }
 
 #[cfg(feature = "redis-feature")]
-/// Default Redis key prefix for [`RedisFeatureDriver`].
 pub const DEFAULT_REDIS_FEATURE_PREFIX: &str = "syathir:features";
 
 #[cfg(feature = "redis-feature")]
-/// Distributed Redis driver for feature flags using a Redis Hash per feature
-/// (`HGET`/`HSET` for O(1) scoped lookups and `DEL` for O(1) atomic purge without `KEYS *`).
 #[derive(Clone)]
 pub struct RedisFeatureDriver {
     client: redis::Client,
@@ -104,7 +74,7 @@ pub struct RedisFeatureDriver {
 
 #[cfg(feature = "redis-feature")]
 impl RedisFeatureDriver {
-    /// Connect to Redis from a URL (e.g. `redis://127.0.0.1:6379`).
+
     pub fn connect(redis_url: &str) -> Result<Self, String> {
         let client = redis::Client::open(redis_url).map_err(|e| e.to_string())?;
         Ok(Self {
@@ -113,7 +83,6 @@ impl RedisFeatureDriver {
         })
     }
 
-    /// Wrap an existing [`redis::Client`].
     pub fn new(client: redis::Client) -> Self {
         Self {
             client,
@@ -121,13 +90,11 @@ impl RedisFeatureDriver {
         }
     }
 
-    /// Customize the Redis key prefix (default: `"syathir:features"`).
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();
         self
     }
 
-    /// Compute the Redis Hash key for a feature name.
     pub fn hash_key(&self, feature: &str) -> String {
         format!("{}:{feature}", self.prefix)
     }
@@ -188,7 +155,6 @@ impl FeatureDriver for RedisFeatureDriver {
 pub const DEFAULT_FEATURE_TABLE: &str = "features";
 
 #[cfg(feature = "database-feature")]
-/// Persistent database driver for feature flags via Syathir ORM.
 #[derive(Clone)]
 pub struct DatabaseFeatureDriver {
     db: syathir_orm::DatabaseConnection,
@@ -204,7 +170,6 @@ impl DatabaseFeatureDriver {
         }
     }
 
-    /// Construct directly from a [`syathir_orm::Db`] handle.
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self::new(db.conn.clone())
     }
@@ -214,7 +179,6 @@ impl DatabaseFeatureDriver {
         self
     }
 
-    /// Ensure the features table exists.
     pub async fn ensure_table(&self) -> Result<(), String> {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name).map_err(|e| e.to_string())?;
@@ -335,7 +299,6 @@ impl FeatureDriver for DatabaseFeatureDriver {
     }
 }
 
-/// Feature Flag Manager coordinating drivers and resolution logic.
 #[derive(Clone)]
 pub struct FeatureManager {
     driver: Arc<dyn FeatureDriver>,
@@ -349,7 +312,7 @@ impl Default for FeatureManager {
 }
 
 impl FeatureManager {
-    /// Create a feature manager with an in-memory driver.
+
     pub fn new() -> Self {
         Self {
             driver: Arc::new(MemoryFeatureDriver::new()),
@@ -357,7 +320,6 @@ impl FeatureManager {
         }
     }
 
-    /// Create with a custom storage driver.
     pub fn with_driver(driver: Arc<dyn FeatureDriver>) -> Self {
         Self {
             driver,
@@ -366,18 +328,15 @@ impl FeatureManager {
     }
 
     #[cfg(feature = "database-feature")]
-    /// Create a feature manager backed by a database connection.
     pub fn database(db: syathir_orm::DatabaseConnection) -> Self {
         Self::with_driver(Arc::new(DatabaseFeatureDriver::new(db)))
     }
 
     #[cfg(feature = "database-feature")]
-    /// Create a feature manager directly from a [`syathir_orm::Db`] handle.
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self::database(db.conn.clone())
     }
 
-    /// Define a feature with a custom asynchronous resolver closure.
     pub async fn define<F, Fut>(&self, name: impl Into<String>, resolver: F)
     where
         F: Fn(Option<String>) -> Fut + Send + Sync + 'static,
@@ -391,10 +350,6 @@ impl FeatureManager {
         guard.insert(name.into(), wrapped);
     }
 
-    /// Define a deterministic percentage rollout (0 - 100) using SHA-256 hashing.
-    ///
-    /// The same scope identifier (e.g. `user_123`) will consistently receive
-    /// the exact same boolean result across all calls and nodes.
     pub async fn define_percentage(&self, name: impl Into<String>, percentage: u8) {
         let pct = percentage.min(100);
         let feature_name = name.into();
@@ -408,7 +363,7 @@ impl FeatureManager {
                 let mut hasher = Sha256::new();
                 hasher.update(hash_input.as_bytes());
                 let result = hasher.finalize();
-                // Take first 4 bytes as u32
+
                 let num = u32::from_be_bytes([result[0], result[1], result[2], result[3]]);
                 let bucket = (num % 100) as u8;
                 json!(bucket < pct)
@@ -417,12 +372,10 @@ impl FeatureManager {
         .await;
     }
 
-    /// Check if a global feature is active.
     pub async fn active(&self, feature: &str) -> bool {
         self.active_for(feature, None).await
     }
 
-    /// Check if a feature is active for a given scope (user ID, tenant, etc.).
     pub async fn active_for<'a>(&self, feature: &str, scope: impl Into<Option<&'a str>>) -> bool {
         let sc = scope.into();
         let val = self.value_for(feature, sc).await;
@@ -435,15 +388,13 @@ impl FeatureManager {
         }
     }
 
-    /// Retrieve the resolved feature value (supports variants like `"v1"`, `"v2"`).
     pub async fn value_for<'a>(&self, feature: &str, scope: impl Into<Option<&'a str>>) -> Option<Value> {
         let sc = scope.into();
-        // 1. Check if an explicit override is stored in driver
+
         if let Some(stored) = self.driver.get(feature, sc).await {
             return Some(stored);
         }
 
-        // 2. Check if a dynamic resolver is registered
         let resolver = {
             let guard = self.resolvers.read().await;
             guard.get(feature).cloned()
@@ -454,7 +405,6 @@ impl FeatureManager {
             return Some(computed);
         }
 
-        // 3. Fallback to global value if scope was provided
         if sc.is_some() {
             return self.driver.get(feature, None).await;
         }
@@ -462,43 +412,35 @@ impl FeatureManager {
         None
     }
 
-    /// Manually activate a feature globally.
     pub async fn activate(&self, feature: &str) {
         let _ = self.driver.set(feature, None, json!(true)).await;
     }
 
-    /// Manually activate a feature for a specific scope.
     pub async fn activate_for(&self, feature: &str, scope: &str) {
         let _ = self.driver.set(feature, Some(scope), json!(true)).await;
     }
 
-    /// Manually deactivate a feature globally.
     pub async fn deactivate(&self, feature: &str) {
         let _ = self.driver.set(feature, None, json!(false)).await;
     }
 
-    /// Manually deactivate a feature for a specific scope.
     pub async fn deactivate_for(&self, feature: &str, scope: &str) {
         let _ = self.driver.set(feature, Some(scope), json!(false)).await;
     }
 
-    /// Set an explicit custom value (variant) for a feature.
     pub async fn set_value<'a>(&self, feature: &str, scope: impl Into<Option<&'a str>>, value: Value) {
         let _ = self.driver.set(feature, scope.into(), value).await;
     }
 
-    /// Purge stored state for a feature.
     pub async fn purge(&self, feature: &str) {
         let _ = self.driver.purge(feature).await;
     }
 
-    /// Create a testing fake.
     pub fn fake() -> FeatureFake {
         FeatureFake::new()
     }
 }
 
-/// Testing fake for feature flags with assertions.
 pub struct FeatureFake {
     manager: FeatureManager,
 }
@@ -573,16 +515,14 @@ impl FeatureFake {
     }
 }
 
-/// Static convenience façade.
 pub struct Feature;
 
 impl Feature {
-    /// Create a new in-memory FeatureManager.
+
     pub fn manager() -> FeatureManager {
         FeatureManager::new()
     }
 
-    /// Create a testing fake.
     pub fn fake() -> FeatureFake {
         FeatureFake::new()
     }
@@ -596,14 +536,11 @@ mod tests {
     async fn test_feature_global_and_scoped_flags() {
         let mgr = FeatureManager::new();
 
-        // Initially inactive
         assert!(!mgr.active("billing_v2").await);
 
-        // Activate globally
         mgr.activate("billing_v2").await;
         assert!(mgr.active("billing_v2").await);
 
-        // Scoped overrides
         mgr.deactivate_for("billing_v2", "tenant_blocked").await;
         assert!(!mgr.active_for("billing_v2", "tenant_blocked").await);
         assert!(mgr.active_for("billing_v2", "tenant_allowed").await);
@@ -614,12 +551,10 @@ mod tests {
         let mgr = FeatureManager::new();
         mgr.define_percentage("canary_release", 50).await;
 
-        // User A must always evaluate identically
         let user_a_first = mgr.active_for("canary_release", "user_100").await;
         let user_a_second = mgr.active_for("canary_release", "user_100").await;
         assert_eq!(user_a_first, user_a_second);
 
-        // Percentage boundaries
         let mgr100 = FeatureManager::new();
         mgr100.define_percentage("all_on", 100).await;
         assert!(mgr100.active_for("all_on", "any_user").await);
@@ -651,17 +586,14 @@ mod tests {
 
         let mgr = FeatureManager::database(db);
 
-        // Global flag
         assert!(!mgr.active("beta_editor").await);
         mgr.activate("beta_editor").await;
         assert!(mgr.active("beta_editor").await);
 
-        // Scoped flag
         mgr.activate_for("new_checkout", "user_premium").await;
         assert!(mgr.active_for("new_checkout", "user_premium").await);
         assert!(!mgr.active_for("new_checkout", "user_regular").await);
 
-        // Purge
         mgr.purge("beta_editor").await;
         assert!(!mgr.active("beta_editor").await);
     }

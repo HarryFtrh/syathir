@@ -37,7 +37,7 @@ mod memory_queue_tests {
         }
 
         fn base_backoff_ms(&self) -> u64 {
-            0 // zero delay for instantaneous unit test execution
+            0
         }
     }
 
@@ -51,17 +51,14 @@ mod memory_queue_tests {
         let queue = MemoryQueue::new();
         queue.push(Box::new(job)).await.unwrap();
 
-        // Attempt 1 fails, reenqueued
         let processed = queue.drain(1).await.unwrap();
         assert_eq!(processed, 0);
         assert_eq!(queue.len().await, 1);
 
-        // Attempt 2 fails, reenqueued
         let processed = queue.drain(1).await.unwrap();
         assert_eq!(processed, 0);
         assert_eq!(queue.len().await, 1);
 
-        // Attempt 3 succeeds!
         let processed = queue.drain(1).await.unwrap();
         assert_eq!(processed, 1);
         assert_eq!(queue.len().await, 0);
@@ -85,7 +82,7 @@ mod memory_queue_tests {
         }
 
         fn base_backoff_ms(&self) -> u64 {
-            0 // zero delay for test
+            0
         }
     }
 
@@ -94,12 +91,10 @@ mod memory_queue_tests {
         let queue = MemoryQueue::new();
         queue.push(Box::new(FailingJob)).await.unwrap();
 
-        // Attempt 1 fails, reenqueued
         queue.drain(1).await.unwrap();
         assert_eq!(queue.len().await, 1);
         assert_eq!(queue.dlq_len().await, 0);
 
-        // Attempt 2 fails, exceeds max_retries -> DLQ!
         queue.drain(1).await.unwrap();
         assert_eq!(queue.len().await, 0);
         assert_eq!(queue.dlq_len().await, 1);
@@ -126,7 +121,6 @@ mod memory_queue_tests {
             queue.drain(1).await.unwrap();
         }
 
-        // Capped at max 2
         assert_eq!(queue.dlq_len().await, 2);
 
         queue.prune_dlq(1).await;
@@ -154,7 +148,6 @@ mod memory_queue_tests {
         registry.execute("send_sms", "08123456789").await.unwrap();
         assert!(executed.load(Ordering::SeqCst));
 
-        // Non-existent job
         assert!(registry.execute("unknown_job", "").await.is_err());
     }
 
@@ -193,14 +186,13 @@ mod memory_queue_tests {
     #[cfg(feature = "redis-queue")]
     #[test]
     fn test_redis_queue_builder_and_validation() {
-        // Valid URL
+
         let queue = RedisQueue::connect("redis://127.0.0.1:6379").unwrap();
         assert_eq!(queue.queue_name(), "default");
 
         let custom = queue.with_queue("orders");
         assert_eq!(custom.queue_name(), "orders");
 
-        // Invalid URL
         let err = RedisQueue::connect("invalid://:::not a url").unwrap_err();
         assert!(matches!(err, SyathirError::Config(_)));
     }
@@ -208,7 +200,7 @@ mod memory_queue_tests {
     #[cfg(feature = "redis-queue")]
     #[tokio::test]
     async fn test_redis_queue_unreachable_server_graceful_error() {
-        // Connect to an unused port on localhost
+
         let queue = RedisQueue::connect("redis://127.0.0.1:16379").unwrap();
 
         let push_res = queue.push_payload("test_job", "{}", 3).await;
@@ -223,7 +215,6 @@ mod memory_queue_tests {
         assert!(len_res.is_err());
         assert!(matches!(len_res.unwrap_err(), SyathirError::Internal(_)));
 
-        // Test Queue trait implementation
         let queue_trait: &dyn Queue = &queue;
         assert!(queue_trait.push(Box::new(FailingJob)).await.is_err());
         assert!(queue_trait.pop().await.is_err());
@@ -257,7 +248,6 @@ mod memory_queue_tests {
         assert!(worker.process_next().await.unwrap());
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-        // Next poll returns false as queue is now empty
         assert!(!worker.process_next().await.unwrap());
     }
 
@@ -281,26 +271,21 @@ mod memory_queue_tests {
             }
         }
 
-        // First push succeeds
         queue.push(Box::new(UniqueInvoiceJob { invoice_id: 42 })).await.unwrap();
         assert_eq!(queue.len().await, 1);
         assert!(queue.is_unique_locked("invoice:42").await);
 
-        // Duplicate push with same unique_id within TTL is deduplicated (ignored)
         queue.push(Box::new(UniqueInvoiceJob { invoice_id: 42 })).await.unwrap();
         assert_eq!(queue.len().await, 1);
 
-        // Push with different unique_id succeeds
         queue.push(Box::new(UniqueInvoiceJob { invoice_id: 99 })).await.unwrap();
         assert_eq!(queue.len().await, 2);
 
-        // Pop first job and ack it -> releases unique lock
         let job = queue.pop().await.unwrap().unwrap();
         let job_id = job.job_id().unwrap();
         queue.ack(job_id).await.unwrap();
         assert!(!queue.is_unique_locked("invoice:42").await);
 
-        // Now pushing invoice 42 succeeds again
         queue.push(Box::new(UniqueInvoiceJob { invoice_id: 42 })).await.unwrap();
         assert_eq!(queue.len().await, 2);
     }
@@ -338,12 +323,11 @@ mod memory_queue_tests {
             .unwrap();
 
         let worker = Worker::new(queue.clone());
-        // Attempt 1 fails -> re-queued via Queue::fail
+
         assert!(worker.process_next().await.is_err());
         assert_eq!(attempts_seen.load(Ordering::SeqCst), 1);
         assert_eq!(queue.dlq_len().await, 0);
 
-        // Attempt 2 fails -> reaches max_retries (2) -> moved to DLQ!
         assert!(worker.process_next().await.is_err());
         assert_eq!(attempts_seen.load(Ordering::SeqCst), 2);
         assert_eq!(queue.dlq_len().await, 1);
@@ -430,7 +414,6 @@ mod database_queue_tests {
             .await
             .unwrap();
 
-        // First attempt fails -> released back to main queue
         let job1 = queue.pop_payload().await.unwrap().unwrap();
         assert_eq!(job1.attempts, 1);
         queue
@@ -439,7 +422,6 @@ mod database_queue_tests {
             .unwrap();
         assert_eq!(queue.failed_jobs(10).await.unwrap().len(), 0);
 
-        // Second attempt reaches max_attempts (2) -> moved to {table}_failed DLQ!
         let job2 = queue.pop_payload().await.unwrap().unwrap();
         assert_eq!(job2.attempts, 2);
         queue
@@ -447,7 +429,6 @@ mod database_queue_tests {
             .await
             .unwrap();
 
-        // Main queue is now empty, and DLQ has the failed job with full payload & error
         assert_eq!(queue.count().await.unwrap(), 0);
         let failed = queue.failed_jobs(10).await.unwrap();
         assert_eq!(failed.len(), 1);
@@ -459,7 +440,6 @@ mod database_queue_tests {
             Some(r#"{"invoice_id":42}"#)
         );
 
-        // Re-enqueue from DLQ via retry_failed()
         assert!(queue.retry_failed(&job2.id).await.unwrap());
         assert_eq!(queue.failed_jobs(10).await.unwrap().len(), 0);
         assert_eq!(queue.count().await.unwrap(), 1);
@@ -496,7 +476,6 @@ mod database_queue_tests {
         let popped = queue.pop().await.unwrap().unwrap();
         assert_eq!(popped.base_backoff_ms(), 750);
 
-        // Drop the failed table to simulate a transient DLQ failure
         queue
             .db
             .execute_unprepared(&format!("DROP TABLE {}_failed", queue.table_name()))
@@ -504,7 +483,7 @@ mod database_queue_tests {
             .unwrap();
 
         let job_id = popped.job_id().unwrap().to_string();
-        // Failing when DLQ table is unavailable must return Err AND keep the job in the active table unreserved
+
         assert!(queue.fail(&job_id, "dlq down", Some(0)).await.is_err());
         assert_eq!(queue.count().await.unwrap(), 1);
     }
@@ -598,20 +577,16 @@ mod database_queue_tests {
         }
 
         let queue = Arc::new(MemoryQueue::new());
-        // Push a job delayed by 150ms
+
         queue.push(Box::new(DelayedJob { delay_ms: 150 })).await.unwrap();
 
-        // Immediately popping or draining should find nothing available
         assert!(queue.pop().await.unwrap().is_none());
         assert_eq!(queue.drain(1).await.unwrap(), 0);
 
-        // Wait until delay elapses
         tokio::time::sleep(tokio::time::Duration::from_millis(160)).await;
 
-        // Now the job is ready
         let popped = queue.pop().await.unwrap();
         assert!(popped.is_some());
         assert_eq!(popped.unwrap().job_name(), "delayed_job");
     }
 }
-

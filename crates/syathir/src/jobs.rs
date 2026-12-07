@@ -1,22 +1,8 @@
-//! Schedule ↔ queue bridge — *when* (schedule) vs *how* (queue).
-
 use std::sync::Arc;
 
 use syathir_services::queue::{Job, Queue};
 use syathir_services::schedule::{job, JobFn};
 
-/// Build a schedule job that **enqueues** work instead of running it inline.
-///
-/// ```ignore
-/// let q = Arc::new(MemoryQueue::new());
-/// Schedule::new().task(Task::every(
-///     "digest",
-///     Duration::from_secs(3600),
-///     enqueue(q.clone(), || DigestEmail),
-/// ));
-/// // worker:
-/// q.drain(32).await?;
-/// ```
 pub fn enqueue<Q, J, F>(queue: Arc<Q>, make: F) -> JobFn
 where
     Q: Queue + ?Sized + 'static,

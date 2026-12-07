@@ -1,9 +1,3 @@
-//! Syathir Inspector — Developer Insight, Profiling, and Real-Time Introspection Dashboard.
-//!
-//! Provides a zero-overhead, in-memory ring-buffer logger and an interactive dark-mode
-//! dashboard mounted at `/__syathir/inspector` for inspecting HTTP traffic, latencies,
-//! memory RSS, status codes, and request headers.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use axum::extract::{Query, State};
@@ -15,30 +9,28 @@ use axum::Router;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
-/// A recorded HTTP request entry in Inspector.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectorEntry {
-    /// Unique identifier for this request trace.
+
     pub id: String,
-    /// ISO 8601 / RFC 3339 timestamp.
+
     pub timestamp: String,
-    /// HTTP Method (GET, POST, etc.).
+
     pub method: String,
-    /// Requested URI path and query.
+
     pub uri: String,
-    /// HTTP Status Code.
+
     pub status: u16,
-    /// Total duration in milliseconds.
+
     pub duration_ms: f64,
-    /// Client IP if resolved from headers.
+
     pub ip: Option<String>,
-    /// Resident Set Size memory (in bytes) if available.
+
     pub memory_bytes: Option<u64>,
-    /// Request headers (sanitized, sensitive tokens redacted).
+
     pub headers: HashMap<String, String>,
 }
 
-/// Inspector aggregated statistics summary.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct InspectorSummary {
     pub total_requests: usize,
@@ -49,12 +41,11 @@ pub struct InspectorSummary {
     pub memory_rss_bytes: Option<u64>,
 }
 
-/// Configuration settings for Inspector.
 #[derive(Debug, Clone)]
 pub struct InspectorConfig {
-    /// Maximum number of requests kept in the ring buffer.
+
     pub capacity: usize,
-    /// Ignored path prefixes that should not be recorded.
+
     pub ignore_paths: Vec<String>,
 }
 
@@ -73,7 +64,6 @@ impl Default for InspectorConfig {
     }
 }
 
-/// Syathir Inspector in-memory recorder and inspector.
 pub struct Inspector {
     config: InspectorConfig,
     entries: RwLock<VecDeque<InspectorEntry>>,
@@ -86,7 +76,7 @@ impl Default for Inspector {
 }
 
 impl Inspector {
-    /// Create a new Inspector instance with custom configuration.
+
     pub fn new(config: InspectorConfig) -> Self {
         Self {
             config,
@@ -94,7 +84,6 @@ impl Inspector {
         }
     }
 
-    /// Record a new request entry into the ring buffer.
     pub async fn record(&self, entry: InspectorEntry) {
         if self.config.capacity == 0 {
             return;
@@ -106,29 +95,24 @@ impl Inspector {
         lock.push_back(entry);
     }
 
-    /// Fetch all recorded entries in reverse chronological order (newest first).
     pub async fn entries(&self) -> Vec<InspectorEntry> {
         let lock = self.entries.read().await;
         lock.iter().rev().cloned().collect()
     }
 
-    /// Clear all recorded entries.
     pub async fn clear(&self) {
         let mut lock = self.entries.write().await;
         lock.clear();
     }
 
-    /// Number of entries currently stored.
     pub async fn len(&self) -> usize {
         self.entries.read().await.len()
     }
 
-    /// Check if the buffer is empty.
     pub async fn is_empty(&self) -> bool {
         self.entries.read().await.is_empty()
     }
 
-    /// Compute summary statistics across all recorded entries.
     pub async fn summary(&self) -> InspectorSummary {
         let lock = self.entries.read().await;
         let total = lock.len();
@@ -162,8 +146,6 @@ impl Inspector {
     }
 }
 
-/// Safely inspect the current resident memory size without unsafe code.
-/// Caches the value for up to 1 second to avoid synchronous `/proc` reads on every request.
 pub fn current_memory_rss() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
@@ -256,7 +238,6 @@ fn sanitize_uri(uri_str: &str) -> String {
     }
 }
 
-/// Inspector middleware that captures request & response execution metrics.
 pub async fn inspector_middleware(
     State(inspector): State<Arc<Inspector>>,
     req: axum::extract::Request,
@@ -264,7 +245,6 @@ pub async fn inspector_middleware(
 ) -> Response {
     let path = req.uri().path();
 
-    // Skip ignored paths
     if inspector
         .config
         .ignore_paths
@@ -303,7 +283,6 @@ pub async fn inspector_middleware(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let timestamp = chrono::Utc::now().to_rfc3339();
 
-    // Sanitize headers
     let mut headers = HashMap::new();
     for (k, v) in req.headers() {
         let key = k.as_str().to_lowercase();
@@ -351,7 +330,6 @@ pub async fn inspector_middleware(
     response
 }
 
-/// Query parameters for filtering Inspector API entries.
 #[derive(Debug, Deserialize)]
 pub struct EntriesQuery {
     pub method: Option<String>,
@@ -365,7 +343,6 @@ pub struct EntriesResponse {
     pub summary: InspectorSummary,
 }
 
-/// Returns Inspector API entries matching query parameters.
 pub async fn inspector_api_entries(
     State(inspector): State<Arc<Inspector>>,
     Query(query): Query<EntriesQuery>,
@@ -414,7 +391,6 @@ pub async fn inspector_api_entries(
     .into_response()
 }
 
-/// Clears all entries from the Inspector recorder.
 pub async fn inspector_api_clear(State(inspector): State<Arc<Inspector>>) -> impl IntoResponse {
     if syathir_core::is_production() {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Not Found" })));
@@ -423,7 +399,6 @@ pub async fn inspector_api_clear(State(inspector): State<Arc<Inspector>>) -> imp
     (StatusCode::OK, Json(serde_json::json!({ "cleared": true })))
 }
 
-/// Serves the standalone, zero-dependency dark-mode Inspector HTML dashboard.
 pub async fn inspector_dashboard() -> impl IntoResponse {
     if syathir_core::is_production() {
         return (StatusCode::NOT_FOUND, Html("Not Found")).into_response();
@@ -433,7 +408,6 @@ pub async fn inspector_dashboard() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], Html(html)).into_response()
 }
 
-/// Mounts the Syathir Inspector dashboard and API endpoints into an Axum router.
 pub fn inspector_routes(inspector: Arc<Inspector>) -> Router {
     Router::new()
         .route("/__syathir/inspector", get(inspector_dashboard))

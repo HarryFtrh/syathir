@@ -1,5 +1,3 @@
-//! Background worker daemon executing queued jobs.
-
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -8,19 +6,14 @@ use syathir_core::{Result, SyathirError};
 use crate::queue::job::calculate_backoff_ms;
 use crate::queue::traits::Queue;
 
-/// Default sleep interval when worker is waiting for jobs (250ms).
 pub const DEFAULT_WORKER_SLEEP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// Default graceful shutdown drain timeout for in-flight jobs in worker pool (15s).
 pub const DEFAULT_WORKER_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Default restart marker written by `syathir queue:restart` (relative to the app root / CWD).
 pub const DEFAULT_RESTART_SIGNAL_FILE: &str = "storage/framework/queue-restart";
 
-/// Default pause marker written by `syathir queue:pause` (relative to the app root / CWD).
 pub const DEFAULT_PAUSE_SIGNAL_FILE: &str = "storage/framework/queue-pause";
 
-/// How often workers poll the restart marker file.
 const RESTART_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 fn now_unix_millis() -> u128 {
@@ -30,8 +23,6 @@ fn now_unix_millis() -> u128 {
         .unwrap_or(0)
 }
 
-/// Write a restart marker instructing all running workers to exit gracefully after
-/// finishing their current job (used by `syathir queue:restart`).
 pub fn signal_queue_restart(marker_path: impl AsRef<std::path::Path>) -> std::io::Result<u128> {
     let path = marker_path.as_ref();
     if let Some(parent) = path.parent() {
@@ -42,7 +33,6 @@ pub fn signal_queue_restart(marker_path: impl AsRef<std::path::Path>) -> std::io
     Ok(ts)
 }
 
-/// Returns `true` if the restart marker holds a timestamp newer than `started_at_ms`.
 pub fn restart_requested_since(marker_path: &std::path::Path, started_at_ms: u128) -> bool {
     std::fs::read_to_string(marker_path)
         .ok()
@@ -51,8 +41,6 @@ pub fn restart_requested_since(marker_path: &std::path::Path, started_at_ms: u12
         .unwrap_or(false)
 }
 
-/// Write a pause marker instructing all running workers to idle without popping new jobs
-/// after finishing any currently in-flight job (used by `syathir queue:pause`).
 pub fn signal_queue_pause(marker_path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
     let path = marker_path.as_ref();
     if let Some(parent) = path.parent() {
@@ -63,8 +51,6 @@ pub fn signal_queue_pause(marker_path: impl AsRef<std::path::Path>) -> std::io::
     Ok(())
 }
 
-/// Remove the pause marker instructing workers to resume processing queued jobs (used by `syathir queue:resume`).
-/// Returns `Ok(true)` if the pause marker existed and was removed, or `Ok(false)` if the queue was not paused.
 pub fn signal_queue_resume(marker_path: impl AsRef<std::path::Path>) -> std::io::Result<bool> {
     let path = marker_path.as_ref();
     if path.exists() {
@@ -75,13 +61,10 @@ pub fn signal_queue_resume(marker_path: impl AsRef<std::path::Path>) -> std::io:
     }
 }
 
-/// Returns `true` if the pause marker exists on disk.
 pub fn is_queue_paused(marker_path: &std::path::Path) -> bool {
     marker_path.exists()
 }
 
-/// Returns the current process resident set size (RSS) in bytes, without unsafe code.
-/// On Linux, reads `/proc/self/statm`. On other platforms returns `None`.
 pub fn current_process_memory_bytes() -> Option<usize> {
     #[cfg(target_os = "linux")]
     {
@@ -96,8 +79,40 @@ pub fn current_process_memory_bytes() -> Option<usize> {
     None
 }
 
-/// Resolves when the process receives Ctrl+C / SIGINT, SIGTERM (unix), or a queue restart marker.
-async fn wait_for_stop(restart_file: Option<std::path::PathBuf>, started_at_ms: u128) -> &'static str {
+struct CatchUnwindFuture<F>(F);
+
+impl<F: std::future::Future + Unpin> std::future::Future for CatchUnwindFuture<F> {
+    type Output = std::result::Result<F::Output, Box<dyn std::any::Any + Send>>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::pin::Pin::new(&mut self.0).poll(cx)
+        })) {
+            Ok(std::task::Poll::Ready(val)) => std::task::Poll::Ready(Ok(val)),
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Err(payload) => std::task::Poll::Ready(Err(payload)),
+        }
+    }
+}
+
+fn format_panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        format!("Job panicked: {s}")
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        format!("Job panicked: {s}")
+    } else {
+        "Job panicked".to_string()
+    }
+}
+
+async fn wait_for_stop(
+    restart_file: Option<std::path::PathBuf>,
+    started_at_ms: u128,
+    mut external_stop: Option<tokio::sync::watch::Receiver<bool>>,
+) -> &'static str {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -126,14 +141,31 @@ async fn wait_for_stop(restart_file: Option<std::path::PathBuf>, started_at_ms: 
         }
     };
 
+    let external = async {
+        match external_stop.as_mut() {
+            Some(rx) => {
+                if *rx.borrow() {
+                    return;
+                }
+                while rx.changed().await.is_ok() {
+                    if *rx.borrow() {
+                        return;
+                    }
+                }
+
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
+
     tokio::select! {
         _ = ctrl_c => "SIGINT",
         _ = term => "SIGTERM",
         _ = restart => "queue:restart",
+        _ = external => "supervisor:shutdown",
     }
 }
 
-/// Background worker daemon executing queued jobs with exponential backoff and graceful shutdown.
 #[derive(Clone)]
 pub struct Worker {
     queue: Arc<dyn Queue>,
@@ -148,7 +180,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Create a new worker consuming from the specified queue.
+
     pub fn new(queue: Arc<dyn Queue>) -> Self {
         Self {
             queue,
@@ -163,55 +195,46 @@ impl Worker {
         }
     }
 
-    /// Watch a custom restart marker path (default: `storage/framework/queue-restart`).
     pub fn with_restart_signal_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
         self.restart_file = Some(path.into());
         self
     }
 
-    /// Disable restart-marker watching (only OS signals stop the worker).
     pub fn without_restart_signal(mut self) -> Self {
         self.restart_file = None;
         self
     }
 
-    /// Watch a custom pause marker path (default: `storage/framework/queue-pause`).
     pub fn with_pause_signal_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
         self.pause_file = Some(path.into());
         self
     }
 
-    /// Disable pause-marker watching.
     pub fn without_pause_signal(mut self) -> Self {
         self.pause_file = None;
         self
     }
 
-    /// Exit gracefully after processing `limit` jobs, allowing your supervisor to reboot with a fresh process.
     pub fn with_max_jobs(mut self, limit: usize) -> Self {
         self.max_jobs = Some(limit.max(1));
         self
     }
 
-    /// Exit gracefully after running for `duration`, allowing your supervisor to reboot with a fresh process.
     pub fn with_max_time(mut self, duration: std::time::Duration) -> Self {
         self.max_time = Some(duration);
         self
     }
 
-    /// Exit gracefully if process resident memory (RSS) exceeds `bytes`.
     pub fn with_max_memory_bytes(mut self, bytes: usize) -> Self {
         self.max_memory_bytes = Some(bytes);
         self
     }
 
-    /// Exit gracefully if process resident memory (RSS) exceeds `mb` megabytes.
     pub fn with_max_memory_mb(mut self, mb: usize) -> Self {
         self.max_memory_bytes = Some(mb.saturating_mul(1024 * 1024));
         self
     }
 
-    /// Returns `true` if this worker is currently paused via the pause marker file.
     pub fn is_paused(&self) -> bool {
         self.pause_file
             .as_deref()
@@ -219,26 +242,21 @@ impl Worker {
             .unwrap_or(false)
     }
 
-    /// Set idle poll duration when no jobs are available in queue (default: 250ms).
     pub fn with_sleep_interval(mut self, interval: std::time::Duration) -> Self {
         self.sleep_interval = interval;
         self
     }
 
-    /// Set graceful shutdown drain timeout for in-flight jobs in worker pool (default: 15s).
     pub fn with_drain_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.drain_timeout = timeout;
         self
     }
 
-    /// Set an execution timeout for individual jobs processed by this worker.
     pub fn with_job_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.job_timeout = Some(timeout);
         self
     }
 
-    /// Fetch and process a single queued job.
-    /// Returns `Ok(true)` if a job was processed, `Ok(false)` if queue was empty, or `Err` if job execution failed.
     pub async fn process_next(&self) -> Result<bool> {
         let maybe_job = self.queue.pop().await?;
         match maybe_job {
@@ -253,15 +271,24 @@ impl Worker {
                     .or(self.job_timeout);
 
                 tracing::info!(job = %name, attempt = attempts, "queue worker processing job");
+                let job_fut = CatchUnwindFuture(job.handle());
                 let handle_res = if let Some(timeout_dur) = effective_timeout {
-                    match tokio::time::timeout(timeout_dur, job.handle()).await {
-                        Ok(res) => res,
+                    match tokio::time::timeout(timeout_dur, job_fut).await {
+                        Ok(Ok(res)) => res,
+                        Ok(Err(panic_payload)) => {
+                            Err(SyathirError::Internal(format_panic_payload(&*panic_payload)))
+                        }
                         Err(_) => Err(SyathirError::Timeout(format!(
                             "Job '{name}' execution timed out after {timeout_dur:?}"
                         ))),
                     }
                 } else {
-                    job.handle().await
+                    match job_fut.await {
+                        Ok(res) => res,
+                        Err(panic_payload) => {
+                            Err(SyathirError::Internal(format_panic_payload(&*panic_payload)))
+                        }
+                    }
                 };
 
                 match handle_res {
@@ -295,7 +322,6 @@ impl Worker {
         }
     }
 
-    /// Run the worker loop continuously.
     pub async fn run(&self) -> Result<()> {
         tracing::info!("Queue worker daemon started");
         loop {
@@ -318,17 +344,19 @@ impl Worker {
         }
     }
 
-    /// Run the worker loop until a termination signal (SIGINT / SIGTERM / `queue:restart`) is received.
     pub async fn run_until_shutdown(&self) -> Result<()> {
         self.run_pool(1).await
     }
 
-    /// Run a concurrent worker pool executing jobs with `concurrency` parallel tasks
-    /// until a termination signal (SIGINT / SIGTERM / `queue:restart`) is received.
-    ///
-    /// In-flight jobs always finish before the worker exits; a process supervisor
-    /// (systemd, Docker, Kubernetes) then restarts it with the newly deployed binary.
     pub async fn run_pool(&self, concurrency: usize) -> Result<()> {
+        self.run_pool_inner(concurrency, None).await
+    }
+
+    async fn run_pool_inner(
+        &self,
+        concurrency: usize,
+        external_stop: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<()> {
         let concurrency = concurrency.max(1);
         let started_at_ms = now_unix_millis();
         let restart_file = self.restart_file.clone();
@@ -336,11 +364,14 @@ impl Worker {
         if concurrency == 1 {
             tracing::info!("Queue worker daemon running (Ctrl+C / SIGTERM / `syathir queue:restart` to stop)...");
             let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let shutdown_notify = Arc::new(tokio::sync::Notify::new());
             let shutdown_clone = shutdown.clone();
-            tokio::spawn(async move {
-                let reason = wait_for_stop(restart_file, started_at_ms).await;
+            let notify_clone = shutdown_notify.clone();
+            let stop_listener = tokio::spawn(async move {
+                let reason = wait_for_stop(restart_file, started_at_ms, external_stop).await;
                 tracing::info!(reason, "Stop signal received. Finishing current job, then shutting down...");
                 shutdown_clone.store(true, Ordering::Release);
+                notify_clone.notify_waiters();
             });
 
             let jobs_processed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -362,7 +393,10 @@ impl Worker {
                     }
                 }
                 if self.is_paused() {
-                    tokio::time::sleep(self.sleep_interval).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(self.sleep_interval) => {}
+                        _ = shutdown_notify.notified() => break,
+                    }
                     continue;
                 }
                 match self.process_next().await {
@@ -376,13 +410,22 @@ impl Worker {
                         }
                         continue;
                     }
-                    Ok(false) => tokio::time::sleep(self.sleep_interval).await,
+                    Ok(false) => {
+                        tokio::select! {
+                            _ = tokio::time::sleep(self.sleep_interval) => {}
+                            _ = shutdown_notify.notified() => break,
+                        }
+                    }
                     Err(err) => {
                         tracing::warn!(error = %err, "Worker encountered error, backing off");
-                        tokio::time::sleep(self.sleep_interval).await;
+                        tokio::select! {
+                            _ = tokio::time::sleep(self.sleep_interval) => {}
+                            _ = shutdown_notify.notified() => break,
+                        }
                     }
                 }
             }
+            stop_listener.abort();
             tracing::info!("Queue worker stopped gracefully.");
             return Ok(());
         }
@@ -474,26 +517,32 @@ impl Worker {
             });
         }
 
-        let reason = wait_for_stop(restart_file, started_at_ms).await;
-        let drain_timeout = self.drain_timeout;
-        tracing::info!(reason, ?drain_timeout, "Stop signal received. Draining in-flight jobs in worker pool...");
-        shutdown.store(true, Ordering::Release);
-        shutdown_notify.notify_waiters();
-        let _ = tokio::time::timeout(
-            drain_timeout,
-            async {
+        let stop_reason: Option<&'static str> = tokio::select! {
+            reason = wait_for_stop(restart_file, started_at_ms, external_stop) => Some(reason),
+            _ = async {
                 while set.join_next().await.is_some() {}
-            },
-        )
-        .await;
-        set.abort_all();
+            } => None,
+        };
+
+        if let Some(reason) = stop_reason {
+            let drain_timeout = self.drain_timeout;
+            tracing::info!(reason, ?drain_timeout, "Stop signal received. Draining in-flight jobs in worker pool...");
+            shutdown.store(true, Ordering::Release);
+            shutdown_notify.notify_waiters();
+            let _ = tokio::time::timeout(
+                drain_timeout,
+                async {
+                    while set.join_next().await.is_some() {}
+                },
+            )
+            .await;
+            set.abort_all();
+        }
         tracing::info!("Queue worker pool stopped gracefully.");
         Ok(())
     }
 }
 
-
-/// Configuration for a single named worker pool managed by [`WorkerSupervisor`].
 #[derive(Clone)]
 pub struct WorkerPoolConfig {
     pub name: String,
@@ -525,7 +574,6 @@ impl WorkerPoolConfig {
     }
 }
 
-/// Live status snapshot of a supervised worker pool (exposed to Queue Monitor UI/API).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PoolSnapshot {
     pub name: String,
@@ -534,7 +582,6 @@ pub struct PoolSnapshot {
     pub restarts: usize,
 }
 
-/// Thread-safe registry of supervised worker pool statuses.
 #[derive(Clone, Default)]
 pub struct SupervisorRegistry {
     pools: Arc<std::sync::RwLock<Vec<PoolSnapshot>>>,
@@ -562,10 +609,6 @@ impl SupervisorRegistry {
     }
 }
 
-/// Multi-pool background worker supervisor.
-///
-/// Runs multiple named queue pools (e.g. `high`, `default`, `exports`) in a single process,
-/// tracks live pool status in [`SupervisorRegistry`], and automatically respawns pools on panic.
 pub struct WorkerSupervisor {
     pools: Vec<WorkerPoolConfig>,
     registry: SupervisorRegistry,
@@ -585,7 +628,6 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Add a named worker pool with default restart policy (`max_restarts = 5`).
     pub fn add_pool(
         mut self,
         name: impl Into<String>,
@@ -596,34 +638,30 @@ impl WorkerSupervisor {
         self
     }
 
-    /// Add a fully customized [`WorkerPoolConfig`].
     pub fn add_pool_config(mut self, config: WorkerPoolConfig) -> Self {
         self.pools.push(config);
         self
     }
 
-    /// Returns a cloneable [`SupervisorRegistry`] for attaching to Queue Monitor UI.
     pub fn registry(&self) -> SupervisorRegistry {
         self.registry.clone()
     }
 
-    /// Run all configured pools concurrently until `shutdown` resolves or all pools exit.
-    /// If any pool task panics, it is automatically respawned up to `max_restarts`.
     pub async fn run_until<F>(self, shutdown: F) -> Result<()>
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
-        let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let stop_tx_shutdown = stop_tx.clone();
         tokio::spawn(async move {
             shutdown.await;
-            let _ = stop_tx_shutdown.send(());
+            let _ = stop_tx_shutdown.send(true);
         });
 
         let mut handles = Vec::with_capacity(self.pools.len());
         for pool in self.pools {
             let reg = self.registry.clone();
-            let mut rx = stop_tx.subscribe();
+            let mut rx = stop_rx.clone();
             reg.upsert(PoolSnapshot {
                 name: pool.name.clone(),
                 concurrency: pool.concurrency,
@@ -634,15 +672,45 @@ impl WorkerSupervisor {
             let handle = tokio::spawn(async move {
                 let mut restarts = 0usize;
                 loop {
+                    if *rx.borrow() {
+                        reg.upsert(PoolSnapshot {
+                            name: pool.name.clone(),
+                            concurrency: pool.concurrency,
+                            state: "stopped".to_string(),
+                            restarts,
+                        });
+                        break;
+                    }
                     let worker_clone = pool.worker.clone();
                     let concurrency = pool.concurrency;
+                    let drain_timeout = pool.worker.drain_timeout;
+                    let child_stop_rx = rx.clone();
                     let mut child = tokio::spawn(async move {
-                        worker_clone.run_pool(concurrency).await
+                        worker_clone.run_pool_inner(concurrency, Some(child_stop_rx)).await
                     });
 
+                    let stop_signal = async {
+                        if *rx.borrow() {
+                            return;
+                        }
+                        while rx.changed().await.is_ok() {
+                            if *rx.borrow() {
+                                return;
+                            }
+                        }
+                    };
+
                     tokio::select! {
-                        _ = rx.recv() => {
-                            child.abort();
+                        _ = stop_signal => {
+
+                            if tokio::time::timeout(drain_timeout, &mut child).await.is_err() {
+                                tracing::warn!(
+                                    pool = %pool.name,
+                                    ?drain_timeout,
+                                    "Worker pool did not drain within timeout — aborting"
+                                );
+                                child.abort();
+                            }
                             reg.upsert(PoolSnapshot {
                                 name: pool.name.clone(),
                                 concurrency: pool.concurrency,
@@ -778,7 +846,6 @@ mod restart_tests {
         let dir = std::env::temp_dir().join(format!("syathir_qr_{}", now_unix_millis()));
         let marker = dir.join("framework/queue-restart");
 
-        // Missing marker never triggers.
         assert!(!restart_requested_since(&marker, 0));
 
         let started = now_unix_millis();
@@ -787,10 +854,8 @@ mod restart_tests {
         assert!(ts > started);
         assert!(restart_requested_since(&marker, started));
 
-        // A worker started after the signal must not be stopped by it.
         assert!(!restart_requested_since(&marker, ts));
 
-        // Garbage contents are ignored.
         std::fs::write(&marker, "not-a-number").unwrap();
         assert!(!restart_requested_since(&marker, 0));
 
@@ -802,25 +867,20 @@ mod restart_tests {
         let dir = std::env::temp_dir().join(format!("syathir_qp_{}", now_unix_millis()));
         let marker = dir.join("framework/queue-pause");
 
-        // Initially not paused.
         assert!(!is_queue_paused(&marker));
 
-        // Signal pause.
         signal_queue_pause(&marker).unwrap();
         assert!(is_queue_paused(&marker));
 
-        // Worker reflects pause state.
         let queue = Arc::new(crate::queue::drivers::memory::MemoryQueue::new());
         let worker = Worker::new(queue).with_pause_signal_file(&marker);
         assert!(worker.is_paused());
 
-        // Resume clears pause marker.
         let resumed = signal_queue_resume(&marker).unwrap();
         assert!(resumed);
         assert!(!is_queue_paused(&marker));
         assert!(!worker.is_paused());
 
-        // Resuming when already unpaused returns false.
         let resumed_again = signal_queue_resume(&marker).unwrap();
         assert!(!resumed_again);
 
@@ -844,17 +904,116 @@ mod restart_tests {
         }
         assert_eq!(queue.len().await, 5);
 
-        // Worker configured with max_jobs(3)
         let worker = Worker::new(queue.clone())
             .with_sleep_interval(std::time::Duration::from_millis(10))
             .without_restart_signal()
             .with_drain_timeout(std::time::Duration::from_secs(5))
             .with_max_jobs(3);
 
-        // Run should exit automatically after 3 jobs
         worker.run_pool(1).await.unwrap();
 
-        // 2 jobs remaining in queue
         assert_eq!(queue.len().await, 2);
+    }
+
+    struct PanickingJob;
+    #[async_trait::async_trait]
+    impl crate::queue::traits::Job for PanickingJob {
+        async fn handle(&self) -> Result<()> {
+            panic!("boom inside job");
+        }
+        fn job_name(&self) -> &str {
+            "panicking_job"
+        }
+    }
+
+    #[tokio::test]
+    async fn panicking_job_is_caught_and_does_not_kill_worker() {
+        let queue = Arc::new(crate::queue::drivers::memory::MemoryQueue::new());
+        queue.push(Box::new(PanickingJob)).await.unwrap();
+        queue.push(Box::new(DummyJob(1))).await.unwrap();
+
+        let worker = Worker::new(queue.clone()).without_restart_signal();
+
+        let err = worker.process_next().await.unwrap_err();
+        assert!(
+            matches!(&err, SyathirError::Internal(msg) if msg.contains("Job panicked")),
+            "expected Internal panic error, got: {err:?}"
+        );
+
+        assert!(worker.process_next().await.unwrap());
+        assert_eq!(queue.len().await, 0);
+    }
+
+    #[tokio::test]
+    async fn worker_pool_concurrency_gt_1_exits_when_max_jobs_reached() {
+        let queue = Arc::new(crate::queue::drivers::memory::MemoryQueue::new());
+        for i in 0..6 {
+            queue.push(Box::new(DummyJob(i))).await.unwrap();
+        }
+
+        let worker = Worker::new(queue.clone())
+            .with_sleep_interval(std::time::Duration::from_millis(5))
+            .without_restart_signal()
+            .without_pause_signal()
+            .with_drain_timeout(std::time::Duration::from_secs(2))
+            .with_max_jobs(3);
+
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            worker.run_pool(2),
+        )
+        .await;
+        assert!(res.is_ok(), "run_pool(2) hung instead of exiting on max_jobs");
+        res.unwrap().unwrap();
+        assert!(queue.len().await <= 3);
+    }
+
+    struct SlowCompletionJob {
+        started: Arc<tokio::sync::Notify>,
+        completed: Arc<std::sync::atomic::AtomicBool>,
+    }
+    #[async_trait::async_trait]
+    impl crate::queue::traits::Job for SlowCompletionJob {
+        async fn handle(&self) -> Result<()> {
+            self.started.notify_one();
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            self.completed.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn supervisor_drains_in_flight_job_before_stopping() {
+        let queue = Arc::new(crate::queue::drivers::memory::MemoryQueue::new());
+        let started = Arc::new(tokio::sync::Notify::new());
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        queue
+            .push(Box::new(SlowCompletionJob {
+                started: started.clone(),
+                completed: completed.clone(),
+            }))
+            .await
+            .unwrap();
+
+        let worker = Worker::new(queue.clone())
+            .with_sleep_interval(std::time::Duration::from_millis(5))
+            .without_restart_signal()
+            .without_pause_signal()
+            .with_drain_timeout(std::time::Duration::from_secs(2));
+
+        let supervisor = WorkerSupervisor::new().add_pool("slow", worker, 2);
+        let started_wait = started.clone();
+        supervisor
+            .run_until(async move {
+                started_wait.notified().await;
+            })
+            .await
+            .unwrap();
+
+        assert!(
+            completed.load(Ordering::SeqCst),
+            "in-flight job should finish draining instead of being immediately aborted"
+        );
     }
 }

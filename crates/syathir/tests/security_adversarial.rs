@@ -1,9 +1,3 @@
-//! Adversarial Security Test Suite for Syathir Framework.
-//!
-//! Each test intentionally attacks a security boundary across ORM, Auth, HTTP,
-//! and Storage. A **FAIL** here means a real vulnerability is currently present
-//! in the framework and reproduced live; a **PASS** confirms the defense holds.
-
 use std::time::Duration;
 
 use syathir::auth::enterprise::{
@@ -26,10 +20,6 @@ use syathir::storage::{
     MemoryDisk,
 };
 
-// ============================================================================
-// 1. ORM ADVERSARIAL TESTS
-// ============================================================================
-
 #[tokio::test]
 async fn orm_global_scope_must_not_be_bypassed_by_or_where() {
     let db = Db::memory().await.expect("in-memory sqlite");
@@ -46,7 +36,6 @@ async fn orm_global_scope_must_not_be_bypassed_by_or_where() {
     .await
     .unwrap();
 
-    // Multi-tenant isolation via GlobalScope + user filter using or_where_eq
     let rows = db
         .table("invoices")
         .with_global_scope(GlobalScope::eq("tenant_id", 1_i64))
@@ -56,7 +45,6 @@ async fn orm_global_scope_must_not_be_bypassed_by_or_where() {
         .await
         .expect("query should execute");
 
-    // Tenant 1 has NO paid or public invoices; Tenant 2's row MUST NOT leak!
     assert_eq!(
         rows.len(),
         0,
@@ -105,8 +93,6 @@ async fn orm_where_has_must_not_fail_open_on_invalid_ident() {
         .await
         .unwrap();
 
-    // Order 1 has NO payments. If `where_has` is called on aliased table `"orders AS o"`,
-    // it MUST either filter (0 rows) or fail closed with Err — NEVER fail open and return row 1!
     let res = db
         .table("orders AS o")
         .where_has("payments", "order_id", "id")
@@ -123,7 +109,7 @@ async fn orm_where_has_must_not_fail_open_on_invalid_ident() {
             );
         }
         Err(_) => {
-            // Failing closed with Err is acceptable and safe.
+
         }
     }
 }
@@ -146,16 +132,13 @@ fn orm_crypto_decrypt_rejects_tampered_and_wrong_key() {
     let wrong_secret = "wrong-secret-master-key-32-bytes!!";
     let enc = encrypt_field("sensitive-nik-320101", secret).expect("encrypt");
 
-    // Wrong key must fail
     assert!(decrypt_field(&enc, wrong_secret).is_err());
 
-    // Tampered last character must fail
     let mut tampered = enc.clone();
     let last = tampered.pop().unwrap();
     tampered.push(if last == 'A' { 'B' } else { 'A' });
     assert!(decrypt_field(&tampered, secret).is_err());
 
-    // Truncated ciphertext must fail without panic
     assert!(decrypt_field("enc:v1:AAAA", secret).is_err());
     assert!(decrypt_field("enc:v1:", secret).is_err());
 }
@@ -190,16 +173,12 @@ fn orm_schema_default_str_escapes_backslash_for_mysql() {
         .to_sql(DatabaseBackend::MySql)
         .expect("mysql ddl")
         .join(";\n");
-    // In MySQL default mode, `\'` inside `'...'` escapes the quote unless `\` is escaped as `\\`.
+
     assert!(
         !sql.contains("'a\\''"),
         "MYSQL DDL SQLI: unescaped backslash before quote in MySQL DEFAULT literal: {sql}"
     );
 }
-
-// ============================================================================
-// 2. AUTH ADVERSARIAL TESTS
-// ============================================================================
 
 #[test]
 fn auth_passkey_challenge_must_use_csprng_not_predictable_time() {
@@ -208,9 +187,6 @@ fn auth_passkey_challenge_must_use_csprng_not_predictable_time() {
     let a1 = PasskeyAuthenticationChallenge::new("example.com", &[]);
     let a2 = PasskeyAuthenticationChallenge::new("example.com", &[]);
 
-    // Base64URL encodes 32 bytes into 43 characters; the trailing 10 chars
-    // encode the final 7.5 bytes. With CSPRNG, two independent challenges
-    // have a ~1 in 2^60 chance of sharing the exact same trailing 10 chars.
     fn tail(s: &str) -> &str {
         &s[s.len().saturating_sub(10)..]
     }
@@ -233,19 +209,16 @@ fn auth_magic_link_rejects_cross_purpose_and_ttl_overflow() {
     let secret = "auth-signing-secret-at-least-32-bytes";
     let magic = generate_magic_link_token("alice@example.com", 300, secret).expect("magic token");
 
-    // Cross-purpose substitution must fail
     assert!(verify_email_verification_token(&magic, secret).is_err());
     assert_eq!(
         verify_magic_link_token(&magic, secret).unwrap(),
         "alice@example.com"
     );
 
-    // Email verification token must not validate as magic link
     let verify_tok =
         generate_email_verification_token("alice@example.com", 300, secret).expect("verify token");
     assert!(verify_magic_link_token(&verify_tok, secret).is_err());
 
-    // Delimiter injection in subject (`|`) should not break round-trip or allow forging expiry
     let tricky_email = "alice|9999999999@example.com";
     if let Ok(tok) = generate_magic_link_token(tricky_email, 300, secret) {
         let verified = verify_magic_link_token(&tok, secret);
@@ -255,7 +228,6 @@ fn auth_magic_link_rejects_cross_purpose_and_ttl_overflow() {
         );
     }
 
-    // Overflow TTL (u64::MAX) should not wrap negative to expired silently or panic
     let overflow_tok = generate_magic_link_token("alice@example.com", u64::MAX, secret);
     if let Ok(tok) = overflow_tok {
         assert!(
@@ -271,16 +243,15 @@ fn auth_reset_token_rejects_tampering_and_binding_change() {
     let tok = generate_reset_token_bound("alice@example.com", "old-hash", secret, 600)
         .expect("generate reset token");
 
-    // Valid with matching binding
     assert_eq!(
         verify_reset_token_bound(&tok, "old-hash", secret).unwrap(),
         "alice@example.com"
     );
-    // Must fail once password hash changes (prevents replay)
+
     assert!(verify_reset_token_bound(&tok, "new-hash", secret).is_err());
-    // Must fail with wrong secret
+
     assert!(verify_reset_token_bound(&tok, "old-hash", "wrong-secret").is_err());
-    // Must not panic on u64::MAX expiry
+
     let overflow = std::panic::catch_unwind(|| {
         generate_reset_token_bound("alice@example.com", "h", secret, u64::MAX)
     });
@@ -306,10 +277,6 @@ fn auth_totp_rejects_replay_and_invalid_codes() {
     assert!(!totp.verify("1234567890"));
 }
 
-// ============================================================================
-// 3. HTTP ADVERSARIAL TESTS
-// ============================================================================
-
 #[test]
 fn http_csv_builder_must_neutralize_all_formula_prefixes() {
     let mut builder = CsvBuilder::new();
@@ -323,7 +290,7 @@ fn http_csv_builder_must_neutralize_all_formula_prefixes() {
     let csv = builder.finish();
 
     let lines: Vec<&str> = csv.lines().collect();
-    // Skip header line 0; every data line must be neutralized with leading `'`
+
     for (i, line) in lines.iter().skip(1).enumerate() {
         let unquoted = line.trim_matches('"');
         assert!(
@@ -337,8 +304,7 @@ fn http_csv_builder_must_neutralize_all_formula_prefixes() {
 
 #[test]
 fn http_byte_range_from_to_inverted_must_not_allow_underflow() {
-    // ByteRange::FromTo is a pub enum variant; inverted bounds (end < start)
-    // must return None from resolve(), never Some((10, 5)) which panics on slice!
+
     let r = ByteRange::FromTo(10, 5);
     let resolved = r.resolve(100);
     assert!(
@@ -350,7 +316,7 @@ fn http_byte_range_from_to_inverted_must_not_allow_underflow() {
 
 #[test]
 fn http_structured_fields_rfc8941_duplicate_key_and_trailing_garbage() {
-    // 1. RFC 8941 §4.2.2: Duplicate dictionary keys MUST use last-key-wins
+
     let dict = SfParser::new("a=1, a=2")
         .parse_dictionary()
         .expect("parse duplicate dict keys");
@@ -360,7 +326,6 @@ fn http_structured_fields_rfc8941_duplicate_key_and_trailing_garbage() {
         "RFC 8941 DIFFERENTIAL: duplicate dict key `a=1, a=2` returned `{serialized}` instead of last-wins `2`!"
     );
 
-    // 2. Trailing garbage MUST be rejected, not silently ignored
     let trailing = SfParser::new("a=1 $$$GARBAGE").parse_dictionary();
     assert!(
         trailing.is_err(),
@@ -372,20 +337,16 @@ fn http_structured_fields_rfc8941_duplicate_key_and_trailing_garbage() {
 #[test]
 fn http_login_throttle_is_throttled_must_not_insert_on_read() {
     let throttle = LoginThrottle::new(5, Duration::from_secs(60));
-    // Simulate attacker probing 500 unique non-existent emails without any recorded failure
+
     for i in 0..500 {
         assert!(!throttle.is_throttled(&format!("probe-{i}@evil.test")));
     }
-    // Verify recording a real failure still works
+
     for _ in 0..5 {
         throttle.record_failure("victim@example.com");
     }
     assert!(throttle.is_throttled("victim@example.com"));
 }
-
-// ============================================================================
-// 4. STORAGE ADVERSARIAL TESTS
-// ============================================================================
 
 #[cfg(unix)]
 #[tokio::test]
@@ -403,7 +364,6 @@ async fn storage_local_disk_must_block_symlink_escape() {
     let secret_file = tmp_outside.join("host_secret.txt");
     std::fs::write(&secret_file, b"TOP_SECRET_HOST_DATA").unwrap();
 
-    // Plant symlink inside storage root pointing outside
     let link_path = tmp_root.join("escape.txt");
     symlink(&secret_file, &link_path).unwrap();
 
@@ -429,10 +389,8 @@ fn storage_temporary_url_must_prevent_download_to_upload_hmac_forgery() {
         .as_secs()
         + 3600;
 
-    // Attacker requests a signed DOWNLOAD URL for path `upload:avatars/admin.png`
     let download_sig = compute_hmac_signature("upload:avatars/admin.png", expires, secret);
 
-    // Then uses that download signature to forge a signed UPLOAD URL for `avatars/admin.png`!
     let forged_upload_valid =
         verify_temporary_upload_url("avatars/admin.png", expires, &download_sig, secret);
 
@@ -455,7 +413,6 @@ async fn storage_encrypted_disk_must_reject_cross_path_ciphertext_swap() {
         .await
         .expect("put attacker file");
 
-    // Attacker with backing-store write access copies raw ciphertext blob to victim's path
     let raw_blob = enc
         .inner()
         .get("users/attacker/file.txt")

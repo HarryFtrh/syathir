@@ -1,5 +1,3 @@
-//! Multipart form parsing with streaming disk-spooling for OOM prevention.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -12,19 +10,18 @@ use tokio::io::AsyncWriteExt;
 
 use super::UploadedFile;
 
-/// Multipart form upload configuration.
 #[derive(Debug, Clone)]
 pub struct UploadConfig {
-    /// Maximum bytes allowed in RAM before spooling to disk. Default: 2MB (2 * 1024 * 1024).
+
     pub memory_threshold: usize,
-    /// Absolute maximum file size allowed. Default: 50MB (50 * 1024 * 1024).
+
     pub max_file_size: usize,
-    /// Directory for spooled files (default: OS temp dir).
+
     pub spool_dir: Option<PathBuf>,
 }
 
-pub const DEFAULT_UPLOAD_MEMORY_THRESHOLD: usize = 2 * 1024 * 1024; // 2MB
-pub const DEFAULT_UPLOAD_MAX_FILE_SIZE: usize = 50 * 1024 * 1024;   // 50MB
+pub const DEFAULT_UPLOAD_MEMORY_THRESHOLD: usize = 2 * 1024 * 1024;
+pub const DEFAULT_UPLOAD_MAX_FILE_SIZE: usize = 50 * 1024 * 1024;
 
 impl Default for UploadConfig {
     fn default() -> Self {
@@ -53,7 +50,6 @@ impl Default for UploadConfig {
     }
 }
 
-/// RAII guard ensuring incomplete or aborted spool files are deleted on drop/error.
 struct SpoolCleanupGuard(Option<PathBuf>);
 
 impl Drop for SpoolCleanupGuard {
@@ -64,7 +60,6 @@ impl Drop for SpoolCleanupGuard {
     }
 }
 
-/// Extractor for multipart form requests containing fields and files.
 #[derive(Debug, Clone, Default)]
 pub struct MultipartForm {
     pub fields: HashMap<String, String>,
@@ -72,31 +67,27 @@ pub struct MultipartForm {
 }
 
 impl MultipartForm {
-    /// Retrieve text field value by key.
+
     pub fn get(&self, key: &str) -> Option<&str> {
         self.fields.get(key).map(|s| s.as_str())
     }
 
-    /// Retrieve required text field value, returning validation error if absent.
     pub fn require(&self, key: &str) -> Result<&str> {
         self.get(key).ok_or_else(|| {
             SyathirError::Validation(format!("Required multipart field '{key}' is missing"))
         })
     }
 
-    /// Retrieve first uploaded file for given field name.
     pub fn file(&self, field_name: &str) -> Option<&UploadedFile> {
         self.files.get(field_name).and_then(|v| v.first())
     }
 
-    /// Retrieve required uploaded file for given field name, returning validation error if absent.
     pub fn require_file(&self, field_name: &str) -> Result<&UploadedFile> {
         self.file(field_name).ok_or_else(|| {
             SyathirError::Validation(format!("Required uploaded file '{field_name}' is missing"))
         })
     }
 
-    /// Retrieve all uploaded files for given field name (e.g. `files[]`).
     pub fn files(&self, field_name: &str) -> &[UploadedFile] {
         self.files
             .get(field_name)
@@ -212,7 +203,7 @@ where
                     } else if buffer.len() + chunk.len() > config.memory_threshold
                         || cumulative_memory_bytes.saturating_add(buffer.len() + chunk.len()) > max_total_memory_bytes
                     {
-                        // Exceeded memory threshold -> Spool into temporary disk file
+
                         let temp_path = if let Some(ref dir) = config.spool_dir {
                             dir.join(format!("syathir_upload_{}.tmp", uuid::Uuid::new_v4()))
                         } else {
@@ -230,10 +221,9 @@ where
                             )
                                 .into_response()
                         })?;
-                        // Arm cleanup guard immediately so any write failure still deletes the temp file.
+
                         spool_guard.0 = Some(temp_path.clone());
 
-                        // Flush initial buffer
                         file.write_all(&buffer).await.map_err(|e| {
                             (
                                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -245,7 +235,6 @@ where
                                 .into_response()
                         })?;
 
-                        // Flush current chunk
                         file.write_all(&chunk).await.map_err(|e| {
                             (
                                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -276,7 +265,7 @@ where
                         )
                             .into_response()
                     })?;
-                    // Disarm guard since file was successfully finalized
+
                     spool_guard.0 = None;
                     UploadedFile::spooled(
                         field_name.clone(),
@@ -292,7 +281,7 @@ where
 
                 form.files.entry(field_name).or_default().push(uploaded);
             } else {
-                const MAX_FIELD_BYTES: usize = 1024 * 1024; // 1 MB limit per text field
+                const MAX_FIELD_BYTES: usize = 1024 * 1024;
                 let mut field_bytes = Vec::new();
                 while let Some(chunk) = field.chunk().await.map_err(|e| {
                     (

@@ -1,8 +1,3 @@
-//! Subdomain-based multi-tenancy resolution without JWT.
-//!
-//! Extracts tenant identifiers from HTTP `Host` or `X-Forwarded-Host` headers
-//! and injects [`ScopeContext<TenantScope>`] and [`IsolationScopes`] into request extensions.
-
 use axum::extract::Request;
 use axum::http::header;
 use axum::middleware::Next;
@@ -13,26 +8,23 @@ use super::marker::{ScopeMarker, TenantScope};
 use crate::response::ApiError;
 use syathir_core::scope::IsolationScopes;
 
-/// Configuration for subdomain-based multi-tenancy.
 #[derive(Clone, Debug)]
 pub struct SubdomainTenancyConfig {
-    /// Base apex domain, e.g. `"example.com"` or `"localhost"`.
+
     pub base_domain: String,
-    /// Subdomains that should never be interpreted as tenant identifiers.
+
     pub reserved_subdomains: Vec<String>,
-    /// Whether requests without a valid tenant subdomain must fail immediately (HTTP 400).
+
     pub require_subdomain: bool,
 }
 
 impl SubdomainTenancyConfig {
-    /// Load subdomain configuration inspecting `APP_DOMAIN` environment variable.
-    /// Fails fast if `APP_DOMAIN` is not defined.
+
     pub fn try_from_env() -> syathir_core::Result<Self> {
         let domain = syathir_core::env_required("APP_DOMAIN")?;
         Ok(Self::new(domain))
     }
 
-    /// Create a new subdomain configuration for a base apex domain.
     pub fn new(base_domain: impl Into<String>) -> Self {
         let base = base_domain
             .into()
@@ -67,23 +59,20 @@ impl SubdomainTenancyConfig {
         }
     }
 
-    /// Set custom list of reserved subdomains.
     pub fn with_reserved(mut self, reserved: Vec<String>) -> Self {
         self.reserved_subdomains = reserved;
         self
     }
 
-    /// Require a valid subdomain on every request (returns HTTP 400 if missing or reserved).
     pub fn with_required(mut self, required: bool) -> Self {
         self.require_subdomain = required;
         self
     }
 
-    /// Extract the tenant slug from an HTTP host string (e.g. `"acme.example.com:443"` -> `Some("acme")`).
     pub fn extract_subdomain(&self, host: &str) -> Option<String> {
         let host_trimmed = host.trim();
         let host_no_port = if let Some(rest) = host_trimmed.strip_prefix('[') {
-            // IPv6 literal host (e.g. "[::1]:8080") cannot carry a subdomain
+
             let _ = rest.split(']').next()?;
             return None;
         } else {
@@ -101,7 +90,6 @@ impl SubdomainTenancyConfig {
             return None;
         }
 
-        // Validate all labels in prefix: reject empty labels or any label in `reserved_subdomains`
         for label in prefix.split('.') {
             let label = label.trim();
             if label.is_empty() {
@@ -125,7 +113,6 @@ impl SubdomainTenancyConfig {
     }
 }
 
-/// Middleware that resolves subdomain multi-tenancy from `Host` or `X-Forwarded-Host`.
 pub async fn subdomain_scope_middleware(
     mut req: Request,
     next: Next,
@@ -142,8 +129,6 @@ pub async fn subdomain_scope_middleware(
         .map(|s| s.config.trusted_proxies.as_slice())
         .unwrap_or(&[]);
 
-    // Only inspect X-Forwarded-Host if peer connection originates from a verified trusted proxy.
-    // In production, missing peer connection info fails closed (false).
     let is_peer_trusted = peer_ip
         .as_ref()
         .map(|ip| syathir_core::is_trusted_proxy(ip, trusted_proxies))
@@ -187,11 +172,10 @@ pub async fn subdomain_scope_middleware(
     }
 }
 
-/// Helper struct for explicit subdomain scope resolution.
 pub struct SubdomainScope;
 
 impl SubdomainScope {
-    /// Injects `TenantScope` and `IsolationScopes` into the request based on subdomain.
+
     pub async fn inject(req: Request, next: Next, config: SubdomainTenancyConfig) -> Response {
         subdomain_scope_middleware(req, next, config).await
     }

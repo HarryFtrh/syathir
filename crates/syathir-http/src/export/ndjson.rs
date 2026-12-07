@@ -1,8 +1,3 @@
-//! NDJSON (Newline-Delimited JSON) Streaming and Ingestion.
-//!
-//! Provides streaming responses and request ingestion for large collections and datasets formatted as
-//! `application/x-ndjson` (RFC 7464 / JSON Lines), where each JSON object is separated by a newline (`\n`).
-
 use std::convert::Infallible;
 
 use axum::body::Body;
@@ -14,30 +9,21 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::json;
 
-/// Standard MIME type for Newline-Delimited JSON.
 pub const NDJSON_MIME: &str = "application/x-ndjson";
 
-/// Secondary alias MIME type for JSON Lines.
 pub const JSONLINES_MIME: &str = "application/jsonlines";
 
-/// A streaming HTTP response for Newline-Delimited JSON (NDJSON).
-///
-/// Sets:
-/// - `Content-Type: application/x-ndjson; charset=utf-8`
-/// - `Cache-Control: no-cache, no-transform`
-/// - `X-Accel-Buffering: no` (disables buffering in Nginx, Envoy, Cloudflare)
 pub struct NdjsonStream<S> {
     stream: S,
 }
 
 impl<S> NdjsonStream<S> {
-    /// Create a new NDJSON stream wrapper.
+
     pub fn new(stream: S) -> Self {
         Self { stream }
     }
 }
 
-/// Helper function to create an [`NdjsonStream`].
 pub fn ndjson<S, T, E>(stream: S) -> NdjsonStream<S>
 where
     S: Stream<Item = std::result::Result<T, E>> + Send + 'static,
@@ -57,10 +43,30 @@ where
         let body_stream = self.stream.map(|item| {
             let mut line = match item {
                 Ok(val) => serde_json::to_string(&val).unwrap_or_else(|e| {
-                    format!("{{\"error\":\"serialization_failure\",\"detail\":\"{e}\"}}")
+                    let detail = if syathir_core::is_production() {
+                        tracing::error!(error = %e, "NDJSON serialization failure");
+                        "Failed to serialize record".to_string()
+                    } else {
+                        e.to_string()
+                    };
+                    json!({
+                        "error": "serialization_failure",
+                        "detail": detail,
+                    })
+                    .to_string()
                 }),
                 Err(e) => {
-                    format!("{{\"error\":\"stream_error\",\"detail\":\"{e}\"}}")
+                    let detail = if syathir_core::is_production() {
+                        tracing::error!(error = %e, "NDJSON stream error");
+                        "Stream interrupted".to_string()
+                    } else {
+                        e.to_string()
+                    };
+                    json!({
+                        "error": "stream_error",
+                        "detail": detail,
+                    })
+                    .to_string()
                 }
             };
             line.push('\n');
@@ -85,8 +91,6 @@ where
     }
 }
 
-/// Extractor that consumes an HTTP request body formatted as NDJSON (`application/x-ndjson`)
-/// and parses each line into deserialized objects `T`.
 #[derive(Debug, Clone)]
 pub struct Ndjson<T>(pub Vec<T>);
 
@@ -268,5 +272,26 @@ mod tests {
             res.headers().get("content-type").unwrap().to_str().unwrap(),
             "application/problem+json"
         );
+    }
+
+    #[tokio::test]
+    async fn test_ndjson_stream_error_is_valid_json_with_special_chars() {
+        let stream = futures_util::stream::iter(vec![Err::<MetricPoint, _>(
+            "boom \"quoted\"\nline2",
+        )]);
+
+        let app = Router::new().route("/stream", get(|| async move { ndjson(stream) }));
+        let req = Request::builder()
+            .uri("/stream")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        let body_bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
+        let lines: Vec<&str> = body_str.lines().collect();
+        assert_eq!(lines.len(), 1);
+        let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(parsed["error"], "stream_error");
+        assert!(parsed["detail"].is_string());
     }
 }

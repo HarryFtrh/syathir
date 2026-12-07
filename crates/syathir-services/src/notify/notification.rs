@@ -4,7 +4,6 @@ use serde_json::Value;
 use syathir_core::{current_timestamp_ms, Result};
 use crate::mail::{Mailable, Message};
 
-/// Who can receive notifications.
 pub trait Notifiable: Send + Sync {
     fn route_notification_for_mail(&self) -> Option<String>;
     fn route_notification_for_webhook(&self) -> Option<String> {
@@ -13,12 +12,10 @@ pub trait Notifiable: Send + Sync {
     fn key(&self) -> String;
 }
 
-/// A notification that may fan out to channels.
 #[async_trait]
 pub trait Notification: Send + Sync {
     fn via(&self) -> Vec<Channel>;
 
-    /// Determine if the notification should be sent for a given notifiable and channel.
     fn should_send(&self, _notifiable: &dyn Notifiable, _channel: &Channel) -> bool {
         true
     }
@@ -47,7 +44,6 @@ pub trait Notification: Send + Sync {
     }
 }
 
-/// Delivery channels for notifications.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Channel {
     Mail,
@@ -56,7 +52,6 @@ pub enum Channel {
     Custom(String),
 }
 
-/// Stored database notification row.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DatabaseNotification {
     pub id: String,
@@ -78,7 +73,6 @@ impl DatabaseNotification {
     }
 }
 
-/// Wrap a [`Message`] as a one-off mailable (used internally / apps).
 pub struct RawMail(pub Message);
 
 #[async_trait]

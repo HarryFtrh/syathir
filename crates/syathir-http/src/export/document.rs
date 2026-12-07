@@ -1,12 +1,6 @@
-//! Business document export helpers:
-//! - [`XlsxBuilder`] & [`xlsx_response`] — zero-dependency valid OpenXML `.xlsx` workbook generator
-//!   with automatic Excel formula-injection neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`).
-//! - [`PrintDocument`] & [`PageSize`] — XSS-safe A4 / A5 / Thermal-80mm printable HTML/PDF report builder.
-
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-/// Cell value in an [`XlsxBuilder`] worksheet.
 #[derive(Debug, Clone)]
 pub enum XlsxCell {
     Text(String),
@@ -34,7 +28,6 @@ impl From<f64> for XlsxCell {
     }
 }
 
-/// Zero-dependency OpenXML `.xlsx` generator with built-in spreadsheet formula-injection protection.
 #[derive(Debug, Clone)]
 pub struct XlsxBuilder {
     sheet_name: String,
@@ -65,7 +58,6 @@ impl XlsxBuilder {
         }
     }
 
-    /// Add header row (strings).
     pub fn headers<I, S>(mut self, cols: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -76,7 +68,6 @@ impl XlsxBuilder {
         self
     }
 
-    /// Append a row of strings.
     pub fn row<I, S>(&mut self, cols: I) -> &mut Self
     where
         I: IntoIterator<Item = S>,
@@ -87,7 +78,6 @@ impl XlsxBuilder {
         self
     }
 
-    /// Append a row of typed [`XlsxCell`] values (supports native Excel numbers + text).
     pub fn typed_row<I, C>(&mut self, cols: I) -> &mut Self
     where
         I: IntoIterator<Item = C>,
@@ -97,7 +87,6 @@ impl XlsxBuilder {
         self
     }
 
-    /// Build the valid OpenXML `.xlsx` archive bytes.
     pub fn finish(&self) -> Vec<u8> {
         let sheet_xml = self.render_sheet_xml();
         let sheet_name_escaped = xml_escape(&self.sheet_name);
@@ -170,7 +159,6 @@ impl XlsxBuilder {
     }
 }
 
-/// Build an HTTP download response for an `.xlsx` file.
 pub fn xlsx_response(filename: &str, bytes: Vec<u8>) -> Response {
     let safe_name: String = filename
         .chars()
@@ -197,7 +185,6 @@ pub fn xlsx_response(filename: &str, bytes: Vec<u8>) -> Response {
     res
 }
 
-/// Paper size presets for [`PrintDocument`] (printable HTML / PDF invoices & receipts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageSize {
     A4,
@@ -206,7 +193,6 @@ pub enum PageSize {
     Thermal58mm,
 }
 
-/// Clean XSS-safe printable HTML/PDF business document builder (Invoices, PO, Delivery Notes, Receipts).
 #[derive(Debug, Clone)]
 pub struct PrintDocument {
     title: String,
@@ -269,7 +255,6 @@ impl PrintDocument {
         self
     }
 
-    /// Render a print-ready HTML document with `@page` CSS (ready for browser Print-to-PDF or headless Chrome).
     pub fn render_html(&self) -> String {
         let page_css = match self.page_size {
             PageSize::A4 => "@page { size: A4; margin: 14mm; } body { max-width: 210mm; }",
@@ -375,7 +360,6 @@ fn crc32_ieee(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Minimal standard ZIP (STORED, method 0) writer for zero-dependency `.xlsx` generation.
 fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
@@ -386,38 +370,36 @@ fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let crc = crc32_ieee(data);
         let size = data.len() as u32;
 
-        // Local file header
         out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
-        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        out.extend_from_slice(&0u16.to_le_bytes()); // flags
-        out.extend_from_slice(&0u16.to_le_bytes()); // method: STORED
-        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
-        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(name_bytes);
         out.extend_from_slice(data);
 
-        // Central directory header
         central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
-        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
-        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        central.extend_from_slice(&0u16.to_le_bytes()); // flags
-        central.extend_from_slice(&0u16.to_le_bytes()); // method: STORED
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&crc.to_le_bytes());
         central.extend_from_slice(&size.to_le_bytes());
         central.extend_from_slice(&size.to_le_bytes());
         central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes()); // extra len
-        central.extend_from_slice(&0u16.to_le_bytes()); // comment len
-        central.extend_from_slice(&0u16.to_le_bytes()); // disk start
-        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
         central.extend_from_slice(&offset.to_le_bytes());
         central.extend_from_slice(name_bytes);
     }
@@ -426,7 +408,6 @@ fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let cd_size = central.len() as u32;
     out.extend_from_slice(&central);
 
-    // End of central directory record
     out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
@@ -455,8 +436,8 @@ mod tests {
         assert_eq!(&bytes[..4], b"PK\x03\x04");
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("xl/worksheets/sheet1.xml"));
-        assert!(text.contains("&apos;=CMD")); // formula neutralized!
-        assert!(text.contains("<v>25</v>")); // native numeric cell!
+        assert!(text.contains("&apos;=CMD"));
+        assert!(text.contains("<v>25</v>"));
 
         let resp = xlsx_response("sales_report", bytes);
         assert_eq!(resp.status(), StatusCode::OK);

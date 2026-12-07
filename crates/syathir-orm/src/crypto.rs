@@ -1,10 +1,3 @@
-//! Field-level AES-256-GCM column encryption & HMAC-SHA256 blind indexing for PII data
-//! (e.g. NIK/KTP, NPWP, bank accounts, tenant API secrets).
-//!
-//! - [`encrypt_field`] / [`decrypt_field`]: Authenticated AES-256-GCM with fresh 96-bit OS-random nonce (`enc:v1:<base64>`).
-//! - [`blind_index`]: Deterministic, case-normalized HMAC-SHA256 hex digest so encrypted columns
-//!   remain searchable via fast `WHERE <col>_bidx = ?` indexes without exposing plaintext.
-
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::STANDARD;
@@ -31,8 +24,6 @@ fn derive_aes_key(secret: &str) -> Result<[u8; 32]> {
     Ok(key)
 }
 
-/// Encrypt a plaintext string column value using AES-256-GCM.
-/// Output format: `enc:v1:<base64(12-byte-nonce || ciphertext || tag)>`.
 pub fn encrypt_field(plaintext: &str, secret: &str) -> Result<String> {
     let key = derive_aes_key(secret)?;
     let cipher = Aes256Gcm::new_from_slice(&key)
@@ -53,7 +44,6 @@ pub fn encrypt_field(plaintext: &str, secret: &str) -> Result<String> {
     Ok(format!("{FIELD_ENC_PREFIX}{}", STANDARD.encode(buf)))
 }
 
-/// Decrypt an `enc:v1:...` column value back into plaintext.
 pub fn decrypt_field(encoded: &str, secret: &str) -> Result<String> {
     let b64 = encoded.strip_prefix(FIELD_ENC_PREFIX).ok_or_else(|| {
         SyathirError::Validation("Value does not have valid `enc:v1:` prefix".into())
@@ -75,15 +65,10 @@ pub fn decrypt_field(encoded: &str, secret: &str) -> Result<String> {
         .map_err(|_| SyathirError::Internal("Decrypted column is not valid UTF-8".into()))
 }
 
-/// Returns `true` if `val` is already encrypted with `enc:v1:`.
 pub fn is_encrypted_field(val: &str) -> bool {
     val.starts_with(FIELD_ENC_PREFIX)
 }
 
-/// Compute a deterministic, domain-separated HMAC-SHA256 blind index for exact-match SQL lookups
-/// (`WHERE nik_bidx = ?`) on encrypted PII columns.
-///
-/// Normalizes whitespace and ASCII case so `"327301..."` and `" 327301... "` produce the same index.
 pub fn blind_index(column_context: &str, plaintext: &str, secret: &str) -> Result<String> {
     if secret.trim().len() < 16 {
         return Err(SyathirError::Config(
@@ -118,7 +103,6 @@ mod tests {
         assert_eq!(decrypt_field(&c2, key).unwrap(), nik);
         assert!(decrypt_field(&c1, "wrong-master-key-32-bytes-long").is_err());
 
-        // Blind index is deterministic & domain-separated per column
         let idx1 = blind_index("employees.nik", nik, key).unwrap();
         let idx2 = blind_index("employees.nik", " 3273011203900001 ", key).unwrap();
         let idx_other_col = blind_index("customers.npwp", nik, key).unwrap();

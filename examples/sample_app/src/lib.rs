@@ -13,8 +13,6 @@ use syathir::http::futures_util;
 
 use crate::modules::catalog::CatalogModule;
 
-// ─── Background Jobs ─────────────────────────────────────────────────────────
-
 #[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct ProcessAuditJob {
     pub action: String,
@@ -37,9 +35,6 @@ impl Job for ProcessAuditJob {
     }
 }
 
-// ─── App Context ──────────────────────────────────────────────────────────────
-
-/// Shared application state returned from `build_app` for use in tests and workers.
 pub struct AppStateContext {
     pub db: Db,
     pub cache: Cache,
@@ -53,15 +48,8 @@ pub struct AppStateContext {
     pub mail: Mail,
 }
 
-// ─── App Builder ──────────────────────────────────────────────────────────────
-
-/// Bootstrap the full application.
-///
-/// Framework services are wired onto `App` via `.with_*()` extension methods.
-/// Modules then resolve their dependencies via `app.require::<T>()` inside
-/// `Module::register()` — no manual field passing needed.
 pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
-    // 1. SQLite in-memory DB + initial DDL
+
     let db = Db::memory()
         .await
         .expect("Failed to initialize in-memory database");
@@ -84,24 +72,18 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .await
         .expect("Failed to run schema DDL migrations");
 
-    // 2. In-memory Cache
     let cache = Cache::memory();
 
-    // 3. Domain Event Bus
     let event_bus = EventBus::new();
 
-    // 4. Job Queue
     let queue = MemoryQueue::new();
 
-    // 5. Storage — memory disk registered as "local"
     let mut storage = Storage::new();
     let mem_disk = syathir::storage::Disk::new(Arc::new(syathir::storage::MemoryDisk::default()));
     storage.register("local", mem_disk);
 
-    // 6. Rate Limiter
     let limiter = Limiter::per_minute(2);
 
-    // 7. i18n Translator
     let translator = Translator::new()
         .with_default_locale("en")
         .with_fallback_locale("en");
@@ -120,24 +102,18 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .await
         .expect("Failed to load id translations");
 
-    // 8. HTML View Engine
     let view_engine = syathir::view::ViewEngine::new();
     view_engine.register("welcome", include_str!("views/welcome.html"));
 
-    // 9. Auth (in-memory user for demo)
     let auth = Auth::memory_user("admin@syathir.dev", "Administrator", "secret123");
 
-    // 10. Real-time Multi-Channel Broadcast Engine
     let broadcast_hub = Arc::new(BroadcastHub::new());
 
-    // 11. Mailer (in-memory for demo & tests)
     let mail = Mail::in_memory();
 
-    // 12. ACME HTTP-01 Webroot Challenge Store (RFC 8555)
     let acme_store = AcmeChallengeStore::new();
     acme_store.register("acme-tok-01", "acme-tok-01.key-auth-xyz");
 
-    // ── Return context for tests / workers ────────────────────────────────────
     let context = Arc::new(AppStateContext {
         db: db.clone(),
         cache: cache.clone(),
@@ -151,12 +127,6 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         mail: mail.clone(),
     });
 
-    // ── Scaffold App ──────────────────────────────────────────────────────────
-    //
-    // NOTE: `.with_database()` / `.with_cache()` / `.with_event_bus()` each
-    // register the service into the App's ServiceContainer so that
-    // `CatalogModule::register` can call `app.require::<Db>()` without
-    // receiving constructor arguments.
     let app = App::with_app_config(app_config)
         .with_health_checks()
         .with_telemetry(Arc::new(MetricsRegistry::new()))
@@ -165,7 +135,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .with_server_timing()
         .with_etag()
         .with_security_headers()
-        // ── Wire framework services (must come BEFORE module mounts) ──────────
+
         .with_database(db.clone())
         .with_cache(cache.clone())
         .with_event_bus(event_bus.clone())
@@ -183,7 +153,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 .with_preferred_languages("en, id"),
         )
         .with_public_dir()
-        // ── Application routes ────────────────────────────────────────────────
+
         .route(
             "/",
             get({
@@ -223,7 +193,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // Queue dispatch test
+
         .route(
             "/queue/dispatch",
             post({
@@ -242,7 +212,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // Batch Queue dispatch
+
         .route(
             "/queue/batch",
             post({
@@ -266,7 +236,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // Queue Stats inspection
+
         .route(
             "/queue/stats",
             get({
@@ -289,7 +259,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // Queued Mail dispatch
+
         .route(
             "/mail/dispatch",
             post({
@@ -314,7 +284,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // Storage test endpoints
+
         .route(
             "/storage/file",
             post({
@@ -342,7 +312,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // Streaming Storage Download (chunked AsyncRead streaming)
+
         .route(
             "/storage/stream/{filename}",
             get({
@@ -365,7 +335,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // i18n demo endpoint
+
         .route(
             "/i18n/greet",
             get({
@@ -380,7 +350,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // Rate-limited route
+
         .nest(
             "/limited",
             Router::new()
@@ -395,7 +365,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                     syathir::limiter::rate_limit_middleware,
                 )),
         )
-        // Idempotency demo
+
         .nest(
             "/payments",
             Router::new()
@@ -408,7 +378,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 .layer(axum::middleware::from_fn(syathir::http::idempotency_middleware))
                 .layer(Extension(IdempotencyStore::new())),
         )
-        // ── Interactive OpenAPI Documentation (Scalar & Swagger UI) ───────────
+
         .route(
             "/docs",
             get(|| async {
@@ -464,7 +434,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }))
             }),
         )
-        // ── Real-Time SSE Multi-Channel Broadcast ─────────────────────────────
+
         .nest(
             "/events",
             Router::new()
@@ -496,7 +466,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                     }),
                 ),
         )
-        // ── Webhook Signature Verifier Demo ───────────────────────────────────
+
         .route(
             "/webhooks/payment",
             post(|headers: HeaderMap, body: Bytes| async move {
@@ -534,7 +504,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 )
             }),
         )
-        // ── W3C Server-Sent Events (SSE) AI Streaming Demo ────────────────────
+
         .route(
             "/api/stream",
             get(|last_id: LastEventId| async move {
@@ -550,7 +520,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 sse(futures_util::stream::iter(chunks))
             }),
         )
-        // ── W3C Client Hints Demo ─────────────────────────────────────────────
+
         .route(
             "/api/device-info",
             get(|hints: ClientHints| async move {
@@ -565,7 +535,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
             })
             .layer(axum::middleware::from_fn(syathir::http::client_hints_middleware)),
         )
-        // ── RFC 8470 TLS 1.3 0-RTT Anti-Replay Demo ───────────────────────────
+
         .route(
             "/api/protected-order",
             post(|| async {
@@ -573,7 +543,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
             })
             .layer(axum::middleware::from_fn(syathir::http::early_data_middleware)),
         )
-        // ── CNCF CloudEvents 1.0 Demo ─────────────────────────────────────────
+
         .route(
             "/api/cloudevents",
             get(|| async {
@@ -586,7 +556,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 (StatusCode::OK, Json(event))
             }),
         )
-        // ── RFC 8288 Link Pagination Demo ─────────────────────────────────────
+
         .route(
             "/api/items",
             get(|q: PaginationParams| async move {
@@ -595,7 +565,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 paged.into_response_with_link("https://syathir.dev/api/items")
             }),
         )
-        // ── RFC 9457 Problem Details Demo ─────────────────────────────────────
+
         .route(
             "/api/problem-demo",
             get(|| async {
@@ -604,7 +574,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                     .with_invalid_param("email", "must be a valid email format")
             }),
         )
-        // ── RFC 9111 HTTP Caching & SWR Demo ──────────────────────────────────
+
         .route(
             "/api/cached",
             get(|| async {
@@ -620,7 +590,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                     .with_vary(&["Accept-Encoding", "Origin"])
             }),
         )
-        // ── Standard Webhooks Demo (standardwebhooks.com) ─────────────────────
+
         .route(
             "/api/webhooks/standard",
             post(|headers: HeaderMap, body: Bytes| async move {
@@ -645,7 +615,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // ── RFC 9211 Cache-Status Demo ────────────────────────────────────────
+
         .route(
             "/api/cache-status-demo",
             get(|| async {
@@ -656,7 +626,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                     .with_cache_status(CacheStatus::hit("syathir-cache").ttl(3600))
             }),
         )
-        // ── RFC 9209 Proxy-Status Demo ────────────────────────────────────────
+
         .route(
             "/api/gateway-fail",
             get(|| async {
@@ -672,9 +642,9 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                     )
             }),
         )
-        // ── W3C Reporting API Demo ────────────────────────────────────────────
+
         .route("/reports", post(browser_reports_handler))
-        // ── RFC 9562 UUIDv7 Demo ──────────────────────────────────────────────
+
         .route(
             "/api/uuid7-demo",
             get(|| async {
@@ -683,7 +653,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 (StatusCode::OK, Json(serde_json::json!({ "id": id.to_string(), "timestamp_ms": ts })))
             }),
         )
-        // ── RFC 9421 HTTP Message Signatures Demo ─────────────────────────────
+
         .route(
             "/api/signed-transfer",
             post(|headers: HeaderMap| async move {
@@ -706,7 +676,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 }
             }),
         )
-        // ── RFC 9440 Client-Cert mTLS Gateway Header Demo ─────────────────────
+
         .route(
             "/api/mtls-protected",
             get(|RequireClientCert(cert): RequireClientCert| async move {
@@ -717,7 +687,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 })))
             }),
         )
-        // ── RFC 8941 & RFC 9651 Structured Fields for HTTP Demo ───────────────
+
         .route(
             "/api/sfv-demo",
             get(|| async move {
@@ -730,8 +700,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 })))
             }),
         )
-        // ── Mount Catalog Bounded Context ─────────────────────────────────────
-        // Zero-argument — CatalogModule resolves Db/Cache/EventBus from App
+
         .module(&CatalogModule::default());
 
     (app, context)

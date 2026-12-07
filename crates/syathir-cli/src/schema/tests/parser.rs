@@ -72,7 +72,7 @@ fn test_parser_ergonomic_sugars() {
 
     let article = &schema.models[0];
     assert_eq!(article.name, "Article");
-    // Fields: id, title, content, created_at, updated_at, deleted_at
+
     assert_eq!(article.fields.len(), 6);
 
     let id_field = &article.fields[0];
@@ -163,7 +163,7 @@ fn test_parser_composite_keys_m2m_and_rich_types() {
     let rp = &schema.models[2];
     assert_eq!(rp.primary_keys, vec!["role_id", "permission_id"]);
     assert_eq!(rp.fields.len(), 7);
-    assert_eq!(rp.fields[0].references().unwrap().target_field, "id"); // shorthand reference
+    assert_eq!(rp.fields[0].references().unwrap().target_field, "id");
     assert_eq!(rp.fields[2].field_type, FieldType::Json);
     assert_eq!(rp.fields[3].field_type, FieldType::Bytes);
     assert_eq!(rp.fields[4].field_type, FieldType::Double);

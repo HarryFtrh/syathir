@@ -1,5 +1,3 @@
-//! In-memory concurrent cache driver.
-
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -9,14 +7,13 @@ use syathir_core::Result;
 
 use crate::cache::driver::CacheDriver;
 
-/// Concurrent in-memory cache driver with per-item TTL expiration.
 #[derive(Clone, Default)]
 pub struct MemoryDriver {
     store: Arc<RwLock<HashMap<String, (String, Instant)>>>,
 }
 
 impl MemoryDriver {
-    /// Create a new in-memory cache driver.
+
     pub fn new() -> Self {
         Self::default()
     }

@@ -1,11 +1,8 @@
-//! Testing fake for Syathir Notifications.
-
 use std::sync::Arc;
 use crate::notify::channels::MemoryDatabase;
 use crate::notify::notification::DatabaseNotification;
 use crate::notify::notifier::Notifier;
 
-/// Notification fake recording sent notifications for assertions.
 #[derive(Clone, Default)]
 pub struct NotifierFake {
     db: Arc<MemoryDatabase>,
@@ -18,22 +15,18 @@ impl NotifierFake {
         }
     }
 
-    /// Build a configured [`Notifier`] wired to this fake.
     pub fn notifier(&self) -> Notifier {
         Notifier::new().with_database(self.db.clone())
     }
 
-    /// Retrieve all notifications delivered to the database channel.
     pub async fn notifications_for(&self, notifiable_key: &str) -> Vec<DatabaseNotification> {
         self.db.for_user(notifiable_key).await
     }
 
-    /// Total count of notifications sent across all recipients.
     pub async fn count(&self, notifiable_key: &str) -> usize {
         self.db.for_user(notifiable_key).await.len()
     }
 
-    /// Assert that at least one notification was sent to a specific notifiable.
     pub async fn assert_sent_to(&self, notifiable_key: &str) {
         let items = self.db.for_user(notifiable_key).await;
         assert!(
@@ -43,7 +36,6 @@ impl NotifierFake {
         );
     }
 
-    /// Assert that exactly `times` notifications were sent to a specific notifiable.
     pub async fn assert_sent_times(&self, notifiable_key: &str, times: usize) {
         let items = self.db.for_user(notifiable_key).await;
         assert_eq!(
@@ -53,7 +45,6 @@ impl NotifierFake {
         );
     }
 
-    /// Assert that no notifications were sent to the given recipient.
     pub async fn assert_nothing_sent_to(&self, notifiable_key: &str) {
         let count = self.count(notifiable_key).await;
         assert_eq!(

@@ -1,14 +1,9 @@
-//! Testing fake for Syathir Queue.
-//!
-//! Allows assertions on dispatched jobs without executing them.
-
 use async_trait::async_trait;
 use std::sync::{Arc, Mutex};
 use syathir_core::Result;
 
 use crate::queue::traits::{Job, Queue, QueueStats};
 
-/// A recorded job dispatch inside [`QueueFake`].
 #[derive(Clone, Debug)]
 pub struct DispatchedJob {
     pub name: String,
@@ -16,7 +11,6 @@ pub struct DispatchedJob {
     pub payload: String,
 }
 
-/// In-memory queue fake that captures dispatched jobs for testing assertions.
 #[derive(Clone, Default)]
 pub struct QueueFake {
     dispatched: Arc<Mutex<Vec<DispatchedJob>>>,
@@ -29,17 +23,14 @@ impl QueueFake {
         }
     }
 
-    /// Retrieve all dispatched jobs recorded by the fake.
     pub fn dispatched_jobs(&self) -> Vec<DispatchedJob> {
         self.dispatched.lock().unwrap().clone()
     }
 
-    /// Total count of dispatched jobs.
     pub fn count(&self) -> usize {
         self.dispatched.lock().unwrap().len()
     }
 
-    /// Assert that at least one job with the given name was pushed.
     pub fn assert_pushed_name(&self, job_name: &str) {
         let jobs = self.dispatched.lock().unwrap();
         assert!(
@@ -50,7 +41,6 @@ impl QueueFake {
         );
     }
 
-    /// Assert that a job with the given name was pushed exactly `times` times.
     pub fn assert_pushed_times_name(&self, job_name: &str, times: usize) {
         let jobs = self.dispatched.lock().unwrap();
         let actual = jobs.iter().filter(|j| j.name == job_name).count();
@@ -61,7 +51,6 @@ impl QueueFake {
         );
     }
 
-    /// Assert that no job with the given name was pushed.
     pub fn assert_not_pushed_name(&self, job_name: &str) {
         let jobs = self.dispatched.lock().unwrap();
         assert!(
@@ -71,7 +60,6 @@ impl QueueFake {
         );
     }
 
-    /// Assert that no jobs were pushed at all.
     pub fn assert_nothing_pushed(&self) {
         let jobs = self.dispatched.lock().unwrap();
         assert!(

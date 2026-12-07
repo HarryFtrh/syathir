@@ -1,14 +1,3 @@
-//! IETF RFC 8470 TLS 1.3 0-RTT Anti-Replay Protection.
-//!
-//! Complies with the official [RFC 8470](https://www.rfc-editor.org/rfc/rfc8470.html) specification.
-//! When TLS 1.3 Early Data (0-RTT) is enabled on edge gateways (Cloudflare, Envoy, Nginx),
-//! requests carry the `Early-Data: 1` header. State-modifying requests (POST, PUT, DELETE, PATCH)
-//! sent in early data are vulnerable to network replay attacks.
-//!
-//! This middleware inspects `Early-Data: 1` and rejects non-safe HTTP methods with
-//! `425 Too Early` and RFC 9457 Problem Details, prompting clients to safely retry after
-//! the TLS handshake completes.
-
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
@@ -18,20 +7,16 @@ use std::convert::Infallible;
 
 use crate::problem::ProblemDetails;
 
-/// Standard IETF RFC 8470 Early-Data header name.
 pub const HEADER_EARLY_DATA: &str = "early-data";
 
-/// Inspect all `Early-Data` header occurrences (RFC 8470) and return `true` if ANY header
-/// or comma-separated token equals `"1"` (prevents `Early-Data: 0` + proxy-appended `Early-Data: 1` bypass).
 fn has_early_data_header(headers: &axum::http::HeaderMap) -> bool {
     headers.get_all(HEADER_EARLY_DATA).iter().any(|val| {
-        val.to_str()
-            .map(|s| s.split(',').any(|tok| tok.trim() == "1"))
-            .unwrap_or(false)
+        val.as_bytes()
+            .split(|&b| b == b',')
+            .any(|tok| tok.trim_ascii() == b"1")
     })
 }
 
-/// Extractor indicating whether the incoming request was transmitted via TLS 1.3 0-RTT early data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EarlyData(pub bool);
 
@@ -49,7 +34,6 @@ where
     }
 }
 
-/// Axum middleware guarding state-modifying endpoints against TLS 1.3 0-RTT replay attacks.
 pub async fn early_data_middleware(req: Request, next: Next) -> Response {
     if has_early_data_header(req.headers()) {
         let method = req.method();
@@ -113,5 +97,23 @@ mod tests {
             res.headers().get("content-type").unwrap(),
             "application/problem+json"
         );
+    }
+
+    #[tokio::test]
+    async fn test_early_data_non_ascii_obs_text_does_not_fail_open() {
+        let app = Router::new()
+            .route("/items", post(|| async { "item created" }))
+            .layer(axum::middleware::from_fn(early_data_middleware));
+
+        let val = axum::http::HeaderValue::from_bytes(b"\x80, 1").unwrap();
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/items")
+            .header(HEADER_EARLY_DATA, val)
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::TOO_EARLY);
     }
 }

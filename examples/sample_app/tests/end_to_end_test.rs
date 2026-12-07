@@ -12,7 +12,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     let app_config = AppConfig::default();
     let (app, context) = build_app(app_config).await;
 
-    // Hook a listener on event_bus to verify domain event dispatch
     let event_received = Arc::new(AtomicBool::new(false));
     let event_received_clone = event_received.clone();
     context.event_bus.listen_fn::<sample_app::modules::catalog::ProductCreatedEvent, _, _>(
@@ -27,7 +26,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         },
     );
 
-    // Verify cross-module contract was registered in app
     use sample_app::modules::catalog::contract::CatalogContract;
     use syathir::module::AppContracts;
     let catalog_contract = app
@@ -36,9 +34,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
 
     let router = app.into_router();
 
-    // -------------------------------------------------------------
-    // 1. HEALTH & DATABASE READINESS PROBE (/readyz automatically added by with_database)
-    // -------------------------------------------------------------
     let res = router
         .clone()
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
@@ -53,13 +48,10 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(ready_res.status(), StatusCode::OK);
 
-    // -------------------------------------------------------------
-    // 2. INPUT VALIDATION & DATABASE PERSISTENCE (Fail on invalid input -> 422)
-    // -------------------------------------------------------------
     let invalid_payload = json!({
-        "name": "x", // too short (min 3)
-        "price": 50,  // too low (min 100)
-        "stock": -5   // negative stock
+        "name": "x",
+        "price": 50,
+        "stock": -5
     });
     let val_res = router
         .clone()
@@ -79,7 +71,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         "Validator must reject invalid input with 422 Unprocessable Entity"
     );
 
-    // Valid product creation -> 201 Created and persists to SQLite
     let valid_payload = json!({
         "name": "Mechanical Keyboard",
         "price": 1200000,
@@ -99,13 +90,11 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(create_res.status(), StatusCode::CREATED);
 
-    // Verify domain event was dispatched and caught by the listener
     assert!(
         event_received.load(Ordering::SeqCst),
         "Domain EventBus must have dispatched and processed the event"
     );
 
-    // Cross-module CatalogContract verification
     let product_summary = catalog_contract.get_product(1).await;
     assert!(product_summary.is_some(), "Product with id 1 must exist via CatalogContract");
     let summary = product_summary.unwrap();
@@ -116,9 +105,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     let stock = catalog_contract.check_stock(1).await;
     assert_eq!(stock, 15, "CatalogContract::check_stock must return 15");
 
-    // -------------------------------------------------------------
-    // 3. CACHE-ASIDE PERSISTENCE & RETRIEVAL
-    // -------------------------------------------------------------
     let list_res = router
         .clone()
         .oneshot(
@@ -137,9 +123,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert_eq!(body_json["status"], "success");
     assert_eq!(body_json["data"][0]["name"], "Mechanical Keyboard");
 
-    // -------------------------------------------------------------
-    // 4. ASYNCHRONOUS JOB QUEUE
-    // -------------------------------------------------------------
     let queue_payload = json!({
         "action": "ORDER_PLACED_AUDIT",
         "target_id": 9999
@@ -159,15 +142,11 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert_eq!(q_res.status(), StatusCode::ACCEPTED);
     assert_eq!(context.queue.len().await, 1);
 
-    // Pop and handle job via worker abstraction
     let job = context.queue.pop().await.unwrap().expect("Job should exist in queue");
     assert_eq!(job.job_name(), "process_audit");
     job.handle().await.expect("Job execution should succeed");
     assert_eq!(context.queue.len().await, 0);
 
-    // -------------------------------------------------------------
-    // 5. STORAGE DISK MANAGER (PUT / GET / INTEGRITY)
-    // -------------------------------------------------------------
     let file_content = "Syathir Enterprise File Storage Content 2026";
     let store_res = router
         .clone()
@@ -198,9 +177,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&file_bytes), file_content);
 
-    // -------------------------------------------------------------
-    // 6. ENTERPRISE AUTHENTICATION & FAIL-CLOSED TOKEN REVOCATION
-    // -------------------------------------------------------------
     let login_payload = json!({
         "email": "admin@syathir.dev",
         "password": "secret123"
@@ -227,7 +203,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .as_str()
         .expect("Token string required");
 
-    // Authenticated request to /auth/me
     let me_res = router
         .clone()
         .oneshot(
@@ -241,7 +216,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(me_res.status(), StatusCode::OK);
 
-    // Logout
     let logout_res = router
         .clone()
         .oneshot(
@@ -256,7 +230,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(logout_res.status(), StatusCode::OK);
 
-    // Revocation Fail-Closed check: accessing /auth/me with revoked token MUST return 401
     let unauth_res = router
         .clone()
         .oneshot(
@@ -270,9 +243,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
 
-    // -------------------------------------------------------------
-    // 7. RATE LIMITING MIDDLEWARE (Limit: 2 per minute)
-    // -------------------------------------------------------------
     let req1 = router
         .clone()
         .oneshot(Request::builder().uri("/limited/action").body(Body::empty()).unwrap())
@@ -299,9 +269,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     );
     assert!(req3.headers().contains_key("x-ratelimit-limit"));
 
-    // -------------------------------------------------------------
-    // 8. IDEMPOTENCY MIDDLEWARE (Duplicate requests replay cached response)
-    // -------------------------------------------------------------
     let idem_req1 = router
         .clone()
         .oneshot(
@@ -339,9 +306,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         "Duplicate request must return cached idempotency status"
     );
 
-    // -------------------------------------------------------------
-    // 9. INTERNATIONALIZATION (i18n)
-    // -------------------------------------------------------------
     let i18n_en = router
         .clone()
         .oneshot(
@@ -376,9 +340,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     let id_json: serde_json::Value = serde_json::from_slice(&id_bytes).unwrap();
     assert_eq!(id_json["greeting"], "Selamat datang di Syathir!");
 
-    // -------------------------------------------------------------
-    // 10. INTERACTIVE OPENAPI DOCUMENTATION (SCALAR & SWAGGER UI)
-    // -------------------------------------------------------------
     let docs_res = router
         .clone()
         .oneshot(Request::builder().uri("/docs").body(Body::empty()).unwrap())
@@ -399,9 +360,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     let swagger_html = String::from_utf8_lossy(&swagger_bytes);
     assert!(swagger_html.contains("swagger-ui-dist"));
 
-    // -------------------------------------------------------------
-    // 11. REAL-TIME MULTI-CHANNEL SSE BROADCAST ENGINE
-    // -------------------------------------------------------------
     let publish_payload = json!({
         "event": "order.created",
         "data": { "order_id": 8801, "total": 1499000 }
@@ -420,16 +378,12 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(publish_res.status(), StatusCode::OK);
 
-    // -------------------------------------------------------------
-    // 12. WEBHOOK SIGNATURE VERIFICATION WITH REPLAY PROTECTION
-    // -------------------------------------------------------------
     let webhook_body = b"{\"event\":\"payment.success\",\"order_id\":8801}";
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
 
-    // Invalid signature -> 401 Unauthorized
     let unauth_webhook = router
         .clone()
         .oneshot(
@@ -445,7 +399,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(unauth_webhook.status(), StatusCode::UNAUTHORIZED);
 
-    // Valid HMAC calculation -> 200 OK
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
     let mut mac = Hmac::<Sha256>::new_from_slice(b"secret_webhook_key_2026").unwrap();
@@ -471,9 +424,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(auth_webhook.status(), StatusCode::OK);
 
-    // -------------------------------------------------------------
-    // 13. BATCH QUEUE ENQUEUEING & UNIFIED QUEUE STATS
-    // -------------------------------------------------------------
     let batch_jobs = json!([
         { "action": "batch_index_1", "target_id": 101 },
         { "action": "batch_index_2", "target_id": 102 },
@@ -514,9 +464,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         "Pending queue count must reflect batch enqueueing"
     );
 
-    // -------------------------------------------------------------
-    // 14. QUEUED EMAIL DISPATCHING
-    // -------------------------------------------------------------
     let mail_payload = json!({
         "to": "dev@syathir.enterprise",
         "subject": "System Verification Complete",
@@ -536,9 +483,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(mail_res.status(), StatusCode::ACCEPTED);
 
-    // -------------------------------------------------------------
-    // 15. CHUNKED STREAMING STORAGE DOWNLOADS
-    // -------------------------------------------------------------
     let test_content = b"Chunked streaming storage download payload verification 2026";
     let put_res = router
         .clone()
@@ -579,7 +523,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(streamed_bytes.as_ref(), test_content);
 
-    // Stream download non-existent -> 404
     let not_found_stream = router
         .clone()
         .oneshot(
@@ -593,9 +536,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(not_found_stream.status(), StatusCode::NOT_FOUND);
 
-    // -------------------------------------------------------------
-    // 16. PERSISTENT DATABASE TOKEN STORE VERIFICATION
-    // -------------------------------------------------------------
     use syathir::auth::DatabaseTokenStore;
     use syathir::auth::TokenStore;
     let db_token_store = DatabaseTokenStore::new(Arc::new(context.db.conn.clone()));
@@ -634,10 +574,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         "Revoked token must return None on subsequent validation"
     );
 
-    // -------------------------------------------------------------
-    // 25. GLOBAL WEB STANDARDS E2E VERIFICATION (W3C, RFC, CNCF)
-    // -------------------------------------------------------------
-    // A. W3C Server-Sent Events (SSE) streaming verification
     let sse_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/stream").body(Body::empty()).unwrap())
@@ -653,7 +589,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         "no"
     );
 
-    // B. CNCF CloudEvents 1.0 verification
     let ce_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/cloudevents").body(Body::empty()).unwrap())
@@ -667,7 +602,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert_eq!(ce_body["source"], "/services/catalog");
     assert_eq!(ce_body["type"], "com.syathir.catalog.product.viewed");
 
-    // C. RFC 8288 Link pagination verification
     let paged_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/items?page=2&per_page=10").body(Body::empty()).unwrap())
@@ -680,7 +614,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert!(link_hdr.contains("rel=\"next\""));
     assert!(link_hdr.contains("rel=\"last\""));
 
-    // D. RFC 9457 Problem Details verification
     let prob_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/problem-demo").body(Body::empty()).unwrap())
@@ -697,7 +630,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert_eq!(prob_body["title"], "Unprocessable Content");
     assert_eq!(prob_body["invalid_params"][0]["name"], "email");
 
-    // E. W3C Clear-Site-Data on logout verification
     let logout_res = router
         .clone()
         .oneshot(
@@ -715,8 +647,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         "\"cache\", \"cookies\", \"storage\""
     );
 
-    // ── 26. Modern Standards Round 2: Caching, Standard Webhooks, Health & Security ─
-    // A. RFC 9111 HTTP Caching & SWR
     let cache_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/cached").body(Body::empty()).unwrap())
@@ -731,7 +661,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert!(vary_hdr.contains("Accept-Encoding"));
     assert!(vary_hdr.contains("Origin"));
 
-    // B. Standard Webhooks (standardwebhooks.com) verification
     let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
     let msg_id = "msg_test_round2_999";
     let payload = br#"{"order_id":"ORD-999","paid":true}"#;
@@ -757,7 +686,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(wh_res.status(), StatusCode::OK);
 
-    // C. Modern Browser Security Headers & Alt-Svc
     let sec_res = router
         .clone()
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
@@ -769,7 +697,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert_eq!(hdrs.get("alt-svc").unwrap(), "h3=\":443\"; ma=86400");
     assert!(hdrs.get("permissions-policy").unwrap().to_str().unwrap().contains("camera=()"));
 
-    // D. IETF application/health+json probe
     let health_res = router
         .clone()
         .oneshot(Request::builder().uri("/health/live").body(Body::empty()).unwrap())
@@ -784,8 +711,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap()
         .contains("application/health+json"));
 
-    // ── 27. Modern Standards Round 3: RateLimit, SSE Last-Event-ID, Early-Data & Client Hints ─
-    // A. W3C SSE Last-Event-ID resume verification
     let sse_resume_res = router
         .clone()
         .oneshot(
@@ -802,7 +727,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     let sse_resume_text = String::from_utf8(sse_resume_bytes.to_vec()).unwrap();
     assert!(sse_resume_text.contains("resumed from tok_previous_99"));
 
-    // B. RFC 8470 TLS 1.3 0-RTT Anti-Replay (Early-Data: 1 on POST rejected with 425)
     let early_res = router
         .clone()
         .oneshot(
@@ -821,7 +745,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         "application/problem+json"
     );
 
-    // C. W3C Client Hints (Accept-CH & ClientHints extractor)
     let hints_res = router
         .clone()
         .oneshot(
@@ -844,7 +767,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert_eq!(hints_body["is_mobile"], true);
     assert_eq!(hints_body["platform"], "Android");
 
-    // D. Auth failure emits RFC 9457 application/problem+json
     let failed_auth_res = router
         .clone()
         .oneshot(
@@ -863,8 +785,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         "application/problem+json"
     );
 
-    // ── 28. Modern Standards Round 4: Introspection, Cache-Status, Proxy-Status, Reporting API
-    // A. RFC 7662 OAuth 2.0 Token Introspection (requires caller authentication; unauthenticated probes return 401)
     let introspect_res = router
         .clone()
         .oneshot(
@@ -879,7 +799,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(introspect_res.status(), StatusCode::UNAUTHORIZED);
 
-    // B. RFC 9211 Cache-Status Header
     let cs_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/cache-status-demo").body(Body::empty()).unwrap())
@@ -890,7 +809,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert!(cs_hdr.contains("syathir-cache; hit"));
     assert!(cs_hdr.contains("ttl=3600"));
 
-    // C. RFC 9209 Proxy-Status Header
     let ps_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/gateway-fail").body(Body::empty()).unwrap())
@@ -901,7 +819,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert!(ps_hdr.contains("syathir; error=connection_refused"));
     assert!(ps_hdr.contains("next-hop=\"10.0.0.8:5432\""));
 
-    // D. W3C Reporting API (application/reports+json)
     let report_payload = json!([{
         "type": "csp-violation",
         "age": 45,
@@ -922,8 +839,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(report_res.status(), StatusCode::NO_CONTENT);
 
-    // ── 29. Modern Standards Round 5: OAuth Discovery, UUIDv7, RFC 9421 Signatures, Queue Trace
-    // A. RFC 8414 OAuth 2.0 Authorization Server Metadata Discovery
     let meta_res = router
         .clone()
         .oneshot(
@@ -942,7 +857,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert!(meta_body["token_endpoint"].as_str().unwrap().contains("/auth/login"));
     assert!(meta_body["introspection_endpoint"].as_str().unwrap().contains("/auth/introspect"));
 
-    // B. RFC 9562 UUIDv7 Time-Ordered Unique Identifier
     let u7_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/uuid7-demo").body(Body::empty()).unwrap())
@@ -955,9 +869,8 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     .unwrap();
     let u7_str = u7_body["id"].as_str().unwrap();
     assert_eq!(u7_str.len(), 36);
-    assert_eq!(&u7_str[14..15], "7"); // Version 7 check
+    assert_eq!(&u7_str[14..15], "7");
 
-    // C. RFC 9421 HTTP Message Signatures (Signature-Input & Signature)
     const SECRET: &[u8] = b"bank_shared_secret_key_2026";
     let (sig_input, sig) = syathir::http::HttpMessageSigner::sign(
         "bank-key-1",
@@ -989,7 +902,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     .unwrap();
     assert_eq!(sig_body["signature_verified"], true);
 
-    // D. W3C Distributed Tracing across Queue JobPayload
     let job_payload = syathir::queue::JobPayload {
         id: "job_trace_test_01".into(),
         name: "test_job".into(),
@@ -1014,8 +926,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     );
     assert_eq!(job_payload.baggage.as_deref(), Some("userId=alice"));
 
-    // ── 30. Modern Standards Round 6: Security.txt, ACME HTTP-01, RFC 9440 Client-Cert, RFC 8941/9651 SFV
-    // A. RFC 9116 security.txt
     let sec_res = router
         .clone()
         .oneshot(
@@ -1035,7 +945,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert!(sec_txt.contains("Expires: 2027-12-31T23:59:59Z"));
     assert!(sec_txt.contains("Preferred-Languages: en, id"));
 
-    // Legacy /security.txt fallback
     let sec_fallback = router
         .clone()
         .oneshot(Request::builder().uri("/security.txt").body(Body::empty()).unwrap())
@@ -1043,7 +952,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(sec_fallback.status(), StatusCode::OK);
 
-    // B. RFC 8555 ACME HTTP-01 Webroot Challenge Responder
     let acme_res = router
         .clone()
         .oneshot(
@@ -1061,7 +969,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     .unwrap();
     assert_eq!(acme_body, "acme-tok-01.key-auth-xyz");
 
-    // Unregistered token should 404
     let acme_404 = router
         .clone()
         .oneshot(
@@ -1074,8 +981,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(acme_404.status(), StatusCode::NOT_FOUND);
 
-    // C. RFC 9440 Client-Cert mTLS Gateway Header
-    // 1. Missing header -> 401 Unauthorized
     let mtls_missing = router
         .clone()
         .oneshot(Request::builder().uri("/api/mtls-protected").body(Body::empty()).unwrap())
@@ -1083,7 +988,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(mtls_missing.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. Valid ASN.1 DER Client-Cert header -> 200 OK
     let mut sample_der = vec![0x30, 0x1a];
     sample_der.extend_from_slice(b"RFC9440-DER-CERT-DATA-SAMP");
     let cert = syathir::http::ClientCert { der_bytes: sample_der };
@@ -1107,7 +1011,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert_eq!(mtls_body["der_len"], 28);
     assert_eq!(mtls_body["pem_prefix"], "-----BEGIN CERTIFICATE-----");
 
-    // D. RFC 8941 & RFC 9651 Structured Fields for HTTP
     let sfv_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/sfv-demo").body(Body::empty()).unwrap())
@@ -1123,7 +1026,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert!(serialized_sfv.contains("source=cloud-gateway"));
     assert!(serialized_sfv.contains("cacheable"));
 
-    // Verify parsing back with SfParser
     let mut parser = syathir::http::SfParser::new(serialized_sfv);
     let parsed_dict = parser.parse_dictionary().unwrap();
     assert_eq!(

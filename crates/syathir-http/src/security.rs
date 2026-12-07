@@ -1,14 +1,8 @@
-//! Reusable OWASP / Cloudflare-grade application security primitives:
-//! - [`escape_html`] for safe HTML output encoding (anti-XSS)
-//! - [`validate_upload_bytes`] & [`safe_upload_headers`] for allowlist + magic-byte upload validation and sandboxed static serving
-//! - [`LoginThrottle`] for sliding-window brute-force login protection
-
 use axum::http::header::{self, HeaderName};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Escapes HTML special characters (`&`, `<`, `>`, `"`, `'`) to prevent XSS when rendering HTML strings.
 pub fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -24,15 +18,12 @@ pub fn escape_html(input: &str) -> String {
     out
 }
 
-/// Result of validating an uploaded file's extension and magic bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidatedUpload {
     pub extension: &'static str,
     pub mime_type: &'static str,
 }
 
-/// Validates an uploaded file against a strict extension allowlist and magic-byte signatures.
-/// Blocks Stored XSS vectors (`.html`, `.svg`, `.js`, etc.) and spoofed/polyglot files.
 pub fn validate_upload_bytes(orig_name: &str, bytes: &[u8]) -> Result<ValidatedUpload, &'static str> {
     if bytes.is_empty() {
         return Err("Uploaded file is empty");
@@ -109,8 +100,6 @@ pub fn validate_upload_bytes(orig_name: &str, bytes: &[u8]) -> Result<ValidatedU
     }
 }
 
-/// Returns hardened response headers for serving user-uploaded files safely:
-/// forces a safe MIME type (never `text/html`, `image/svg+xml`, or JS), `nosniff`, and `CSP: sandbox`.
 pub fn safe_upload_headers(ext: &str) -> [(HeaderName, &'static str); 3] {
     let safe_mime = match ext.to_ascii_lowercase().as_str() {
         "png" => "image/png",
@@ -127,7 +116,6 @@ pub fn safe_upload_headers(ext: &str) -> [(HeaderName, &'static str); 3] {
     ]
 }
 
-/// Sliding-window in-memory brute-force throttle keyed by identifier (e.g. email or IP).
 #[derive(Debug)]
 pub struct LoginThrottle {
     max_failures: usize,
@@ -136,7 +124,7 @@ pub struct LoginThrottle {
 }
 
 impl LoginThrottle {
-    /// Creates a new throttle that blocks after `max_failures` failed attempts within `window`.
+
     pub fn new(max_failures: usize, window: Duration) -> Self {
         Self {
             max_failures,
@@ -149,7 +137,6 @@ impl LoginThrottle {
         key.trim().to_ascii_lowercase()
     }
 
-    /// Returns `true` if `key` has reached or exceeded the allowed failure count in the window.
     pub fn is_throttled(&self, key: &str) -> bool {
         let k = Self::normalize(key);
         let mut guard = self.failures.lock().unwrap_or_else(|e| e.into_inner());
@@ -159,7 +146,6 @@ impl LoginThrottle {
         entry.len() >= self.max_failures
     }
 
-    /// Records a failed authentication attempt for `key`.
     pub fn record_failure(&self, key: &str) {
         let k = Self::normalize(key);
         let mut guard = self.failures.lock().unwrap_or_else(|e| e.into_inner());
@@ -169,7 +155,6 @@ impl LoginThrottle {
         entry.push(now);
     }
 
-    /// Clears recorded failures for `key` (call on successful authentication).
     pub fn clear(&self, key: &str) {
         let k = Self::normalize(key);
         let mut guard = self.failures.lock().unwrap_or_else(|e| e.into_inner());

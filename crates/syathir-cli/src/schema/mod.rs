@@ -1,8 +1,3 @@
-//! `.syathir` Schema DSL compiler & code generator.
-//!
-//! Pipeline:
-//!   `schema.syathir` -> Lexer -> Parser -> AST -> Resolver & Validator -> Semantic IR -> Codegen (SQL & Rust)
-
 pub mod ast;
 pub mod codegen;
 pub mod diff;
@@ -26,7 +21,6 @@ use diff::SchemaDiff;
 use ir::Schema;
 use stubs::StubManager;
 
-/// Configuration options for the Syathir schema code generator.
 #[derive(Debug, Clone)]
 pub struct GeneratorOptions {
     pub dialect: String,
@@ -52,7 +46,6 @@ impl Default for GeneratorOptions {
     }
 }
 
-/// Check a schema file for syntactic and semantic correctness, producing a validated Semantic IR.
 pub fn check_schema(schema_path: &Path) -> Result<Schema> {
     if !schema_path.exists() {
         bail!("Schema file not found at {}", schema_path.display());
@@ -63,13 +56,11 @@ pub fn check_schema(schema_path: &Path) -> Result<Schema> {
 
     let file_str = schema_path.display().to_string();
 
-    // 1. Parse syntax into AST
     let ast = parser::parse_str(&content).map_err(|diag| {
         let rendered = diag.with_file(&file_str).render(&content);
         anyhow::anyhow!("Syntax Error:\n{rendered}")
     })?;
 
-    // 2. Resolve identifiers and validate semantics into Semantic IR
     let ir_schema = validate::validate_schema(&ast).map_err(|diagnostics| {
         let mut report = String::new();
         for d in diagnostics {
@@ -82,7 +73,6 @@ pub fn check_schema(schema_path: &Path) -> Result<Schema> {
     Ok(ir_schema)
 }
 
-/// Generate models, migrations, DTOs, resources, controllers, and optional frontend pages using [`GeneratorOptions`].
 pub fn generate_from_schema(
     schema_path: &Path,
     project_root: &Path,
@@ -147,37 +137,31 @@ pub fn generate_from_schema(
             let domain_dir = modules_dir.join(&snake);
             fs::create_dir_all(&domain_dir)?;
 
-            // 1. SQL migration
             let sql = codegen::sql::generate_migration_sql(model, dialect.as_ref());
             let mig_path = migrations_dir.join(format!("{stamp}_create_{plural}_table.sql"));
             fs::write(&mig_path, sql)?;
             generated.push(mig_path);
 
-            // 2. models.rs
             let model_rs = codegen::rust::generate_model_rs(model, &stub_manager, true);
             let model_path = domain_dir.join("models.rs");
             fs::write(&model_path, model_rs)?;
             generated.push(model_path);
 
-            // 3. requests.rs
             let req_content = codegen::rust::generate_combined_requests_rs(model, &stub_manager);
             let req_path = domain_dir.join("requests.rs");
             fs::write(&req_path, req_content)?;
             generated.push(req_path);
 
-            // 4. resources.rs
             let res_rs = codegen::rust::generate_resource_rs(model, &stub_manager, true);
             let res_path = domain_dir.join("resources.rs");
             fs::write(&res_path, res_rs)?;
             generated.push(res_path);
 
-            // 5. controllers.rs
             let ctrl_rs = codegen::rust::generate_controller_rs(model, &stub_manager, true);
             let ctrl_path = domain_dir.join("controllers.rs");
             fs::write(&ctrl_path, ctrl_rs)?;
             generated.push(ctrl_path);
 
-            // 6. mod.rs (Module descriptor)
             let mod_rs = codegen::rust::generate_module_rs(model, &stub_manager);
             let mod_path = domain_dir.join("mod.rs");
             let mod_content = format!(
@@ -191,7 +175,6 @@ pub fn generate_from_schema(
                 model.name
             ));
 
-            // 7. Frontend (Vue 3, Svelte 5, or React)
             if should_generate_frontend {
                 let pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
                 let types_dir = project_root.join("resources/js/types");
@@ -279,7 +262,6 @@ pub fn generate_from_schema(
         return Ok(generated);
     }
 
-    // Legacy flat MVC layout (`--flat`)
     let models_dir = project_root.join("src/models");
     let requests_dir = project_root.join("src/http/requests");
     let resources_dir = project_root.join("src/resources");
@@ -322,20 +304,17 @@ pub fn generate_from_schema(
         let snake = codegen::rust::to_snake(&model.name);
         let plural = codegen::sql::to_snake_plural(&model.name);
 
-        // 1. Generate SQL migration
         let sql = codegen::sql::generate_migration_sql(model, dialect.as_ref());
         let mig_path = migrations_dir.join(format!("{stamp}_create_{plural}_table.sql"));
         fs::write(&mig_path, sql)?;
         generated.push(mig_path);
 
-        // 2. Generate Rust Model
         let model_rs = codegen::rust::generate_model_rs(model, &stub_manager, false);
         let model_path = models_dir.join(format!("{snake}.rs"));
         fs::write(&model_path, model_rs)?;
         generated.push(model_path);
         model_mod_lines.push(format!("pub mod {snake};\npub use {snake}::*;"));
 
-        // 3. Generate Create FormRequest
         let create_req_rs = codegen::rust::generate_create_request_rs(model, &stub_manager);
         let create_req_path = requests_dir.join(format!("create_{snake}_request.rs"));
         fs::write(&create_req_path, create_req_rs)?;
@@ -344,7 +323,6 @@ pub fn generate_from_schema(
             "pub mod create_{snake}_request;\npub use create_{snake}_request::*;"
         ));
 
-        // 4. Generate Update FormRequest
         let update_req_rs = codegen::rust::generate_update_request_rs(model, &stub_manager);
         let update_req_path = requests_dir.join(format!("update_{snake}_request.rs"));
         fs::write(&update_req_path, update_req_rs)?;
@@ -353,7 +331,6 @@ pub fn generate_from_schema(
             "pub mod update_{snake}_request;\npub use update_{snake}_request::*;"
         ));
 
-        // 5. Generate Resource
         let res_rs = codegen::rust::generate_resource_rs(model, &stub_manager, false);
         let res_path = resources_dir.join(format!("{snake}_resource.rs"));
         fs::write(&res_path, res_rs)?;
@@ -362,7 +339,6 @@ pub fn generate_from_schema(
             "pub mod {snake}_resource;\npub use {snake}_resource::*;"
         ));
 
-        // 6. Generate Controller
         let ctrl_rs = codegen::rust::generate_controller_rs(model, &stub_manager, false);
         let ctrl_path = controllers_dir.join(format!("{snake}_controller.rs"));
         fs::write(&ctrl_path, ctrl_rs)?;
@@ -371,7 +347,6 @@ pub fn generate_from_schema(
             "pub mod {snake}_controller;\npub use {snake}_controller::*;"
         ));
 
-        // 7. Generate Factory (if enabled)
         if options.factories {
             let factory_rs = codegen::factory::generate_factory_rs(model, &schema.enums);
             let factory_path = factories_dir.join(format!("{snake}_factory.rs"));
@@ -382,14 +357,12 @@ pub fn generate_from_schema(
             ));
         }
 
-        // 8. Generate Inertia.js Vue 3 or Svelte 5 components (if enabled and not api-only)
         if should_generate_frontend {
             let pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
             let types_dir = project_root.join("resources/js/types");
             fs::create_dir_all(&pages_dir)?;
             fs::create_dir_all(&types_dir)?;
 
-            // Types
             let ts_types = codegen::vue::generate_ts_types(model, &schema.enums, &stub_manager);
             let ts_path = types_dir.join(format!("{snake}.ts"));
             fs::write(&ts_path, ts_types)?;
@@ -426,19 +399,17 @@ pub fn generate_from_schema(
                 fs::write(&form_path, form_svelte)?;
                 generated.push(form_path);
             } else {
-                // Index.vue
+
                 let index_vue = codegen::vue::generate_vue_index(model, &stub_manager);
                 let index_path = pages_dir.join("Index.vue");
                 fs::write(&index_path, index_vue)?;
                 generated.push(index_path);
 
-                // Show.vue
                 let show_vue = codegen::vue::generate_vue_show(model, &stub_manager);
                 let show_path = pages_dir.join("Show.vue");
                 fs::write(&show_path, show_vue)?;
                 generated.push(show_path);
 
-                // Form.vue
                 let form_vue =
                     codegen::vue::generate_vue_form(model, &schema.enums, &stub_manager);
                 let form_path = pages_dir.join("Form.vue");
@@ -448,7 +419,6 @@ pub fn generate_from_schema(
         }
     }
 
-    // Auto-export mod.rs files
     let models_mod_path = models_dir.join("mod.rs");
     fs::write(
         &models_mod_path,
@@ -508,7 +478,6 @@ pub fn generate_from_schema(
         generated.push(factories_mod_path);
     }
 
-    // Optional Flutter / Dart code generation
     if options.flutter || is_flutter_project(project_root) {
         let flutter_base = if project_root.join("mobile/pubspec.yaml").exists() {
             project_root.join("mobile/lib")
@@ -530,7 +499,6 @@ pub fn generate_from_schema(
         fs::create_dir_all(&flutter_services_dir)?;
         fs::create_dir_all(&flutter_screens_dir)?;
 
-        // Core Flutter architecture: ApiClient, TokenStorage, AuthState
         let app_name = project_root
             .file_name()
             .and_then(|n| n.to_str())
@@ -559,19 +527,16 @@ pub fn generate_from_schema(
         for model in &schema.models {
             let snake = codegen::rust::to_snake(&model.name);
 
-            // 1. Dart model
             let model_code = codegen::flutter::generate_dart_model(model);
             let model_path = flutter_models_dir.join(format!("{snake}.dart"));
             fs::write(&model_path, model_code)?;
             generated.push(model_path);
 
-            // 2. Dart API Service
             let service_code = codegen::flutter::generate_dart_service(model);
             let service_path = flutter_services_dir.join(format!("{snake}_service.dart"));
             fs::write(&service_path, service_code)?;
             generated.push(service_path);
 
-            // 3. Flutter Material 3 Screen
             let screen_code = codegen::flutter::generate_flutter_screen(model);
             let screen_path = flutter_screens_dir.join(format!("{snake}_list_screen.dart"));
             fs::write(&screen_path, screen_code)?;
@@ -582,7 +547,6 @@ pub fn generate_from_schema(
     Ok(generated)
 }
 
-/// Detect whether the target project uses Svelte (via `package.json` inspecting `"svelte"`).
 pub fn is_svelte_project(project_root: &Path) -> bool {
     let pkg_path = project_root.join("package.json");
     if let Ok(content) = fs::read_to_string(pkg_path) {
@@ -593,7 +557,6 @@ pub fn is_svelte_project(project_root: &Path) -> bool {
     }
 }
 
-/// Detect whether the target project uses React (via `package.json` inspecting `"react"`).
 pub fn is_react_project(project_root: &Path) -> bool {
     let pkg_path = project_root.join("package.json");
     if let Ok(content) = fs::read_to_string(pkg_path) {
@@ -604,14 +567,12 @@ pub fn is_react_project(project_root: &Path) -> bool {
     }
 }
 
-/// Detect whether the target project has a Flutter/Dart application (via `pubspec.yaml`).
 pub fn is_flutter_project(project_root: &Path) -> bool {
     project_root.join("pubspec.yaml").exists()
         || project_root.join("mobile/pubspec.yaml").exists()
         || project_root.join("flutter/pubspec.yaml").exists()
 }
 
-/// Export OpenAPI 3.1 JSON specification from `schema.syathir`.
 pub fn export_openapi_spec(
     schema_path: &Path,
     title: &str,
@@ -623,8 +584,6 @@ pub fn export_openapi_spec(
     ))
 }
 
-/// Generate incremental migration by diffing current schema against `.syathir.lock`.
-/// Saves the new migration file to `migrations/` and updates `.syathir.lock`.
 pub fn generate_migration_diff(
     schema_path: &Path,
     project_root: &Path,
@@ -672,7 +631,6 @@ pub fn generate_migration_diff(
 
     fs::write(&file_path, sql)?;
 
-    // Update lock file with the new validated schema
     let serialized = serde_json::to_string_pretty(&new_schema)?;
     fs::write(&lock_path, serialized)?;
 

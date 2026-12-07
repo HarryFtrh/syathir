@@ -1,9 +1,6 @@
-//! Testing fake for Syathir Storage disks.
-
 use std::sync::Arc;
 use crate::storage::{Disk, MemoryDisk};
 
-/// In-memory testing fake for storage operations with assertions.
 #[derive(Clone)]
 pub struct StorageFake {
     disk: Disk,
@@ -25,12 +22,10 @@ impl StorageFake {
         }
     }
 
-    /// Retrieve the underlying virtual [`Disk`].
     pub fn disk(&self) -> Disk {
         self.disk.clone()
     }
 
-    /// Assert that a file exists on the virtual disk.
     pub async fn assert_exists(&self, path: &str) {
         let exists = self.disk.exists(path).await.unwrap_or(false);
         assert!(
@@ -40,7 +35,6 @@ impl StorageFake {
         );
     }
 
-    /// Assert that a file does not exist on the virtual disk.
     pub async fn assert_missing(&self, path: &str) {
         let exists = self.disk.exists(path).await.unwrap_or(false);
         assert!(
@@ -50,7 +44,6 @@ impl StorageFake {
         );
     }
 
-    /// Assert that a file has the expected byte length.
     pub async fn assert_size(&self, path: &str, expected_bytes: u64) {
         let actual = self.disk.size(path).await.expect("File does not exist");
         assert_eq!(
@@ -60,7 +53,6 @@ impl StorageFake {
         );
     }
 
-    /// Assert that a file exists and has the expected exact binary content.
     pub async fn assert_stored(&self, path: &str, expected_content: &[u8]) {
         let data = self
             .disk
@@ -75,12 +67,10 @@ impl StorageFake {
         );
     }
 
-    /// Assert that a file exists and matches the expected UTF-8 string content.
     pub async fn assert_stored_str(&self, path: &str, expected_str: &str) {
         self.assert_stored(path, expected_str.as_bytes()).await;
     }
 
-    /// Assert that the virtual storage disk contains zero files.
     pub async fn assert_nothing_stored(&self) {
         let is_empty = self.memory.is_empty().await;
         assert!(
@@ -90,7 +80,6 @@ impl StorageFake {
         );
     }
 
-    /// Assert that exactly `expected` number of files are stored on disk.
     pub async fn assert_stored_count(&self, expected: usize) {
         let count = self.memory.len().await;
         assert_eq!(
@@ -100,7 +89,6 @@ impl StorageFake {
         );
     }
 
-    /// List all currently stored file paths on this virtual disk.
     pub async fn stored_files(&self) -> Vec<String> {
         self.memory.files().await
     }

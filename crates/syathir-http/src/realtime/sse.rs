@@ -1,9 +1,3 @@
-//! W3C Server-Sent Events (SSE) and Generative AI Streaming.
-//!
-//! Complies with the official [W3C Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html)
-//! specification, providing native support for real-time notifications and LLM token streaming
-//! (compatible with OpenAI, Gemini, Claude, and local models).
-
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -15,13 +9,8 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt};
 use serde::Serialize;
 
-/// Standard W3C Server-Sent Events reconnection header.
 pub const HEADER_LAST_EVENT_ID: &str = "last-event-id";
 
-/// Extractor for W3C / WHATWG SSE `Last-Event-ID` request header.
-///
-/// When an SSE connection drops and the client reconnects via EventSource,
-/// the browser transmits `Last-Event-ID: <id>`, allowing the server to replay missed events.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LastEventId(pub Option<String>);
 
@@ -45,7 +34,28 @@ where
     }
 }
 
-/// A single Server-Sent Event message formatted according to W3C SSE standard.
+fn sanitize_sse_field(value: &str) -> String {
+    value
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+        .collect()
+}
+
+fn format_sse_item<E: std::error::Error>(item: Result<SseEvent, E>) -> Result<String, Infallible> {
+    match item {
+        Ok(event) => Ok(event.to_wire_format()),
+        Err(e) => {
+            let err_event = if syathir_core::is_production() {
+                tracing::error!(error = %e, "SSE stream error");
+                SseEvent::comment("error: stream error")
+            } else {
+                SseEvent::comment(format!("error: {e}"))
+            };
+            Ok(err_event.to_wire_format())
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SseEvent {
     data: String,
@@ -56,7 +66,7 @@ pub struct SseEvent {
 }
 
 impl SseEvent {
-    /// Create a new event with raw text data.
+
     pub fn new(data: impl Into<String>) -> Self {
         Self {
             data: data.into(),
@@ -67,15 +77,11 @@ impl SseEvent {
         }
     }
 
-    /// Create an event with JSON-serialized data.
     pub fn json<T: Serialize>(value: &T) -> Result<Self, serde_json::Error> {
         let serialized = serde_json::to_string(value)?;
         Ok(Self::new(serialized))
     }
 
-    /// Create an SSE comment (heartbeat / keep-alive ping).
-    ///
-    /// Comments begin with a colon `:` and are ignored by standard EventSource clients.
     pub fn comment(text: impl Into<String>) -> Self {
         Self {
             data: String::new(),
@@ -86,45 +92,39 @@ impl SseEvent {
         }
     }
 
-    /// Set custom event type (e.g. `event: delta`).
     pub fn event(mut self, event_type: impl Into<String>) -> Self {
         self.event = Some(event_type.into());
         self
     }
 
-    /// Set event ID (e.g. `id: 12345`).
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
         self
     }
 
-    /// Set client reconnection retry delay in milliseconds (e.g. `retry: 5000`).
     pub fn retry(mut self, retry_ms: u64) -> Self {
         self.retry = Some(retry_ms);
         self
     }
 
-    /// Format to wire format string according to W3C specification.
-    ///
-    /// Multi-line data fields are split and prefixed individually with `data: `.
     pub fn to_wire_format(&self) -> String {
         let mut wire = String::new();
 
         if let Some(ref c) = self.comment {
             wire.push_str(": ");
-            wire.push_str(c);
+            wire.push_str(&sanitize_sse_field(c));
             wire.push('\n');
         }
 
         if let Some(ref ev) = self.event {
             wire.push_str("event: ");
-            wire.push_str(ev);
+            wire.push_str(&sanitize_sse_field(ev));
             wire.push('\n');
         }
 
         if let Some(ref id) = self.id {
             wire.push_str("id: ");
-            wire.push_str(id);
+            wire.push_str(&sanitize_sse_field(id));
             wire.push('\n');
         }
 
@@ -133,7 +133,8 @@ impl SseEvent {
         }
 
         if !self.data.is_empty() {
-            for line in self.data.split('\n') {
+            let normalized = self.data.replace("\r\n", "\n").replace('\r', "\n");
+            for line in normalized.split('\n') {
                 wire.push_str("data: ");
                 wire.push_str(line);
                 wire.push('\n');
@@ -145,20 +146,13 @@ impl SseEvent {
     }
 }
 
-/// A streaming HTTP response for Server-Sent Events.
-///
-/// Sets appropriate W3C and reverse-proxy headers:
-/// - `Content-Type: text/event-stream; charset=utf-8`
-/// - `Cache-Control: no-cache, no-transform`
-/// - `Connection: keep-alive`
-/// - `X-Accel-Buffering: no` (disables buffering in Nginx, Envoy, Cloudflare)
 pub struct SseStream<S> {
     stream: S,
     keep_alive_interval: Option<Duration>,
 }
 
 impl<S> SseStream<S> {
-    /// Create a new SSE response from a stream of events.
+
     pub fn new(stream: S) -> Self {
         Self {
             stream,
@@ -166,7 +160,6 @@ impl<S> SseStream<S> {
         }
     }
 
-    /// Configure automatic keep-alive comment pings (`: ping`).
     pub fn keep_alive(mut self, interval: Duration) -> Self {
         self.keep_alive_interval = Some(interval);
         self
@@ -179,15 +172,33 @@ where
     E: std::error::Error + Send + Sync + 'static,
 {
     fn into_response(self) -> Response {
-        let body_stream = self.stream.map(|item| match item {
-            Ok(event) => Ok::<_, Infallible>(event.to_wire_format()),
-            Err(e) => {
-                let err_event = SseEvent::comment(format!("error: {e}"));
-                Ok(err_event.to_wire_format())
-            }
-        });
+        let body = if let Some(interval) = self.keep_alive_interval.filter(|d| !d.is_zero()) {
+            let pinned_stream = Box::pin(self.stream);
+            let mut ticker =
+                tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-        let body = Body::from_stream(body_stream);
+            let body_stream = futures_util::stream::unfold(
+                (pinned_stream, ticker),
+                |(mut stream, mut ticker)| async move {
+                    tokio::select! {
+                        biased;
+                        next_item = stream.next() => {
+                            let item = next_item?;
+                            Some((format_sse_item(item), (stream, ticker)))
+                        }
+                        _ = ticker.tick() => {
+                            let ping = SseEvent::comment("ping").to_wire_format();
+                            Some((Ok::<_, Infallible>(ping), (stream, ticker)))
+                        }
+                    }
+                },
+            );
+            Body::from_stream(body_stream)
+        } else {
+            let body_stream = self.stream.map(format_sse_item);
+            Body::from_stream(body_stream)
+        };
 
         Response::builder()
             .status(StatusCode::OK)
@@ -200,7 +211,6 @@ where
     }
 }
 
-/// Helper function to create an SSE stream response from an infallible stream.
 pub fn sse<S>(stream: S) -> Response
 where
     S: Stream<Item = SseEvent> + Send + 'static,
@@ -301,5 +311,44 @@ mod tests {
         let (mut parts_empty, _) = req_empty.into_parts();
         let extracted_empty = LastEventId::from_request_parts(&mut parts_empty, &()).await.unwrap();
         assert_eq!(extracted_empty.0, None);
+    }
+
+    #[test]
+    fn test_sse_sanitizes_fields_and_splits_bare_cr() {
+        let ev = SseEvent::new("a\rb\r\nc\nd")
+            .event("msg\r\ndata: injected\0")
+            .id("1\r2\n3\0");
+        let wire = ev.to_wire_format();
+        assert!(wire.contains("event: msgdata: injected\n"));
+        assert!(wire.contains("id: 123\n"));
+        assert!(wire.contains("data: a\ndata: b\ndata: c\ndata: d\n\n"));
+
+        let c = SseEvent::comment("ping\r\ndata: evil\0");
+        assert_eq!(c.to_wire_format(), ": pingdata: evil\n\n");
+    }
+
+    #[tokio::test]
+    async fn test_sse_keep_alive_emits_ping_comments() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<SseEvent, std::io::Error>>(4);
+        let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+
+        let response = SseStream::new(stream)
+            .keep_alive(Duration::from_millis(25))
+            .into_response();
+
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(65)).await;
+            let _ = tx.send(Ok(SseEvent::new("done"))).await;
+            drop(tx);
+        });
+
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(text.contains(": ping\n\n"), "expected keep-alive ping, got: {text:?}");
+        assert!(text.contains("data: done\n\n"));
     }
 }

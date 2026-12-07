@@ -1,22 +1,3 @@
-//! Modular monolith — isolate domains in-process, split to services later.
-//!
-//! # Strategy
-//!
-//! 1. **One deployable** app, many **strict modules** (`users`, `orders`, `payments`).
-//! 2. Cross-module calls go only through each module's **`api`** surface.
-//! 3. Internals stay `pub(crate)` / private so modules cannot "nyelonong".
-//! 4. When one domain needs its own scale story: extract that module into a
-//!    standalone service (`syathir split module <name>`) and talk over HTTP/gRPC.
-//!
-//! # Lifecycle
-//!
-//! ```text
-//! register(&mut App)  →  mount routes  →  boot(&App)
-//! ```
-//!
-//! See `docs/ARCHITECTURE.md`.
-
-
 pub use syathir_core::contract::{self, Contract, ContractRejection, DomainEvent, ServiceContract};
 
 use std::sync::Arc;
@@ -24,22 +5,17 @@ use axum::{Extension, Router};
 use syathir_core::{Result, SyathirError};
 use crate::App;
 
-/// Contract binding and resolution extensions on [`App`].
 pub trait AppContracts {
-    /// Bind a contract implementation by trait object or concrete type into both
-    /// the service container and HTTP router extensions.
+
     fn bind_contract<T: ?Sized + Send + Sync + 'static>(self, contract: Arc<T>) -> Self;
 
-    /// Bind a contract from a mutable App reference (ideal for `Module::register`).
     fn provide_contract<T: ?Sized + Send + Sync + 'static>(
         &mut self,
         contract: Arc<T>,
     ) -> &mut Self;
 
-    /// Retrieve a bound contract from the application's service container.
     fn get_contract<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>>;
 
-    /// Require a bound contract, returning a [`SyathirError`] if not registered.
     fn require_contract<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Arc<T>>;
 }
 
@@ -70,51 +46,41 @@ impl AppContracts for App {
     }
 }
 
-/// A bounded context that can mount into the monolith — and later run alone.
 pub trait Module: Send + Sync {
-    /// Stable module id (`"payments"`).
+
     fn name(&self) -> &'static str;
 
-    /// URL prefix when nested in the monolith (`"/payments"`). Empty = root.
     fn prefix(&self) -> &'static str {
         ""
     }
 
-    /// HTTP routes owned by this module. Defaults to an empty router.
     fn routes(&self) -> Router {
         Router::new()
     }
 
-    /// Phase 1 — before routes mount. Provide services, nest extra routers, etc.
     fn register(&self, _app: &mut App) {}
 
-    /// Fallible Phase 1 — override when module registration can fail (e.g., validating config or wiring dependencies).
     fn try_register(&self, app: &mut App) -> syathir_core::Result<()> {
         self.register(app);
         Ok(())
     }
 
-    /// Phase 2 — after this module's routes are mounted.
     fn boot(&self, _app: &App) {}
 
-    /// Fallible Phase 2 — override when module boot can fail.
     fn try_boot(&self, app: &App) -> syathir_core::Result<()> {
         self.boot(app);
         Ok(())
     }
 
-    /// Optional path to this module's SQL migrations directory (e.g. `src/modules/<name>/migrations`).
     fn migrations(&self) -> Option<std::path::PathBuf> {
         None
     }
 
-    /// Declared module dependencies by name. Dependencies will be ordered, registered, and booted before this module.
     fn dependencies(&self) -> Vec<&'static str> {
         Vec::new()
     }
 }
 
-/// Validate that all declared dependencies across the module slice exist.
 pub fn validate_dependencies(modules: &[&dyn Module]) -> syathir_core::Result<()> {
     let names: std::collections::HashSet<&'static str> = modules.iter().map(|m| m.name()).collect();
     for module in modules {
@@ -131,7 +97,6 @@ pub fn validate_dependencies(modules: &[&dyn Module]) -> syathir_core::Result<()
     Ok(())
 }
 
-/// Order modules topologically based on declared dependencies.
 pub fn order_modules_by_dependencies<'a>(
     modules: &[&'a dyn Module],
 ) -> syathir_core::Result<Vec<&'a dyn Module>> {
@@ -194,7 +159,6 @@ pub fn order_modules_by_dependencies<'a>(
     Ok(ordered)
 }
 
-/// Helper to mount a module's router with normalized prefix.
 fn mount_module_router(app: &mut App, module: &dyn Module) {
     let name = module.name();
     let raw_prefix = module.prefix().trim();
@@ -210,7 +174,6 @@ fn mount_module_router(app: &mut App, module: &dyn Module) {
     }
 }
 
-/// Mount a [`Module`] onto an [`App`] (try_register → nest/merge routes → try_boot), propagating any startup error.
 pub fn try_mount(mut app: App, module: &dyn Module) -> syathir_core::Result<App> {
     module.try_register(&mut app)?;
     mount_module_router(&mut app, module);
@@ -218,20 +181,15 @@ pub fn try_mount(mut app: App, module: &dyn Module) -> syathir_core::Result<App>
     Ok(app)
 }
 
-/// Mount many modules using a robust two-phase lifecycle:
-/// - Phase 1: Register all modules and mount their routes in topological dependency order.
-/// - Phase 2: Boot all modules now that all services/contracts are registered.
 pub fn try_mount_all(mut app: App, modules: &[&dyn Module]) -> syathir_core::Result<App> {
     validate_dependencies(modules)?;
     let ordered = order_modules_by_dependencies(modules)?;
 
-    // Phase 1: Register and mount routes for all modules
     for m in &ordered {
         m.try_register(&mut app)?;
         mount_module_router(&mut app, *m);
     }
 
-    // Phase 2: Boot all modules now that all services/contracts are registered
     for m in &ordered {
         m.try_boot(&app)?;
     }
@@ -239,21 +197,18 @@ pub fn try_mount_all(mut app: App, modules: &[&dyn Module]) -> syathir_core::Res
     Ok(app)
 }
 
-/// Mount a [`Module`] onto an [`App`] (register → nest/merge routes → boot).
 pub fn mount(app: App, module: &dyn Module) -> App {
     try_mount(app, module).unwrap_or_else(|e| {
         panic!("Failed to mount module '{}': {e}", module.name())
     })
 }
 
-/// Mount many modules using two-phase mounting.
 pub fn mount_all(app: App, modules: &[&dyn Module]) -> App {
     try_mount_all(app, modules).unwrap_or_else(|e| {
         panic!("Failed to mount modules: {e}")
     })
 }
 
-/// Extension helpers on [`App`].
 pub trait AppModules: Sized {
     fn module(self, module: &dyn Module) -> Self;
     fn modules(self, modules: &[&dyn Module]) -> Self;
@@ -429,9 +384,6 @@ mod tests {
     async fn test_cross_module_contract_communication() {
         use tower::ServiceExt;
 
-        // InventoryModule provides dyn InventoryContract
-        // OrderModule consumes dyn InventoryContract via Contract extractor
-        // Neither module imports the other module's concrete struct!
         let app = App::with_config(Default::default())
             .module(&InventoryModule { stock: 15 })
             .module(&OrderModule);
@@ -461,9 +413,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_two_phase_mounting_allows_forward_contract_resolution_in_boot() {
-        // BootConsumerModule is mounted BEFORE InventoryModule in the array.
-        // In single-pass mount, BootConsumerModule's boot() would fail because InventoryModule hasn't registered yet.
-        // In two-phase mount, all modules register first, then all boot.
+
         let _app = App::with_config(Default::default())
             .modules(&[&BootConsumerModule, &InventoryModule { stock: 77 }]);
     }
@@ -487,13 +437,12 @@ mod tests {
 
     #[test]
     fn test_module_dependency_validation_and_ordering() {
-        // Correct order or reverse order should both sort to: DepA, DepB, DepC
+
         let modules: Vec<&dyn Module> = vec![&DepC, &DepA, &DepB];
         let ordered = order_modules_by_dependencies(&modules).expect("Topological sort succeeds");
         let names: Vec<&'static str> = ordered.iter().map(|m| m.name()).collect();
         assert_eq!(names, vec!["dep_a", "dep_b", "dep_c"]);
 
-        // Missing dependency check
         let missing_dep_modules: Vec<&dyn Module> = vec![&DepB];
         let err = validate_dependencies(&missing_dep_modules).unwrap_err();
         assert!(err.to_string().contains("requires missing dependency module 'dep_a'"));

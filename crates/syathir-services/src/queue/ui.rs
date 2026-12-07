@@ -1,8 +1,3 @@
-//! Syathir Queue Monitor: Queue Monitoring Dashboard and Dead-Letter Queue Inspector.
-//!
-//! Provides a real-time web dashboard for inspecting queue throughput,
-//! in-flight jobs, and managing/retrying failed jobs from the Dead-Letter Queue.
-
 use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -12,7 +7,6 @@ use axum::Router;
 use serde_json::json;
 use crate::queue::{FailedJob, PoolSnapshot, Queue, QueueStats, SupervisorRegistry};
 
-/// Single time-bucket throughput sample for the Queue Monitor sparkline chart.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ThroughputPoint {
     pub label: String,
@@ -20,7 +14,6 @@ pub struct ThroughputPoint {
     pub failed: u64,
 }
 
-/// Shared state for the queue dashboard routes.
 #[derive(Clone)]
 pub struct QueueDashboardState {
     pub queue: Arc<dyn Queue>,
@@ -39,19 +32,16 @@ impl QueueDashboardState {
         }
     }
 
-    /// Attach a [`SupervisorRegistry`] so the dashboard & `/api/stats` display per-pool status.
     pub fn with_supervisor(mut self, registry: SupervisorRegistry) -> Self {
         self.supervisor = Some(registry);
         self
     }
 
-    /// Seed initial historical throughput points for the inline SVG sparkline.
     pub fn with_history(self, points: Vec<ThroughputPoint>) -> Self {
         *self.history.write().unwrap_or_else(|e| e.into_inner()) = points;
         self
     }
 
-    /// Append a new throughput sample (retaining the latest 48 buckets).
     pub fn record_throughput(&self, point: ThroughputPoint) {
         let mut h = self.history.write().unwrap_or_else(|e| e.into_inner());
         if h.len() >= 48 {
@@ -61,7 +51,6 @@ impl QueueDashboardState {
     }
 }
 
-/// Create an Axum router mounted with the complete Queue Monitor Queue Dashboard and APIs.
 pub fn queue_dashboard_routes(state: QueueDashboardState) -> Router {
     Router::new()
         .route("/dashboard", get(dashboard_html_handler))
@@ -76,7 +65,7 @@ fn queue_ui_prod_guard(headers: &axum::http::HeaderMap) -> Option<Response> {
     if !syathir_core::is_production() {
         return None;
     }
-    // In production, require explicit `QUEUE_DASHBOARD_TOKEN` bearer auth (fail-closed 404 if unset).
+
     let expected = std::env::var("QUEUE_DASHBOARD_TOKEN")
         .ok()
         .map(|s| s.trim().to_string())
@@ -87,17 +76,9 @@ fn queue_ui_prod_guard(headers: &axum::http::HeaderMap) -> Option<Response> {
     let provided = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
-        .map(str::trim)
+        .and_then(syathir_core::proxy::extract_bearer_token)
         .unwrap_or("");
-    let ok = provided.len() == expected_token.len()
-        && provided
-            .as_bytes()
-            .iter()
-            .zip(expected_token.as_bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0;
-    if ok {
+    if syathir_core::proxy::constant_time_eq_bytes(provided.as_bytes(), expected_token.as_bytes()) {
         None
     } else {
         Some(
@@ -251,7 +232,6 @@ async fn api_retry_handler(
     }
 }
 
-/// Render modern self-contained HTML for Syathir QueueMonitor Queue Dashboard.
 pub fn render_queue_dashboard_html(
     app_name: &str,
     stats: &QueueStats,
@@ -260,7 +240,6 @@ pub fn render_queue_dashboard_html(
     render_queue_dashboard_html_with_pools(app_name, stats, failed_jobs, &[])
 }
 
-/// Render a zero-dependency inline SVG sparkline of processed vs failed job throughput.
 pub fn render_throughput_sparkline_svg(points: &[ThroughputPoint]) -> String {
     if points.is_empty() {
         return String::new();
@@ -302,7 +281,6 @@ pub fn render_throughput_sparkline_svg(points: &[ThroughputPoint]) -> String {
     )
 }
 
-/// Render Queue Monitor HTML including live per-pool [`WorkerSupervisor`] statuses.
 pub fn render_queue_dashboard_html_with_pools(
     app_name: &str,
     stats: &QueueStats,
@@ -312,7 +290,6 @@ pub fn render_queue_dashboard_html_with_pools(
     render_queue_dashboard_html_full(app_name, stats, failed_jobs, pools, &[])
 }
 
-/// Render Queue Monitor HTML with pools and historical throughput sparkline.
 pub fn render_queue_dashboard_html_full(
     app_name: &str,
     stats: &QueueStats,

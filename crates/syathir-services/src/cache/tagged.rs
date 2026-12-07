@@ -1,8 +1,3 @@
-//! Tagged caching with O(1) tag-versioning invalidation.
-//!
-//! Allows grouping cached items under one or more tags. Invalidation by tag
-//! operates in O(1) constant time without scanning keys in memory or Redis.
-
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -18,7 +13,6 @@ use crate::cache::singleflight::SingleFlight;
 
 const TAG_VERSION_TTL: Duration = Duration::from_secs(365 * 86_400);
 
-/// Scoped cache interface restricted to a set of tags.
 #[derive(Clone)]
 pub struct TaggedCache {
     driver: Arc<dyn CacheDriver>,
@@ -58,7 +52,6 @@ impl TaggedCache {
             return Ok(ver);
         }
 
-        // Initialize version to current timestamp in millis via atomic SETNX (add)
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -91,7 +84,6 @@ impl TaggedCache {
         }
     }
 
-    /// Retrieve a tagged cached value deserialized into `T`.
     pub async fn get<T>(&self, key: &str) -> Result<Option<T>>
     where
         T: DeserializeOwned,
@@ -113,7 +105,6 @@ impl TaggedCache {
         }
     }
 
-    /// Store a tagged value with a strict TTL duration.
     pub async fn set<T>(&self, key: &str, value: &T, ttl: Duration) -> Result<()>
     where
         T: Serialize,
@@ -125,7 +116,6 @@ impl TaggedCache {
         self.driver.set(&full_key, &json, ttl).await
     }
 
-    /// Retrieve if present, otherwise execute `fetcher` and store.
     pub async fn remember<T, F, Fut>(&self, key: &str, ttl: Duration, fetcher: F) -> Result<T>
     where
         T: Serialize + DeserializeOwned + Send + Sync + 'static,
@@ -157,7 +147,6 @@ impl TaggedCache {
         Ok(entry.value)
     }
 
-    /// Stale-While-Revalidate (SWR) cache for tagged items.
     pub async fn flexible<T, F, Fut>(
         &self,
         key: &str,
@@ -173,7 +162,6 @@ impl TaggedCache {
         let total_ttl = fresh_ttl + stale_grace;
         let full_key = self.build_composite_key(key).await?;
 
-        // 1. Check existing entry
         if let Some(json) = self.driver.get(&full_key).await? {
             if let Ok(entry) = serde_json::from_str::<CacheEntry<T>>(&json) {
                 if entry.is_fresh() {
@@ -221,7 +209,6 @@ impl TaggedCache {
             }
         }
 
-        // 2. Cache miss or completely expired
         let driver = self.driver.clone();
         let fk = full_key.clone();
         let res_json = self
@@ -241,13 +228,11 @@ impl TaggedCache {
         Ok(entry.value)
     }
 
-    /// Delete a single tagged key.
     pub async fn forget(&self, key: &str) -> Result<bool> {
         let full_key = self.build_composite_key(key).await?;
         self.driver.delete(&full_key).await
     }
 
-    /// Invalidate ALL items under these tags in O(1) time by bumping the tag versions.
     pub async fn flush(&self) -> Result<()> {
         static FLUSH_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let now_ms = SystemTime::now()

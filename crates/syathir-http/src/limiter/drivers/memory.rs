@@ -1,5 +1,3 @@
-//! In-memory sliding window rate limiter.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,21 +17,18 @@ fn now_millis() -> u64 {
 
 #[derive(Default)]
 struct LimiterState {
-    /// Maps rate-limit key -> `(hit_timestamps_ms, key_window_ms)`.
-    /// Storing each key's own `window_ms` prevents short-window tiers (e.g. 1s)
-    /// from wiping history belonging to longer-window tiers (e.g. 1h) during cleanup.
+
     entries: HashMap<String, (Vec<u64>, u64)>,
     last_cleanup_ms: u64,
 }
 
-/// In-memory sliding window driver backed by thread-safe RwLock.
 #[derive(Clone, Default)]
 pub struct MemoryLimiter {
     storage: Arc<RwLock<LimiterState>>,
 }
 
 impl MemoryLimiter {
-    /// Create a new in-memory rate limiter driver.
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -48,8 +43,6 @@ impl LimiterDriver for MemoryLimiter {
 
         let mut state = self.storage.write().await;
 
-        // Throttle global cleanup to at most once every 5 seconds (avoids O(N) scan on every request >5,000 keys)
-        // and prune each key against its OWN stored window duration.
         const CLEANUP_INTERVAL_MS: u64 = 5_000;
         if state.entries.len() > 5_000
             && (now.saturating_sub(state.last_cleanup_ms) >= CLEANUP_INTERVAL_MS
@@ -62,7 +55,7 @@ impl LimiterDriver for MemoryLimiter {
                 !ts.is_empty()
             });
             if state.entries.len() > 10_000 {
-                // Prioritize evicting keys with fewest hits (not locked out) and oldest timestamp
+
                 let mut candidates: Vec<(String, usize, u64)> = state
                     .entries
                     .iter()
@@ -87,7 +80,6 @@ impl LimiterDriver for MemoryLimiter {
             *stored_window_ms = window_ms;
         }
 
-        // Evict expired hits outside current sliding window
         timestamps.retain(|&ts| ts >= window_start);
 
         let current_count = timestamps.len() as u64;

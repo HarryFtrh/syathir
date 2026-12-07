@@ -1,5 +1,3 @@
-//! Limiter builder and configuration.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,15 +7,13 @@ use syathir_core::Result;
 use crate::limiter::driver::{LimiterDriver, RateLimitStatus};
 use crate::limiter::drivers::MemoryLimiter;
 
-/// Default fallback client identifier if IP extraction cannot determine peer.
 pub const DEFAULT_FALLBACK_CLIENT_KEY: &str =
     syathir_core::config::DEFAULT_RATE_LIMIT_FALLBACK_KEY;
-/// Alias for `DEFAULT_FALLBACK_CLIENT_KEY`.
+
 pub const UNKNOWN_CLIENT_ID: &str = DEFAULT_FALLBACK_CLIENT_KEY;
-/// Default fallback header client identifier when header is missing or empty.
+
 pub const DEFAULT_FALLBACK_HEADER_KEY: &str = "anonymous";
 
-/// Default window intervals.
 pub const WINDOW_PER_SECOND: Duration = Duration::from_secs(1);
 pub const WINDOW_PER_MINUTE: Duration = Duration::from_secs(60);
 pub const WINDOW_PER_HOUR: Duration = Duration::from_secs(3600);
@@ -28,7 +24,6 @@ pub const PER_HOUR: Duration = WINDOW_PER_HOUR;
 
 pub type KeyExtractor = Arc<dyn Fn(&Request) -> String + Send + Sync>;
 
-/// Ergonomic rate limiter configurator and coordinator.
 #[derive(Clone)]
 pub struct Limiter {
     pub(crate) driver: Arc<dyn LimiterDriver>,
@@ -39,7 +34,7 @@ pub struct Limiter {
 }
 
 impl Limiter {
-    /// Create a new limiter with in-memory storage, limit and duration.
+
     pub fn new(limit: u64, window: Duration) -> Self {
         let trusted = syathir_core::default_trusted_proxies();
         Self {
@@ -51,7 +46,6 @@ impl Limiter {
         }
     }
 
-    /// Create a limiter from typed [`syathir_core::config::LimiterConfig`].
     pub fn from_config(config: &syathir_core::config::LimiterConfig) -> Self {
         Self::new(
             config.max as u64,
@@ -59,41 +53,34 @@ impl Limiter {
         )
     }
 
-    /// Rate limit per second.
     pub fn per_second(limit: u64) -> Self {
         Self::new(limit, WINDOW_PER_SECOND)
     }
 
-    /// Rate limit per minute.
     pub fn per_minute(limit: u64) -> Self {
         Self::new(limit, WINDOW_PER_MINUTE)
     }
 
-    /// Rate limit per hour.
     pub fn per_hour(limit: u64) -> Self {
         Self::new(limit, WINDOW_PER_HOUR)
     }
 
-    /// Switch underlying driver (e.g. to Redis).
     pub fn with_driver(mut self, driver: Arc<dyn LimiterDriver>) -> Self {
         self.driver = driver;
         self
     }
 
-    /// Configure list of trusted proxy CIDRs/IPs for secure client IP extraction.
     pub fn with_trusted_proxies(mut self, proxies: Vec<String>) -> Self {
         self.trusted_proxies = proxies.clone();
         self.key_extractor = make_ip_extractor(proxies);
         self
     }
 
-    /// Key by client IP address (verified through trusted proxies).
     pub fn by_ip(mut self) -> Self {
         self.key_extractor = make_ip_extractor(self.trusted_proxies.clone());
         self
     }
 
-    /// Key by specific request header (e.g. `X-API-Key` or `Authorization`).
     pub fn by_header(mut self, header_name: &'static str) -> Self {
         self.key_extractor = Arc::new(move |req: &Request| {
             req.headers()
@@ -105,7 +92,6 @@ impl Limiter {
         self
     }
 
-    /// Key by custom closure.
     pub fn by_key<F>(mut self, extractor: F) -> Self
     where
         F: Fn(&Request) -> String + Send + Sync + 'static,
@@ -114,18 +100,15 @@ impl Limiter {
         self
     }
 
-    /// Evaluate quota manually for an explicit key.
     pub async fn check(&self, key: &str) -> Result<RateLimitStatus> {
         self.driver.hit(key, self.limit, self.window).await
     }
 
-    /// Reset quota manually for an explicit key.
     pub async fn reset(&self, key: &str) -> Result<()> {
         self.driver.reset(key).await
     }
 }
 
-/// Construct an IP extractor closure that validates reverse proxies before trusting forwarding headers.
 pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
     Arc::new(move |req: &Request| {
         let peer_ip = req
@@ -169,7 +152,6 @@ pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
     })
 }
 
-/// A rate limiting tier defining the client identification key, quota limit, and window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RateLimitTier {
     pub key: String,
@@ -201,7 +183,6 @@ impl RateLimitTier {
 
 pub type TierResolver = Arc<dyn Fn(&Request) -> RateLimitTier + Send + Sync>;
 
-/// Multi-tier dynamic rate limiter (e.g. guests vs authenticated users vs premium API tiers).
 #[derive(Clone)]
 pub struct TieredLimiter {
     pub(crate) driver: Arc<dyn LimiterDriver>,

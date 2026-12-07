@@ -1,41 +1,9 @@
-//! Ergonomic HTTP client with fluent request builder and mock testing fake (`Http::fake`).
-//!
-//! Provides a batteries-included HTTP client for external API integrations (Stripe, WhatsApp,
-//! Midtrans, OpenAI, webhooks) with retries, exponential backoff, bearer token injection,
-//! and request mocking for deterministic unit tests without network calls.
-//!
-//! # Example
-//!
-//! ```rust
-//! use syathir_http::client::{HttpClient, HttpResponse};
-//!
-//! # #[tokio::main(flavor = "current_thread")] async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let (client, fake) = HttpClient::fake();
-//! fake.stub(
-//!     "api.stripe.com/*",
-//!     HttpResponse::json(&serde_json::json!({ "id": "ch_123", "status": "succeeded" }), 200),
-//! );
-//!
-//! let res = client
-//!     .post("https://api.stripe.com/v1/charges")
-//!     .with_token("sk_test_123")
-//!     .json(&serde_json::json!({ "amount": 1000 }))
-//!     .send()
-//!     .await?;
-//!
-//! assert_eq!(res.status(), 200);
-//! fake.assert_sent(|req| req.url.contains("stripe") && req.has_header("authorization"));
-//! # Ok(())
-//! # }
-//! ```
-
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use serde::{de::DeserializeOwned, Serialize};
 use thiserror::Error;
 
-/// Errors emitted by [`HttpClient`].
 #[derive(Debug, Error)]
 pub enum HttpClientError {
     #[error("Network error: {0}")]
@@ -48,7 +16,6 @@ pub enum HttpClientError {
     StubNotFound { method: String, url: String },
 }
 
-/// Recorded outgoing HTTP request captured by [`HttpFake`].
 #[derive(Clone, Debug)]
 pub struct RecordedRequest {
     pub method: String,
@@ -58,13 +25,12 @@ pub struct RecordedRequest {
 }
 
 impl RecordedRequest {
-    /// Check if a header exists (case-insensitive).
+
     pub fn has_header(&self, name: &str) -> bool {
         let needle = name.to_ascii_lowercase();
         self.headers.keys().any(|k| k.to_ascii_lowercase() == needle)
     }
 
-    /// Retrieve a header value (case-insensitive).
     pub fn header(&self, name: &str) -> Option<&str> {
         let needle = name.to_ascii_lowercase();
         self.headers
@@ -73,19 +39,16 @@ impl RecordedRequest {
             .map(|(_, v)| v.as_str())
     }
 
-    /// Parse body as JSON.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, HttpClientError> {
         serde_json::from_slice(&self.body)
             .map_err(|e| HttpClientError::Serialization(e.to_string()))
     }
 
-    /// Get body as UTF-8 string.
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).to_string()
     }
 }
 
-/// HTTP response wrapper returned by [`HttpClient`].
 #[derive(Clone, Debug)]
 pub struct HttpResponse {
     status: u16,
@@ -94,7 +57,7 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
-    /// Create a response from status and raw bytes.
+
     pub fn new(status: u16, body: Vec<u8>) -> Self {
         Self {
             status,
@@ -103,7 +66,6 @@ impl HttpResponse {
         }
     }
 
-    /// Create a JSON response.
     pub fn json<T: Serialize>(value: &T, status: u16) -> Self {
         let body = serde_json::to_vec(value).unwrap_or_default();
         let mut headers = HashMap::new();
@@ -115,7 +77,6 @@ impl HttpResponse {
         }
     }
 
-    /// Create a plain text response.
     pub fn text(content: impl Into<String>, status: u16) -> Self {
         let text = content.into();
         let mut headers = HashMap::new();
@@ -127,60 +88,49 @@ impl HttpResponse {
         }
     }
 
-    /// Create an empty response with the given status code.
     pub fn empty(status: u16) -> Self {
         Self::new(status, Vec::new())
     }
 
-    /// Add a header to response.
     pub fn with_header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.insert(key.into().to_ascii_lowercase(), value.into());
         self
     }
 
-    /// Status code of response (e.g. 200, 404, 500).
     pub fn status(&self) -> u16 {
         self.status
     }
 
-    /// Whether response status is 2xx.
     pub fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
 
-    /// Whether response status is 4xx.
     pub fn is_client_error(&self) -> bool {
         (400..500).contains(&self.status)
     }
 
-    /// Whether response status is 5xx.
     pub fn is_server_error(&self) -> bool {
         (500..600).contains(&self.status)
     }
 
-    /// Lookup header (case-insensitive).
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(&name.to_ascii_lowercase()).map(|s| s.as_str())
     }
 
-    /// Parse response body as JSON.
     pub fn json_body<T: DeserializeOwned>(&self) -> Result<T, HttpClientError> {
         serde_json::from_slice(&self.body)
             .map_err(|e| HttpClientError::Serialization(e.to_string()))
     }
 
-    /// Parse response body as text.
     pub fn text_body(&self) -> String {
         String::from_utf8_lossy(&self.body).to_string()
     }
 
-    /// Raw body bytes.
     pub fn bytes(&self) -> &[u8] {
         &self.body
     }
 }
 
-/// Testing fake for intercepting requests and setting up mock responses.
 pub struct HttpFake {
     stubs: RwLock<Vec<(String, HttpResponse)>>,
     recorded: RwLock<Vec<RecordedRequest>>,
@@ -200,13 +150,11 @@ impl HttpFake {
         }
     }
 
-    /// Register a URL pattern stub. Pattern supports simple wildcard `*`.
     pub fn stub(&self, url_pattern: impl Into<String>, response: HttpResponse) {
         let mut guard = self.stubs.write().unwrap_or_else(|e| e.into_inner());
         guard.push((url_pattern.into(), response));
     }
 
-    /// Record a sent request and find matching response.
     fn handle(&self, req: RecordedRequest) -> Result<HttpResponse, HttpClientError> {
         let stubs_guard = self.stubs.read().unwrap_or_else(|e| e.into_inner());
         let mut matched: Option<HttpResponse> = None;
@@ -218,7 +166,6 @@ impl HttpFake {
             }
         }
 
-        // Record request
         let mut rec_guard = self.recorded.write().unwrap_or_else(|e| e.into_inner());
         rec_guard.push(req.clone());
 
@@ -244,12 +191,10 @@ impl HttpFake {
         url == pattern || url.contains(pattern)
     }
 
-    /// Retrieve all recorded outgoing requests.
     pub fn recorded(&self) -> Vec<RecordedRequest> {
         self.recorded.read().unwrap().clone()
     }
 
-    /// Assert that at least one request matching predicate was sent.
     pub fn assert_sent<F>(&self, predicate: F)
     where
         F: Fn(&RecordedRequest) -> bool,
@@ -263,7 +208,6 @@ impl HttpFake {
         );
     }
 
-    /// Assert that exactly `count` requests containing `url_pattern` were sent.
     pub fn assert_sent_times(&self, url_pattern: &str, count: usize) {
         let rec = self.recorded.read().unwrap();
         let matched = rec
@@ -276,12 +220,10 @@ impl HttpFake {
         );
     }
 
-    /// Assert that no requests matching `url_pattern` were sent.
     pub fn assert_not_sent(&self, url_pattern: &str) {
         self.assert_sent_times(url_pattern, 0);
     }
 
-    /// Assert that no requests at all were sent.
     pub fn assert_nothing_sent(&self) {
         let rec = self.recorded.read().unwrap();
         assert!(
@@ -292,7 +234,6 @@ impl HttpFake {
     }
 }
 
-/// Ergonomic HTTP Client with built-in SSRF protection.
 #[derive(Clone)]
 pub struct HttpClient {
     inner: reqwest::Client,
@@ -306,40 +247,16 @@ impl Default for HttpClient {
     }
 }
 
-/// Custom DNS resolver for `reqwest` that validates every resolved IP against
-/// [`syathir_core::proxy::is_private_or_reserved_ip`] at connection time.
-///
-/// Closes both DNS rebinding (TOCTOU) and `302 -> http://169.254.169.254.nip.io/` redirect SSRF
-/// because `reqwest` connects exclusively to the validated IP addresses returned here.
 struct SafeDnsResolver;
 
 impl reqwest::dns::Resolve for SafeDnsResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let addrs = tokio::net::lookup_host((host.as_str(), 0))
+            let addrs = syathir_core::proxy::resolve_safe_host(&host)
                 .await
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
-            let mut safe_addrs: Vec<std::net::SocketAddr> = Vec::new();
-            for sock in addrs {
-                if syathir_core::proxy::is_private_or_reserved_ip(&sock.ip()) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!(
-                            "SSRF protection: host '{host}' resolved to private/reserved IP '{}'",
-                            sock.ip()
-                        ),
-                    )) as Box<dyn std::error::Error + Send + Sync>);
-                }
-                safe_addrs.push(sock);
-            }
-            if safe_addrs.is_empty() {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::AddrNotAvailable,
-                    format!("SSRF protection: host '{host}' resolved to no addresses"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
-            }
-            Ok(Box::new(safe_addrs.into_iter()) as reqwest::dns::Addrs)
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }
@@ -363,7 +280,6 @@ impl HttpClient {
         builder.build().unwrap_or_default()
     }
 
-    /// Create a standard production HTTP client (blocks private/loopback/metadata IPs & unsafe redirects by default).
     pub fn new() -> Self {
         Self {
             inner: Self::build_reqwest(false),
@@ -372,14 +288,12 @@ impl HttpClient {
         }
     }
 
-    /// Explicitly allow requests to loopback/private network addresses (e.g. local dev or internal microservices).
     pub fn allow_private_ips(mut self, allow: bool) -> Self {
         self.allow_private_ips = allow;
         self.inner = Self::build_reqwest(allow);
         self
     }
 
-    /// Create a testing HTTP client bound to a fake recorder.
     pub fn fake() -> (Self, Arc<HttpFake>) {
         let fake = Arc::new(HttpFake::new());
         let client = Self {
@@ -390,33 +304,27 @@ impl HttpClient {
         (client, fake)
     }
 
-    /// Start a GET request.
     pub fn get(&self, url: impl Into<String>) -> RequestBuilder {
         RequestBuilder::new(self.clone(), "GET", url)
     }
 
-    /// Start a POST request.
     pub fn post(&self, url: impl Into<String>) -> RequestBuilder {
         RequestBuilder::new(self.clone(), "POST", url)
     }
 
-    /// Start a PUT request.
     pub fn put(&self, url: impl Into<String>) -> RequestBuilder {
         RequestBuilder::new(self.clone(), "PUT", url)
     }
 
-    /// Start a PATCH request.
     pub fn patch(&self, url: impl Into<String>) -> RequestBuilder {
         RequestBuilder::new(self.clone(), "PATCH", url)
     }
 
-    /// Start a DELETE request.
     pub fn delete(&self, url: impl Into<String>) -> RequestBuilder {
         RequestBuilder::new(self.clone(), "DELETE", url)
     }
 }
 
-/// Fluent HTTP request builder.
 pub struct RequestBuilder {
     client: HttpClient,
     method: String,
@@ -442,12 +350,10 @@ impl RequestBuilder {
         }
     }
 
-    /// Add Bearer Authorization header: `Authorization: Bearer <token>`.
     pub fn with_token(self, token: impl Into<String>) -> Self {
         self.with_header("Authorization", format!("Bearer {}", token.into()))
     }
 
-    /// Add HTTP Basic Authentication header.
     pub fn with_basic_auth(self, username: &str, password: Option<&str>) -> Self {
         use base64::engine::general_purpose::STANDARD as BASE64;
         use base64::Engine;
@@ -457,8 +363,6 @@ impl RequestBuilder {
         self.with_header("Authorization", format!("Basic {encoded}"))
     }
 
-    /// Inject W3C Trace Context headers (`traceparent` and `tracestate`).
-    /// Automatically derives a downstream child span for this outbound HTTP hop.
     pub fn with_w3c_trace(mut self, ctx: &syathir_core::W3cTraceContext) -> Self {
         let child = ctx.child();
         self.headers.insert("traceparent".to_string(), child.to_traceparent());
@@ -469,7 +373,6 @@ impl RequestBuilder {
         self
     }
 
-    /// Inject W3C Baggage header (`baggage: key=val,...`).
     pub fn with_baggage(mut self, baggage: &syathir_core::W3cBaggage) -> Self {
         if !baggage.is_empty() {
             self.headers.insert("baggage".to_string(), baggage.to_header_value());
@@ -477,16 +380,10 @@ impl RequestBuilder {
         self
     }
 
-    /// Inject standard `Idempotency-Key` header (IETF draft standard).
     pub fn with_idempotency_key(self, key: impl Into<String>) -> Self {
         self.with_header("Idempotency-Key", key.into())
     }
 
-    /// Inject RFC 9218 HTTP Extensible Prioritization Scheme `Priority` header.
-    ///
-    /// Urgency `u` is an integer between 0 (highest) and 7 (lowest).
-    /// Incremental `i` indicates whether the response can be processed incrementally.
-    /// Example header: `Priority: u=1, i`
     pub fn with_priority(self, urgency: u8, incremental: bool) -> Self {
         let u = urgency.min(7);
         let val = if incremental {
@@ -497,33 +394,28 @@ impl RequestBuilder {
         self.with_header("Priority", val)
     }
 
-    /// Add a request header.
     pub fn with_header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.insert(key.into(), value.into());
         self
     }
 
-    /// Set request timeout.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
     }
 
-    /// Configure automatic retries with delay.
     pub fn retry(mut self, times: usize, delay: Duration) -> Self {
         self.retries = times;
         self.retry_delay = delay;
         self
     }
 
-    /// Append query parameters to the URL.
     pub fn query(mut self, key: &str, val: &str) -> Self {
         let sep = if self.url.contains('?') { '&' } else { '?' };
         self.url = format!("{}{sep}{}={}", self.url, urlencoding::encode(key), urlencoding::encode(val));
         self
     }
 
-    /// Set request body from JSON serializeable value.
     pub fn json<T: Serialize>(mut self, value: &T) -> Self {
         self.headers.insert("Content-Type".to_string(), "application/json".to_string());
         if let Ok(bytes) = serde_json::to_vec(value) {
@@ -532,13 +424,11 @@ impl RequestBuilder {
         self
     }
 
-    /// Set raw byte body.
     pub fn body(mut self, body: Vec<u8>) -> Self {
         self.body = body;
         self
     }
 
-    /// Send the request asynchronously.
     pub async fn send(self) -> Result<HttpResponse, HttpClientError> {
         let mut attempts = 0;
         let max_attempts = 1 + self.retries;
@@ -550,7 +440,7 @@ impl RequestBuilder {
             match result {
                 Ok(resp) if resp.is_success() || attempts >= max_attempts => return Ok(resp),
                 Ok(resp) => {
-                    // Non-success status but attempts remain
+
                     tokio::time::sleep(self.retry_delay).await;
                     if attempts >= max_attempts {
                         return Ok(resp);
@@ -565,7 +455,7 @@ impl RequestBuilder {
     }
 
     async fn execute_once(&self) -> Result<HttpResponse, HttpClientError> {
-        // If testing fake is active, route through fake
+
         if let Some(fake) = &self.client.fake {
             let req = RecordedRequest {
                 method: self.method.clone(),
@@ -576,15 +466,12 @@ impl RequestBuilder {
             return fake.handle(req);
         }
 
-        // SSRF syntax guard before issuing real outbound network requests (DNS resolution
-        // and redirect hops are enforced authoritatively at connect time by `SafeDnsResolver`).
         if !self.client.allow_private_ips {
             if let Err(e) = syathir_core::proxy::validate_outbound_url(&self.url) {
                 return Err(HttpClientError::Network(e.to_string()));
             }
         }
 
-        // Real network call via reqwest
         let method = match self.method.as_str() {
             "GET" => reqwest::Method::GET,
             "POST" => reqwest::Method::POST,
@@ -635,37 +522,31 @@ impl RequestBuilder {
     }
 }
 
-/// Global convenience façade `Http`.
 pub struct Http;
 
 impl Http {
-    /// Start a GET request using default client.
+
     pub fn get(url: impl Into<String>) -> RequestBuilder {
         HttpClient::new().get(url)
     }
 
-    /// Start a POST request using default client.
     pub fn post(url: impl Into<String>) -> RequestBuilder {
         HttpClient::new().post(url)
     }
 
-    /// Start a PUT request using default client.
     pub fn put(url: impl Into<String>) -> RequestBuilder {
         HttpClient::new().put(url)
     }
 
-    /// Start a DELETE request using default client.
     pub fn delete(url: impl Into<String>) -> RequestBuilder {
         HttpClient::new().delete(url)
     }
 
-    /// Create a mocked test client and fake recorder.
     pub fn fake() -> (HttpClient, Arc<HttpFake>) {
         HttpClient::fake()
     }
 }
 
-/// Circuit breaker state for outbound HTTP calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CircuitState {
     Closed,
@@ -679,8 +560,6 @@ struct CircuitInner {
     opened_at: Option<std::time::Instant>,
 }
 
-/// Thread-safe circuit breaker protecting outbound [`HttpClient`] calls against
-/// cascading timeouts when upstream APIs degrade.
 #[derive(Clone)]
 pub struct CircuitBreaker {
     failure_threshold: usize,
@@ -733,7 +612,6 @@ impl CircuitBreaker {
         }
     }
 
-    /// Execute an outbound async call guarded by this circuit breaker.
     pub async fn call<T, E, F>(&self, fut: F) -> std::result::Result<T, String>
     where
         F: std::future::Future<Output = std::result::Result<T, E>>,
@@ -781,7 +659,6 @@ mod tests {
         let val: Value = res.json_body().unwrap();
         assert_eq!(val["id"], 42);
 
-        // Assertions
         fake.assert_sent(|r| r.url.contains("orders") && r.has_header("authorization"));
         fake.assert_sent_times("api.example.com/orders*", 1);
         fake.assert_not_sent("api.stripe.com/*");
@@ -840,11 +717,9 @@ mod tests {
         assert_eq!(cb.state(), CircuitState::Open);
         assert!(!cb.allow());
 
-        // Fast-fails while open
         let blocked = cb.call(async { Ok::<_, &str>(123) }).await.unwrap_err();
         assert!(blocked.contains("Circuit breaker is open"));
 
-        // Recovers to HalfOpen -> Closed after recovery_timeout
         tokio::time::sleep(Duration::from_millis(25)).await;
         assert_eq!(cb.state(), CircuitState::HalfOpen);
         let ok = cb.call(async { Ok::<_, &str>(42) }).await.unwrap();

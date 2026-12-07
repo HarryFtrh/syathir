@@ -1,5 +1,3 @@
-//! Pipeline — pass a value through ordered asynchronous pipes.
-
 use async_trait::async_trait;
 use crate::Result;
 use std::sync::Arc;
@@ -9,7 +7,6 @@ pub trait Pipe<T: Send>: Send + Sync {
     async fn handle(&self, passable: T) -> Result<T>;
 }
 
-/// A pipe adapter created from an async closure or function.
 pub struct FnPipe<F>(pub F);
 
 #[async_trait]
@@ -24,7 +21,6 @@ where
     }
 }
 
-/// Helper constructor to create a pipe from an async closure.
 pub fn pipe_fn<T, F, Fut>(f: F) -> FnPipe<F>
 where
     T: Send + 'static,
@@ -34,7 +30,6 @@ where
     FnPipe(f)
 }
 
-/// Run `passable` through each pipe in order.
 pub struct Pipeline<T> {
     passable: T,
     pipes: Vec<Box<dyn Pipe<T>>>,
@@ -53,13 +48,11 @@ impl<T: Send + 'static> Pipeline<T> {
         self
     }
 
-    /// Add multiple boxed pipes to the pipeline.
     pub fn through_pipes(mut self, mut pipes: Vec<Box<dyn Pipe<T>>>) -> Self {
         self.pipes.append(&mut pipes);
         self
     }
 
-    /// Add an async closure directly as a pipeline step.
     pub fn through_fn<F, Fut>(self, f: F) -> Self
     where
         F: Fn(T) -> Fut + Send + Sync + 'static,
@@ -76,7 +69,6 @@ impl<T: Send + 'static> Pipeline<T> {
         Ok(f(value))
     }
 
-    /// Complete the pipeline using an asynchronous terminal handler.
     pub async fn then_async<R, Fut>(self, f: impl FnOnce(T) -> Fut) -> Result<R>
     where
         Fut: std::future::Future<Output = Result<R>>,
@@ -88,7 +80,6 @@ impl<T: Send + 'static> Pipeline<T> {
         f(value).await
     }
 
-    /// Inspect the passable value without mutating it.
     pub fn tap<F>(self, f: F) -> Self
     where
         F: Fn(&T) + Send + Sync + 'static,
@@ -99,13 +90,11 @@ impl<T: Send + 'static> Pipeline<T> {
         })
     }
 
-    /// Complete the pipeline and return the final processed passable value directly.
     pub async fn then_return(self) -> Result<T> {
         self.then(|val| val).await
     }
 }
 
-/// A reusable collection of pipes that can process multiple values.
 #[derive(Default, Clone)]
 pub struct PipeStack<T> {
     pipes: Vec<Arc<dyn Pipe<T>>>,

@@ -1,28 +1,3 @@
-//! Syathir Cache — generic caching engine with Stale-While-Revalidate (SWR) support.
-//!
-//! Provides `Cache::flexible()` for zero-latency reads with asynchronous
-//! background revalidation, SingleFlight stampede deduplication, and multi-tenant scoping.
-//!
-//! # Example
-//!
-//! ```rust,ignore
-//! use syathir_cache::Cache;
-//! use std::time::Duration;
-//!
-//! let cache = Cache::memory();
-//!
-//! // Generic SWR: fresh for 60s, stale grace for 300s
-//! let products: Vec<Product> = cache.flexible(
-//!     "catalog",
-//!     [Duration::from_secs(60), Duration::from_secs(300)],
-//!     || async {
-//!         // Slow database query
-//!         fetch_products_from_db().await
-//!     }
-//! ).await?;
-//! ```
-
-
 pub mod driver;
 pub mod drivers;
 pub mod entry;
@@ -63,4 +38,3 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Cache {
         ))
     }
 }
-

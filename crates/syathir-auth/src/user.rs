@@ -1,5 +1,3 @@
-//! Authenticatable [`User`] principal and [`Authorizable`] role/permission helpers.
-
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use crate::gate::Gate;
@@ -12,10 +10,6 @@ fn default_true() -> bool {
     true
 }
 
-/// Authenticatable principal for Syathir applications.
-///
-/// Apps map this from their own database models; the token layer stores [`User::id`]
-/// as a subject string via [`crate::TokenStore`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct User {
     pub id: i64,
@@ -42,7 +36,7 @@ impl Default for User {
 }
 
 impl User {
-    /// Create a new user with empty default role (`role = ""`, `is_active = true`).
+
     pub fn new(id: i64, email: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             id,
@@ -111,13 +105,11 @@ impl User {
         self
     }
 
-    /// Stable token subject (`id` as decimal string).
     pub fn subject(&self) -> String {
         self.id.to_string()
     }
 }
 
-/// Trait providing role-based and ability-based authorization checks.
 pub trait Authorizable {
     fn can(&self, gate: &Gate, ability: &str) -> bool;
     fn cannot(&self, gate: &Gate, ability: &str) -> bool {

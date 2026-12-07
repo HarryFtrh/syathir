@@ -1,5 +1,3 @@
-//! Real-time transport & pub/sub primitives: BroadcastHub, SSE, WebSocket, and channel protocol.
-
 pub mod broadcast;
 pub mod presence;
 pub mod protocol;

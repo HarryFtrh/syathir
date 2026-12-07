@@ -1,11 +1,3 @@
-//! Rate Limiting & Abuse Prevention for Syathir Framework.
-//!
-//! Provides:
-//! - Sliding window rate limiting algorithms
-//! - Memory and Redis drivers
-//! - Key extraction by IP, Header, or custom closure
-//! - RFC 6585 compliance (`X-RateLimit-*`, `Retry-After`, `429 Too Many Requests`)
-
 pub mod bucket;
 pub mod driver;
 pub mod drivers;

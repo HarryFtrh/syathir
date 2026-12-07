@@ -1,5 +1,3 @@
-//! In-memory queue driver with lease management and DLQ.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -73,14 +71,12 @@ impl Job for LeasedMemoryJob {
     }
 }
 
-
 #[derive(Clone)]
 struct FailedEnvelope {
     failed_job: FailedJob,
     job: Arc<Box<dyn Job>>,
 }
 
-/// In-process FIFO queue with lease-based acknowledgment, exponential retry policy, and Dead-Letter Queue (DLQ).
 #[derive(Clone)]
 pub struct MemoryQueue {
     inner: Arc<Mutex<VecDeque<JobEnvelope>>>,
@@ -107,13 +103,11 @@ impl MemoryQueue {
         Self::default()
     }
 
-    /// Set maximum DLQ capacity before oldest records are evicted (default: DEFAULT_MAX_DLQ_CAPACITY).
     pub fn with_max_dlq(mut self, capacity: usize) -> Self {
         self.max_dlq_capacity = capacity.max(1);
         self
     }
 
-    /// Drain up to `max` jobs with exponential retry & dead-letter queue support.
     pub async fn drain(&self, max: usize) -> Result<usize> {
         let mut processed = 0;
 
@@ -124,7 +118,6 @@ impl MemoryQueue {
                 break;
             }
 
-            // Find first job ready for processing (available_at_ms <= now)
             let mut found_idx = None;
             for (idx, env) in guard.iter().enumerate() {
                 if env.metadata.available_at_ms <= now {
@@ -206,12 +199,10 @@ impl MemoryQueue {
         Ok(processed)
     }
 
-    /// Number of permanently failed jobs in the DLQ.
     pub async fn dlq_len(&self) -> usize {
         self.dlq.lock().await.len()
     }
 
-    /// List all failed jobs stored in the DLQ.
     pub async fn dlq_items(&self) -> Vec<FailedJob> {
         self.dlq
             .lock()
@@ -221,12 +212,10 @@ impl MemoryQueue {
             .collect()
     }
 
-    /// Clear all permanently failed jobs from the DLQ.
     pub async fn clear_dlq(&self) {
         self.dlq.lock().await.clear();
     }
 
-    /// Prune the DLQ, retaining at most `keep` most recent items.
     pub async fn prune_dlq(&self, keep: usize) {
         let mut dlq = self.dlq.lock().await;
         if dlq.len() > keep {
@@ -235,7 +224,6 @@ impl MemoryQueue {
         }
     }
 
-    /// Check if a unique job ID currently has an active deduplication lock.
     pub async fn is_unique_locked(&self, unique_id: &str) -> bool {
         let now = current_timestamp_ms();
         let mut locks = self.unique_locks.lock().await;
@@ -451,4 +439,3 @@ impl Queue for MemoryQueue {
         Ok(false)
     }
 }
-

@@ -1,23 +1,13 @@
-//! Stub template loader and renderer for Syathir scaffolding and code generation.
-//!
-//! Stubs allow developers to customize generated files without modifying the Syathir compiler.
-//! Precedence order:
-//! 1. Custom stubs directory passed via `--stubs <dir>`
-//! 2. Project local stubs directory: `<project_root>/stubs/`
-//! 3. Built-in default stubs embedded via `include_str!`
-
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-// Vue / Frontend Stubs
 const DEFAULT_INDEX_VUE: &str = include_str!("stubs/vue/Index.vue.stub");
 const DEFAULT_SHOW_VUE: &str = include_str!("stubs/vue/Show.vue.stub");
 const DEFAULT_FORM_VUE: &str = include_str!("stubs/vue/Form.vue.stub");
 const DEFAULT_TYPES_TS: &str = include_str!("stubs/vue/types.ts.stub");
 
-// Rust / Backend Stubs
 const DEFAULT_MODEL_RS: &str = include_str!("stubs/rust/model.rs.stub");
 const DEFAULT_CONTROLLER_RS: &str = include_str!("stubs/rust/controller.rs.stub");
 const DEFAULT_REQUEST_RS: &str = include_str!("stubs/rust/request.rs.stub");
@@ -38,9 +28,8 @@ impl StubManager {
         }
     }
 
-    /// Load a stub by relative path (e.g. "vue/Index.vue.stub" or "rust/model.rs.stub").
     pub fn load_stub(&self, rel_path: &str) -> String {
-        // 1. Check explicitly specified custom directory
+
         if let Some(custom) = &self.custom_dir {
             let p = custom.join(rel_path);
             if p.is_file() {
@@ -50,7 +39,6 @@ impl StubManager {
             }
         }
 
-        // 2. Check project_root/stubs/<rel_path>
         let local_p = self.project_root.join("stubs").join(rel_path);
         if local_p.is_file() {
             if let Ok(content) = fs::read_to_string(&local_p) {
@@ -58,7 +46,6 @@ impl StubManager {
             }
         }
 
-        // 3. Fallback to embedded default
         match rel_path {
             "vue/Index.vue.stub" => DEFAULT_INDEX_VUE.to_string(),
             "vue/Show.vue.stub" => DEFAULT_SHOW_VUE.to_string(),
@@ -73,7 +60,6 @@ impl StubManager {
         }
     }
 
-    /// Render a template string by replacing `{{ Key }}` placeholders with provided values.
     pub fn render(template: &str, vars: &HashMap<&str, String>) -> String {
         let mut output = template.to_string();
         for (key, val) in vars {
@@ -83,7 +69,6 @@ impl StubManager {
         output
     }
 
-    /// Publish default stubs to `<target_dir>/` (usually `<project_root>/stubs`).
     pub fn publish_to(&self, target_dir: &Path, force: bool) -> Result<Vec<PathBuf>> {
         let stubs = [
             ("vue/Index.vue.stub", DEFAULT_INDEX_VUE),

@@ -1,11 +1,6 @@
-//! Safe RFC-4180 CSV Builder with Excel Formula-Injection Neutralization.
-//!
-//! Designed for ERP/BI exports (`Content-Type: text/csv; charset=utf-8` + `Content-Disposition: attachment`).
-
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 
-/// Builds an RFC-4180 compliant CSV document with optional formula-injection protection.
 #[derive(Debug, Clone)]
 pub struct CsvBuilder {
     buf: String,
@@ -19,7 +14,7 @@ impl Default for CsvBuilder {
 }
 
 impl CsvBuilder {
-    /// Creates a new CSV builder with formula-injection neutralization enabled by default.
+
     pub fn new() -> Self {
         Self {
             buf: String::new(),
@@ -27,18 +22,15 @@ impl CsvBuilder {
         }
     }
 
-    /// Toggles neutralization of leading `=`, `+`, `-`, `@`, `\t`, `\r` (prevents Excel CSV injection).
     pub fn neutralize_formulas(mut self, enabled: bool) -> Self {
         self.neutralize_formulas = enabled;
         self
     }
 
-    /// Writes the CSV header row.
     pub fn headers<S: AsRef<str>>(&mut self, cols: &[S]) -> &mut Self {
         self.push_row(cols)
     }
 
-    /// Appends one data row, quoting and escaping every cell per RFC-4180.
     pub fn push_row<S: AsRef<str>>(&mut self, cols: &[S]) -> &mut Self {
         for (i, col) in cols.iter().enumerate() {
             if i > 0 {
@@ -69,18 +61,15 @@ impl CsvBuilder {
         self
     }
 
-    /// Returns the built CSV string.
     pub fn finish(self) -> String {
         self.buf
     }
 
-    /// Converts the CSV into an Axum HTTP download response with safe headers.
     pub fn into_response(self, filename: &str) -> Response {
         csv_response(filename, self.buf)
     }
 }
 
-/// Wraps a CSV payload in an Axum response with `text/csv`, `nosniff`, and `attachment` disposition.
 pub fn csv_response(filename: &str, body: String) -> Response {
     let safe_name: String = filename
         .chars()

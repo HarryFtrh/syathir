@@ -1,5 +1,3 @@
-//! Redis-backed distributed queue driver.
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -62,7 +60,6 @@ impl RedisQueue {
         Ok(c.clone())
     }
 
-    /// Try to initialize RedisQueue from environment (`REDIS_URL`, `QUEUE_NAME`, `QUEUE_PREFIX`).
     pub fn try_from_env() -> Result<Self> {
         let url = std::env::var("REDIS_URL").map_err(|_| {
             SyathirError::Config("REDIS_URL environment variable is required to initialize RedisQueue".into())
@@ -264,7 +261,6 @@ impl RedisQueue {
         }
     }
 
-    /// Acknowledge a leased job in Redis by removing it from the in-flight hash.
     pub async fn ack(&self, id: &str) -> Result<()> {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
@@ -275,7 +271,6 @@ impl RedisQueue {
         Ok(())
     }
 
-    /// Mark a leased Redis job as failed, either re-enqueuing it or moving it to the `{key}:failed` DLQ.
     pub async fn fail(&self, id: &str, error: &str, delay_ms: Option<u64>) -> Result<()> {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
@@ -336,7 +331,6 @@ impl RedisQueue {
         Ok(())
     }
 
-    /// List all permanently failed jobs in the Redis DLQ (`{prefix}:{queue}:failed`).
     pub async fn failed_jobs(&self) -> Result<Vec<FailedJob>> {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
@@ -354,7 +348,6 @@ impl RedisQueue {
         Ok(jobs)
     }
 
-    /// Re-enqueue a permanently failed job from the Redis DLQ back to the active queue with attempts reset.
     pub async fn retry_failed(&self, id: &str) -> Result<bool> {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
@@ -403,7 +396,6 @@ impl RedisQueue {
         Ok(false)
     }
 
-    /// Flush all permanently failed jobs from the Redis DLQ and return the number of removed jobs.
     pub async fn flush_failed(&self) -> Result<u64> {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
@@ -538,4 +530,3 @@ impl Queue for RedisQueue {
         RedisQueue::fail(self, job_id, error, retry_delay_ms).await
     }
 }
-

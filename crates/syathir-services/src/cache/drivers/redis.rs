@@ -1,5 +1,3 @@
-//! Redis distributed cache driver.
-
 use async_trait::async_trait;
 use redis::AsyncCommands;
 use std::sync::Arc;
@@ -9,7 +7,6 @@ use tokio::sync::OnceCell;
 
 use crate::cache::driver::CacheDriver;
 
-/// Distributed Redis cache driver backed by a cached multiplexed async connection.
 #[derive(Clone)]
 pub struct RedisDriver {
     client: redis::Client,
@@ -18,7 +15,7 @@ pub struct RedisDriver {
 }
 
 impl RedisDriver {
-    /// Create a new Redis driver connected to the specified Redis URL (e.g. `"redis://127.0.0.1:6379"`).
+
     pub fn connect(url: &str) -> Result<Self> {
         let client = redis::Client::open(url)
             .map_err(|e| SyathirError::Config(format!("Invalid Redis URL '{url}': {e}")))?;
@@ -29,7 +26,6 @@ impl RedisDriver {
         })
     }
 
-    /// Set an explicit key namespace prefix for this Redis driver.
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();
         self

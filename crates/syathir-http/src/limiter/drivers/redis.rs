@@ -1,5 +1,3 @@
-//! Distributed Redis sliding window rate limiter.
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -15,7 +13,6 @@ fn now_millis() -> u64 {
         .as_millis() as u64
 }
 
-/// Redis-backed distributed rate limiter using atomic Lua script.
 #[derive(Clone)]
 pub struct RedisLimiter {
     client: redis::Client,
@@ -23,11 +20,10 @@ pub struct RedisLimiter {
     prefix: String,
 }
 
-/// Default prefix for Redis rate limiter keys.
 pub const DEFAULT_REDIS_LIMITER_PREFIX: &str = "syathir:ratelimit:";
 
 impl RedisLimiter {
-    /// Connect to Redis instance.
+
     pub fn new(redis_url: &str) -> Result<Self> {
         let client = redis::Client::open(redis_url)
             .map_err(|e| SyathirError::Internal(format!("Redis limiter connection error: {e}")))?;
@@ -39,7 +35,6 @@ impl RedisLimiter {
         })
     }
 
-    /// Set custom prefix for Redis keys.
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();
         self
@@ -73,7 +68,6 @@ impl LimiterDriver for RedisLimiter {
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let member = format!("{now}:{seq}");
 
-        // Atomic Lua script for sliding window in Redis ZSET
         let lua_script = r#"
             local key = KEYS[1]
             local now = tonumber(ARGV[1])

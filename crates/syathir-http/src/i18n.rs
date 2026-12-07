@@ -1,5 +1,3 @@
-//! HTTP locale detection middleware & i18n re-exports for Syathir.
-
 pub use syathir_core::i18n::{
     format_currency, format_int, format_number, parse_accept_language, Locale, Translator,
 };
@@ -9,12 +7,8 @@ use axum::http::{header, HeaderValue};
 use axum::middleware::Next;
 use axum::response::Response;
 
-/// Inspects request query `?lang=...` or `Accept-Language` header and injects `Locale` into request extensions.
-///
-/// Dual-emits RFC 9110 Section 8.7 `Content-Language` and RFC 9110 Section 12.5.5 `Vary: Accept-Language`
-/// on the response to enable standard CDN caching, client content negotiation, and SEO indexing.
 pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
-    // 1. Check query parameter ?lang= (must be <= 16 chars and valid ASCII alphanumeric/hyphen/underscore)
+
     let query_lang = req.uri().query().and_then(|q| {
         q.split('&')
             .filter_map(|pair| pair.split_once('='))
@@ -58,7 +52,6 @@ pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
     req.extensions_mut().insert(Locale(detected.clone()));
     let mut response = next.run(req).await;
 
-    // RFC 9110 Section 8.7: Content-Language
     if let Ok(val) = HeaderValue::from_str(&detected) {
         response
             .headers_mut()
@@ -66,7 +59,6 @@ pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
             .or_insert(val);
     }
 
-    // RFC 9110 Section 12.5.5: Vary Accept-Language
     match response.headers_mut().entry(header::VARY) {
         axum::http::header::Entry::Occupied(mut entry) => {
             if let Ok(existing) = entry.get().to_str() {

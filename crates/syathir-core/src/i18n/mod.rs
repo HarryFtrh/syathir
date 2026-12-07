@@ -1,12 +1,3 @@
-//! Internationalization (i18n) and Localization for Syathir Framework.
-//!
-//! Provides:
-//! - JSON translation catalog with dot-notation support (`auth.failed`)
-//! - Parameter interpolation (`:attribute`, `:min`)
-//! - Pluralization helper (`choice`)
-//! - HTTP locale detection middleware from `Accept-Language` or `?lang=`
-
-
 pub mod format;
 pub mod locale;
 pub mod translator;

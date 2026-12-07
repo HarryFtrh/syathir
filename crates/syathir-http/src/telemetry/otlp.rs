@@ -1,9 +1,3 @@
-//! OpenTelemetry Protocol (OTLP/HTTP JSON v1) trace exporter & subscriber layer.
-//!
-//! Exports structured `tracing` spans using the standard OTLP/HTTP JSON format
-//! (`POST /v1/traces`, `ExportTraceServiceRequest`) compatible with Jaeger, Grafana Tempo,
-//! OpenTelemetry Collector, Honeycomb, and Datadog without heavyweight gRPC dependencies.
-
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,22 +14,21 @@ use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
 
-/// Configuration for the OTLP/HTTP JSON trace exporter.
 #[derive(Debug, Clone)]
 pub struct OtlpConfig {
-    /// Full OTLP HTTP traces endpoint (e.g. `"http://127.0.0.1:4318/v1/traces"`).
+
     pub endpoint: String,
-    /// OpenTelemetry `service.name` resource attribute.
+
     pub service_name: String,
-    /// OpenTelemetry `service.version` resource attribute.
+
     pub service_version: String,
-    /// OpenTelemetry `deployment.environment` resource attribute.
+
     pub environment: String,
-    /// Extra HTTP headers (e.g. `Authorization` or vendor API key headers).
+
     pub headers: HashMap<String, String>,
-    /// Maximum spans buffered before an immediate HTTP batch flush.
+
     pub max_batch_size: usize,
-    /// Periodic flush interval when batch size has not yet been reached.
+
     pub flush_interval: Duration,
 }
 
@@ -54,7 +47,7 @@ impl Default for OtlpConfig {
 }
 
 impl OtlpConfig {
-    /// Create a new OTLP configuration targeting `endpoint` for `service_name`.
+
     pub fn new(endpoint: impl Into<String>, service_name: impl Into<String>) -> Self {
         let raw_endpoint = endpoint.into();
         let normalized = if raw_endpoint.ends_with("/v1/traces") {
@@ -69,10 +62,6 @@ impl OtlpConfig {
         }
     }
 
-    /// Construct `OtlpConfig` from standard OpenTelemetry environment variables if set.
-    ///
-    /// Reads `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`,
-    /// `OTEL_SERVICE_NAME` (or `APP_NAME`), and `APP_ENV`.
     pub fn from_env() -> Option<Self> {
         let endpoint = std::env::var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
             .or_else(|_| std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT"))
@@ -110,30 +99,28 @@ impl OtlpConfig {
     }
 }
 
-/// Captured span record ready for OTLP/HTTP JSON serialization.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OtlpSpanData {
-    /// 32-character lowercase hex W3C Trace ID (128-bit).
+
     pub trace_id: String,
-    /// 16-character lowercase hex Span ID (64-bit).
+
     pub span_id: String,
-    /// Optional 16-character lowercase hex Parent Span ID.
+
     pub parent_span_id: Option<String>,
-    /// Span operation name.
+
     pub name: String,
-    /// Rust module/target where the span originated.
+
     pub target: String,
-    /// Start timestamp in nanoseconds since UNIX epoch.
+
     pub start_time_unix_nano: u128,
-    /// End timestamp in nanoseconds since UNIX epoch.
+
     pub end_time_unix_nano: u128,
-    /// Recorded span key-value attributes.
+
     pub attributes: HashMap<String, String>,
-    /// Whether an error field or status was recorded on this span.
+
     pub is_error: bool,
 }
 
-/// Build an OpenTelemetry `ExportTraceServiceRequest` JSON payload conforming to OTLP/HTTP JSON v1.
 pub fn build_otlp_json_payload(config: &OtlpConfig, spans: &[OtlpSpanData]) -> Value {
     let otlp_spans: Vec<Value> = spans
         .iter()
@@ -153,7 +140,7 @@ pub fn build_otlp_json_payload(config: &OtlpConfig, spans: &[OtlpSpanData]) -> V
                 "value": { "stringValue": s.target }
             }));
 
-            let status_code = if s.is_error { 2 } else { 1 }; // 1 = STATUS_CODE_OK, 2 = STATUS_CODE_ERROR
+            let status_code = if s.is_error { 2 } else { 1 };
             let mut span_obj = serde_json::Map::new();
             span_obj.insert("traceId".to_string(), json!(s.trace_id));
             span_obj.insert("spanId".to_string(), json!(s.span_id));
@@ -161,7 +148,7 @@ pub fn build_otlp_json_payload(config: &OtlpConfig, spans: &[OtlpSpanData]) -> V
                 span_obj.insert("parentSpanId".to_string(), json!(parent));
             }
             span_obj.insert("name".to_string(), json!(s.name));
-            span_obj.insert("kind".to_string(), json!(2)); // SPAN_KIND_SERVER / INTERNAL
+            span_obj.insert("kind".to_string(), json!(2));
             span_obj.insert(
                 "startTimeUnixNano".to_string(),
                 json!(s.start_time_unix_nano.to_string()),
@@ -200,7 +187,6 @@ pub fn build_otlp_json_payload(config: &OtlpConfig, spans: &[OtlpSpanData]) -> V
     })
 }
 
-/// Thread-safe in-memory span buffer for inspecting or asserting exported OTLP spans in tests.
 #[derive(Debug, Clone, Default)]
 pub struct OtlpSpanBuffer {
     spans: Arc<Mutex<Vec<OtlpSpanData>>>,
@@ -314,7 +300,6 @@ fn generate_span_id_hex(id: &Id) -> String {
     format!("{:016x}", mixed.max(1))
 }
 
-/// `tracing_subscriber::Layer` capturing spans and forwarding them to an OTLP exporter or buffer.
 #[derive(Clone)]
 pub struct OtlpLayer {
     sender: Option<mpsc::Sender<OtlpSpanData>>,
@@ -322,7 +307,7 @@ pub struct OtlpLayer {
 }
 
 impl OtlpLayer {
-    /// Create a layer backed by an in-memory [`OtlpSpanBuffer`] (ideal for unit/integration tests).
+
     pub fn with_buffer(buffer: OtlpSpanBuffer) -> Self {
         Self {
             sender: None,
@@ -330,7 +315,6 @@ impl OtlpLayer {
         }
     }
 
-    /// Spawn a background OTLP/HTTP JSON batch exporter on the current Tokio runtime and return its [`OtlpLayer`].
     pub fn spawn_exporter(config: OtlpConfig) -> (Self, OtlpExporterHandle) {
         let (tx, mut rx) = mpsc::channel::<OtlpSpanData>(2048);
         let (flush_tx, mut flush_rx) = mpsc::channel::<tokio::sync::oneshot::Sender<()>>(8);
@@ -391,14 +375,13 @@ impl OtlpLayer {
     }
 }
 
-/// Handle allowing explicit flush of queued OTLP spans before process exit.
 #[derive(Clone)]
 pub struct OtlpExporterHandle {
     flush_tx: mpsc::Sender<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl OtlpExporterHandle {
-    /// Flush all buffered spans to the configured OTLP HTTP collector endpoint.
+
     pub async fn flush(&self) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         if self.flush_tx.send(tx).await.is_ok() {
@@ -432,8 +415,7 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
-        // Ignore internal HTTP/TLS/runtime client spans (reqwest/hyper/h2/rustls) so the
-        // OTLP exporter's own outbound POST requests never create an infinite self-amplifying span loop.
+
         let target = attrs.metadata().target();
         if target.starts_with("reqwest")
             || target.starts_with("hyper")
@@ -570,7 +552,7 @@ mod tests {
         assert_eq!(child_span.name, "db.query");
         assert_eq!(root_span.name, "http.request");
         assert_eq!(root_span.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
-        // Child inherits W3C trace_id and links parent_span_id to root!
+
         assert_eq!(child_span.trace_id, root_span.trace_id);
         assert_eq!(
             child_span.parent_span_id.as_deref(),

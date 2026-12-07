@@ -1,8 +1,3 @@
-//! Compiler diagnostics and error rendering for `.syathir` Schema DSL.
-//!
-//! Provides rustc-grade diagnostics with stable error codes (e.g. `E0203`),
-//! source code pointers, multi-span labels, notes, and actionable help suggestions.
-
 use super::ast::Span;
 use std::fmt;
 
@@ -72,7 +67,6 @@ impl Diagnostic {
         Box::new(self)
     }
 
-    /// Render rustc-grade visual diagnostic snippet with primary span, labels, notes, and help.
     pub fn render(&self, source: &str) -> String {
         let file_name = self.file.as_deref().unwrap_or("schema.syathir");
         let level_name = match self.severity {
@@ -99,7 +93,6 @@ impl Diagnostic {
 
         let lines: Vec<&str> = source.lines().collect();
 
-        // Render primary span line
         if line_idx > 0 && line_idx <= lines.len() {
             let code_line = lines[line_idx - 1];
             out.push_str(&format!("{line_idx:3} | {code_line}\n"));
@@ -126,7 +119,6 @@ impl Diagnostic {
             out.push_str("    |\n");
         }
 
-        // Render secondary labels if they are on different lines
         for label in &self.labels {
             if Some(label.span) == self.primary_span {
                 continue;

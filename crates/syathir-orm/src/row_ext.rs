@@ -1,10 +1,5 @@
-//! Ergonomic typed column extraction for SeaORM [`QueryResult`] rows.
-//!
-//! Eliminates repetitive per-module `fn s(r, col) / fn i(r, col) / fn b(r, col)` helpers.
-
 use crate::driver::QueryResult;
 
-/// Ergonomic column getters on [`sea_orm::QueryResult`].
 pub trait RowExt {
     fn str(&self, col: &str) -> Option<String>;
     fn str_or(&self, col: &str, default: &str) -> String;

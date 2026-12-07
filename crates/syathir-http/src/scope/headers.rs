@@ -1,9 +1,3 @@
-//! Trusted gateway & service-to-service header scope injection without JWT.
-//!
-//! # Security Warning
-//! Only mount these middlewares behind a trusted reverse proxy, API gateway (Kong, Traefik,
-//! Caddy, Envoy), or inside private VPC / service mesh networks where client spoofing is blocked.
-
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
@@ -14,14 +8,10 @@ use super::marker::{
 };
 use syathir_core::scope::IsolationScopes;
 
-/// **Internal service-to-service scope injection middleware.**
-///
-/// Explicit opt-in escape hatch for trusted internal networks. Reads a single header
-/// and injects it as `ScopeContext<M>`.
 pub struct ServiceMeshScope;
 
 impl ServiceMeshScope {
-    /// Inject a scope from a request header into extensions as `ScopeContext<M>`.
+
     pub async fn inject<M: ScopeMarker>(
         mut req: Request,
         next: Next,
@@ -75,34 +65,30 @@ impl ServiceMeshScope {
     }
 }
 
-/// Mapping configuration for trusted reverse proxy / API gateway headers.
 #[derive(Clone, Debug, Default)]
 pub struct TrustedScopeHeaders {
-    /// Pairs of `(header_name, scope_domain_name)`
+
     pub mappings: Vec<(String, String)>,
-    /// Optional explicit list of trusted reverse proxy IP addresses / CIDRs.
+
     pub trusted_proxies: Option<Vec<String>>,
 }
 
 impl TrustedScopeHeaders {
-    /// Create an empty mapping.
+
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Add a mapping from an HTTP header to a scope domain name.
     pub fn add(mut self, header_name: impl Into<String>, scope_name: impl Into<String>) -> Self {
         self.mappings.push((header_name.into(), scope_name.into()));
         self
     }
 
-    /// Set explicit trusted proxies for this middleware.
     pub fn with_trusted_proxies(mut self, proxies: Vec<String>) -> Self {
         self.trusted_proxies = Some(proxies);
         self
     }
 
-    /// Create mappings from pairs of static strings.
     pub fn from_pairs(pairs: &[(&str, &str)]) -> Self {
         let mappings = pairs
             .iter()
@@ -114,12 +100,6 @@ impl TrustedScopeHeaders {
         }
     }
 
-    /// Standard gateway headers convention:
-    /// - `X-Tenant-ID` -> `"tenant"`
-    /// - `X-Location-ID` -> `"location"`
-    /// - `X-Organization-ID` -> `"organization"`
-    /// - `X-Branch-ID` -> `"branch"`
-    /// - `X-Workspace-ID` -> `"workspace"`
     pub fn default_gateway_headers() -> Self {
         Self::from_pairs(&[
             ("X-Tenant-ID", "tenant"),
@@ -131,7 +111,6 @@ impl TrustedScopeHeaders {
     }
 }
 
-/// Middleware that inspects trusted gateway headers and injects matching scope contexts.
 pub async fn trusted_headers_scope_middleware(
     mut req: Request,
     next: Next,

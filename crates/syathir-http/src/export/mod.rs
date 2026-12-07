@@ -1,5 +1,3 @@
-//! Data export & streaming formats: CSV, NDJSON/JSONLines, OpenXML `.xlsx`, and Print/PDF documents.
-
 pub mod csv;
 pub mod document;
 pub mod ndjson;

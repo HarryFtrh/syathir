@@ -1,5 +1,3 @@
-//! Built-in auth HTTP routes — nest under `/auth`.
-
 use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -18,16 +16,6 @@ use crate::session::{
 };
 use crate::{Auth, AuthUser, Credentials, User};
 
-/// Router to nest at `/auth` →
-/// - `POST /auth/login`
-/// - `GET /auth/me`
-/// - `POST /auth/logout`
-/// - `POST /auth/logout-all`
-/// - `POST /auth/forgot-password`
-/// - `POST /auth/reset-password`
-/// - `POST /auth/introspect` (IETF RFC 7662)
-/// - `GET /.well-known/oauth-authorization-server` (IETF RFC 8414)
-/// - `GET /.well-known/jwks.json` (IETF RFC 7517)
 pub fn router() -> Router {
     Router::new()
         .route("/login", post(login))
@@ -44,7 +32,6 @@ pub fn router() -> Router {
         .route("/jwks.json", get(jwks_handler))
 }
 
-/// IETF RFC 8414 OAuth 2.0 Authorization Server Metadata response.
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 pub struct OAuthMetadata {
     pub issuer: String,
@@ -59,7 +46,6 @@ pub struct OAuthMetadata {
     pub token_endpoint_auth_methods_supported: Vec<String>,
 }
 
-/// `GET /.well-known/jwks.json` (IETF RFC 7517 JSON Web Key Set).
 pub async fn jwks_handler(jwks: Option<Extension<Arc<JwksSet>>>) -> Json<JwksSet> {
     match jwks {
         Some(Extension(set)) => Json((*set).clone()),
@@ -67,10 +53,6 @@ pub async fn jwks_handler(jwks: Option<Extension<Arc<JwksSet>>>) -> Json<JwksSet
     }
 }
 
-/// `GET /.well-known/oauth-authorization-server` & `GET /.well-known/openid-configuration`.
-///
-/// Uses configured `APP_URL` if set; otherwise falls back to a strictly validated `Host` header
-/// (never trusting untrusted `X-Forwarded-Host` / `X-Forwarded-Proto` headers to prevent host header poisoning).
 pub async fn oauth_metadata(headers: HeaderMap) -> Json<OAuthMetadata> {
     let clean_base = if let Ok(app_url) = std::env::var("APP_URL") {
         let trimmed = app_url.trim().trim_end_matches('/');
@@ -137,7 +119,6 @@ pub struct ResetPasswordRequest {
     pub password: String,
 }
 
-/// Machine-readable authentication error codes.
 pub const ERR_CODE_TOO_MANY_REQUESTS: &str = "AUTH_TOO_MANY_REQUESTS";
 pub const ERR_CODE_ACCOUNT_SUSPENDED: &str = "AUTH_ACCOUNT_SUSPENDED";
 pub const ERR_CODE_INVALID_CREDENTIALS: &str = "AUTH_INVALID_CREDENTIALS";
@@ -147,8 +128,6 @@ pub const ERR_CODE_HASHING_FAILED: &str = "AUTH_HASHING_FAILED";
 pub const ERR_CODE_PASSWORD_UPDATE_FAILED: &str = "AUTH_PASSWORD_UPDATE_FAILED";
 pub const ERR_CODE_INTERNAL_ERROR: &str = "AUTH_INTERNAL_ERROR";
 
-/// Join all occurrences of a potentially repeated HTTP header (e.g. multiple `X-Forwarded-For`
-/// or `Forwarded` headers) with `", "` per RFC 9110 Section 5.3.
 fn join_header_values(headers: &HeaderMap, name: &str) -> Option<String> {
     let joined: Vec<&str> = headers
         .get_all(name)
@@ -164,29 +143,19 @@ fn join_header_values(headers: &HeaderMap, name: &str) -> Option<String> {
     }
 }
 
-/// `POST /auth/login` body: `{ "email", "password", "remember_me"?: bool }`.
-///
-/// Sets `Set-Cookie: _syathir_session=...` and returns `{ "token": "...", "user": {...} }`.
-/// If rate-limited / locked out, returns 429 Too Many Requests with `Retry-After`.
-pub async fn login(
-    Extension(auth): Extension<Auth>,
-    connect_info: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
-    app_state: Option<Extension<std::sync::Arc<syathir_core::AppState>>>,
-    headers: HeaderMap,
-    Json(body): Json<LoginRequest>,
-) -> Response {
-    let forwarded = join_header_values(&headers, "forwarded");
-    let xff = join_header_values(&headers, "x-forwarded-for");
-    let x_real = headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok());
-
+fn resolve_client_ip(
+    headers: &HeaderMap,
+    connect_info: Option<&Extension<ConnectInfo<SocketAddr>>>,
+    app_state: Option<&Extension<Arc<AppState>>>,
+) -> (String, bool) {
+    let forwarded = join_header_values(headers, "forwarded");
+    let xff = join_header_values(headers, "x-forwarded-for");
+    let x_real = headers.get("x-real-ip").and_then(|v| v.to_str().ok());
     let peer_ip = connect_info.map(|Extension(ci)| ci.0.ip());
     let trusted_proxies = app_state
-        .as_ref()
         .map(|Extension(state)| state.config.trusted_proxies.clone())
         .unwrap_or_else(syathir_core::default_trusted_proxies);
-    let client_ip = syathir_core::extract_client_ip_from_headers(
+    let ip = syathir_core::extract_client_ip_from_headers(
         peer_ip,
         forwarded.as_deref(),
         xff.as_deref(),
@@ -194,11 +163,21 @@ pub async fn login(
         &trusted_proxies,
         "unknown",
     );
-    let has_known_ip = client_ip != "unknown";
+    let known = ip != "unknown";
+    (ip, known)
+}
+
+pub async fn login(
+    Extension(auth): Extension<Auth>,
+    connect_info: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    app_state: Option<Extension<std::sync::Arc<syathir_core::AppState>>>,
+    headers: HeaderMap,
+    Json(body): Json<LoginRequest>,
+) -> Response {
+    let (client_ip, has_known_ip) =
+        resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
     let ip_key = format!("ip:{client_ip}");
 
-    // 1. Check IP-based lockout (only when client IP is known).
-    // Account/email-based throttling is checked & recorded inside `auth.attempt_with_remember`.
     if has_known_ip {
         if let Err(retry_after) = auth.throttler().check(&ip_key).await {
             return (
@@ -307,16 +286,10 @@ pub async fn login(
     }
 }
 
-/// `GET /auth/me` — requires active authentication (Bearer token or session cookie).
 pub async fn me(AuthUser(user): AuthUser) -> Json<User> {
     Json(user)
 }
 
-/// `POST /auth/introspect` — IETF RFC 7662 OAuth 2.0 Token Introspection endpoint.
-///
-/// Requires caller authentication (`AuthUser`). Regular users may only introspect their own tokens;
-/// privileged callers (`admin`, `super_admin`, `service`, `introspect` role or `auth.introspect`
-/// permission) may introspect any token.
 pub async fn introspect(
     AuthUser(caller): AuthUser,
     Extension(auth): Extension<Auth>,
@@ -357,7 +330,6 @@ pub async fn introspect(
     }
 }
 
-/// `POST /auth/logout` — revokes the active token and clears session cookie.
 pub async fn logout(Extension(auth): Extension<Auth>, req: axum::extract::Request) -> Response {
     let token = req
         .headers()
@@ -380,7 +352,7 @@ pub async fn logout(Extension(auth): Extension<Auth>, req: axum::extract::Reques
     {
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }
-    // W3C Clear-Site-Data Recommendation (purges cache, cookies, and storage on logout)
+
     res.headers_mut().insert(
         axum::http::header::HeaderName::from_static("clear-site-data"),
         HeaderValue::from_static("\"cache\", \"cookies\", \"storage\""),
@@ -388,7 +360,6 @@ pub async fn logout(Extension(auth): Extension<Auth>, req: axum::extract::Reques
     res
 }
 
-/// `POST /auth/logout-all` — revokes all active sessions for the authenticated user and clears cookie.
 pub async fn logout_all(AuthUser(user): AuthUser, Extension(auth): Extension<Auth>) -> Response {
     let revoked = match auth.logout_all(&user).await {
         Ok(r) => r,
@@ -417,7 +388,7 @@ pub async fn logout_all(AuthUser(user): AuthUser, Extension(auth): Extension<Aut
     {
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }
-    // W3C Clear-Site-Data Recommendation (purges cache, cookies, and storage on logout)
+
     res.headers_mut().insert(
         axum::http::header::HeaderName::from_static("clear-site-data"),
         HeaderValue::from_static("\"cache\", \"cookies\", \"storage\""),
@@ -425,8 +396,6 @@ pub async fn logout_all(AuthUser(user): AuthUser, Extension(auth): Extension<Aut
     res
 }
 
-/// `POST /auth/forgot-password` body: `{ "email": "..." }`.
-/// Emits uniform response message to prevent email enumeration.
 pub async fn forgot_password(
     Extension(auth): Extension<Auth>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -434,26 +403,8 @@ pub async fn forgot_password(
     headers: HeaderMap,
     Json(body): Json<ForgotPasswordRequest>,
 ) -> Response {
-    let forwarded = join_header_values(&headers, "forwarded");
-    let xff = join_header_values(&headers, "x-forwarded-for");
-    let x_real = headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok());
-
-    let peer_ip = connect_info.map(|Extension(ci)| ci.0.ip());
-    let trusted_proxies = app_state
-        .as_ref()
-        .map(|Extension(state)| state.config.trusted_proxies.clone())
-        .unwrap_or_else(syathir_core::default_trusted_proxies);
-    let client_ip = syathir_core::extract_client_ip_from_headers(
-        peer_ip,
-        forwarded.as_deref(),
-        xff.as_deref(),
-        x_real,
-        &trusted_proxies,
-        "unknown",
-    );
-    let has_known_ip = client_ip != "unknown";
+    let (client_ip, has_known_ip) =
+        resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
     let ip_key = format!("forgot_ip:{client_ip}");
 
     if has_known_ip {
@@ -506,7 +457,7 @@ pub async fn forgot_password(
             auth.secret(),
             auth.config().reset_token_ttl_secs,
         ) {
-            // In non-production environments, expose token for automated API/CLI testing
+
             if !is_prod {
                 res_data.insert("reset_token".into(), json!(token));
             }
@@ -517,7 +468,7 @@ pub async fn forgot_password(
             }
         }
     } else {
-        // Mitigation against user enumeration timing attacks: perform dummy HMAC to equalize response times
+
         let _ = crate::reset::generate_reset_token_bound(
             &normalized_email,
             "dummy_constant_time_binding_hash",
@@ -529,7 +480,6 @@ pub async fn forgot_password(
     (StatusCode::OK, Json(Value::Object(res_data))).into_response()
 }
 
-/// `POST /auth/reset-password` body: `{ "token": "...", "password": "..." }`.
 pub async fn reset_password(
     Extension(auth): Extension<Auth>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -537,26 +487,8 @@ pub async fn reset_password(
     headers: HeaderMap,
     Json(body): Json<ResetPasswordRequest>,
 ) -> Response {
-    let forwarded = join_header_values(&headers, "forwarded");
-    let xff = join_header_values(&headers, "x-forwarded-for");
-    let x_real = headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok());
-
-    let peer_ip = connect_info.map(|Extension(ci)| ci.0.ip());
-    let trusted_proxies = app_state
-        .as_ref()
-        .map(|Extension(state)| state.config.trusted_proxies.clone())
-        .unwrap_or_else(syathir_core::default_trusted_proxies);
-    let client_ip = syathir_core::extract_client_ip_from_headers(
-        peer_ip,
-        forwarded.as_deref(),
-        xff.as_deref(),
-        x_real,
-        &trusted_proxies,
-        "unknown",
-    );
-    let has_known_ip = client_ip != "unknown";
+    let (client_ip, has_known_ip) =
+        resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
     let ip_key = format!("ip:{client_ip}");
 
     if has_known_ip {
@@ -627,7 +559,6 @@ pub async fn reset_password(
         }
     };
 
-    // Verify cryptographic signature bound to current user password state (anti-replay)
     if crate::reset::verify_reset_token_bound(&body.token, user_record.password(), auth.secret()).is_err() {
         if has_known_ip {
             auth.throttler().record_failure(&ip_key).await;
@@ -675,7 +606,6 @@ pub async fn reset_password(
             .into_response();
     }
 
-    // Hash new password with Argon2id + salt off the async executor
     let hashed = match crate::hasher::hash_password_async(body.password.clone()).await {
         Ok(h) => h,
         Err(e) => {
@@ -709,7 +639,6 @@ pub async fn reset_password(
             .into_response();
     }
 
-    // Revoke all existing sessions for this user so old sessions cannot be hijacked
     if let Err(e) = auth.logout_all(&user_record.user).await {
         tracing::warn!(error = %e, user = %user_record.user.id, "Failed to revoke sessions after password reset");
     }

@@ -1,8 +1,3 @@
-//! Multi-component system health check and diagnostic monitoring.
-//!
-//! Readiness and diagnostic reporting conforming to
-//! cloud-native Kubernetes probes and RFC health-check format drafts.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -17,10 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
-/// Standard MIME media type for IETF Health Check response format (draft-inadarei-api-health-check).
 pub const HEALTH_JSON_MIME: &str = "application/health+json";
 
-/// Status of an individual system dependency or service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthStatus {
@@ -33,7 +26,7 @@ pub enum HealthStatus {
 }
 
 impl HealthStatus {
-    /// Return the standardized IETF RFC draft status name ("pass", "fail", "warn").
+
     pub fn as_ietf_status(&self) -> &'static str {
         match self {
             Self::Up => "pass",
@@ -43,7 +36,6 @@ impl HealthStatus {
     }
 }
 
-/// Detailed health check diagnostic result for a single component.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ComponentHealth {
     pub status: HealthStatus,
@@ -57,22 +49,6 @@ pub struct ComponentHealth {
 type CheckFuture = Pin<Box<dyn Future<Output = std::result::Result<Option<Value>, String>> + Send>>;
 type CheckFn = Box<dyn Fn() -> CheckFuture + Send + Sync>;
 
-/// Central health check coordinator.
-///
-/// ```
-/// # use syathir_http::{HealthCheckRegistry, HealthStatus};
-/// # #[tokio::main(flavor = "current_thread")] async fn main() {
-/// let registry = HealthCheckRegistry::new();
-/// registry.register("database", || async { Ok(None) }).await;
-/// registry
-///     .register("redis", || async { Err("connection refused".to_string()) })
-///     .await;
-///
-/// let report = registry.evaluate().await;          // HTTP 503 when any check is Down
-/// assert_eq!(report.status, HealthStatus::Down);
-/// assert_eq!(report.checks["database"].status, HealthStatus::Up);
-/// # }
-/// ```
 #[derive(Clone)]
 pub struct HealthCheckRegistry {
     checks: Arc<RwLock<HashMap<String, Arc<CheckFn>>>>,
@@ -86,7 +62,7 @@ impl Default for HealthCheckRegistry {
 }
 
 impl HealthCheckRegistry {
-    /// Create a new health check registry recording the current boot timestamp.
+
     pub fn new() -> Self {
         Self {
             checks: Arc::new(RwLock::new(HashMap::new())),
@@ -94,10 +70,6 @@ impl HealthCheckRegistry {
         }
     }
 
-    /// Register a custom asynchronous health check callback.
-    ///
-    /// Return `Ok(Some(details_json))` or `Ok(None)` if healthy.
-    /// Return `Err(error_msg)` if unhealthy/down.
     pub async fn register<F, Fut>(&self, name: impl Into<String>, check: F)
     where
         F: Fn() -> Fut + Send + Sync + 'static,
@@ -108,7 +80,6 @@ impl HealthCheckRegistry {
         guard.insert(name.into(), Arc::new(check_fn));
     }
 
-    /// Register a database connectivity check.
     pub async fn check_database(&self, name: impl Into<String>, db_ping: impl Fn() -> Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send>> + Send + Sync + 'static) {
         self.register(name, move || {
             let fut = db_ping();
@@ -118,7 +89,6 @@ impl HealthCheckRegistry {
         }).await;
     }
 
-    /// Register a storage directory availability check.
     pub async fn check_storage_directory(&self, name: impl Into<String>, dir_path: impl Into<std::path::PathBuf>) {
         let path = dir_path.into();
         self.register(name, move || {
@@ -139,7 +109,6 @@ impl HealthCheckRegistry {
         }).await;
     }
 
-    /// Register a Redis or key-value store ping check.
     pub async fn check_redis_ping<F, Fut>(&self, name: impl Into<String>, ping_fn: F)
     where
         F: Fn() -> Fut + Send + Sync + 'static,
@@ -153,9 +122,6 @@ impl HealthCheckRegistry {
         }).await;
     }
 
-    /// Execute all registered checks concurrently and produce an overall diagnostic report.
-    ///
-    /// Each check is bounded by a 3s timeout, so total latency is ~max(check), not sum(checks).
     pub async fn evaluate(&self) -> HealthReport {
         let checks_map = {
             let guard = self.checks.read().await;
@@ -176,7 +142,7 @@ impl HealthCheckRegistry {
 
         while let Some(joined) = set.join_next().await {
             let Ok((name, latency_ms, result)) = joined else {
-                // A panicking check must not take the whole probe down; it simply cannot be reported by name.
+
                 all_healthy = false;
                 continue;
             };
@@ -235,11 +201,10 @@ impl HealthCheckRegistry {
     }
 }
 
-/// Comprehensive diagnostic health report.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HealthReport {
     pub status: HealthStatus,
-    /// IETF draft RFC health check status string ("pass", "fail", "warn").
+
     #[serde(default = "default_pass_status")]
     pub ietf_status: String,
     pub uptime_secs: u64,
@@ -271,17 +236,12 @@ impl IntoResponse for HealthReport {
     }
 }
 
-/// Axum HTTP handler serving the comprehensive diagnostic health endpoint.
 pub async fn comprehensive_health_handler(
     State(registry): State<Arc<HealthCheckRegistry>>,
 ) -> impl IntoResponse {
     registry.evaluate().await
 }
 
-/// Kubernetes Liveness Probe handler (`/health/live`).
-///
-/// Verifies that the application process is running and responsive.
-/// Does not evaluate external dependencies to avoid pod restart loops.
 pub async fn liveness_probe_handler() -> impl IntoResponse {
     Response::builder()
         .status(StatusCode::OK)
@@ -310,10 +270,6 @@ pub async fn liveness_probe_handler() -> impl IntoResponse {
         })
 }
 
-/// Kubernetes Readiness Probe handler (`/health/ready`).
-///
-/// Evaluates registered system dependencies via [`HealthCheckRegistry`].
-/// Returns HTTP 200 OK if all dependencies are up, or HTTP 503 Service Unavailable if any fail.
 pub async fn readiness_probe_handler(
     State(registry): State<Arc<HealthCheckRegistry>>,
 ) -> impl IntoResponse {
@@ -353,7 +309,7 @@ mod tests {
 
         let start = Instant::now();
         let report = registry.evaluate().await;
-        // Sequential execution would take >= 1200ms.
+
         assert!(start.elapsed() < Duration::from_millis(1000), "checks ran sequentially");
         assert_eq!(report.checks.len(), 3);
         assert_eq!(report.status, HealthStatus::Up);
@@ -398,17 +354,14 @@ mod tests {
         use axum::extract::State;
         use axum::response::IntoResponse;
 
-        // 1. Liveness returns 200 OK
         let live_res = liveness_probe_handler().await.into_response();
         assert_eq!(live_res.status(), StatusCode::OK);
 
-        // 2. Readiness with registry
         let registry = Arc::new(HealthCheckRegistry::new());
         registry.register("db", || async { Ok(None) }).await;
         let ready_res = readiness_probe_handler(State(registry.clone())).await.into_response();
         assert_eq!(ready_res.status(), StatusCode::OK);
 
-        // 3. Readiness failure returns 503
         registry.register("failing_service", || async { Err("fail".to_string()) }).await;
         let ready_fail_res = readiness_probe_handler(State(registry)).await.into_response();
         assert_eq!(ready_fail_res.status(), StatusCode::SERVICE_UNAVAILABLE);

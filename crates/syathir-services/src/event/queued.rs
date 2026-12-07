@@ -1,13 +1,9 @@
-//! Queued event markers and queue job integration.
-
 use crate::event::Event;
 use serde::{Deserialize, Serialize};
 use crate::queue::Job;
 
-/// Marker trait for events that should automatically be offloaded to `syathir-queue`.
 pub trait ShouldQueue: Event + Serialize + for<'de> Deserialize<'de> {}
 
-/// Queue job representing an event dispatched to background queue.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueuedEventJob {
     pub event_name: String,
@@ -22,7 +18,6 @@ impl QueuedEventJob {
         }
     }
 
-    /// Construct a queued event job by serializing a domain event that implements `ShouldQueue`.
     pub fn from_event<E: ShouldQueue>(event: &E) -> Result<Self> {
         let payload = serde_json::to_string(event).map_err(|e| {
             syathir_core::SyathirError::Internal(format!("Event serialization failed: {e}"))
@@ -46,7 +41,6 @@ pub type QueuedEventDispatcher =
 
 static EVENT_DISPATCHER: RwLock<Option<QueuedEventDispatcher>> = RwLock::new(None);
 
-/// Set a global dispatcher hook for handling and re-dispatching queued event jobs to the EventBus.
 pub fn set_queued_event_dispatcher<F, Fut>(dispatcher: F)
 where
     F: Fn(&str, &str) -> Fut + Send + Sync + 'static,
@@ -93,7 +87,6 @@ impl Job for QueuedEventJob {
     }
 }
 
-/// Register the built-in `"syathir::event::queued_job"` handler into a distributed [`crate::queue::JobRegistry`].
 pub fn register_event_jobs(registry: &crate::queue::JobRegistry) {
     registry.register("syathir::event::queued_job", |payload: String| async move {
         let job: QueuedEventJob = serde_json::from_str(&payload).map_err(|e| {

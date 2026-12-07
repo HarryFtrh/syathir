@@ -7,12 +7,9 @@ use axum::Json;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 
-/// Extractor that deserializes JSON and runs `Validate` (no authorize step).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Validated<T>(pub T);
 
-/// Explicit JSON body extractor that deserializes JSON and runs `Validate`.
-/// Supports direct tuple-struct destructuring: `ValidatedJson(payload): ValidatedJson<MyDto>`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidatedJson<T>(pub T);
 
@@ -54,7 +51,6 @@ impl<T> std::ops::DerefMut for Validated<T> {
     }
 }
 
-/// Extractor that deserializes URL query parameters and runs `Validate`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidatedQuery<T>(pub T);
 
@@ -87,7 +83,6 @@ where
     }
 }
 
-/// Extractor that deserializes URL-encoded form submissions (`application/x-www-form-urlencoded`) and runs `Validate`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidatedForm<T>(pub T);
 
@@ -120,7 +115,6 @@ where
     }
 }
 
-/// Extractor that deserializes URL path parameters and runs `Validate`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidatedPath<T>(pub T);
 
@@ -197,7 +191,7 @@ impl IntoResponse for ValidationRejection {
             "status": 422,
             "detail": self.message,
             "invalid_params": invalid_params,
-            // Dual-emit backward-compatible fields
+
             "success": false,
             "message": self.message,
             "errors": self.errors,
@@ -281,7 +275,6 @@ fn collect_validation_errors(
     }
 }
 
-/// Field-keyed `{ "field": ["message", ...] }` map from `validator` errors (including nested structs and lists).
 pub fn field_errors(errs: ValidationErrors) -> Map<String, Value> {
     let mut raw = std::collections::HashMap::new();
     collect_validation_errors(&errs, "", &mut raw);
@@ -295,17 +288,6 @@ pub fn field_errors(errs: ValidationErrors) -> Map<String, Value> {
     out
 }
 
-/// Fluent imperative validator for dynamic, cross-field, and async DB checks
-/// (e.g. uniqueness / existence), producing a standard HTTP 422 [`ValidationRejection`].
-///
-/// # Example
-/// ```ignore
-/// let mut v = ValidationBag::new();
-/// v.require_non_empty("name", &req.name);
-/// v.min_len("password", &req.password, 8);
-/// v.check("email", is_unique, "The email has already been taken.");
-/// v.finish()?;
-/// ```
 #[cfg(test)]
 mod tests {
     #[test]
@@ -351,7 +333,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validated_query_success_and_failure() {
-        // 1. Success query
+
         let req = Request::builder()
             .uri("/search?q=laptop&page=2")
             .body(Body::empty())
@@ -363,7 +345,6 @@ mod tests {
         assert_eq!(validated.q, "laptop");
         assert_eq!(validated.page, Some(2));
 
-        // 2. Query fails validation (q length < 3)
         let req = Request::builder()
             .uri("/search?q=ab")
             .body(Body::empty())
@@ -377,7 +358,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_validated_form_success_and_failure() {
-        // 1. Success form
+
         let body = "email=admin%40example.com&password=secret123";
         let req = Request::builder()
             .method("POST")
@@ -390,7 +371,6 @@ mod tests {
         assert_eq!(form.email, "admin@example.com");
         assert_eq!(form.password, "secret123");
 
-        // 2. Invalid email format
         let body_err = "email=not-an-email&password=secret123";
         let req_err = Request::builder()
             .method("POST")

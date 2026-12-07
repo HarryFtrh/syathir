@@ -1,8 +1,5 @@
-//! Paginated response and metadata structures.
-
 use serde::{Deserialize, Serialize};
 
-/// Standard pagination metadata payload.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PaginationMeta {
     pub current_page: u64,
@@ -14,18 +11,13 @@ pub struct PaginationMeta {
 }
 
 impl PaginationMeta {
-    /// Generate an RFC 8288 `Link` header value for the given base URI.
-    ///
-    /// Formats relations according to standard: `first`, `prev`, `next`, `last`.
-    /// Example: `<https://api.example.com/items?page=1>; rel="first", <https://api.example.com/items?page=2>; rel="next"`
+
     pub fn to_rfc8288_link_header(&self, base_uri: &str) -> String {
         let sep = if base_uri.contains('?') { '&' } else { '?' };
         let mut links = Vec::new();
 
-        // 1. first
         links.push(format!("<{}{sep}page=1>; rel=\"first\"", base_uri));
 
-        // 2. prev
         if self.current_page > 1 {
             links.push(format!(
                 "<{}{sep}page={}>; rel=\"prev\"",
@@ -34,7 +26,6 @@ impl PaginationMeta {
             ));
         }
 
-        // 3. next
         if self.current_page < self.last_page {
             links.push(format!(
                 "<{}{sep}page={}>; rel=\"next\"",
@@ -43,7 +34,6 @@ impl PaginationMeta {
             ));
         }
 
-        // 4. last
         links.push(format!(
             "<{}{sep}page={}>; rel=\"last\"",
             base_uri, self.last_page
@@ -53,7 +43,6 @@ impl PaginationMeta {
     }
 }
 
-/// Standard envelope for paginated JSON API responses.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PaginatedResponse<T> {
     pub success: bool,
@@ -62,7 +51,7 @@ pub struct PaginatedResponse<T> {
 }
 
 impl<T> PaginatedResponse<T> {
-    /// Constructs a standardized paginated response.
+
     pub fn new(items: Vec<T>, page: u64, per_page: u64, total: u64) -> Self {
         let safe_per_page = per_page.max(1);
         let last_page = total.div_ceil(safe_per_page).max(1);
@@ -88,7 +77,6 @@ impl<T> PaginatedResponse<T> {
         }
     }
 
-    /// Converts into an Axum [`Response`] containing JSON payload and standard RFC 8288 `Link` header.
     pub fn into_response_with_link(self, base_uri: &str) -> axum::response::Response
     where
         T: Serialize,

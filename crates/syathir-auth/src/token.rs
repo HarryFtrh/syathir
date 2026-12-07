@@ -1,5 +1,3 @@
-//! Swappable opaque token drivers — memory default; plug Redis/DB via [`TokenStore`].
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,42 +7,31 @@ use sha2::{Digest, Sha256};
 use syathir_core::Result;
 use tokio::sync::RwLock;
 
-/// Generate a 256-bit cryptographically secure random bearer token (64 hex characters).
 pub fn generate_secure_token() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("Failed to sample OS CSPRNG entropy for bearer token");
     hex::encode(bytes)
 }
 
-/// Hash a raw token with SHA-256 for secure storage at rest.
 pub fn hash_token(raw: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(raw.as_bytes());
     hex::encode(hasher.finalize())
 }
 
-/// Persistence for opaque bearer tokens.
-///
-/// Stores only a **subject** (stable identity key), not the full user model.
-/// Tokens are hashed at rest to prevent token theft in the event of storage dumps.
-/// [`crate::Auth`] resolves the subject through [`crate::UserProvider`].
 #[async_trait]
 pub trait TokenStore: Send + Sync {
-    /// Issue a new opaque token bound to `subject` with default TTL.
+
     async fn issue(&self, subject: &str) -> Result<String> {
         self.issue_with_ttl(subject, None).await
     }
 
-    /// Issue a new opaque token bound to `subject` with an explicit TTL.
     async fn issue_with_ttl(&self, subject: &str, ttl: Option<Duration>) -> Result<String>;
 
-    /// Look up the subject for a token, if still valid.
     async fn subject(&self, token: &str) -> Result<Option<String>>;
 
-    /// Revoke a token (idempotent).
     async fn revoke(&self, token: &str) -> Result<()>;
 
-    /// Revoke all tokens issued for a specific subject (multi-device logout).
     async fn revoke_all_for_subject(&self, subject: &str) -> Result<usize>;
 }
 
@@ -53,10 +40,6 @@ struct Entry {
     expires_at: Option<Instant>,
 }
 
-/// In-process token bag with SHA-256 token hashing at rest.
-///
-/// Not shared across instances and lost on restart. Optional TTL via
-/// [`MemoryTokenStore::with_ttl`].
 #[derive(Clone)]
 pub struct MemoryTokenStore {
     inner: Arc<RwLock<HashMap<String, Entry>>>,
@@ -65,11 +48,9 @@ pub struct MemoryTokenStore {
     last_pruned: Arc<RwLock<Instant>>,
 }
 
-/// Default token lifetime for memory store (24 hours, aligns with core session TTL).
 pub const DEFAULT_TOKEN_LIFETIME: Duration =
     Duration::from_secs(syathir_core::config::DEFAULT_SESSION_TTL_SECS);
 
-/// Maximum token store cache capacity before bounded eviction kicks in.
 pub const MAX_TOKEN_CACHE_SIZE: usize = 10_000;
 
 impl Default for MemoryTokenStore {
@@ -88,7 +69,6 @@ impl MemoryTokenStore {
         Self::default()
     }
 
-    /// Tokens expire after `ttl` (checked on read).
     pub fn with_ttl(ttl: Duration) -> Self {
         Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
@@ -98,7 +78,6 @@ impl MemoryTokenStore {
         }
     }
 
-    /// Check if a hashed token key exists directly in the underlying store (for audit/test).
     pub async fn contains_hash(&self, hashed: &str) -> bool {
         self.inner.read().await.contains_key(hashed)
     }
@@ -120,7 +99,7 @@ impl TokenStore for MemoryTokenStore {
         let expires_at = effective_ttl.map(|d| Instant::now() + d);
 
         let mut map = self.inner.write().await;
-        // Bounded garbage collection: prune expired sessions periodically when map size exceeds threshold
+
         if map.len() > MAX_TOKEN_CACHE_SIZE {
             let now = Instant::now();
             let should_prune = {
@@ -196,10 +175,6 @@ impl TokenStore for MemoryTokenStore {
 pub const DEFAULT_TOKEN_TABLE: &str = "_syathir_auth_tokens";
 
 #[cfg(feature = "database")]
-/// Persistent bearer token storage backed by a relational database via Syathir ORM.
-///
-/// Supports SQLite, PostgreSQL, and MySQL with hashed token storage at rest
-/// and multi-server session sharing across horizontally scaled nodes.
 #[derive(Clone)]
 pub struct DatabaseTokenStore {
     db: Arc<syathir_orm::DatabaseConnection>,
@@ -217,7 +192,6 @@ impl DatabaseTokenStore {
         }
     }
 
-    /// Construct directly from a [`syathir_orm::Db`] handle.
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self::new(Arc::new(db.conn.clone()))
     }
@@ -232,7 +206,6 @@ impl DatabaseTokenStore {
         self
     }
 
-    /// Automatically ensure the token store table and indexes exist.
     pub async fn ensure_table(&self) -> Result<()> {
         use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
@@ -434,14 +407,11 @@ mod tests {
         let store = MemoryTokenStore::new();
         let token = store.issue("user-42").await.unwrap();
 
-        // Plaintext token is NOT present in the store's keys
         assert!(!store.contains_hash(&token).await);
 
-        // SHA-256 hash of the token IS present in the store's keys
         let hashed = hash_token(&token);
         assert!(store.contains_hash(&hashed).await);
 
-        // Resolves correctly
         assert_eq!(
             store.subject(&token).await.unwrap().as_deref(),
             Some("user-42")
@@ -494,12 +464,10 @@ mod tests {
         assert_eq!(store.subject(&tok2).await.unwrap().as_deref(), Some("user-100"));
         assert_eq!(store.subject(&tok3).await.unwrap().as_deref(), Some("user-200"));
 
-        // Single revoke
         store.revoke(&tok1).await.unwrap();
         assert!(store.subject(&tok1).await.unwrap().is_none());
         assert_eq!(store.subject(&tok2).await.unwrap().as_deref(), Some("user-100"));
 
-        // Revoke all for subject
         let count = store.revoke_all_for_subject("user-100").await.unwrap();
         assert_eq!(count, 1);
         assert!(store.subject(&tok2).await.unwrap().is_none());

@@ -1,5 +1,3 @@
-//! Signed URLs — temporary HMAC links.
-
 pub mod webhook;
 pub use webhook::{
     WebhookVerifier, DEFAULT_WEBHOOK_TOLERANCE_SECS, HEADER_WEBHOOK_ID, HEADER_WEBHOOK_SIGNATURE,
@@ -15,9 +13,8 @@ use syathir_core::{Result, SyathirError};
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Query parameter name carrying the UNIX timestamp expiration for signed URLs.
 pub const SIGNED_URL_EXPIRES_PARAM: &str = syathir_core::config::DEFAULT_SIGNED_URL_EXPIRES_PARAM;
-/// Query parameter name carrying the HMAC signature for signed URLs.
+
 pub const SIGNED_URL_SIGNATURE_PARAM: &str = syathir_core::config::DEFAULT_SIGNED_URL_SIGNATURE_PARAM;
 
 #[derive(Clone)]
@@ -32,10 +29,6 @@ impl UrlSigner {
         }
     }
 
-    /// Build a [`UrlSigner`] from the `APP_KEY` environment variable.
-    ///
-    /// Rejects missing or empty keys (fail-closed) so signed URLs are never generated
-    /// or verified with an empty secret.
     pub fn from_app_key() -> Result<Self> {
         let key = std::env::var("APP_KEY")
             .ok()
@@ -49,8 +42,6 @@ impl UrlSigner {
         Ok(Self::new(key))
     }
 
-    /// Sign `path` with query params; expires after `ttl_secs`.
-    /// Returns `path?k=v&expires=...&signature=...`
     pub fn sign(
         &self,
         path: &str,
@@ -80,7 +71,6 @@ impl UrlSigner {
         Ok(format!("{base_path}?{}", encode_query(&all)))
     }
 
-    /// Validate a full path+query string previously produced by [`sign`].
     pub fn validate(&self, path_and_query: &str) -> Result<bool> {
         let (path, query) = path_and_query.split_once('?').ok_or_else(|| {
             SyathirError::Validation("Malformed signed URL: missing query string".into())
@@ -120,10 +110,6 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-/// Axum extractor that asserts the request URI was cryptographically signed with [`UrlSigner`].
-///
-/// Rejects with HTTP 403 Forbidden and RFC 9457 `application/problem+json` if signature is invalid,
-/// missing, or expired.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidSignature;
 
@@ -195,7 +181,6 @@ impl<S: Send + Sync> FromRequestParts<S> for ValidSignature {
     }
 }
 
-/// Axum middleware that validates incoming request signed URLs.
 pub async fn signed_middleware(req: Request, next: Next) -> Response {
     let (mut parts, body) = req.into_parts();
     match ValidSignature::from_request_parts(&mut parts, &()).await {
@@ -289,7 +274,7 @@ mod tests {
         let mut params = BTreeMap::new();
         params.insert("user".into(), "999".into());
         let signed = signer.sign("/download", params, 60).unwrap();
-        // Prepend user=1 before the signed query parameters (HTTP Parameter Pollution attempt)
+
         let polluted = signed.replacen("/download?", "/download?user=1&", 1);
         assert!(signer.validate(&polluted).is_err());
     }
@@ -320,7 +305,6 @@ mod tests {
             )
             .layer(axum::Extension(signer.clone()));
 
-        // 1. Valid signed link
         let mut params = BTreeMap::new();
         params.insert("action".to_string(), "unsubscribe".to_string());
         let signed_url = signer.sign("/protected", params, 300).unwrap();
@@ -335,7 +319,6 @@ mod tests {
         let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(body, "access_granted");
 
-        // 2. Tampered query parameter
         let tampered_url = format!("{signed_url}&tampered=true");
         let req_tampered = Request::builder()
             .uri(&tampered_url)
@@ -349,7 +332,6 @@ mod tests {
             "application/problem+json"
         );
 
-        // 3. Unsigned request
         let req_unsigned = Request::builder()
             .uri("/protected")
             .body(axum::body::Body::empty())

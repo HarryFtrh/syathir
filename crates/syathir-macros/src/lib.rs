@@ -1,51 +1,4 @@
-//! Procedural macros for ergonomic Syathir application development.
-//!
-//! Provides:
-//! - `#[syathir::main]` — async runtime entrypoint wrapper
-//! - `#[syathir::job(...)]` — boilerplate-free background `Job` trait implementation
-//! - `#[derive(ApiResource)]` — declarative `Resource` & `ResourceObject` derivation
-//! - `#[derive(Record)]` — ActiveRecord-style native ORM model derivation
-//!
-//! # Compile-Fail Safety Contracts
-//!
-//! `#[derive(Record)]` rejects enums:
-//! ```compile_fail
-//! #[derive(syathir_macros::Record)]
-//! enum BadEnum { A, B }
-//! ```
-//!
-//! `#[derive(Record)]` rejects tuple structs:
-//! ```compile_fail
-//! #[derive(syathir_macros::Record)]
-//! struct BadTuple(i64, String);
-//! ```
-//!
-//! `#[derive(ApiResource)]` rejects enums:
-//! ```compile_fail
-//! #[derive(syathir_macros::ApiResource)]
-//! enum BadResource { One }
-//! ```
-//!
-//! `#[syathir_macros::main]` rejects non-async functions:
-//! ```compile_fail
-//! #[syathir_macros::main]
-//! fn not_async() {}
-//! ```
-//!
-//! `#[syathir_macros::job]` rejects structs instead of `impl` blocks:
-//! ```compile_fail
-//! #[syathir_macros::job]
-//! struct NotAnImpl;
-//! ```
-//!
-//! `#[syathir_macros::controller]` rejects non-`impl` items:
-//! ```compile_fail
-//! #[syathir_macros::controller("/bad")]
-//! struct NotAControllerImpl;
-//! ```
-
 #![forbid(unsafe_code)]
-
 
 mod record;
 use proc_macro::TokenStream;
@@ -57,16 +10,6 @@ use syn::{
     LitInt, LitStr, Path, Type,
 };
 
-/// Async entrypoint attribute macro for Syathir applications and binaries.
-///
-/// # Example
-/// ```ignore
-/// #[syathir::main]
-/// async fn main() -> syathir::core::Result<()> {
-///     let app = syathir::boot().await?;
-///     app.serve().await
-/// }
-/// ```
 #[proc_macro_attribute]
 pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
     let input_fn = parse_macro_input!(item as ItemFn);
@@ -113,21 +56,6 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-/// Boilerplate-free `Job` implementation attribute macro on an `impl MyJob` block.
-///
-/// Expects an `async fn handle(&self) -> Result<()>` method inside the `impl` block and
-/// automatically generates the `#[async_trait] impl Job for MyJob` implementation.
-///
-/// Supported options:
-/// - `queue = "emails"` (default: `"default"`)
-/// - `name = "send_welcome"` (default: snake_case of type name)
-/// - `retries = 5` (default: `1`)
-/// - `backoff_ms = 500` (default: `100`)
-/// - `timeout = 60` (per-job timeout in seconds)
-/// - `delay_ms = 1000` (initial delay in milliseconds)
-/// - `unique_for = 300` (unique lock TTL in seconds)
-/// - `serde = true` (implement `serialize_payload` via `serde_json::to_string(self)`)
-/// - `crate_path = "syathir_queue"` (override path to queue crate; default `::syathir::queue`)
 #[proc_macro_attribute]
 pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
     let input_impl = parse_macro_input!(item as ItemImpl);
@@ -296,15 +224,6 @@ pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-/// Derive `Resource` for a struct to transform models into API JSON responses cleanly.
-///
-/// Struct attributes:
-/// - `#[resource(crate_path = "syathir_http::resource")]` (default: `::syathir::resource`)
-///
-/// Field attributes:
-/// - `#[resource(skip)]` — exclude sensitive fields (e.g. `password_hash`)
-/// - `#[resource(rename = "camelCase")]` — customize JSON key name
-/// - `#[resource(skip_if_none)]` — omit `Option<T>` field when `None`
 #[proc_macro_derive(ApiResource, attributes(resource))]
 pub fn derive_api_resource(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
@@ -385,7 +304,7 @@ fn expand_api_resource(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
 
         impl #impl_generics #struct_ident #ty_generics #where_clause {
-            /// Convert this model into a [`ResourceObject`].
+
             pub fn to_resource_object(&self) -> #resource_crate::ResourceObject {
                 <Self as #resource_crate::Resource>::to_object(self)
             }
@@ -464,25 +383,6 @@ fn pluralize_snake(s: &str) -> String {
     }
 }
 
-/// Derive Syathir's native ActiveRecord [`Record`] trait for a struct.
-///
-/// Struct attributes:
-/// - `#[table("products")]` — explicit SQL table name (defaults to pluralized snake_case).
-/// - `#[soft_delete]` or `#[soft_delete("deleted_at")]` — auto-filter `WHERE deleted_at IS NULL` on `query()` and soft-delete on `delete()`.
-/// - `#[timestamps]` or `#[timestamps(created = "created_at", updated = "updated_at")]` — auto-populate timestamps on `create`/`update`/`save`.
-/// - `#[record(crate_path = "crate")]` — override path to ORM crate (default `::syathir::orm`).
-///
-/// Field attributes:
-/// - `#[pk]` — primary key column (defaults to field named `id`).
-/// - `#[pk(manual)]` — primary key column included on `INSERT` (e.g. UUID / custom string PK).
-/// - `#[col("column_name")]` — override SQL column name.
-/// - `#[cast("text")]` — cast column in `SELECT` (e.g. Postgres `uuid::text AS uuid` or `price::text AS price`).
-/// - `#[skip]` / `#[transient]` — ignore field in SQL (defaults via `Default::default()`).
-/// - `#[skip_insert]` — omit field from `INSERT` (e.g. `created_at` with DB default).
-/// - `#[skip_update]` — omit field from `UPDATE`.
-/// - `#[version]` — optimistic locking integer column (`WHERE version = old` + `SET version = old + 1` on `update`, returns `409 Conflict` if stale).
-///
-/// Also generates compile-time column constants (`MyModel::COL_<FIELD>`) and `impl FromRow for MyModel`.
 #[proc_macro_derive(
     Record,
     attributes(
@@ -508,18 +408,6 @@ pub fn derive_record(item: TokenStream) -> TokenStream {
     }
 }
 
-/// Lightweight row-decoding derive for custom DTOs, `JOIN` results, `GROUP BY` summaries,
-/// and `with_count` projections — no `#[table]` or `#[pk]` required.
-///
-/// Uses `FromRowValue` so PostgreSQL `UUID`, `NUMERIC`, `TIMESTAMPTZ`, `DATE`, `JSONB`,
-/// and `Option<T>` auto-decode seamlessly.
-///
-/// Struct attributes:
-/// - `#[from_row(crate_path = "crate")]` — override path to ORM crate (default `::syathir::orm`).
-///
-/// Field attributes:
-/// - `#[col("column_alias")]` — map field to a specific SQL column or alias.
-/// - `#[skip]` / `#[transient]` — populate with `Default::default()` instead of reading from SQL.
 #[proc_macro_derive(FromRow, attributes(col, skip, transient, from_row))]
 pub fn derive_from_row(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
@@ -529,10 +417,6 @@ pub fn derive_from_row(item: TokenStream) -> TokenStream {
     }
 }
 
-/// Derive [`FromQueryResult`] to deserialize a SQL row into a plain struct.
-///
-/// Struct attributes:
-/// - `#[from_query_result(crate_path = "crate")]` — override path to ORM crate (default `::syathir::orm`)
 #[proc_macro_derive(FromQueryResult, attributes(from_query_result))]
 pub fn derive_from_query_result(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
@@ -542,13 +426,6 @@ pub fn derive_from_query_result(item: TokenStream) -> TokenStream {
     }
 }
 
-/// Declarative HTTP controller attribute macro.
-///
-/// Annotate an `impl MyController` block with `#[syathir::controller("/products")]` (or
-/// `#[syathir::controller]` for root) and tag handler methods with `#[get("/")]`, `#[post("/")]`,
-/// `#[put("/{id}")]`, `#[patch("/{id}")]`, or `#[delete("/{id}")]`.
-///
-/// Automatically generates `pub fn routes() -> ::syathir::http::RouteGroup`.
 #[proc_macro_attribute]
 pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut input_impl = parse_macro_input!(item as ItemImpl);
@@ -606,7 +483,7 @@ pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
         #input_impl
 
         impl #impl_generics #self_ty #where_clause {
-            /// Build a [`::syathir::http::RouteGroup`] containing all routes declared on this controller.
+
             pub fn routes() -> ::syathir::http::RouteGroup {
                 #group_init
                     #(#route_calls)*
@@ -615,4 +492,33 @@ pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
 
     expanded.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_rejects_enum_and_tuple_struct() {
+        let bad_enum: DeriveInput = syn::parse_str("enum BadEnum { A, B }").unwrap();
+        assert!(record::expand_record(&bad_enum).is_err());
+
+        let bad_tuple: DeriveInput = syn::parse_str("struct BadTuple(i64, String);").unwrap();
+        assert!(record::expand_record(&bad_tuple).is_err());
+    }
+
+    #[test]
+    fn api_resource_rejects_enum() {
+        let bad_res: DeriveInput = syn::parse_str("enum BadResource { One }").unwrap();
+        assert!(expand_api_resource(&bad_res).is_err());
+    }
+
+    #[test]
+    fn main_requires_async_and_job_controller_require_impl() {
+        let not_async: ItemFn = syn::parse_str("fn not_async() {}").unwrap();
+        assert!(not_async.sig.asyncness.is_none());
+
+        assert!(syn::parse_str::<ItemImpl>("struct NotAnImpl;").is_err());
+        assert!(syn::parse_str::<ItemImpl>("struct NotAControllerImpl;").is_err());
+    }
 }

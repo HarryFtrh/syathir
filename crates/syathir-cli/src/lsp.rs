@@ -1,9 +1,3 @@
-//! Language Server Protocol (LSP) Server implementation for `.syathir` DSL.
-//!
-//! Conforms to JSON-RPC 2.0 and the official LSP 3.17 specification.
-//! Provides real-time syntax checking, diagnostics, hover tooltips,
-//! and outline symbols directly to VS Code, Neovim, Zed, and any LSP client.
-
 use std::collections::HashMap;
 use std::io::{self, BufRead, Read, Write};
 use anyhow::Result;
@@ -11,7 +5,6 @@ use serde_json::{json, Value};
 
 use super::schema::{parser, validate};
 
-/// Run the stdio JSON-RPC LSP server loop.
 pub fn run_lsp_server() -> Result<()> {
     let stdin = io::stdin();
     let mut reader = stdin.lock();
@@ -32,11 +25,9 @@ pub fn run_lsp_server() -> Result<()> {
             let len_str = line_trimmed.trim_start_matches("Content-Length:").trim();
             let content_len: usize = len_str.parse().unwrap_or(0);
 
-            // Read the empty separator line \r\n
             let mut empty_line = String::new();
             reader.read_line(&mut empty_line)?;
 
-            // Read exact payload bytes
             let mut payload_buf = vec![0u8; content_len];
             reader.read_exact(&mut payload_buf)?;
 
@@ -52,7 +43,7 @@ pub fn run_lsp_server() -> Result<()> {
                             "id": id,
                             "result": {
                                 "capabilities": {
-                                    "textDocumentSync": 1, // Full document sync
+                                    "textDocumentSync": 1,
                                     "hoverProvider": true,
                                     "documentSymbolProvider": true,
                                 },
@@ -150,7 +141,7 @@ pub fn run_lsp_server() -> Result<()> {
                         }
                     }
                     _ => {
-                        // Unhandled notification or request
+
                     }
                 }
             }
@@ -188,14 +179,13 @@ fn diag_to_lsp(diag: &super::schema::error::Diagnostic) -> Value {
             "start": { "line": start_line, "character": start_col },
             "end": { "line": end_line, "character": end_col },
         },
-        "severity": 1, // Error
+        "severity": 1,
         "code": diag.code,
         "source": "syathir",
         "message": diag.message,
     })
 }
 
-/// Compute diagnostics (errors/warnings) and publish to client.
 pub fn compute_diagnostics_for_text(text: &str) -> Vec<Value> {
     let mut diagnostics = Vec::new();
 
@@ -228,7 +218,6 @@ fn publish_diagnostics<W: Write>(writer: &mut W, uri: &str, text: &str) -> Resul
     send_response(writer, &notification)
 }
 
-/// Compute markdown hover info for word at cursor position.
 pub fn compute_hover_info(text: &str, line_idx: usize, col_idx: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     if line_idx >= lines.len() {
@@ -284,7 +273,6 @@ fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '@'
 }
 
-/// Compute document outline symbols for editor file outline.
 pub fn compute_document_symbols(text: &str) -> Vec<Value> {
     let mut symbols = Vec::new();
     if let Ok(ast) = parser::parse_str(text) {
@@ -298,7 +286,7 @@ pub fn compute_document_symbols(text: &str) -> Vec<Value> {
 
                 field_symbols.push(json!({
                     "name": f.name,
-                    "kind": 8, // Field
+                    "kind": 8,
                     "range": {
                         "start": { "line": f_start_line, "character": f_start_col },
                         "end": { "line": f_end_line, "character": f_end_col },
@@ -317,7 +305,7 @@ pub fn compute_document_symbols(text: &str) -> Vec<Value> {
 
             symbols.push(json!({
                 "name": m.name,
-                "kind": 5, // Class
+                "kind": 5,
                 "range": {
                     "start": { "line": m_start_line, "character": m_start_col },
                     "end": { "line": m_end_line, "character": m_end_col },

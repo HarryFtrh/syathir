@@ -1,9 +1,3 @@
-//! Native Realtime WebSocket Channel Protocol for Syathir.
-//!
-//! Provides JSON channel framing (`subscribe`, `unsubscribe`, `ping`/`pong`,
-//! `private-*` / `presence-*` channel authorization, and `client-*` whispers) backed directly by
-//! [`BroadcastHub`] and Syathir's native RFC 6455 [`crate::ws`] framing.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -15,7 +9,10 @@ use tokio::sync::mpsc;
 use crate::broadcast::{BroadcastHub, BroadcastMessage};
 use crate::ws::{read_frame, write_frame, Message as WsMessage};
 
-/// Incoming JSON command sent by a browser / mobile WebSocket client.
+pub const MAX_SUBSCRIPTIONS_PER_SESSION: usize = 64;
+
+pub const MAX_CHANNEL_NAME_LEN: usize = 128;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct RealtimeCommand {
     pub event: String,
@@ -27,7 +24,6 @@ pub struct RealtimeCommand {
     pub data: Value,
 }
 
-/// Outgoing JSON frame sent by the Syathir Realtime server to the client.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RealtimeServerFrame {
     pub event: String,
@@ -82,7 +78,6 @@ impl RealtimeServerFrame {
     }
 }
 
-/// Per-connection realtime session managing dynamic channel subscriptions and client whispers.
 pub struct RealtimeSession {
     socket_id: String,
     hub: Arc<BroadcastHub>,
@@ -91,7 +86,7 @@ pub struct RealtimeSession {
 }
 
 impl RealtimeSession {
-    /// Create a new realtime session bound to `hub`, returning `(session, outbound_receiver)`.
+
     pub fn new(hub: Arc<BroadcastHub>) -> (Self, mpsc::Receiver<RealtimeServerFrame>) {
         let (out_tx, out_rx) = mpsc::channel(256);
         let socket_id = format!("{}.{}", uuid::Uuid::new_v4().simple(), std::process::id());
@@ -104,28 +99,24 @@ impl RealtimeSession {
         (session, out_rx)
     }
 
-    /// Unique socket ID assigned to this connection.
     pub fn socket_id(&self) -> &str {
         &self.socket_id
     }
 
-    /// Initial handshake frame to emit right after WebSocket upgrade succeeds.
     pub fn handshake_frame(&self) -> RealtimeServerFrame {
         RealtimeServerFrame::connection_established(&self.socket_id)
     }
 
-    /// Active subscribed channel count for this connection.
     pub fn subscription_count(&self) -> usize {
         self.subscriptions.len()
     }
 
-    /// Process a single JSON command from the client and return an optional immediate reply frame.
     pub async fn handle_command(&mut self, cmd: RealtimeCommand) -> Option<RealtimeServerFrame> {
         let ev = cmd.event.as_str();
         match ev {
             "syathir:ping" | "pusher:ping" => Some(RealtimeServerFrame::pong()),
             "syathir:subscribe" | "pusher:subscribe" => {
-                // Support both top-level `channel`/`auth` and Pusher-style nested `data.channel`/`data.auth`
+
                 let channel = cmd
                     .channel
                     .or_else(|| {
@@ -145,6 +136,20 @@ impl RealtimeSession {
                     return Some(RealtimeServerFrame::subscription_error(
                         "",
                         "Missing channel name",
+                    ));
+                }
+                if channel.len() > MAX_CHANNEL_NAME_LEN {
+                    return Some(RealtimeServerFrame::subscription_error(
+                        "",
+                        "Channel name exceeds maximum length",
+                    ));
+                }
+                if !self.subscriptions.contains_key(&channel)
+                    && self.subscriptions.len() >= MAX_SUBSCRIPTIONS_PER_SESSION
+                {
+                    return Some(RealtimeServerFrame::subscription_error(
+                        &channel,
+                        "Maximum subscriptions per session exceeded",
                     ));
                 }
                 if !self.hub.can_access(&channel, auth.as_deref()).await {
@@ -190,7 +195,7 @@ impl RealtimeSession {
                 None
             }
             other if other.starts_with("client-") => {
-                // Client whispers are only permitted on subscribed `private-*` / `presence-*` channels
+
                 let channel = cmd.channel.unwrap_or_default();
                 if BroadcastHub::is_protected_channel(&channel)
                     && self.subscriptions.contains_key(&channel)
@@ -217,7 +222,6 @@ impl Drop for RealtimeSession {
     }
 }
 
-/// Serve a full bi-directional realtime WebSocket channel session over any upgraded RFC 6455 stream.
 pub async fn serve_realtime_ws_stream<S>(stream: S, hub: Arc<BroadcastHub>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -225,7 +229,6 @@ where
     let (mut reader, mut writer) = tokio::io::split(stream);
     let (mut session, mut out_rx) = RealtimeSession::new(hub);
 
-    // Send initial connection_established handshake
     if let Ok(text) = serde_json::to_string(&session.handshake_frame()) {
         if write_frame(&mut writer, &WsMessage::Text(text))
             .await
@@ -281,7 +284,6 @@ mod tests {
         ));
         let (mut session, mut out_rx) = RealtimeSession::new(hub.clone());
 
-        // 1. Handshake & Ping
         let hs = session.handshake_frame();
         assert_eq!(hs.event, "syathir:connection_established");
         let pong = session
@@ -295,7 +297,6 @@ mod tests {
             .unwrap();
         assert_eq!(pong.event, "syathir:pong");
 
-        // 2. Unauthorized private channel is rejected
         let err = session
             .handle_command(RealtimeCommand {
                 event: "pusher:subscribe".into(),
@@ -308,7 +309,6 @@ mod tests {
         assert_eq!(err.event, "syathir:subscription_error");
         assert_eq!(session.subscription_count(), 0);
 
-        // 3. Authorized private channel succeeds & receives broadcasts
         let ok = session
             .handle_command(RealtimeCommand {
                 event: "syathir:subscribe".into(),
@@ -331,7 +331,6 @@ mod tests {
         assert_eq!(received.channel.as_deref(), Some("private-orders.1"));
         assert_eq!(received.data.unwrap()["id"], 99);
 
-        // 4. Client whisper on subscribed private channel works
         let whisper_res = session
             .handle_command(RealtimeCommand {
                 event: "client-typing".into(),
@@ -347,7 +346,6 @@ mod tests {
             .unwrap();
         assert_eq!(whisper_frame.event, "client-typing");
 
-        // 5. Unsubscribe cleanly drops subscription
         session
             .handle_command(RealtimeCommand {
                 event: "syathir:unsubscribe".into(),
@@ -357,5 +355,61 @@ mod tests {
             })
             .await;
         assert_eq!(session.subscription_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn realtime_session_enforces_subscription_and_channel_name_limits() {
+        let hub = Arc::new(BroadcastHub::new());
+        let (mut session, _out_rx) = RealtimeSession::new(hub);
+
+        let long_name = "a".repeat(MAX_CHANNEL_NAME_LEN + 1);
+        let err = session
+            .handle_command(RealtimeCommand {
+                event: "syathir:subscribe".into(),
+                channel: Some(long_name),
+                auth: None,
+                data: Value::Null,
+            })
+            .await
+            .unwrap();
+        assert_eq!(err.event, "syathir:subscription_error");
+        assert_eq!(session.subscription_count(), 0);
+
+        for i in 0..MAX_SUBSCRIPTIONS_PER_SESSION {
+            let ok = session
+                .handle_command(RealtimeCommand {
+                    event: "syathir:subscribe".into(),
+                    channel: Some(format!("public-room-{i}")),
+                    auth: None,
+                    data: Value::Null,
+                })
+                .await
+                .unwrap();
+            assert_eq!(ok.event, "syathir:subscription_succeeded");
+        }
+        assert_eq!(session.subscription_count(), MAX_SUBSCRIPTIONS_PER_SESSION);
+
+        let dup = session
+            .handle_command(RealtimeCommand {
+                event: "syathir:subscribe".into(),
+                channel: Some("public-room-0".into()),
+                auth: None,
+                data: Value::Null,
+            })
+            .await
+            .unwrap();
+        assert_eq!(dup.event, "syathir:subscription_succeeded");
+
+        let over = session
+            .handle_command(RealtimeCommand {
+                event: "syathir:subscribe".into(),
+                channel: Some("public-room-overflow".into()),
+                auth: None,
+                data: Value::Null,
+            })
+            .await
+            .unwrap();
+        assert_eq!(over.event, "syathir:subscription_error");
+        assert_eq!(session.subscription_count(), MAX_SUBSCRIPTIONS_PER_SESSION);
     }
 }

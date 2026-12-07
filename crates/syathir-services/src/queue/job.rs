@@ -1,5 +1,3 @@
-//! Job definitions, metadata, and distributed job handling.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -22,7 +20,6 @@ pub(crate) fn current_timestamp_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// Rich operational metadata for a queued job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobMetadata {
     pub job_id: String,
@@ -39,16 +36,13 @@ pub struct JobMetadata {
     pub baggage: Option<String>,
 }
 
-/// Calculate exponential backoff duration in milliseconds with jitter.
-///
-/// Formula: `base_ms * 2^(attempt - 1) + jitter_ms`
 pub fn calculate_backoff_ms(attempt: u32, base_ms: u64) -> u64 {
     if base_ms == 0 {
         return 0;
     }
     let factor = 2u64.saturating_pow(attempt.saturating_sub(1));
     let base = base_ms.saturating_mul(factor);
-    // Deterministic jitter up to 50ms based on clock nanos
+
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -57,12 +51,10 @@ pub fn calculate_backoff_ms(attempt: u32, base_ms: u64) -> u64 {
     base.saturating_add(jitter)
 }
 
-
-/// Convenience dispatcher for queuing jobs.
 pub struct Dispatcher;
 
 impl Dispatcher {
-    /// Dispatch a job into a queue.
+
     pub async fn dispatch_to<Q, J>(queue: &Q, job: J) -> Result<()>
     where
         Q: Queue + ?Sized,
@@ -76,10 +68,8 @@ pub fn default_base_backoff_ms() -> u64 {
     100
 }
 
-/// Default visibility timeout (in seconds) for leased jobs in distributed queues.
 pub const DEFAULT_QUEUE_VISIBILITY_TIMEOUT_SECS: u64 = 60;
 
-/// Serialized payload envelope for distributed queue systems.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobPayload {
     pub id: String,
@@ -100,14 +90,13 @@ pub struct JobPayload {
 }
 
 impl JobPayload {
-    /// Attach W3C Trace Context and distributed baggage to the queued job payload.
+
     pub fn with_w3c_trace(mut self, traceparent: Option<String>, baggage: Option<String>) -> Self {
         self.traceparent = traceparent;
         self.baggage = baggage;
         self
     }
 
-    /// Encrypt `self.payload` in-place using `APP_KEY` (AES-256-GCM, fail-closed in production).
     pub fn encrypt(&mut self) -> Result<()> {
         if !crate::queue::crypto::is_encrypted_payload(&self.payload) {
             self.payload = crate::queue::crypto::encrypt_payload(&self.payload)?;
@@ -115,19 +104,16 @@ impl JobPayload {
         Ok(())
     }
 
-    /// Decrypt `self.payload` in-place using `APP_KEY` (no-op if already plaintext).
     pub fn decrypt(&mut self) -> Result<()> {
         self.payload = crate::queue::crypto::decrypt_payload_or_plain(&self.payload)?;
         Ok(())
     }
 
-    /// Returns `true` if `self.payload` is encrypted at rest.
     pub fn is_encrypted(&self) -> bool {
         crate::queue::crypto::is_encrypted_payload(&self.payload)
     }
 }
 
-/// Internal wrapper applying an ad-hoc delay to any [`Job`].
 struct DelayedJob<J> {
     inner: J,
     delay_ms: u64,
@@ -184,16 +170,13 @@ impl<J: Job> Job for DelayedJob<J> {
     }
 }
 
-/// Ergonomic dispatch extension trait for any [`Job`]:
-/// `my_job.dispatch_to(&queue).await?` or `my_job.dispatch_after(&queue, Duration::from_secs(30)).await?`.
 #[async_trait]
 pub trait JobDispatchExt: Job + Sized + 'static {
-    /// Push this job onto `queue` immediately.
+
     async fn dispatch_to<Q: Queue + ?Sized>(self, queue: &Q) -> Result<()> {
         queue.push(Box::new(self)).await
     }
 
-    /// Push this job onto `queue` with a delay (works across Memory, Database, and Redis drivers).
     async fn dispatch_after<Q: Queue + ?Sized>(
         self,
         queue: &Q,
@@ -212,7 +195,6 @@ impl<J: Job + Sized + 'static> JobDispatchExt for J {}
 pub type BoxFutureResult = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 pub type AsyncJobHandler = Arc<dyn Fn(&str) -> BoxFutureResult + Send + Sync>;
 
-/// Registry of job handlers for distributed queues (Redis / Database).
 #[derive(Default, Clone)]
 pub struct JobRegistry {
     handlers: Arc<RwLock<HashMap<String, AsyncJobHandler>>>,
@@ -223,7 +205,6 @@ impl JobRegistry {
         Self::default()
     }
 
-    /// Register an asynchronous handler for a named job.
     pub fn register<F, Fut>(&self, job_name: impl Into<String>, handler: F)
     where
         F: Fn(String) -> Fut + Send + Sync + 'static,
@@ -239,8 +220,6 @@ impl JobRegistry {
             .insert(job_name.into(), h);
     }
 
-    /// Register a handler that automatically decrypts `SYQENC1:` payloads via `APP_KEY`
-    /// before invoking `handler` (plaintext payloads pass through for rolling upgrades).
     pub fn register_encrypted<F, Fut>(&self, job_name: impl Into<String>, handler: F)
     where
         F: Fn(String) -> Fut + Send + Sync + 'static,
@@ -261,7 +240,6 @@ impl JobRegistry {
             .insert(job_name.into(), h);
     }
 
-    /// Execute a job by name with the given payload string.
     pub async fn execute(&self, name: &str, payload: &str) -> Result<()> {
         let handler = self
             .handlers
@@ -289,7 +267,6 @@ impl std::fmt::Debug for JobRegistry {
     }
 }
 
-/// A dynamically reconstructed `Job` popped from a distributed queue (Redis or Database).
 #[derive(Clone, Debug)]
 pub struct DistributedJob {
     pub metadata: JobMetadata,
@@ -338,4 +315,3 @@ impl Job for DistributedJob {
         None
     }
 }
-

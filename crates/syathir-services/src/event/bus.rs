@@ -1,5 +1,3 @@
-//! Central Event Bus implementation.
-
 use crate::event::Event;
 use crate::event::listener::{AnyListener, Listener, TypedListenerWrapper};
 use std::any::{Any, TypeId};
@@ -11,7 +9,6 @@ type ListenerList = Vec<Arc<dyn AnyListener>>;
 type ListenerMap = HashMap<TypeId, ListenerList>;
 type DispatchedRecord = (TypeId, &'static str, Arc<dyn Any + Send + Sync>);
 
-/// Central Domain Event Bus.
 #[derive(Clone, Default)]
 pub struct EventBus {
     listeners: Arc<RwLock<ListenerMap>>,
@@ -21,22 +18,19 @@ pub struct EventBus {
 }
 
 impl EventBus {
-    /// Create a new empty Event Bus.
+
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Enable testing fake mode (records all dispatched events and intercepts live handlers).
     pub fn fake(&self) {
         *self.fake_enabled.write().unwrap_or_else(|e| e.into_inner()) = true;
     }
 
-    /// Check if testing fake mode is currently active.
     pub fn is_fake(&self) -> bool {
         *self.fake_enabled.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Assert that an event of type E was dispatched.
     pub fn assert_dispatched<E: Event>(&self) {
         let type_id = TypeId::of::<E>();
         let recorded = self.recorded.read().unwrap_or_else(|e| e.into_inner());
@@ -48,7 +42,6 @@ impl EventBus {
         );
     }
 
-    /// Assert that an event of type E was NOT dispatched.
     pub fn assert_not_dispatched<E: Event>(&self) {
         let type_id = TypeId::of::<E>();
         let recorded = self.recorded.read().unwrap_or_else(|e| e.into_inner());
@@ -62,7 +55,6 @@ impl EventBus {
         );
     }
 
-    /// Assert that an event of type E was dispatched exactly `expected_times` times.
     pub fn assert_dispatched_times<E: Event>(&self, expected_times: usize) {
         let type_id = TypeId::of::<E>();
         let recorded = self.recorded.read().unwrap_or_else(|e| e.into_inner());
@@ -77,7 +69,6 @@ impl EventBus {
         );
     }
 
-    /// Assert that no events were dispatched.
     pub fn assert_nothing_dispatched(&self) {
         let recorded = self.recorded.read().unwrap_or_else(|e| e.into_inner());
         let count = recorded.len();
@@ -89,7 +80,6 @@ impl EventBus {
         );
     }
 
-    /// Return all dispatched events of type E recorded during fake mode.
     pub fn dispatched_events<E: Event>(&self) -> Vec<Arc<E>> {
         let type_id = TypeId::of::<E>();
         let recorded = self.recorded.read().unwrap_or_else(|e| e.into_inner());
@@ -100,13 +90,11 @@ impl EventBus {
             .collect()
     }
 
-    /// Attach a background queue for `ShouldQueue` events.
     pub fn with_queue(mut self, queue: Arc<dyn crate::queue::Queue>) -> Self {
         self.queue = Some(queue);
         self
     }
 
-    /// Dispatch a `ShouldQueue` event to the attached background queue, falling back to synchronous dispatch if no queue is configured.
     pub async fn dispatch_queued<E: Event + crate::event::ShouldQueue>(&self, event: E) -> Result<()> {
         if self.is_fake() {
             return self.dispatch(event).await;
@@ -122,7 +110,6 @@ impl EventBus {
         }
     }
 
-    /// Register a typed listener instance for an event type (synchronous).
     pub fn listen<E: Event, L: Listener<E>>(&self, listener: L) {
         let type_id = TypeId::of::<E>();
         let wrapper = Arc::new(TypedListenerWrapper::new(listener));
@@ -130,7 +117,6 @@ impl EventBus {
         map.entry(type_id).or_default().push(wrapper);
     }
 
-    /// Register an inline closure listener for an event type (synchronous).
     pub fn listen_fn<E, F, Fut>(&self, handler: F)
     where
         E: Event,
@@ -152,32 +138,27 @@ impl EventBus {
         self.listen(FnListener(handler));
     }
 
-    /// Check whether any listeners are registered for an event type.
     pub fn has_listeners<E: Event>(&self) -> bool {
         self.listener_count::<E>() > 0
     }
 
-    /// Return the count of registered listeners for an event type.
     pub fn listener_count<E: Event>(&self) -> usize {
         let type_id = TypeId::of::<E>();
         let map = self.listeners.read().unwrap_or_else(|e| e.into_inner());
         map.get(&type_id).map(|l| l.len()).unwrap_or(0)
     }
 
-    /// Clear all listeners registered for a specific event type.
     pub fn clear_listeners<E: Event>(&self) {
         let type_id = TypeId::of::<E>();
         let mut map = self.listeners.write().unwrap_or_else(|e| e.into_inner());
         map.remove(&type_id);
     }
 
-    /// Clear all registered event listeners across all events.
     pub fn clear_all_listeners(&self) {
         let mut map = self.listeners.write().unwrap_or_else(|e| e.into_inner());
         map.clear();
     }
 
-    /// Dispatch an event to all registered listeners.
     pub async fn dispatch<E: Event>(&self, event: E) -> Result<()> {
         let type_id = TypeId::of::<E>();
         let arc_event: Arc<dyn Any + Send + Sync> = Arc::new(event);

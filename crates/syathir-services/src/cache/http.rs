@@ -1,11 +1,8 @@
-//! HTTP Stale-While-Revalidate headers middleware (RFC 5861).
-
 use axum::extract::Request;
 use axum::http::HeaderValue;
 use axum::middleware::Next;
 use axum::response::Response;
 
-/// Middleware injecting RFC 5861 `Cache-Control` and RFC 9211 `Cache-Status` headers.
 pub async fn swr_cache_control_middleware(
     req: Request,
     next: Next,
@@ -31,7 +28,6 @@ pub async fn swr_cache_control_middleware(
             .insert(axum::http::header::CACHE_CONTROL, val);
     }
 
-    // RFC 9211 Cache-Status
     let cache_status_val = format!("syathir; fwd=uri-miss; stored; ttl={fresh_seconds}");
     if let Ok(cs_val) = HeaderValue::from_str(&cache_status_val) {
         resp.headers_mut().insert(

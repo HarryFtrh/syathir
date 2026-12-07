@@ -1,25 +1,17 @@
-//! DevOps & Production deployment scaffolding (Kiri, Docker, Podman & systemd).
-//!
-//! First-class support for **Kiri** (`libracoder/kiri` — lightweight Rust container runtime
-//! speaking the OCI/Docker API on `/run/kiri/docker.sock` with automatic `*.kiri.local` HTTPS domains),
-//! with seamless fallback to Docker and Podman.
-
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Default Linux/WSL2 Kiri daemon socket path.
 pub const KIRI_LINUX_SOCKET: &str = "/run/kiri/docker.sock";
 
-/// Supported OCI container runtimes, ordered by Syathir preference (Kiri first).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerRuntime {
-    /// Kiri (`libracoder/kiri`) — Rust-native lightweight container runtime.
+
     Kiri,
-    /// Traditional Docker Engine / Docker Desktop.
+
     Docker,
-    /// Rootless Podman runtime.
+
     Podman,
 }
 
@@ -36,7 +28,6 @@ impl ContainerRuntime {
         self.as_str()
     }
 
-    /// Build the argument vector for running a Compose subcommand on this runtime.
     pub fn compose_args<'a>(self, compose_file: Option<&'a str>, subargs: &[&'a str]) -> Vec<&'a str> {
         let mut out = vec!["compose"];
         if let Some(f) = compose_file {
@@ -48,7 +39,6 @@ impl ContainerRuntime {
     }
 }
 
-/// Resolve container runtime from explicit name (`"kiri"`, `"docker"`, `"podman"`).
 pub fn parse_container_runtime(raw: &str) -> Option<ContainerRuntime> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "kiri" => Some(ContainerRuntime::Kiri),
@@ -70,9 +60,6 @@ fn command_exists(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Detect the active container runtime on the host, prioritizing **Kiri** over Docker and Podman.
-///
-/// Can be explicitly overridden with `SYATHIR_CONTAINER_RUNTIME=kiri|docker|podman`.
 pub fn detect_container_runtime() -> Option<ContainerRuntime> {
     if let Ok(override_rt) = std::env::var("SYATHIR_CONTAINER_RUNTIME") {
         if let Some(rt) = parse_container_runtime(&override_rt) {
@@ -109,7 +96,6 @@ fn resolve_compose_file(root: &Path) -> Option<&'static str> {
     .find(|candidate| root.join(candidate).exists())
 }
 
-/// Print Kiri / container runtime diagnostic status.
 pub fn print_kiri_status(root: &Path) -> Result<()> {
     println!("\x1b[1;36m=== Syathir Container Runtime Status (Kiri-First) ===\x1b[0m");
     match detect_container_runtime() {
@@ -145,7 +131,6 @@ pub fn print_kiri_status(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Execute `compose` lifecycle commands (`up`, `down`, `logs`) preferring Kiri.
 pub fn run_compose_command(root: &Path, compose_file: Option<&str>, subargs: &[&str]) -> Result<()> {
     let rt = detect_container_runtime().ok_or_else(|| {
         anyhow::anyhow!(
@@ -171,7 +156,6 @@ pub fn run_compose_command(root: &Path, compose_file: Option<&str>, subargs: &[&
     Ok(())
 }
 
-/// Share a local Syathir port over Kiri's public HTTPS tunnel (`kiri share <port>`).
 pub fn run_kiri_share(root: &Path, port: u16, name: Option<&str>) -> Result<()> {
     if !command_exists("kiri") {
         bail!("`kiri` CLI is required for HTTPS port sharing. Install Kiri from https://github.com/libracoder/kiri");
@@ -194,7 +178,6 @@ pub fn run_kiri_share(root: &Path, port: u16, name: Option<&str>) -> Result<()> 
     Ok(())
 }
 
-/// Manage Kiri's built-in lightweight Kubernetes cluster (`kiri k8s start|stop|status`).
 pub fn run_kiri_k8s(root: &Path, action: &str) -> Result<()> {
     if !command_exists("kiri") {
         bail!("`kiri` CLI is required for `kiri k8s`. Install Kiri from https://github.com/libracoder/kiri");
@@ -217,11 +200,9 @@ pub fn run_kiri_k8s(root: &Path, action: &str) -> Result<()> {
     Ok(())
 }
 
-/// Generate Dockerfile with multi-stage cargo-chef caching, Kiri/Docker-compatible compose.yml, and .dockerignore.
 pub fn init_docker(root: &Path, app_name: &str, force: bool) -> Result<()> {
     let clean_app = app_name.replace('-', "_");
 
-    // 1. Dockerfile
     let dockerfile_path = root.join("Dockerfile");
     if dockerfile_path.exists() && !force {
         println!("\x1b[33m! Dockerfile already exists. Use --force to overwrite.\x1b[0m");
@@ -277,7 +258,6 @@ ENTRYPOINT ["/usr/local/bin/app"]
         println!("\x1b[1;32m✓ Created Dockerfile (Multi-stage cargo-chef, Kiri & OCI compatible)\x1b[0m");
     }
 
-    // 2. compose.yml (Kiri & Docker Compose compatible, with automatic *.kiri.local HTTPS origin)
     let compose_path = root.join("compose.yml");
     if compose_path.exists() && !force {
         println!("\x1b[33m! compose.yml already exists. Use --force to overwrite.\x1b[0m");
@@ -366,7 +346,6 @@ volumes:
         println!("\x1b[1;32m✓ Created compose.yml (App, Worker, PostgreSQL, Redis)\x1b[0m");
     }
 
-    // 3. .dockerignore
     let dockerignore_path = root.join(".dockerignore");
     if !dockerignore_path.exists() || force {
         let dockerignore_content = r#"target/
@@ -385,14 +364,12 @@ storage/app/public/
     Ok(())
 }
 
-/// Generate production Linux systemd service unit files.
 pub fn init_systemd(root: &Path, app_name: &str, user: &str) -> Result<()> {
     let deploy_dir = root.join("deploy").join("systemd");
     fs::create_dir_all(&deploy_dir)?;
 
     let clean_app = app_name.replace('-', "_");
 
-    // Web service unit
     let web_service_path = deploy_dir.join(format!("{clean_app}.service"));
     let web_unit = format!(
         r#"[Unit]
@@ -420,7 +397,6 @@ WantedBy=multi-user.target
     fs::write(&web_service_path, web_unit)?;
     println!("\x1b[1;32m✓ Created systemd service: {:?}\x1b[0m", web_service_path);
 
-    // Queue worker service unit
     let worker_service_path = deploy_dir.join(format!("{clean_app}-worker.service"));
     let worker_unit = format!(
         r#"[Unit]

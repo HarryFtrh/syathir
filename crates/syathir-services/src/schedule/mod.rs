@@ -1,6 +1,3 @@
-//! Task scheduler — cron + fluent helpers + CLI-friendly registry.
-
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -22,16 +19,14 @@ pub type HookFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub type HookFn = Arc<dyn Fn() -> HookFuture + Send + Sync>;
 pub type ErrorHookFn = Arc<dyn Fn(String) -> HookFuture + Send + Sync>;
 
-/// Pluggable driver for distributed scheduler mutual exclusion (e.g. multi-server / multi-container).
 #[async_trait]
 pub trait ScheduleLockDriver: Send + Sync {
-    /// Try acquiring the lock for key with a TTL. Returns `true` if acquired, `false` otherwise.
+
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<bool>;
-    /// Release the lock for key.
+
     async fn release(&self, key: &str) -> Result<()>;
 }
 
-/// In-memory schedule lock driver suitable for single instances, testing, and fallback.
 #[derive(Default, Clone)]
 pub struct InMemoryScheduleLockDriver {
     locks: Arc<Mutex<HashMap<String, Instant>>>,
@@ -66,7 +61,6 @@ impl ScheduleLockDriver for InMemoryScheduleLockDriver {
 }
 
 #[cfg(feature = "redis-schedule")]
-/// Redis distributed schedule lock driver using atomic `SET NX PX`.
 #[derive(Clone)]
 pub struct RedisScheduleLockDriver {
     client: redis::Client,
@@ -84,7 +78,6 @@ impl RedisScheduleLockDriver {
         }
     }
 
-    /// Connect a Redis distributed schedule lock driver directly from a Redis URL.
     pub fn from_url(url: &str) -> Result<Self> {
         let client = redis::Client::open(url)
             .map_err(|e| SyathirError::Config(format!("Invalid Redis schedule lock URL: {e}")))?;
@@ -136,7 +129,7 @@ impl ScheduleLockDriver for RedisScheduleLockDriver {
             .map_err(|e| SyathirError::Internal(format!("Redis schedule lock connection error: {e}")))?;
 
         let redis_key = format!("{}{key}", self.prefix);
-        // Atomic compare-and-delete: only delete if this instance still owns the lock.
+
         let script = redis::Script::new(
             r#"
             if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -161,7 +154,6 @@ impl ScheduleLockDriver for RedisScheduleLockDriver {
 pub const DEFAULT_SCHEDULE_LOCKS_TABLE: &str = "schedule_locks";
 
 #[cfg(feature = "database-schedule")]
-/// Database distributed schedule lock driver via Syathir ORM.
 #[derive(Clone)]
 pub struct DatabaseScheduleLockDriver {
     db: syathir_orm::DatabaseConnection,
@@ -179,7 +171,6 @@ impl DatabaseScheduleLockDriver {
         }
     }
 
-    /// Construct directly from a [`syathir_orm::Db`] handle.
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self::new(db.conn.clone())
     }
@@ -219,7 +210,6 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
         let now_ms = syathir_core::current_timestamp_ms();
         let expires_at_ms = now_ms + ttl.as_millis() as i64;
 
-        // Clean expired lock for this key
         let del_sql = if pg {
             format!("DELETE FROM {table} WHERE lock_key = $1 AND expires_at_ms <= $2")
         } else {
@@ -234,7 +224,6 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
             ))
             .await;
 
-        // Atomic conflict-safe lock insert (real DB errors propagate cleanly)
         let ins_sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
                 "INSERT INTO {table} (lock_key, owner, expires_at_ms) VALUES ($1, $2, $3) ON CONFLICT (lock_key) DO NOTHING"
@@ -291,7 +280,7 @@ impl ScheduleLockDriver for DatabaseScheduleLockDriver {
 
 #[derive(Clone)]
 pub enum Trigger {
-    /// 5-field cron: `min hour day month weekday` (seconds auto-prefixed)
+
     Cron(String),
     Every(Duration),
 }
@@ -359,42 +348,34 @@ impl Task {
         }
     }
 
-    /// Create a task scheduled to run every minute (`* * * * *`).
     pub fn every_minute(name: impl Into<String>, job: JobFn) -> Self {
         Self::cron(name, every_minute(), job)
     }
 
-    /// Create a task scheduled to run once every hour at minute 0 (`0 * * * *`).
     pub fn hourly(name: impl Into<String>, job: JobFn) -> Self {
         Self::cron(name, hourly(), job)
     }
 
-    /// Create a task scheduled to run once every day at midnight (`0 0 * * *`).
     pub fn daily(name: impl Into<String>, job: JobFn) -> Self {
         Self::cron(name, daily(), job)
     }
 
-    /// Create a task scheduled to run once every day at a specific hour and minute.
     pub fn daily_at(name: impl Into<String>, hour: u32, minute: u32, job: JobFn) -> Self {
         Self::cron(name, daily_at(hour, minute), job)
     }
 
-    /// Create a task scheduled to run once every week on Sunday at midnight (`0 0 * * 0`).
     pub fn weekly(name: impl Into<String>, job: JobFn) -> Self {
         Self::cron(name, weekly(), job)
     }
 
-    /// Create a task scheduled to run once every month on the 1st at midnight (`0 0 1 * *`).
     pub fn monthly(name: impl Into<String>, job: JobFn) -> Self {
         Self::cron(name, monthly(), job)
     }
 
-    /// Create a task scheduled to run on weekdays (Monday-Friday) at midnight (`0 0 * * 1-5`).
     pub fn weekdays(name: impl Into<String>, job: JobFn) -> Self {
         Self::cron(name, weekdays(), job)
     }
 
-    /// Create a task scheduled to run on weekends (Saturday-Sunday) at midnight (`0 0 * * 6,0`).
     pub fn weekends(name: impl Into<String>, job: JobFn) -> Self {
         Self::cron(name, weekends(), job)
     }
@@ -404,25 +385,21 @@ impl Task {
         self
     }
 
-    /// Guarantee that this task only executes on a single cluster node at any scheduled run time.
     pub fn on_one_server(mut self) -> Self {
         self.on_one_server = true;
         self
     }
 
-    /// Set a custom distributed lock driver for this specific task.
     pub fn with_lock_driver(mut self, driver: Arc<dyn ScheduleLockDriver>) -> Self {
         self.lock_driver = Some(driver);
         self
     }
 
-    /// Set the lease/lock expiration TTL when running `on_one_server` (default: 300s).
     pub fn with_lock_ttl(mut self, ttl: Duration) -> Self {
         self.lock_ttl = ttl;
         self
     }
 
-    /// Register an async callback executed when the scheduled task finishes successfully.
     pub fn on_success<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn() -> Fut + Send + Sync + 'static,
@@ -432,7 +409,6 @@ impl Task {
         self
     }
 
-    /// Register an async callback executed when the scheduled task fails, receiving the error message.
     pub fn on_failure<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(String) -> Fut + Send + Sync + 'static,
@@ -442,13 +418,11 @@ impl Task {
         self
     }
 
-    /// Set a custom timezone offset in seconds (e.g. +7 hours for Asia/Jakarta = 7 * 3600 = 25200).
     pub fn with_timezone_offset(mut self, offset_secs: i32) -> Self {
         self.timezone_offset_secs = Some(offset_secs);
         self
     }
 
-    /// Force this scheduled task to evaluate against UTC (offset 0).
     pub fn utc(mut self) -> Self {
         self.timezone_offset_secs = Some(0);
         self
@@ -465,7 +439,6 @@ impl Task {
         }
     }
 
-    /// Check if this task is due to run right now.
     pub async fn is_due(&self) -> Result<bool> {
         match &self.trigger {
             Trigger::Every(duration) => {
@@ -506,8 +479,6 @@ impl Task {
                 }
             };
 
-            // 1. Acquire time-slot lock (prevents a second node that polls slightly later in the
-            //    same cron minute or interval window from re-running a task that already finished).
             let (slot_key, slot_ttl) = match &self.trigger {
                 Trigger::Cron(_) => (
                     format!("schedule:slot:{}:min:{current_minute}", self.name),
@@ -539,8 +510,6 @@ impl Task {
                 return Ok(false);
             }
 
-            // 2. Acquire active-execution lock (prevents overlapping runs across cluster nodes if
-            //    a previous run is still executing with `lock_ttl`).
             let exec_key = format!("schedule:exec:{}", self.name);
             if !driver.acquire(&exec_key, self.lock_ttl).await? {
                 let _ = driver.release(&slot_key).await;
@@ -553,9 +522,7 @@ impl Task {
 
             let res = self.execute_job(current_minute).await;
             let _ = driver.release(&exec_key).await;
-            // Retain the time-slot lock (`slot_key`) for the remainder of the scheduled window
-            // regardless of whether the job succeeded or failed. This prevents duplicate execution
-            // storms across cluster nodes in the same scheduled minute when a task encounters an error.
+
             return res;
         }
 
@@ -618,9 +585,8 @@ where
     Arc::new(move || Box::pin(f()))
 }
 
-/// Default sleep duration when scheduler has no tasks registered (10s).
 pub const DEFAULT_EMPTY_SCHEDULE_INTERVAL: Duration = Duration::from_secs(10);
-/// Maximum sleep interval ceiling before scheduler wakes up to re-evaluate cron triggers (60s).
+
 pub const DEFAULT_MAX_SCHEDULE_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Default, Clone)]
@@ -634,7 +600,6 @@ impl Schedule {
         Self::default()
     }
 
-    /// Set a distributed lock driver for the entire scheduler (auto-inherited by on_one_server tasks).
     pub fn with_lock_driver(mut self, driver: Arc<dyn ScheduleLockDriver>) -> Self {
         self.lock_driver = Some(driver.clone());
         for task in &mut self.tasks {
@@ -653,32 +618,26 @@ impl Schedule {
         self
     }
 
-    /// Register a task scheduled to run every minute.
     pub fn every_minute(self, name: impl Into<String>, job: JobFn) -> Self {
         self.task(Task::every_minute(name, job))
     }
 
-    /// Register a task scheduled to run hourly.
     pub fn hourly(self, name: impl Into<String>, job: JobFn) -> Self {
         self.task(Task::hourly(name, job))
     }
 
-    /// Register a task scheduled to run daily at midnight.
     pub fn daily(self, name: impl Into<String>, job: JobFn) -> Self {
         self.task(Task::daily(name, job))
     }
 
-    /// Register a task scheduled to run daily at a specific time.
     pub fn daily_at(self, name: impl Into<String>, hour: u32, minute: u32, job: JobFn) -> Self {
         self.task(Task::daily_at(name, hour, minute, job))
     }
 
-    /// Register a task scheduled to run weekly.
     pub fn weekly(self, name: impl Into<String>, job: JobFn) -> Self {
         self.task(Task::weekly(name, job))
     }
 
-    /// Register a task scheduled to run monthly.
     pub fn monthly(self, name: impl Into<String>, job: JobFn) -> Self {
         self.task(Task::monthly(name, job))
     }
@@ -700,7 +659,6 @@ impl Schedule {
             .collect()
     }
 
-    /// Run tasks that are due right now (cron minute match / interval elapsed).
     pub async fn run_due(&self) -> Result<Vec<String>> {
         let mut ran = Vec::new();
         for task in &self.tasks {
@@ -735,7 +693,6 @@ impl Schedule {
         Ok(ran)
     }
 
-    /// Sleep-loop for scheduled tasks (evaluates interval and cron tasks, calculating optimal sleep wait).
     pub async fn spin_intervals(&self) -> Result<()> {
         use chrono::Timelike;
 
@@ -921,12 +878,10 @@ mod tests {
             }),
         ));
 
-        // First run is due
         let ran1 = schedule.run_due().await.unwrap();
         assert_eq!(ran1, vec!["hourly_job"]);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-        // Immediate subsequent check is NOT due
         let ran2 = schedule.run_due().await.unwrap();
         assert!(ran2.is_empty());
         assert_eq!(hits.load(Ordering::SeqCst), 1);
@@ -950,23 +905,19 @@ mod tests {
         )
         .without_overlapping();
 
-        // Spawn first task which sleeps 100ms
         let task_clone = task.clone();
         let handle = tokio::spawn(async move {
             let res = task_clone.fire().await.unwrap();
             assert!(res);
         });
 
-        // Wait a tiny bit to ensure the first task has acquired the lock
         tokio::time::sleep(Duration::from_millis(10)).await;
 
-        // Try to fire while first run is still in progress
         let res2 = task.fire().await.unwrap();
         assert!(!res2);
 
         handle.await.unwrap();
 
-        // Hits should only be 1 because the second run was skipped
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
@@ -1006,7 +957,6 @@ mod tests {
         let schedule = Schedule::new().task(task1).task(task2);
         let ran = schedule.run_due().await.unwrap();
 
-        // task2 still ran even though task1 failed
         assert_eq!(ran, vec!["succeeding_task".to_string()]);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
@@ -1053,7 +1003,6 @@ mod tests {
             .with_lock_driver(lock_driver.clone())
             .task(node2_task);
 
-        // Run both node schedules concurrently simulating 2 servers triggering cron at same minute
         let handle1 = tokio::spawn(async move {
             schedule_node1.run_due().await.unwrap()
         });
@@ -1065,12 +1014,9 @@ mod tests {
         let ran1 = res1.unwrap();
         let ran2 = res2.unwrap();
 
-        // Exactly one node should have executed the task!
         assert_eq!(ran1.len() + ran2.len(), 1);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-        // Even if a third node polls AFTER node 1 has already finished within the same cron minute,
-        // the slot lock prevents duplicate execution in that minute window!
         let h3 = hits.clone();
         let node3_cron = Task::cron(
             "minute_sync",
@@ -1106,9 +1052,8 @@ mod tests {
             .with_lock_driver(lock_driver.clone())
             .task(node4_cron);
 
-        // Node A runs and finishes immediately
         assert_eq!(sched_a.run_due().await.unwrap().len(), 1);
-        // Node B polls later in the exact same minute -> MUST be skipped!
+
         assert_eq!(sched_b.run_due().await.unwrap().len(), 0);
         assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
@@ -1168,18 +1113,14 @@ mod tests {
         let driver = DatabaseScheduleLockDriver::new(db);
         driver.ensure_table().await.unwrap();
 
-        // 1. Acquire initial lock
         let acquired = driver.acquire("cron:sync_orders", Duration::from_secs(5)).await.unwrap();
         assert!(acquired);
 
-        // 2. Second attempt while locked must fail
         let second = driver.acquire("cron:sync_orders", Duration::from_secs(5)).await.unwrap();
         assert!(!second);
 
-        // 3. Release lock
         driver.release("cron:sync_orders").await.unwrap();
 
-        // 4. Can acquire again
         let third = driver.acquire("cron:sync_orders", Duration::from_secs(5)).await.unwrap();
         assert!(third);
     }

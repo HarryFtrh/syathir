@@ -7,13 +7,11 @@ use tokio::sync::RwLock;
 
 use crate::notify::notification::{DatabaseNotification, Notifiable};
 
-/// Pluggable database channel store.
 #[async_trait]
 pub trait DatabaseChannel: Send + Sync {
     async fn store(&self, row: DatabaseNotification) -> Result<()>;
 }
 
-/// In-memory database channel (tests).
 #[derive(Default)]
 pub struct MemoryDatabase {
     pub rows: RwLock<Vec<DatabaseNotification>>,
@@ -63,7 +61,6 @@ impl DatabaseChannel for MemoryDatabase {
     }
 }
 
-/// Logs database notifications.
 pub struct LogDatabase;
 
 #[async_trait]
@@ -79,7 +76,6 @@ impl DatabaseChannel for LogDatabase {
     }
 }
 
-/// Production SQL-backed database notification channel via Syathir ORM.
 #[cfg(feature = "database-notification")]
 #[derive(Clone, Debug)]
 pub struct SqlDatabaseChannel {
@@ -101,12 +97,10 @@ impl SqlDatabaseChannel {
         self
     }
 
-    /// Construct directly from a [`syathir_orm::Db`] handle.
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self::new(db.conn.clone())
     }
 
-    /// Automatically ensure the notification table and indexes exist.
     pub async fn ensure_table(&self) -> Result<()> {
         use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
@@ -164,7 +158,6 @@ impl SqlDatabaseChannel {
         Ok(())
     }
 
-    /// Fetch notifications for a user, ordered from newest to oldest.
     pub async fn for_user(
         &self,
         notifiable_id: &str,
@@ -196,7 +189,6 @@ impl SqlDatabaseChannel {
         parse_notification_rows(rows)
     }
 
-    /// Fetch unread notifications for a user, ordered from newest to oldest.
     pub async fn unread_for_user(
         &self,
         notifiable_id: &str,
@@ -227,7 +219,6 @@ impl SqlDatabaseChannel {
         parse_notification_rows(rows)
     }
 
-    /// Count unread notifications for a user.
     pub async fn unread_count(&self, notifiable_id: &str) -> Result<u64> {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
@@ -258,7 +249,6 @@ impl SqlDatabaseChannel {
         Ok(count as u64)
     }
 
-    /// Mark a notification as read by ID.
     pub async fn mark_as_read(&self, id: &str) -> Result<()> {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
@@ -277,7 +267,6 @@ impl SqlDatabaseChannel {
         Ok(())
     }
 
-    /// Mark all notifications as read for a given user.
     pub async fn mark_all_as_read(&self, notifiable_id: &str) -> Result<()> {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
@@ -375,19 +364,16 @@ fn parse_notification_rows(rows: Vec<syathir_orm::QueryResult>) -> Result<Vec<Da
     Ok(results)
 }
 
-/// Pluggable webhook channel dispatcher.
 #[async_trait]
 pub trait WebhookChannel: Send + Sync {
     async fn send(&self, webhook_url: &str, payload: Value) -> Result<()>;
 }
 
-/// Pluggable custom notification channel.
 #[async_trait]
 pub trait CustomChannel: Send + Sync {
     async fn send(&self, notifiable: &dyn Notifiable, payload: Value) -> Result<()>;
 }
 
-/// In-memory webhook recorder (useful for tests and offline development).
 #[derive(Default)]
 pub struct MemoryWebhookChannel {
     pub sent: RwLock<Vec<(String, Value)>>,
@@ -411,7 +397,6 @@ impl WebhookChannel for MemoryWebhookChannel {
     }
 }
 
-/// Log-based webhook channel.
 pub struct LogWebhookChannel;
 
 #[async_trait]
@@ -426,8 +411,6 @@ impl WebhookChannel for LogWebhookChannel {
     }
 }
 
-/// Custom DNS resolver for webhook `reqwest::Client` that blocks private/reserved IPs at
-/// connection time (prevents DNS rebinding TOCTOU and `302 -> *.nip.io` redirect SSRF).
 #[cfg(feature = "http-client")]
 struct SafeWebhookDnsResolver;
 
@@ -436,34 +419,14 @@ impl reqwest::dns::Resolve for SafeWebhookDnsResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let addrs = tokio::net::lookup_host((host.as_str(), 0))
+            let addrs = syathir_core::proxy::resolve_safe_host(&host)
                 .await
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
-            let mut safe_addrs: Vec<std::net::SocketAddr> = Vec::new();
-            for sock in addrs {
-                if syathir_core::proxy::is_private_or_reserved_ip(&sock.ip()) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!(
-                            "SSRF protection: webhook host '{host}' resolved to private/reserved IP '{}'",
-                            sock.ip()
-                        ),
-                    )) as Box<dyn std::error::Error + Send + Sync>);
-                }
-                safe_addrs.push(sock);
-            }
-            if safe_addrs.is_empty() {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::AddrNotAvailable,
-                    format!("SSRF protection: webhook host '{host}' resolved to no addresses"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
-            }
-            Ok(Box::new(safe_addrs.into_iter()) as reqwest::dns::Addrs)
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }
 
-/// HTTP-backed webhook dispatcher with customizable client, timeouts, SSRF protection, and payload builders.
 #[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct HttpWebhookChannel {
@@ -517,19 +480,16 @@ impl HttpWebhookChannel {
         }
     }
 
-    /// Explicitly allow webhook delivery to private/loopback addresses (default: `false`).
     pub fn allow_private_ips(mut self, allow: bool) -> Self {
         self.allow_private_ips = allow;
         self.client = Self::build_client(self.timeout, allow);
         self
     }
 
-    /// Build a standard Slack incoming webhook JSON payload.
     pub fn slack(text: impl Into<String>) -> Value {
         serde_json::json!({ "text": text.into() })
     }
 
-    /// Build a standard Discord webhook JSON payload (clamped to Discord's 2000-character ceiling).
     pub fn discord(content: impl Into<String>) -> Value {
         let text = content.into();
         let clamped: String = text.chars().take(2000).collect();
@@ -572,10 +532,6 @@ impl WebhookChannel for HttpWebhookChannel {
     }
 }
 
-/// Telegram Bot API notification channel (`sendMessage` over HTTPS).
-///
-/// Supports direct `.send_message(chat_id, text)` calls and integration via [`CustomChannel`]
-/// (expects `payload["chat_id"]` and `payload["text"]`, or falls back to `default_chat_id`).
 #[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct TelegramChannel {
@@ -588,7 +544,7 @@ pub struct TelegramChannel {
 
 #[cfg(feature = "http-client")]
 impl TelegramChannel {
-    /// Create a new Telegram Bot channel from a BotFather token.
+
     pub fn new(bot_token: impl Into<String>) -> Result<Self> {
         let token = bot_token.into();
         if token.trim().is_empty() {
@@ -609,25 +565,21 @@ impl TelegramChannel {
         })
     }
 
-    /// Set a default chat/group ID used when `payload["chat_id"]` is omitted.
     pub fn with_default_chat_id(mut self, chat_id: impl Into<String>) -> Self {
         self.default_chat_id = Some(chat_id.into());
         self
     }
 
-    /// Set parse mode (`"HTML"`, `"MarkdownV2"`, or `None` for plain text).
     pub fn with_parse_mode(mut self, mode: Option<&str>) -> Self {
         self.parse_mode = mode.map(str::to_string);
         self
     }
 
-    /// Override the Telegram API base URL (for testing or local Bot API servers).
     pub fn with_api_base(mut self, base: impl Into<String>) -> Self {
         self.api_base = base.into().trim_end_matches('/').to_string();
         self
     }
 
-    /// Build the Telegram `sendMessage` JSON payload.
     pub fn build_payload(&self, chat_id: &str, text: &str) -> Value {
         let mut body = serde_json::json!({
             "chat_id": chat_id,
@@ -639,7 +591,6 @@ impl TelegramChannel {
         body
     }
 
-    /// Send a message directly to a Telegram `chat_id`.
     pub async fn send_message(&self, chat_id: &str, text: &str) -> Result<()> {
         let url = format!("{}/bot{}/sendMessage", self.api_base, self.bot_token);
         let resp = self
@@ -679,10 +630,6 @@ impl CustomChannel for TelegramChannel {
     }
 }
 
-/// Meta WhatsApp Business Cloud API (WABA) notification channel.
-///
-/// Supports direct `.send_text(phone, body)` and `.send_template(phone, name, lang, params)`
-/// as well as [`CustomChannel`] dispatch.
 #[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct WhatsAppChannel {
@@ -694,7 +641,7 @@ pub struct WhatsAppChannel {
 
 #[cfg(feature = "http-client")]
 impl WhatsAppChannel {
-    /// Create a new WhatsApp Cloud API channel from your Meta `phone_number_id` and bearer token.
+
     pub fn new(
         phone_number_id: impl Into<String>,
         access_token: impl Into<String>,
@@ -718,13 +665,11 @@ impl WhatsAppChannel {
         })
     }
 
-    /// Override the Graph API base URL (for testing or version pinning).
     pub fn with_api_base(mut self, base: impl Into<String>) -> Self {
         self.api_base = base.into().trim_end_matches('/').to_string();
         self
     }
 
-    /// Build a WhatsApp Cloud API text message payload.
     pub fn build_text_payload(to_phone: &str, body: &str) -> Value {
         serde_json::json!({
             "messaging_product": "whatsapp",
@@ -738,7 +683,6 @@ impl WhatsAppChannel {
         })
     }
 
-    /// Build a WhatsApp Cloud API approved template message payload.
     pub fn build_template_payload(
         to_phone: &str,
         template_name: &str,
@@ -787,13 +731,11 @@ impl WhatsAppChannel {
         Ok(())
     }
 
-    /// Send a plain WhatsApp text message (within the 24-hour customer service window).
     pub async fn send_text(&self, to_phone: &str, body: &str) -> Result<()> {
         self.post_payload(Self::build_text_payload(to_phone, body))
             .await
     }
 
-    /// Send a Meta-approved WhatsApp template message (e.g. OTP, invoice reminder, shipping update).
     pub async fn send_template(
         &self,
         to_phone: &str,

@@ -1,12 +1,6 @@
-//! Fluent, SQL-injection-safe Query Builder (`db.table("products").where_eq(...).get()`).
-//!
-//! Automatically adapts parameter placeholders (`$1, $2` for PostgreSQL, `?` for SQLite/MySQL)
-//! and validates all table/column identifiers against strict `[A-Za-z0-9_.]` rules.
-
 use crate::driver::{DatabaseBackend, Value};
 use serde::{Deserialize, Serialize};
 use syathir_core::{Result, SyathirError};
-
 
 fn is_reserved_sql_keyword(seg: &str) -> bool {
     matches!(
@@ -119,8 +113,6 @@ pub(super) fn validate_col_op(op: &str) -> Result<&'static str> {
     }
 }
 
-/// Rewrites `?` placeholders (outside single-quoted string literals) to `$N` on PostgreSQL,
-/// advancing `idx` for every bound parameter.
 pub(super) fn rewrite_raw_placeholders(raw: &str, backend: DatabaseBackend, idx: &mut usize) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
     let mut in_single_quote = false;
@@ -146,8 +138,6 @@ pub(super) fn rewrite_raw_placeholders(raw: &str, backend: DatabaseBackend, idx:
     out
 }
 
-/// Validates either `ident` or `ident AS alias` (case-insensitive `AS`), where both parts
-/// strictly match `[A-Za-z0-9_.]`. Also allows `*` or `table.*`.
 fn validate_ident_or_cast(expr: &str) -> Result<String> {
     if let Some((col, ty)) = expr.split_once("::") {
         let c = validate_ident(col)?;
@@ -175,7 +165,7 @@ pub(super) fn validate_expr_or_alias(expr: &str) -> Result<String> {
         let p = validate_ident(prefix)?;
         return Ok(format!("{p}.*"));
     }
-    // Check for ` AS ` (case-insensitive)
+
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
     match parts.as_slice() {
         [col] => validate_ident_or_cast(col),
@@ -190,13 +180,10 @@ pub(super) fn validate_expr_or_alias(expr: &str) -> Result<String> {
     }
 }
 
-/// Safe upper bound for `per_page` across all pagination helpers to prevent OOM / heavy scans.
 pub const MAX_PER_PAGE: u64 = 100;
 
-/// Maximum character length accepted by `.search()` and `.where_fulltext()` to prevent DoS queries.
 pub const MAX_SEARCH_CHARS: usize = 200;
 
-/// Maximum whitespace-separated tokens expanded by `.search()`.
 pub const MAX_SEARCH_TOKENS: usize = 8;
 
 pub(super) fn escape_like_literal(s: &str) -> String {
@@ -218,7 +205,6 @@ pub(super) fn sanitize_search_query(raw: &str) -> Option<String> {
     }
 }
 
-/// Standard paginated result returned by [`QueryBuilder::paginate`] and `ModelQuery::paginate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page<T> {
     pub items: Vec<T>,
@@ -247,7 +233,6 @@ impl<T> Page<T> {
     }
 }
 
-/// Lightweight Prev/Next paginated result returned by `simple_paginate` (skips `SELECT COUNT(*)`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SimplePage<T> {
     pub items: Vec<T>,
@@ -256,7 +241,6 @@ pub struct SimplePage<T> {
     pub has_more: bool,
 }
 
-/// O(1) keyset / infinite-scroll paginated result returned by `cursor_paginate` (zero `OFFSET`, zero `COUNT(*)`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeysetPage<T, K = i64> {
     pub items: Vec<T>,
@@ -380,4 +364,3 @@ pub(super) struct HavingClause {
     pub(super) op: &'static str,
     pub(super) val: Value,
 }
-

@@ -1,9 +1,3 @@
-//! Cryptographically signed temporary password reset tokens (HMAC-SHA256) with state binding.
-//!
-//! Mitigates replay attacks by cryptographically binding reset tokens to the user's current
-//! password hash/material. As soon as the password is reset, all previously issued reset tokens
-//! for that user are immediately and irrevocably invalidated without extra database storage.
-
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use syathir_core::{Result, SyathirError};
@@ -18,9 +12,6 @@ fn derive_signing_key(secret: &str, binding: &str) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
-/// Generate an HMAC-SHA256 signed password reset token bound to user state.
-///
-/// Token format: `<hex(email)>.<unix_timestamp_exp>.<hex(hmac_signature)>`
 pub fn generate_reset_token_bound(
     email: &str,
     password_binding: &str,
@@ -40,10 +31,6 @@ pub fn generate_reset_token_bound(
     Ok(format!("{payload}.{signature}"))
 }
 
-/// Verify an HMAC-SHA256 signed password reset token bound to user state.
-///
-/// Returns `Err(SyathirError::Unauthorized)` if expired, malformed, or if the user's password
-/// state has changed since token issuance (preventing token replay).
 pub fn verify_reset_token_bound(
     token: &str,
     password_binding: &str,
@@ -79,7 +66,6 @@ pub fn verify_reset_token_bound(
     Ok(email)
 }
 
-/// Extract email from a token without signature verification (used to load the user and their binding).
 pub fn extract_token_email(token: &str) -> Result<String> {
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
@@ -96,12 +82,10 @@ pub fn extract_token_email(token: &str) -> Result<String> {
     String::from_utf8(email_bytes).map_err(|_| SyathirError::Unauthorized)
 }
 
-/// Generate an HMAC-SHA256 signed password reset token valid for `expires_in_secs` seconds (unbound default).
 pub fn generate_reset_token(email: &str, secret: &str, expires_in_secs: u64) -> Result<String> {
     generate_reset_token_bound(email, "", secret, expires_in_secs)
 }
 
-/// Verify an HMAC-SHA256 signed password reset token and return the associated email (unbound default).
 pub fn verify_reset_token(token: &str, secret: &str) -> Result<String> {
     verify_reset_token_bound(token, "", secret)
 }
@@ -119,14 +103,11 @@ mod tests {
         let verified = verify_reset_token(&token, secret).unwrap();
         assert_eq!(verified, email);
 
-        // Wrong secret fails
         assert!(verify_reset_token(&token, "wrong-secret").is_err());
 
-        // Tampered token fails
         let tampered = format!("tampered{}", &token[8..]);
         assert!(verify_reset_token(&tampered, secret).is_err());
 
-        // Expired token fails
         let expired_token = generate_reset_token(email, secret, 0).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(1));
         assert!(verify_reset_token(&expired_token, secret).is_err());
@@ -141,11 +122,9 @@ mod tests {
 
         let token = generate_reset_token_bound(email, old_pwd_hash, secret, 3600).unwrap();
 
-        // Valid with old password hash
         let verified = verify_reset_token_bound(&token, old_pwd_hash, secret).unwrap();
         assert_eq!(verified, email);
 
-        // Once password changes to new hash, the token CANNOT be reused (replay prevented!)
         assert!(verify_reset_token_bound(&token, new_pwd_hash, secret).is_err());
     }
 }

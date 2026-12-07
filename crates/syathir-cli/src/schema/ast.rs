@@ -1,5 +1,3 @@
-//! Abstract Syntax Tree (AST) for `.syathir` Schema Definition Language.
-
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -135,21 +133,21 @@ pub struct ForeignKeyRef {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Attribute {
-    // Database Constraints
+
     Primary,
     Autoincrement,
     Unique,
     Index,
     References(ForeignKeyRef),
     Check(String),
-    // Scope Constraints
+
     Scope(String),
-    // Validation Constraints
+
     Min(i64),
     Max(usize),
     Email,
     Regex(String),
-    // Value Metadata
+
     Default(DefaultValue),
 }
 

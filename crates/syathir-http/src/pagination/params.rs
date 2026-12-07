@@ -1,12 +1,9 @@
-//! Strongly-typed query string extractor for pagination, sorting, and field filtering.
-
 use std::collections::HashMap;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use serde::{Deserialize, Serialize};
 
-/// Direction of sorting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SortDirection {
@@ -15,21 +12,20 @@ pub enum SortDirection {
     Desc,
 }
 
-/// Standardized query parameters for paginated and filtered list endpoints.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaginationParams {
-    /// 1-indexed page number (default: 1)
+
     #[serde(default = "default_page")]
     pub page: u64,
-    /// Number of records per page (default: 15, max: 100)
+
     #[serde(default = "default_per_page")]
     pub per_page: u64,
-    /// Column or field to sort by
+
     pub sort: Option<String>,
-    /// Sort direction (Asc or Desc)
+
     #[serde(default)]
     pub direction: SortDirection,
-    /// Map of key-value filters extracted from `filter[key]=val`
+
     #[serde(default)]
     pub filter: HashMap<String, String>,
 }
@@ -55,38 +51,32 @@ impl Default for PaginationParams {
 }
 
 impl PaginationParams {
-    /// SQL `OFFSET` calculation for database queries (overflow-safe).
+
     pub fn offset(&self) -> u64 {
         self.page.saturating_sub(1).saturating_mul(self.per_page)
     }
 
-    /// SQL `LIMIT` value for database queries.
     pub fn limit(&self) -> u64 {
         self.per_page
     }
 
-    /// Returns `per_page` clamped to a safe maximum (default: 100) to prevent volumetric OOM queries.
     pub fn safe_limit(&self) -> u64 {
         self.limit_capped(100)
     }
 
-    /// Returns `per_page` clamped to a custom maximum limit.
     pub fn limit_capped(&self, max_limit: u64) -> u64 {
         self.per_page.clamp(1, max_limit.max(1))
     }
 
-    /// Returns the offset computed with `safe_limit()`.
     pub fn safe_offset(&self) -> u64 {
         self.safe_offset_capped(100)
     }
 
-    /// Returns the offset computed with a custom maximum limit.
     pub fn safe_offset_capped(&self, max_limit: u64) -> u64 {
         let per_page = self.limit_capped(max_limit);
         self.page.saturating_sub(1).saturating_mul(per_page)
     }
 
-    /// Retrieve filter value for a specific field name.
     pub fn filter_val(&self, key: &str) -> Option<&str> {
         self.filter.get(key).map(|s| s.as_str())
     }
@@ -177,7 +167,7 @@ where
                         .strip_prefix("filter[")
                         .and_then(|k| k.strip_suffix(']'))
                     {
-                        // Guard against query string cardinality and memory explosion
+
                         if filter.len() < 50 && field.len() <= 64 && val.len() <= 256 {
                             filter.insert(field.to_string(), val);
                         }

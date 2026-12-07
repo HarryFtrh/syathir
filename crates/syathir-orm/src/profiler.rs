@@ -1,16 +1,9 @@
-//! Slow Query Profiler & N+1 Query Detector for Syathir ORM.
-//!
-//! Records executed SQL queries with durations, flags queries exceeding `slow_threshold_ms`,
-//! and detects N+1 query patterns when the same normalized SQL shape runs repeatedly within
-//! a single request or profiling scope.
-
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// A single profiled SQL execution record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryRecord {
     pub sql: String,
@@ -19,14 +12,12 @@ pub struct QueryRecord {
     pub is_slow: bool,
 }
 
-/// Detected N+1 query pattern (same SQL shape executed repeatedly).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NPlusOneAlert {
     pub normalized_sql: String,
     pub count: usize,
 }
 
-/// Aggregated summary of profiled queries.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfilerReport {
     pub total_queries: usize,
@@ -35,7 +26,6 @@ pub struct ProfilerReport {
     pub n_plus_one_alerts: Vec<NPlusOneAlert>,
 }
 
-/// Thread-safe slow query & N+1 profiler.
 #[derive(Clone)]
 pub struct QueryProfiler {
     slow_threshold_ms: f64,
@@ -51,8 +41,7 @@ impl Default for QueryProfiler {
 }
 
 impl QueryProfiler {
-    /// Create a profiler flagging queries slower than `slow_threshold_ms`
-    /// and duplicate SQL shapes executed at least `n_plus_one_threshold` times.
+
     pub fn new(slow_threshold_ms: f64, n_plus_one_threshold: usize) -> Self {
         Self {
             slow_threshold_ms,
@@ -62,13 +51,11 @@ impl QueryProfiler {
         }
     }
 
-    /// Cap the number of retained query records in memory (default: 1000).
     pub fn with_max_entries(mut self, max_entries: usize) -> Self {
         self.max_entries = max_entries.max(1);
         self
     }
 
-    /// Record a query execution and return `true` if it exceeded the slow-query threshold.
     pub fn record(&self, sql: &str, duration: Duration) -> bool {
         let duration_ms = duration.as_secs_f64() * 1000.0;
         let is_slow = duration_ms >= self.slow_threshold_ms;
@@ -93,7 +80,6 @@ impl QueryProfiler {
         is_slow
     }
 
-    /// Produce a [`ProfilerReport`] containing slow queries and N+1 alerts.
     pub fn report(&self) -> ProfilerReport {
         let guard = self.records.read().unwrap_or_else(|e| e.into_inner());
         let total_queries = guard.len();
@@ -123,7 +109,6 @@ impl QueryProfiler {
         }
     }
 
-    /// Clear all recorded queries.
     pub fn clear(&self) {
         self.records
             .write()
@@ -132,8 +117,6 @@ impl QueryProfiler {
     }
 }
 
-/// Collapse whitespace and normalize numeric/string literals to `?` so repeated queries
-/// with different IDs group under the same shape for N+1 detection.
 pub fn normalize_sql_shape(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut chars = sql.chars().peekable();

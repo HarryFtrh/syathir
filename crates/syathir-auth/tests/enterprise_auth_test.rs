@@ -65,7 +65,6 @@ async fn test_login_success_with_bearer_and_cookie() {
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
-    // Verify Set-Cookie header contains _syathir_session and 30-day Max-Age
     let cookie = res
         .headers()
         .get(header::SET_COOKIE)
@@ -74,7 +73,7 @@ async fn test_login_success_with_bearer_and_cookie() {
         .unwrap();
     assert!(cookie.contains("_syathir_session="));
     assert!(cookie.contains("HttpOnly"));
-    assert!(cookie.contains("Max-Age=2592000")); // 30 days = 30 * 86400
+    assert!(cookie.contains("Max-Age=2592000"));
 
     let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
@@ -82,7 +81,6 @@ async fn test_login_success_with_bearer_and_cookie() {
     assert_eq!(body["user"]["email"], "alice@example.com");
     assert_eq!(body["user"]["role"], "admin");
 
-    // Verify /auth/me via Cookie
     let cookie_val = format!("_syathir_session={token}");
     let me_req = Request::builder()
         .method("GET")
@@ -97,7 +95,6 @@ async fn test_login_success_with_bearer_and_cookie() {
     let me_body: Value = serde_json::from_slice(&me_bytes).unwrap();
     assert_eq!(me_body["name"], "Alice");
 
-    // Verify /auth/me via Bearer
     let bearer_req = Request::builder()
         .method("GET")
         .uri("/auth/me")
@@ -154,7 +151,6 @@ async fn test_brute_force_throttling_and_lockout() {
         .layer(axum::middleware::from_fn(bearer_auth))
         .layer(axum::Extension(auth));
 
-    // Send 2 failed attempts
     for _ in 0..2 {
         let req = Request::builder()
             .method("POST")
@@ -173,7 +169,6 @@ async fn test_brute_force_throttling_and_lockout() {
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     }
 
-    // 3rd failed attempt triggers lockout
     let req3 = Request::builder()
         .method("POST")
         .uri("/auth/login")
@@ -189,7 +184,6 @@ async fn test_brute_force_throttling_and_lockout() {
     let res3 = app.clone().oneshot(req3).await.unwrap();
     assert_eq!(res3.status(), StatusCode::UNAUTHORIZED);
 
-    // Next attempt is locked out (429 Too Many Requests)
     let req4 = Request::builder()
         .method("POST")
         .uri("/auth/login")
@@ -211,7 +205,6 @@ async fn test_brute_force_throttling_and_lockout() {
 async fn test_logout_and_logout_all() {
     let (app, auth, _) = setup_test_app();
 
-    // Login from device 1
     let (token1, user) = auth
         .attempt(&syathir_auth::Credentials {
             email: "alice@example.com".into(),
@@ -220,7 +213,6 @@ async fn test_logout_and_logout_all() {
         .await
         .unwrap();
 
-    // Login from device 2
     let (token2, _) = auth
         .attempt(&syathir_auth::Credentials {
             email: "alice@example.com".into(),
@@ -232,7 +224,6 @@ async fn test_logout_and_logout_all() {
     assert!(auth.user_from_token(&token1).await.unwrap().is_some());
     assert!(auth.user_from_token(&token2).await.unwrap().is_some());
 
-    // Single logout for token1
     let logout_req = Request::builder()
         .method("POST")
         .uri("/auth/logout")
@@ -248,7 +239,6 @@ async fn test_logout_and_logout_all() {
     assert!(auth.user_from_token(&token1).await.unwrap().is_none());
     assert!(auth.user_from_token(&token2).await.unwrap().is_some());
 
-    // Issue another token for device 3
     let (token3, _) = auth
         .attempt(&syathir_auth::Credentials {
             email: "alice@example.com".into(),
@@ -257,7 +247,6 @@ async fn test_logout_and_logout_all() {
         .await
         .unwrap();
 
-    // Logout all devices
     let logout_all_req = Request::builder()
         .method("POST")
         .uri("/auth/logout-all")
@@ -280,7 +269,6 @@ async fn test_logout_and_logout_all() {
 async fn test_forgot_and_reset_password_flow() {
     let (app, auth, _) = setup_test_app();
 
-    // 1. Request password reset
     let forgot_req = Request::builder()
         .method("POST")
         .uri("/auth/forgot-password")
@@ -296,7 +284,6 @@ async fn test_forgot_and_reset_password_flow() {
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     let reset_token = body["reset_token"].as_str().expect("reset_token present");
 
-    // 2. Perform password reset
     let reset_req = Request::builder()
         .method("POST")
         .uri("/auth/reset-password")
@@ -313,7 +300,6 @@ async fn test_forgot_and_reset_password_flow() {
     let reset_res = app.clone().oneshot(reset_req).await.unwrap();
     assert_eq!(reset_res.status(), StatusCode::OK);
 
-    // 3. Old password fails
     let old_login = auth
         .attempt(&syathir_auth::Credentials {
             email: "alice@example.com".into(),
@@ -322,7 +308,6 @@ async fn test_forgot_and_reset_password_flow() {
         .await;
     assert!(old_login.is_err());
 
-    // 4. New password succeeds
     let new_login = auth
         .attempt(&syathir_auth::Credentials {
             email: "alice@example.com".into(),
@@ -363,7 +348,6 @@ async fn test_cookie_session_scope_isolation_without_jwt() {
         .layer(axum::middleware::from_fn(bearer_auth))
         .layer(axum::Extension(auth.clone()));
 
-    // 1. Log in via cookie session
     let login_req = Request::builder()
         .method("POST")
         .uri("/auth/login")
@@ -384,7 +368,6 @@ async fn test_cookie_session_scope_isolation_without_jwt() {
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     let token = body["token"].as_str().expect("token");
 
-    // 2. Access scoped endpoint using ONLY the session cookie (no Authorization Bearer header, NO JWT)
     let cookie_val = format!("_syathir_session={token}");
     let scope_req = Request::builder()
         .method("GET")
@@ -406,7 +389,6 @@ async fn test_cookie_session_scope_isolation_without_jwt() {
 async fn test_machine_readable_auth_error_codes() {
     let (app, _, _) = setup_test_app();
 
-    // 1. Invalid credentials -> AUTH_INVALID_CREDENTIALS
     let req = Request::builder()
         .method("POST")
         .uri("/auth/login")
@@ -427,7 +409,6 @@ async fn test_machine_readable_auth_error_codes() {
     assert_eq!(body["success"], false);
     assert_eq!(body["code"], syathir_auth::ERR_CODE_INVALID_CREDENTIALS);
 
-    // 2. Suspended account -> AUTH_ACCOUNT_SUSPENDED
     let req = Request::builder()
         .method("POST")
         .uri("/auth/login")
@@ -460,8 +441,8 @@ async fn test_custom_auth_config_propagation() {
         cookie_path: "/app".to_string(),
         cookie_same_site: "Strict".to_string(),
         cookie_domain: Some("example.com".to_string()),
-        session_max_age_secs: 7200, // 2 hours
-        remember_me_max_age_secs: 864000, // 10 days
+        session_max_age_secs: 7200,
+        remember_me_max_age_secs: 864000,
         ..Default::default()
     };
 
@@ -471,7 +452,6 @@ async fn test_custom_auth_config_propagation() {
         .nest("/auth", auth_router())
         .layer(axum::Extension(auth.clone()));
 
-    // Test non-remember login: should use custom cookie name, domain, path, samesite, and 7200 Max-Age
     let req = Request::builder()
         .method("POST")
         .uri("/auth/login")
@@ -502,7 +482,6 @@ async fn test_custom_auth_config_propagation() {
     assert!(set_cookie.contains("Domain=example.com"));
     assert!(set_cookie.contains("Max-Age=7200"));
 
-    // Test remember login: should use 864000 Max-Age
     let req_rem = Request::builder()
         .method("POST")
         .uri("/auth/login")
@@ -577,7 +556,6 @@ async fn test_forgot_password_custom_dispatcher() {
 async fn test_rfc7662_token_introspection() {
     let (app, auth, _user) = setup_test_app();
 
-    // 1. Issue valid token
     let (token, _) = auth
         .attempt(&syathir_auth::Credentials {
             email: "alice@example.com".into(),
@@ -586,7 +564,6 @@ async fn test_rfc7662_token_introspection() {
         .await
         .unwrap();
 
-    // 1b. Unauthenticated introspect request must be rejected with 401
     let req_unauth = Request::builder()
         .method("POST")
         .uri("/auth/introspect")
@@ -596,7 +573,6 @@ async fn test_rfc7662_token_introspection() {
     let res_unauth = app.clone().oneshot(req_unauth).await.unwrap();
     assert_eq!(res_unauth.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. Introspect valid token (authenticated) -> active: true
     let req = Request::builder()
         .method("POST")
         .uri("/auth/introspect")
@@ -612,7 +588,6 @@ async fn test_rfc7662_token_introspection() {
     assert_eq!(body["sub"], 1);
     assert_eq!(body["username"], "alice@example.com");
 
-    // 3. Introspect invalid token (authenticated) -> active: false
     let req_invalid = Request::builder()
         .method("POST")
         .uri("/auth/introspect")
@@ -638,7 +613,6 @@ async fn test_rfc8414_oauth_metadata_and_rfc7517_jwks() {
         .nest("/auth", auth_router())
         .layer(axum::Extension(jwks.clone()));
 
-    // 1. Discovery metadata
     let req = Request::builder()
         .uri("/auth/.well-known/oauth-authorization-server")
         .header("host", "api.example.com")
@@ -655,7 +629,6 @@ async fn test_rfc8414_oauth_metadata_and_rfc7517_jwks() {
         "https://api.example.com/.well-known/jwks.json"
     );
 
-    // 2. JWKS endpoint
     let req_jwks = Request::builder()
         .uri("/auth/.well-known/jwks.json")
         .body(Body::empty())

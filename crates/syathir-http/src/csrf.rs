@@ -1,8 +1,3 @@
-//! CSRF (Cross-Site Request Forgery) protection middleware.
-//!
-//! Enforces Double-Submit Cookie pattern for state-changing HTTP methods
-//! (`POST`, `PUT`, `PATCH`, `DELETE`), preventing unauthorized third-party requests.
-
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, Request};
@@ -14,20 +9,19 @@ use uuid::Uuid;
 
 use crate::response::ApiError;
 
-/// Configuration options for CSRF protection.
 #[derive(Debug, Clone)]
 pub struct CsrfConfig {
-    /// Name of the cookie storing the CSRF token. Default: `_syathir_csrf`.
+
     pub cookie_name: String,
-    /// Header name where the client must pass the CSRF token. Default: `x-csrf-token`.
+
     pub header_name: String,
-    /// Whether to set the `Secure` flag on the cookie.
+
     pub cookie_secure: bool,
-    /// Path for the cookie. Default: `/`.
+
     pub cookie_path: String,
-    /// SameSite attribute: `Lax`, `Strict`, `None`. Default: `Lax`.
+
     pub cookie_same_site: String,
-    /// Domain attribute for the CSRF cookie.
+
     pub cookie_domain: Option<String>,
 }
 
@@ -50,7 +44,7 @@ impl Default for CsrfConfig {
 }
 
 impl CsrfConfig {
-    /// Build CSRF configuration inspecting environment (`APP_ENV=production` enables `cookie_secure`).
+
     pub fn from_env() -> Self {
         let is_prod = syathir_core::is_production();
         Self {
@@ -63,14 +57,12 @@ impl CsrfConfig {
         }
     }
 
-    /// Explicitly configure the `Secure` cookie flag.
     pub fn secure(mut self, secure: bool) -> Self {
         self.cookie_secure = secure;
         self
     }
 }
 
-/// Extractor & Extension wrapper holding the active CSRF token for the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CsrfToken(pub String);
 
@@ -81,7 +73,6 @@ impl std::ops::Deref for CsrfToken {
     }
 }
 
-/// Thread-safe CSRF protection service.
 #[derive(Clone)]
 pub struct CsrfProtection {
     config: Arc<CsrfConfig>,
@@ -128,7 +119,7 @@ impl CsrfProtection {
                 return Some(s.trim().to_string());
             }
         }
-        // Fallback checks for modern standards and common header conventions
+
         for candidate in &["csrf-token", "xsrf-token", "x-xsrf-token", "x-csrf-token"] {
             if let Some(val) = headers.get(*candidate) {
                 if let Ok(s) = val.to_str() {
@@ -204,7 +195,6 @@ where
     }
 }
 
-/// Axum middleware enforcing CSRF token validation.
 pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
     let csrf = req
         .extensions()
@@ -237,8 +227,7 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
 
         resp
     } else {
-        // Mutating request (POST, PUT, PATCH, DELETE):
-        // Require valid cookie AND matching token in request header
+
         let cookie_token = match existing_cookie_token {
             Some(tok) if !tok.is_empty() => tok,
             _ => {
@@ -274,7 +263,6 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
     }
 }
 
-/// Constant-time byte slice comparison to mitigate timing side-channel attacks.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     use subtle::ConstantTimeEq;
     bool::from(a.ct_eq(b))

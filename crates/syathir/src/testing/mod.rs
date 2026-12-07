@@ -1,6 +1,3 @@
-//! HTTP test helpers — `acting_as`, `post_json`, `assert_json`.
-
-
 use axum::body::{Body, Bytes};
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Extension;
@@ -10,7 +7,6 @@ use serde_json::Value;
 use syathir_auth::{CurrentUser, User};
 use tower::ServiceExt;
 
-/// In-process HTTP client over an Axum [`Router`] (no TCP).
 #[derive(Clone)]
 pub struct TestClient {
     router: Router,
@@ -29,7 +25,6 @@ impl TestClient {
         }
     }
 
-    /// Act as this user — injects [`CurrentUser`].
     pub fn acting_as(mut self, user: User) -> Self {
         self.acting_as = Some(user);
         self
@@ -42,19 +37,16 @@ impl TestClient {
         self
     }
 
-    /// Send `Authorization: Bearer …`.
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.bearer = Some(token.into());
         self
     }
 
-    /// Attach arbitrary HTTP header to subsequent requests.
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self
     }
 
-    /// Attach a Cookie header to subsequent requests.
     pub fn with_cookie(self, name: impl Into<String>, value: impl Into<String>) -> Self {
         let cookie_val = format!("{}={}", name.into(), value.into());
         self.with_header("cookie", cookie_val)
@@ -79,7 +71,6 @@ impl TestClient {
         self.request(Method::GET, path, None).await
     }
 
-    /// Perform a bare HTTP POST request without a request body.
     pub async fn post(&self, path: &str) -> TestResponse {
         self.request(Method::POST, path, None).await
     }
@@ -181,37 +172,30 @@ impl TestResponse {
         self
     }
 
-    /// Assert that status is 201 Created.
     pub fn assert_created(&self) -> &Self {
         self.assert_status(StatusCode::CREATED)
     }
 
-    /// Assert that status is 204 No Content.
     pub fn assert_no_content(&self) -> &Self {
         self.assert_status(StatusCode::NO_CONTENT)
     }
 
-    /// Assert that status is 400 Bad Request.
     pub fn assert_bad_request(&self) -> &Self {
         self.assert_status(StatusCode::BAD_REQUEST)
     }
 
-    /// Assert that status is 401 Unauthorized.
     pub fn assert_unauthorized(&self) -> &Self {
         self.assert_status(StatusCode::UNAUTHORIZED)
     }
 
-    /// Assert that status is 403 Forbidden.
     pub fn assert_forbidden(&self) -> &Self {
         self.assert_status(StatusCode::FORBIDDEN)
     }
 
-    /// Assert that status is 404 Not Found.
     pub fn assert_not_found(&self) -> &Self {
         self.assert_status(StatusCode::NOT_FOUND)
     }
 
-    /// Assert that status is 422 Unprocessable Entity.
     pub fn assert_unprocessable(&self) -> &Self {
         self.assert_status(StatusCode::UNPROCESSABLE_ENTITY)
     }
@@ -237,7 +221,6 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the response JSON path does NOT exist.
     pub fn assert_json_missing(&self, path: &str) -> &Self {
         let got = self.json();
         let mut cur = Some(&got);
@@ -255,7 +238,6 @@ impl TestResponse {
         self
     }
 
-    /// Assert that response header matches expected string value.
     pub fn assert_header(&self, key: &str, expected: &str) -> &Self {
         let val = self
             .headers
@@ -269,7 +251,6 @@ impl TestResponse {
         self
     }
 
-    /// Assert that response is a redirect (3xx) to the expected location.
     pub fn assert_redirect(&self, expected_location: &str) -> &Self {
         assert!(
             self.status.is_redirection(),
@@ -279,7 +260,6 @@ impl TestResponse {
         self.assert_header("location", expected_location)
     }
 
-    /// Assert that the response body text contains `needle`.
     pub fn assert_see(&self, needle: &str) -> &Self {
         let text = self.text();
         assert!(
@@ -289,7 +269,6 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the response body text does NOT contain `needle`.
     pub fn assert_dont_see(&self, needle: &str) -> &Self {
         let text = self.text();
         assert!(
@@ -299,7 +278,6 @@ impl TestResponse {
         self
     }
 
-    /// Dump response status, headers, and body to stdout for debugging.
     pub fn dump(&self) -> &Self {
         println!("=== Response Dump ===");
         println!("Status: {}", self.status);
@@ -313,26 +291,12 @@ impl TestResponse {
     }
 }
 
-/// Helper providing automatic transaction isolation and rollback per test case,
-/// plus single-connection in-memory SQLite sandboxing for HTTP `TestClient` integration tests.
-///
-/// # Usage Patterns
-/// - **Repository / Service unit tests (`DatabaseTransactions::run`)**: Wraps the closure in a
-///   `syathir_orm::DatabaseTransaction` that is automatically rolled back on drop (never committed).
-///   Pass `&tx` to any Syathir ORM query or repository accepting `impl ConnectionTrait`.
-/// - **Full HTTP `TestClient` integration tests (`DatabaseTransactions::in_memory_db`)**: Because
-///   HTTP handlers extract `State<Db>` (`DatabaseConnection`) from the Axum router rather than a
-///   borrowed transaction, use `DatabaseTransactions::in_memory_db().await` to create an isolated,
-///   single-connection (`max_connections = 1`) in-memory SQLite pool dedicated to that test case.
 #[cfg(feature = "orm")]
 pub struct DatabaseTransactions;
 
 #[cfg(feature = "orm")]
 impl DatabaseTransactions {
-    /// Execute a test closure inside an isolated database transaction that is automatically rolled back.
-    ///
-    /// Any inserts, updates, or deletes executed on `tx` within `test_fn` will be completely
-    /// discarded upon closure return, ensuring tests never pollute the shared database.
+
     pub async fn run<F, Fut, T>(db: &syathir_orm::DatabaseConnection, test_fn: F) -> T
     where
         F: FnOnce(syathir_orm::DatabaseTransaction) -> Fut,
@@ -344,12 +308,10 @@ impl DatabaseTransactions {
             .await
             .expect("Failed to begin isolated test database transaction");
         let result = test_fn(tx).await;
-        // Dropping tx rolls back the transaction automatically without committing
+
         result
     }
 
-    /// Create a completely isolated, single-connection (`max_connections = 1`) in-memory SQLite
-    /// `DatabaseConnection` suitable for passing into `AppState` / `TestClient` HTTP router tests.
     pub async fn in_memory_db() -> syathir_orm::DatabaseConnection {
         syathir_orm::Db::memory()
             .await
@@ -383,8 +345,7 @@ mod tests {
         let router = Router::new()
             .route("/me", get(whoami))
             .layer(axum::middleware::from_fn(bearer_auth));
-        // Note: without Auth extension, bearer won't resolve; acting_as sets CurrentUser
-        // before middleware — middleware preserves injected CurrentUser when no Bearer.
+
         let client = TestClient::new(router).acting_as(User::new(9, "t@x.com", "T"));
         client
             .get("/me")
@@ -451,14 +412,12 @@ mod tests {
 
         let client = TestClient::new(router);
 
-        // Test redirect assertion
         client
             .get("/redirect")
             .await
             .dump()
             .assert_redirect("/dashboard");
 
-        // Test see / dont_see assertions and headers
         client
             .get("/html")
             .await

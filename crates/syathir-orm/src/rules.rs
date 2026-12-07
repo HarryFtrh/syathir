@@ -1,24 +1,12 @@
-//! Database-backed validation rules (`unique`, `exists`) for Syathir ORM.
-//!
-//! Works uniformly on `&Db` and `&Tx` across PostgreSQL, MySQL, and SQLite via [`DbExec`].
-//!
-//! # Example
-//! ```ignore
-//! DbRule::assert_unique(&db, "users", "email", &payload.email).await?;
-//! DbRule::assert_unique_except(&db, "users", "email", &payload.email, "id", user.id).await?;
-//! DbRule::assert_exists(&db, "warehouses", "id", payload.warehouse_id).await?;
-//! ```
-
 use syathir_core::{Result, SyathirError};
 
 use crate::query_builder::{DbExec, QueryBuilder};
 use crate::sql::IntoParam;
 
-/// Cross-backend database validation helpers (`unique` / `exists`).
 pub struct DbRule;
 
 impl DbRule {
-    /// Returns `true` if at least one row exists where `table.column = value`.
+
     pub async fn exists<E: DbExec>(
         db: &E,
         table: &str,
@@ -31,7 +19,6 @@ impl DbRule {
             .await
     }
 
-    /// Returns `true` if NO row exists where `table.column = value`.
     pub async fn unique<E: DbExec>(
         db: &E,
         table: &str,
@@ -41,9 +28,6 @@ impl DbRule {
         Ok(!Self::exists(db, table, column, value).await?)
     }
 
-    /// Returns `true` if NO row exists where `table.column = value` AND `id_column != ignore_id`.
-    ///
-    /// Useful on `PUT`/`PATCH` update handlers so a record does not conflict with itself.
     pub async fn unique_except<E: DbExec>(
         db: &E,
         table: &str,
@@ -60,7 +44,6 @@ impl DbRule {
         Ok(!taken)
     }
 
-    /// Assert that `table.column = value` exists; otherwise returns `SyathirError::Validation` (HTTP 422).
     pub async fn assert_exists<E: DbExec>(
         db: &E,
         table: &str,
@@ -76,7 +59,6 @@ impl DbRule {
         }
     }
 
-    /// Assert that `table.column = value` is unique; otherwise returns `SyathirError::Validation` (HTTP 422).
     pub async fn assert_unique<E: DbExec>(
         db: &E,
         table: &str,
@@ -92,8 +74,6 @@ impl DbRule {
         }
     }
 
-    /// Assert that `table.column = value` is unique excluding `id_column = ignore_id`;
-    /// otherwise returns `SyathirError::Validation` (HTTP 422).
     pub async fn assert_unique_except<E: DbExec>(
         db: &E,
         table: &str,
@@ -139,7 +119,6 @@ mod tests {
         assert!(!DbRule::unique(&db, "users", "email", "alice@example.com").await.unwrap());
         assert!(DbRule::unique(&db, "users", "email", "charlie@example.com").await.unwrap());
 
-        // Same user updating their own email is allowed; colliding with bob is rejected
         assert!(DbRule::unique_except(&db, "users", "email", "alice@example.com", "id", 1i64).await.unwrap());
         assert!(!DbRule::unique_except(&db, "users", "email", "bob@example.com", "id", 1i64).await.unwrap());
 

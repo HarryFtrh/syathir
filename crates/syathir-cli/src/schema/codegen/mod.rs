@@ -1,5 +1,3 @@
-//! Code generators for `.syathir` Schema DSL.
-
 pub mod factory;
 pub mod flutter;
 pub mod migration;

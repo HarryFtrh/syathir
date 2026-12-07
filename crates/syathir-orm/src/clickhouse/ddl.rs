@@ -81,11 +81,6 @@ fn is_safe_timezone_literal(s: &str) -> bool {
     }
 }
 
-/// Strictly validate a ClickHouse column type expression (e.g. `UInt64`, `String`,
-/// `Nullable(DateTime64(3, 'UTC'))`, `DateTime('Asia/Jakarta')`, `Decimal(18, 2)`,
-/// `Array(LowCardinality(String))`).
-/// Rejects arbitrary SQL keywords (`DEFAULT(...)`, `MATERIALIZED(...)`, `ALIAS(...)`),
-/// comments, semicolons, and unbalanced parens; falls back to `"String"`.
 fn is_valid_clickhouse_type(expr: &str, depth: usize) -> bool {
     if depth > 4 {
         return false;
@@ -94,15 +89,15 @@ fn is_valid_clickhouse_type(expr: &str, depth: usize) -> bool {
     if s.is_empty() || s.len() > 128 {
         return false;
     }
-    // Inside parameterized types, allow unsigned integer precision (e.g. `3`, `18`) or safe timezone literal (`'UTC'`)
+
     if depth > 0 && (s.chars().all(|c| c.is_ascii_digit()) || is_safe_timezone_literal(s)) {
         return true;
     }
-    // Plain whitelisted type name (e.g. `UInt64`, `String`, `DateTime`)
+
     if !s.contains('(') {
         return is_allowed_clickhouse_type_name(s);
     }
-    // Parameterized type: `WhitelistedTypeName(arg1, arg2, ...)`
+
     let Some(open) = s.find('(') else {
         return false;
     };
@@ -160,14 +155,10 @@ fn escape_sql_literal(s: &str) -> String {
         .replace('\r', "\\r")
 }
 
-/// ClickHouse DDL generator for zero-Kafka PostgreSQL synchronization.
 pub struct ClickHouseDdl;
 
 impl ClickHouseDdl {
-    /// Generate `CREATE DATABASE ... ENGINE = MaterializedPostgreSQL(...)` statement.
-    ///
-    /// This connects directly to PostgreSQL's Logical Replication slot (WAL),
-    /// replicating tables in real time into ClickHouse with ZERO Kafka/Debezium overhead!
+
     pub fn create_materialized_postgres_db(
         ch_db_name: &str,
         pg_host: &str,
@@ -189,9 +180,6 @@ impl ClickHouseDdl {
         )
     }
 
-    /// Generate `CREATE TABLE ... ENGINE = PostgreSQL(...)` federated table engine.
-    ///
-    /// Allows ClickHouse queries to read live data directly from PostgreSQL operational tables.
     pub fn create_federated_postgres_table(
         ch_table_name: &str,
         pg_host: &str,
@@ -213,7 +201,6 @@ impl ClickHouseDdl {
         )
     }
 
-    /// Generate `CREATE TABLE ... ENGINE = ReplacingMergeTree(...)` for application async dual-write.
     pub fn create_analytics_mergetree_table(
         table_name: &str,
         columns: &[(&str, &str)],

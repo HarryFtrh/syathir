@@ -336,7 +336,6 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
     })
 }
 
-
 pub(crate) fn expand_from_row(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut orm_crate: Path = syn::parse_quote!(::syathir::orm);
 
@@ -408,7 +407,6 @@ pub(crate) fn expand_from_row(input: &DeriveInput) -> syn::Result<TokenStream2> 
     })
 }
 
-
 pub(crate) fn expand_from_query_result(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut orm_crate: Path = syn::parse_quote!(::syathir::orm);
 
@@ -467,4 +465,3 @@ pub(crate) fn expand_from_query_result(input: &DeriveInput) -> syn::Result<Token
         }
     })
 }
-
