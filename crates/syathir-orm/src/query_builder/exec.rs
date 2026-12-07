@@ -69,7 +69,7 @@ impl<'a> QueryBuilder<'a> {
         let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
         let total = self.count_ref().await?;
         self.limit_val = Some(safe_per_page);
-        self.offset_val = Some((safe_page - 1) * safe_per_page);
+        self.offset_val = Some(safe_page.saturating_sub(1).saturating_mul(safe_per_page));
         let rows = self.rows_ref().await?;
         let items: Result<Vec<T>> = rows.iter().map(T::from_row).collect();
         Ok(Page::new(items?, total, safe_page, safe_per_page))
@@ -251,7 +251,7 @@ impl<'a> QueryBuilder<'a> {
         let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
         let total = self.count_ref().await?;
         self.limit_val = Some(safe_per_page);
-        self.offset_val = Some((safe_page - 1) * safe_per_page);
+        self.offset_val = Some(safe_page.saturating_sub(1).saturating_mul(safe_per_page));
         let rows = self.rows_ref().await?;
         let items: Result<Vec<T>> = rows
             .iter()

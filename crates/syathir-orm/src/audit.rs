@@ -149,8 +149,8 @@ impl AuditLogger {
             DatabaseBackend::MySql => Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
             _ => Utc::now().to_rfc3339(),
         };
-        let old_str = old_values.map(|v| v.to_string());
-        let new_str = new_values.map(|v| v.to_string());
+        let old_str = old_values.map(|v| redact_sensitive_json(v).to_string());
+        let new_str = new_values.map(|v| redact_sensitive_json(v).to_string());
 
         let sql = match backend {
             DatabaseBackend::Postgres => {
@@ -180,7 +180,7 @@ impl AuditLogger {
         Ok(())
     }
 
-    /// Fetch audit history for a specific entity.
+    /// Fetch audit history for a specific entity (capped at latest 500 entries to prevent OOM).
     pub async fn for_entity<C: ConnectionTrait>(
         &self,
         conn: &C,
@@ -190,13 +190,13 @@ impl AuditLogger {
         let backend = conn.get_database_backend();
         let sql = match backend {
             DatabaseBackend::Postgres => {
-                "SELECT id, actor_id, actor_ip, action, auditable_type, auditable_id, old_values::text, new_values::text, created_at::text FROM syathir_audit_logs WHERE auditable_type = $1 AND auditable_id = $2 ORDER BY id DESC"
+                "SELECT id, actor_id, actor_ip, action, auditable_type, auditable_id, old_values::text, new_values::text, created_at::text FROM syathir_audit_logs WHERE auditable_type = $1 AND auditable_id = $2 ORDER BY id DESC LIMIT 500"
             }
             DatabaseBackend::MySql => {
-                "SELECT id, actor_id, actor_ip, action, auditable_type, auditable_id, CAST(old_values AS CHAR) AS old_values, CAST(new_values AS CHAR) AS new_values, CAST(created_at AS CHAR) AS created_at FROM syathir_audit_logs WHERE auditable_type = ? AND auditable_id = ? ORDER BY id DESC"
+                "SELECT id, actor_id, actor_ip, action, auditable_type, auditable_id, CAST(old_values AS CHAR) AS old_values, CAST(new_values AS CHAR) AS new_values, CAST(created_at AS CHAR) AS created_at FROM syathir_audit_logs WHERE auditable_type = ? AND auditable_id = ? ORDER BY id DESC LIMIT 500"
             }
             DatabaseBackend::Sqlite => {
-                "SELECT id, actor_id, actor_ip, action, auditable_type, auditable_id, old_values, new_values, created_at FROM syathir_audit_logs WHERE auditable_type = ? AND auditable_id = ? ORDER BY id DESC"
+                "SELECT id, actor_id, actor_ip, action, auditable_type, auditable_id, old_values, new_values, created_at FROM syathir_audit_logs WHERE auditable_type = ? AND auditable_id = ? ORDER BY id DESC LIMIT 500"
             }
         };
 
@@ -216,6 +216,37 @@ impl AuditLogger {
             .collect();
 
         logs
+    }
+}
+
+/// Recursively redact sensitive credential/secret keys before storing audit payloads.
+fn redact_sensitive_json(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                let is_sensitive = lower.contains("password")
+                    || lower.contains("secret")
+                    || lower.contains("token")
+                    || lower.contains("api_key")
+                    || lower.contains("apikey")
+                    || lower.contains("private_key")
+                    || lower == "authorization"
+                    || lower == "cookie"
+                    || lower == "cvv"
+                    || lower == "otp"
+                    || lower == "pin";
+                if is_sensitive {
+                    out.insert(k.clone(), Value::String("[REDACTED]".to_string()));
+                } else {
+                    out.insert(k.clone(), redact_sensitive_json(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(redact_sensitive_json).collect()),
+        other => other.clone(),
     }
 }
 

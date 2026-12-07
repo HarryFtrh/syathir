@@ -120,7 +120,16 @@ impl AppDatabaseExt for App {
             .with_extension(db)
             .with_readiness_probe(move || {
                 let db = db_for_probe.clone();
-                async move { db.ping().await.map_err(|e| e.to_string()) }
+                async move {
+                    db.ping().await.map_err(|e| {
+                        if syathir_core::is_production() {
+                            tracing::error!(error = %e, "Database readiness probe failed");
+                            "database unavailable".to_string()
+                        } else {
+                            e.to_string()
+                        }
+                    })
+                }
             })
     }
 }
@@ -315,9 +324,46 @@ impl AppTelemetryExt for App {
         self.with_extension(registry.clone())
             .route(
                 "/metrics",
-                axum::routing::get(move || {
+                axum::routing::get(move |headers: axum::http::HeaderMap| {
                     let r = reg_for_handler.clone();
-                    async move { metrics_handler(axum::extract::State(r)).await }
+                    async move {
+                        use axum::response::IntoResponse;
+                        if syathir_core::is_production()
+                            && !syathir_core::env_bool("METRICS_PUBLIC", false)
+                        {
+                            let expected = std::env::var("METRICS_TOKEN")
+                                .ok()
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty());
+                            let Some(expected_token) = expected else {
+                                return (axum::http::StatusCode::NOT_FOUND, "Not Found")
+                                    .into_response();
+                            };
+                            let provided = headers
+                                .get(axum::http::header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                                .and_then(|v| {
+                                    v.strip_prefix("Bearer ")
+                                        .or_else(|| v.strip_prefix("bearer "))
+                                })
+                                .map(str::trim)
+                                .unwrap_or("");
+                            let ok = provided.len() == expected_token.len()
+                                && provided
+                                    .as_bytes()
+                                    .iter()
+                                    .zip(expected_token.as_bytes())
+                                    .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                                    == 0;
+                            if !ok {
+                                return (axum::http::StatusCode::UNAUTHORIZED, "Unauthorized")
+                                    .into_response();
+                            }
+                        }
+                        metrics_handler(axum::extract::State(r))
+                            .await
+                            .into_response()
+                    }
                 }),
             )
             .layer(axum::middleware::from_fn_with_state(
@@ -607,7 +653,17 @@ impl AppBootExt for App {
                                             "status": "Healthy & Operational"
                                         }),
                                     )
-                                    .unwrap_or_else(|e| format!("<h1>Error rendering template: {e}</h1>"));
+                                    .unwrap_or_else(|e| {
+                                        if syathir_core::is_production() {
+                                            tracing::error!(error = %e, "Failed to render welcome template");
+                                            "<h1>Internal Server Error</h1>".to_string()
+                                        } else {
+                                            format!(
+                                                "<h1>Error rendering template: {}</h1>",
+                                                syathir_http::security::escape_html(&e.to_string())
+                                            )
+                                        }
+                                    });
                                 axum::response::Html(html).into_response()
                             }
                         }),

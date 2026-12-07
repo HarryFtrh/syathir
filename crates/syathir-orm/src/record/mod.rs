@@ -176,11 +176,12 @@ pub trait Record: Sized + Send + Sync {
 
     /// Start a typed [`ModelQuery`] scoped to [`Self::TABLE`] on either `&Db` or `&Tx`.
     ///
-    /// Automatically applies `WHERE <deleted_at> IS NULL` when `#[soft_delete]` is enabled.
+    /// Automatically applies `WHERE <deleted_at> IS NULL` as a parenthesized global scope
+    /// when `#[soft_delete]` is enabled so `.or_where_*` can never bypass soft-delete isolation.
     fn query<E: DbExec>(exec: &E) -> ModelQuery<'_, Self> {
         let mut q = Self::query_with_trashed(exec);
         if let Some(col) = Self::SOFT_DELETE_COL {
-            q = q.where_null(col);
+            q = q.with_global_scope_null(col);
         }
         q
     }
@@ -198,7 +199,7 @@ pub trait Record: Sized + Send + Sync {
     fn query_only_trashed<E: DbExec>(exec: &E) -> ModelQuery<'_, Self> {
         let mut q = Self::query_with_trashed(exec);
         if let Some(col) = Self::SOFT_DELETE_COL {
-            q = q.where_not_null(col);
+            q = q.with_global_scope_not_null(col);
         }
         q
     }
@@ -661,12 +662,14 @@ where
     let pivot_target = format!("{pivot_table}.{target_fk_col}");
     let pivot_self = format!("{pivot_table}.{self_fk_col}");
 
-    let rows = QueryBuilder::new_conn(exec.as_query_conn(), T::TABLE)
+    let mut qb = QueryBuilder::new_conn(exec.as_query_conn(), T::TABLE)
         .select(&[&target_star, &owner_alias])
         .join(pivot_table, &target_pk, &pivot_target)
-        .where_in(&pivot_self, unique)
-        .rows()
-        .await?;
+        .where_in(&pivot_self, unique);
+    if let Some(sd_col) = T::SOFT_DELETE_COL {
+        qb = qb.with_global_scope_null(&format!("{}.{sd_col}", T::TABLE));
+    }
+    let rows = qb.rows().await?;
 
     let mut map: HashMap<K, Vec<T>> = HashMap::new();
     for row in &rows {

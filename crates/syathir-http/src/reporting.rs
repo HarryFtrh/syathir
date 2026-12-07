@@ -33,23 +33,39 @@ pub struct BrowserReport {
     pub body: Value,
 }
 
+/// Sanitize untrusted strings before logging to prevent CRLF log injection and log flooding.
+fn sanitize_log_field(s: &str, max_len: usize) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(max_len)
+        .collect()
+}
+
 /// Standard HTTP handler for receiving W3C `application/reports+json` payloads.
 ///
-/// Logs reports to tracing / Inspector and returns HTTP 204 No Content.
+/// Caps reports processed per request (max 20) and sanitizes/truncates logged fields
+/// to prevent unauthenticated log flooding & CRLF injection. Returns HTTP 204 No Content.
 pub async fn browser_reports_handler(body: Bytes) -> Response {
+    const MAX_REPORTS_PER_REQ: usize = 20;
+    const MAX_FIELD_LEN: usize = 200;
+
     if let Ok(reports) = serde_json::from_slice::<Vec<BrowserReport>>(&body) {
-        for report in &reports {
+        for report in reports.iter().take(MAX_REPORTS_PER_REQ) {
+            let rtype = sanitize_log_field(&report.r#type, MAX_FIELD_LEN);
+            let url = sanitize_log_field(&report.url, MAX_FIELD_LEN);
             tracing::warn!(
-                report_type = %report.r#type,
-                url = %report.url,
+                report_type = %rtype,
+                url = %url,
                 age_ms = report.age,
                 "W3C Browser Report received"
             );
         }
     } else if let Ok(single) = serde_json::from_slice::<BrowserReport>(&body) {
+        let rtype = sanitize_log_field(&single.r#type, MAX_FIELD_LEN);
+        let url = sanitize_log_field(&single.url, MAX_FIELD_LEN);
         tracing::warn!(
-            report_type = %single.r#type,
-            url = %single.url,
+            report_type = %rtype,
+            url = %url,
             age_ms = single.age,
             "W3C Browser Report received"
         );

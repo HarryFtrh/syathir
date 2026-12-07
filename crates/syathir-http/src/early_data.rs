@@ -21,6 +21,16 @@ use crate::problem::ProblemDetails;
 /// Standard IETF RFC 8470 Early-Data header name.
 pub const HEADER_EARLY_DATA: &str = "early-data";
 
+/// Inspect all `Early-Data` header occurrences (RFC 8470) and return `true` if ANY header
+/// or comma-separated token equals `"1"` (prevents `Early-Data: 0` + proxy-appended `Early-Data: 1` bypass).
+fn has_early_data_header(headers: &axum::http::HeaderMap) -> bool {
+    headers.get_all(HEADER_EARLY_DATA).iter().any(|val| {
+        val.to_str()
+            .map(|s| s.split(',').any(|tok| tok.trim() == "1"))
+            .unwrap_or(false)
+    })
+}
+
 /// Extractor indicating whether the incoming request was transmitted via TLS 1.3 0-RTT early data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EarlyData(pub bool);
@@ -35,26 +45,13 @@ where
         parts: &mut Parts,
         _state: &S,
     ) -> Result<Self, Self::Rejection> {
-        let is_early = parts
-            .headers
-            .get(HEADER_EARLY_DATA)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v.trim() == "1")
-            .unwrap_or(false);
-        Ok(Self(is_early))
+        Ok(Self(has_early_data_header(&parts.headers)))
     }
 }
 
 /// Axum middleware guarding state-modifying endpoints against TLS 1.3 0-RTT replay attacks.
 pub async fn early_data_middleware(req: Request, next: Next) -> Response {
-    let is_early = req
-        .headers()
-        .get(HEADER_EARLY_DATA)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim() == "1")
-        .unwrap_or(false);
-
-    if is_early {
+    if has_early_data_header(req.headers()) {
         let method = req.method();
         let is_safe = matches!(
             *method,

@@ -58,18 +58,26 @@ impl Gate {
     }
 
     pub fn allows(&self, ability: &str, user: Option<&User>) -> bool {
-        if let Some(ref hook) = *self.before_hook.read().unwrap_or_else(|e| e.into_inner()) {
+        // Clone Arc handlers out before invoking user callbacks so RwLockReadGuard is never held
+        // across re-entrant calls (prevents deadlock if a callback calls `gate.allows`/`gate.define`).
+        let hook = self
+            .before_hook
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hook) = hook {
             if let Some(granted) = hook(user, ability) {
                 return granted;
             }
         }
 
-        self.abilities
+        let handler = self
+            .abilities
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(ability)
-            .map(|f| f(user))
-            .unwrap_or(false)
+            .cloned();
+        handler.map(|f| f(user)).unwrap_or(false)
     }
 
     pub fn denies(&self, ability: &str, user: Option<&User>) -> bool {

@@ -283,15 +283,31 @@ impl Auth {
     }
 
     #[cfg(feature = "database")]
-    /// Resolve the HMAC signing secret from `APP_KEY` when configured, falling back to an
-    /// ephemeral CSPRNG secret so multi-instance / restart persistence works automatically when
-    /// `APP_KEY` is set.
+    /// Resolve the HMAC signing secret from `APP_KEY` when configured.
+    ///
+    /// In production (`APP_ENV=production`), calls [`validate_app_key`] and panics fail-closed if
+    /// `APP_KEY` is missing, weak, or a known placeholder. In local dev/test, falls back to an
+    /// ephemeral CSPRNG secret when `APP_KEY` is unset.
     fn resolve_database_secret() -> String {
-        std::env::var("APP_KEY")
+        let raw = std::env::var("APP_KEY")
             .ok()
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(crate::token::generate_secure_token)
+            .filter(|s| !s.is_empty());
+        if syathir_core::is_production() {
+            match raw {
+                Some(ref key) => {
+                    if let Err(e) = validate_app_key(key, true) {
+                        panic!("Refusing to start Auth::database in production with weak APP_KEY: {e}");
+                    }
+                    key.clone()
+                }
+                None => {
+                    panic!("Refusing to start Auth::database in production without APP_KEY configured");
+                }
+            }
+        } else {
+            raw.unwrap_or_else(crate::token::generate_secure_token)
+        }
     }
 
     #[cfg(feature = "database")]

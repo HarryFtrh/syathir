@@ -105,7 +105,7 @@ impl OtlpConfig {
     }
 
     pub fn with_flush_interval(mut self, interval: Duration) -> Self {
-        self.flush_interval = interval;
+        self.flush_interval = interval.max(Duration::from_millis(100));
         self
     }
 }
@@ -342,7 +342,7 @@ impl OtlpLayer {
 
         tokio::spawn(async move {
             let mut batch = Vec::with_capacity(config.max_batch_size);
-            let mut ticker = tokio::time::interval(config.flush_interval);
+            let mut ticker = tokio::time::interval(config.flush_interval.max(Duration::from_millis(100)));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
             loop {
@@ -432,6 +432,19 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
+        // Ignore internal HTTP/TLS/runtime client spans (reqwest/hyper/h2/rustls) so the
+        // OTLP exporter's own outbound POST requests never create an infinite self-amplifying span loop.
+        let target = attrs.metadata().target();
+        if target.starts_with("reqwest")
+            || target.starts_with("hyper")
+            || target.starts_with("h2")
+            || target.starts_with("rustls")
+            || target.starts_with("want")
+            || target.starts_with("mio")
+        {
+            return;
+        }
+
         let Some(span) = ctx.span(id) else {
             return;
         };

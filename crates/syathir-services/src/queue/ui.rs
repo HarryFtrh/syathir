@@ -72,7 +72,56 @@ pub fn queue_dashboard_routes(state: QueueDashboardState) -> Router {
         .with_state(state)
 }
 
-async fn api_pools_handler(State(state): State<QueueDashboardState>) -> Response {
+fn queue_ui_prod_guard(headers: &axum::http::HeaderMap) -> Option<Response> {
+    if !syathir_core::is_production() {
+        return None;
+    }
+    // In production, require explicit `QUEUE_DASHBOARD_TOKEN` bearer auth (fail-closed 404 if unset).
+    let expected = std::env::var("QUEUE_DASHBOARD_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let Some(expected_token) = expected else {
+        return Some((StatusCode::NOT_FOUND, Json(json!({ "error": "Not Found" }))).into_response());
+    };
+    let provided = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .map(str::trim)
+        .unwrap_or("");
+    let ok = provided.len() == expected_token.len()
+        && provided
+            .as_bytes()
+            .iter()
+            .zip(expected_token.as_bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if ok {
+        None
+    } else {
+        Some(
+            (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response(),
+        )
+    }
+}
+
+fn safe_queue_err(e: impl std::fmt::Display) -> String {
+    if syathir_core::is_production() {
+        tracing::error!(error = %e, "Queue dashboard internal error");
+        "Internal server error".to_string()
+    } else {
+        e.to_string()
+    }
+}
+
+async fn api_pools_handler(
+    headers: axum::http::HeaderMap,
+    State(state): State<QueueDashboardState>,
+) -> Response {
+    if let Some(resp) = queue_ui_prod_guard(&headers) {
+        return resp;
+    }
     let pools = state
         .supervisor
         .as_ref()
@@ -81,7 +130,13 @@ async fn api_pools_handler(State(state): State<QueueDashboardState>) -> Response
     Json(json!({ "status": "ok", "pools": pools })).into_response()
 }
 
-async fn dashboard_html_handler(State(state): State<QueueDashboardState>) -> impl IntoResponse {
+async fn dashboard_html_handler(
+    headers: axum::http::HeaderMap,
+    State(state): State<QueueDashboardState>,
+) -> Response {
+    if let Some(resp) = queue_ui_prod_guard(&headers) {
+        return resp;
+    }
     let stats = state.queue.stats().await.unwrap_or_default();
     let failed = state.queue.list_failed().await.unwrap_or_default();
     let pools = state
@@ -95,10 +150,16 @@ async fn dashboard_html_handler(State(state): State<QueueDashboardState>) -> imp
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let html = render_queue_dashboard_html_full(&state.app_name, &stats, &failed, &pools, &history);
-    Html(html)
+    Html(html).into_response()
 }
 
-async fn api_stats_handler(State(state): State<QueueDashboardState>) -> Response {
+async fn api_stats_handler(
+    headers: axum::http::HeaderMap,
+    State(state): State<QueueDashboardState>,
+) -> Response {
+    if let Some(resp) = queue_ui_prod_guard(&headers) {
+        return resp;
+    }
     let pools = state
         .supervisor
         .as_ref()
@@ -121,39 +182,55 @@ async fn api_stats_handler(State(state): State<QueueDashboardState>) -> Response
         .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
+            Json(json!({ "error": safe_queue_err(e) })),
         )
             .into_response(),
     }
 }
 
-async fn api_failed_list_handler(State(state): State<QueueDashboardState>) -> Response {
+async fn api_failed_list_handler(
+    headers: axum::http::HeaderMap,
+    State(state): State<QueueDashboardState>,
+) -> Response {
+    if let Some(resp) = queue_ui_prod_guard(&headers) {
+        return resp;
+    }
     match state.queue.list_failed().await {
         Ok(failed) => Json(json!({ "status": "ok", "failed_jobs": failed })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
+            Json(json!({ "error": safe_queue_err(e) })),
         )
             .into_response(),
     }
 }
 
-async fn api_failed_flush_handler(State(state): State<QueueDashboardState>) -> Response {
+async fn api_failed_flush_handler(
+    headers: axum::http::HeaderMap,
+    State(state): State<QueueDashboardState>,
+) -> Response {
+    if let Some(resp) = queue_ui_prod_guard(&headers) {
+        return resp;
+    }
     match state.queue.clear_failed().await {
         Ok(_) => Json(json!({ "status": "ok", "message": "Dead-letter queue flushed successfully" }))
             .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
+            Json(json!({ "error": safe_queue_err(e) })),
         )
             .into_response(),
     }
 }
 
 async fn api_retry_handler(
+    headers: axum::http::HeaderMap,
     State(state): State<QueueDashboardState>,
     Path(job_id): Path<String>,
 ) -> Response {
+    if let Some(resp) = queue_ui_prod_guard(&headers) {
+        return resp;
+    }
     match state.queue.retry_failed(&job_id).await {
         Ok(true) => Json(json!({
             "status": "ok",
@@ -168,7 +245,7 @@ async fn api_retry_handler(
             .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
+            Json(json!({ "error": safe_queue_err(e) })),
         )
             .into_response(),
     }

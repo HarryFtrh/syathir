@@ -67,6 +67,18 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         self
     }
 
+    /// Attach a parenthesized global scope `WHERE col IS NULL`.
+    pub fn with_global_scope_null(mut self, col: &str) -> Self {
+        self.inner = self.inner.with_global_scope_null(col);
+        self
+    }
+
+    /// Attach a parenthesized global scope `WHERE col IS NOT NULL`.
+    pub fn with_global_scope_not_null(mut self, col: &str) -> Self {
+        self.inner = self.inner.with_global_scope_not_null(col);
+        self
+    }
+
     /// Remove a previously attached global scope by column name.
     pub fn without_global_scope(mut self, column: &str) -> Self {
         self.inner = self.inner.without_global_scope(column);
@@ -506,7 +518,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         self.inner = self
             .inner
             .limit(safe_per_page)
-            .offset((safe_page - 1) * safe_per_page);
+            .offset(safe_page.saturating_sub(1).saturating_mul(safe_per_page));
         let rows = self.inner.rows_ref().await?;
         let items: Result<Vec<M>> = rows.iter().map(M::from_row).collect();
         Ok(Page::new(items?, total, safe_page, safe_per_page))
@@ -518,8 +530,8 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
         self.inner = self
             .inner
-            .limit(safe_per_page + 1)
-            .offset((safe_page - 1) * safe_per_page);
+            .limit(safe_per_page.saturating_add(1))
+            .offset(safe_page.saturating_sub(1).saturating_mul(safe_per_page));
         let mut items = self.get().await?;
         let has_more = items.len() as u64 > safe_per_page;
         if has_more {

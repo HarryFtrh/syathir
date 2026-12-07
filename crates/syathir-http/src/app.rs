@@ -20,6 +20,8 @@ pub struct App {
     router: Router,
     middleware_stack: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
     defaults_applied: bool,
+    body_limit_bytes: Option<usize>,
+    cors_layer: Option<CorsLayer>,
 }
 
 impl App {
@@ -51,6 +53,8 @@ impl App {
             router: Router::new(),
             middleware_stack: Vec::new(),
             defaults_applied: false,
+            body_limit_bytes: None,
+            cors_layer: None,
         }
     }
 
@@ -62,6 +66,8 @@ impl App {
             router: Router::new(),
             middleware_stack: Vec::new(),
             defaults_applied: false,
+            body_limit_bytes: None,
+            cors_layer: None,
         }
     }
 
@@ -832,35 +838,47 @@ impl App {
         };
 
         let body_limit = self.state.app_config.security.body_limit_bytes;
+        if self.body_limit_bytes.is_none() {
+            self.body_limit_bytes = Some(body_limit);
+        }
+        if self.cors_layer.is_none() {
+            self.cors_layer = Some(cors);
+        }
 
         self.with_security_headers()
-            .layer(axum::extract::DefaultBodyLimit::max(body_limit))
             .layer(TraceLayer::new_for_http())
-            .layer(cors)
     }
 
     /// Configure maximum allowed request body size in bytes to prevent DoS via unbounded payloads.
-    pub fn with_body_limit(self, max_bytes: usize) -> Self {
-        self.layer(axum::extract::DefaultBodyLimit::max(max_bytes))
+    ///
+    /// Safely overrides any default body limit applied by `App::boot()` / `with_defaults()`
+    /// regardless of call order.
+    pub fn with_body_limit(mut self, max_bytes: usize) -> Self {
+        self.body_limit_bytes = Some(max_bytes);
+        self
     }
 
     /// Explicitly override CORS with a permissive policy allowing all origins, headers, and methods.
     ///
     /// Emits a loud security error log if used when `APP_ENV=production`.
-    pub fn with_cors_permissive(self) -> Self {
+    pub fn with_cors_permissive(mut self) -> Self {
         if syathir_core::is_production() {
             tracing::error!(
                 "SECURITY WARNING: with_cors_permissive() is enabled in production! Use with_cors_origins(...) instead."
             );
         }
-        self.layer(tower_http::cors::CorsLayer::permissive())
+        self.cors_layer = Some(tower_http::cors::CorsLayer::permissive());
+        self
     }
 
     /// Explicitly configure CORS with allowed origins (supports exact origins and `https://*.kiri.local` subdomain wildcards).
     ///
+    /// Safely overrides any default CORS policy applied by `App::boot()` / `with_defaults()`
+    /// regardless of call order.
+    ///
     /// Security: wildcard `"*"` never enables `Access-Control-Allow-Credentials: true`
     /// to prevent credentialed cross-origin data theft.
-    pub fn with_cors_origins(self, origins: &[&str]) -> Self {
+    pub fn with_cors_origins(mut self, origins: &[&str]) -> Self {
         use tower_http::cors::CorsLayer;
 
         let has_wildcard = origins.iter().any(|o| o.trim() == "*");
@@ -889,7 +907,8 @@ impl App {
             layer = layer.allow_credentials(true);
         }
 
-        self.layer(layer)
+        self.cors_layer = Some(layer);
+        self
     }
 
     /// Generic local development CORS preset allowing standard `localhost` and `127.0.0.1` ports.
@@ -926,8 +945,16 @@ impl App {
     /// Finalize router and inject shared `AppState` (extract with `Extension<Arc<AppState>>`).
     pub fn into_router(self) -> Router {
         let mut router = self.router;
+        // Apply body limit inner to user middleware so extractors always see the configured limit.
+        if let Some(limit) = self.body_limit_bytes {
+            router = router.layer(axum::extract::DefaultBodyLimit::max(limit));
+        }
         for layer_fn in self.middleware_stack {
             router = layer_fn(router);
+        }
+        // Apply CORS outermost so preflight OPTIONS and error responses always receive CORS headers.
+        if let Some(cors) = self.cors_layer {
+            router = router.layer(cors);
         }
         router
             .layer(Extension(self.state.app_config.security.clone()))

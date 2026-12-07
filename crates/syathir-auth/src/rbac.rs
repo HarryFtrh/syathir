@@ -41,26 +41,35 @@ impl RbacPolicy {
     }
 
     /// Evaluates whether a principal with `role_code` and `granted_permissions` satisfies `required`.
-    /// Supports exact match (`orders:write`), prefix wildcard (`orders:*`), and global wildcard (`*`).
+    /// Supports exact match (`orders:write`), multi-segment prefix wildcard (`orders:*`, `admin:users:*`),
+    /// and global wildcard (`*`). Fails closed (`false`) if `required` is empty/whitespace.
     pub fn allows<S: AsRef<str>>(
         &self,
         role_code: &str,
         granted_permissions: &[S],
         required: &str,
     ) -> bool {
+        let req = required.trim();
+        if req.is_empty() {
+            return false;
+        }
         if self.is_super_role(role_code) {
             return true;
         }
-        let req = required.trim();
-        if req.is_empty() {
-            return true;
-        }
-        let req_prefix = req.split(':').next().unwrap_or("");
         granted_permissions.iter().any(|p| {
             let g = p.as_ref().trim();
-            g == "*"
-                || g == req
-                || (g.ends_with(":*") && g.trim_end_matches(":*") == req_prefix)
+            if g == "*" || g == req {
+                return true;
+            }
+            if let Some(prefix) = g.strip_suffix(":*") {
+                // Reject bare `":*"` (empty prefix) and support multi-segment prefixes like `admin:users:*`
+                if !prefix.is_empty() {
+                    if let Some(rest) = req.strip_prefix(prefix) {
+                        return rest.starts_with(':') && rest.len() > 1;
+                    }
+                }
+            }
+            false
         })
     }
 

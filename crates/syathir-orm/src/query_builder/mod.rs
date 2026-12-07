@@ -85,18 +85,44 @@ impl DbExec for crate::sql::Tx {
     }
 }
 
-/// Application-level global scope filter (e.g. `tenant_id` / `branch_id` for SQLite & MySQL).
+#[derive(Debug, Clone)]
+pub(crate) enum GlobalScopeKind {
+    Eq(Value),
+    IsNull,
+    IsNotNull,
+}
+
+/// Application-level global scope filter (e.g. `tenant_id` / `branch_id` / soft-delete `deleted_at IS NULL`).
 #[derive(Debug, Clone)]
 pub struct GlobalScope {
     pub column: String,
     pub value: Value,
+    pub(crate) kind: GlobalScopeKind,
 }
 
 impl GlobalScope {
     pub fn eq(column: impl Into<String>, value: impl IntoParam) -> Self {
+        let val = value.into_param();
         Self {
             column: column.into(),
-            value: value.into_param(),
+            value: val.clone(),
+            kind: GlobalScopeKind::Eq(val),
+        }
+    }
+
+    pub fn is_null(column: impl Into<String>) -> Self {
+        Self {
+            column: column.into(),
+            value: Value::String(None),
+            kind: GlobalScopeKind::IsNull,
+        }
+    }
+
+    pub fn is_not_null(column: impl Into<String>) -> Self {
+        Self {
+            column: column.into(),
+            value: Value::String(None),
+            kind: GlobalScopeKind::IsNotNull,
         }
     }
 }
@@ -270,6 +296,19 @@ impl<'a> QueryBuilder<'a> {
     /// Useful for multi-tenant isolation on SQLite & MySQL where database RLS is unavailable.
     pub fn with_global_scope(mut self, scope: GlobalScope) -> Self {
         self.global_scopes.push(scope);
+        self
+    }
+
+    /// Attach a parenthesized global scope `WHERE col IS NULL` (used for soft-delete isolation
+    /// so caller `OR` clauses can never bypass `deleted_at IS NULL`).
+    pub fn with_global_scope_null(mut self, col: &str) -> Self {
+        self.global_scopes.push(GlobalScope::is_null(col));
+        self
+    }
+
+    /// Attach a parenthesized global scope `WHERE col IS NOT NULL` (used for `only_trashed`).
+    pub fn with_global_scope_not_null(mut self, col: &str) -> Self {
+        self.global_scopes.push(GlobalScope::is_not_null(col));
         self
     }
 

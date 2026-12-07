@@ -294,12 +294,24 @@ impl<'a> QueryBuilder<'a> {
         let mut idx = start_idx;
         let mut combined: Vec<WhereClause> = Vec::with_capacity(self.global_scopes.len() + 1);
         for gs in &self.global_scopes {
-            combined.push(WhereClause::Op {
-                or: false,
-                col: gs.column.clone(),
-                op: "=",
-                val: gs.value.clone(),
-            });
+            match &gs.kind {
+                super::GlobalScopeKind::Eq(v) => combined.push(WhereClause::Op {
+                    or: false,
+                    col: gs.column.clone(),
+                    op: "=",
+                    val: v.clone(),
+                }),
+                super::GlobalScopeKind::IsNull => combined.push(WhereClause::IsNull {
+                    or: false,
+                    col: gs.column.clone(),
+                    negated: false,
+                }),
+                super::GlobalScopeKind::IsNotNull => combined.push(WhereClause::IsNull {
+                    or: false,
+                    col: gs.column.clone(),
+                    negated: true,
+                }),
+            }
         }
         if !self.wheres.is_empty() {
             if self.global_scopes.is_empty() {

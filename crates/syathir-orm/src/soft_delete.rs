@@ -54,21 +54,21 @@ pub trait SoftDeleteQuery: Sized {
 
 impl<'a> SoftDeleteQuery for QueryBuilder<'a> {
     fn filter_active(self, deleted_at_col: &str) -> Self {
-        self.where_null(deleted_at_col)
+        self.with_global_scope_null(deleted_at_col)
     }
 
     fn filter_trashed(self, deleted_at_col: &str) -> Self {
-        self.where_not_null(deleted_at_col)
+        self.with_global_scope_not_null(deleted_at_col)
     }
 }
 
 impl<'a, M: Record> SoftDeleteQuery for ModelQuery<'a, M> {
     fn filter_active(self, deleted_at_col: &str) -> Self {
-        self.where_null(deleted_at_col)
+        self.with_global_scope_null(deleted_at_col)
     }
 
     fn filter_trashed(self, deleted_at_col: &str) -> Self {
-        self.where_not_null(deleted_at_col)
+        self.with_global_scope_not_null(deleted_at_col)
     }
 }
 

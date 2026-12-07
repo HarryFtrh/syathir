@@ -267,32 +267,22 @@ impl UserProvider for DatabaseUserProvider {
     async fn find_by_email(&self, email: &str) -> Result<Option<UserRecord>> {
         use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let id_col = syathir_orm::validate_sql_ident(&self.id_column)?;
+        let email_col = syathir_orm::validate_sql_ident(&self.email_column)?;
+        let name_col = syathir_orm::validate_sql_ident(&self.name_column)?;
+        let password_col = syathir_orm::validate_sql_ident(&self.password_column)?;
+        let role_col = syathir_orm::validate_sql_ident(&self.role_column)?;
+        let is_active_col = syathir_orm::validate_sql_ident(&self.is_active_column)?;
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!(
-                "SELECT {}, {}, {}, {}, {}, {} FROM {} WHERE LOWER({}) = LOWER($1) LIMIT 1",
-                self.id_column,
-                self.email_column,
-                self.name_column,
-                self.password_column,
-                self.role_column,
-                self.is_active_column,
-                table,
-                self.email_column
+                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER($1) LIMIT 1"
             )
         } else {
             format!(
-                "SELECT {}, {}, {}, {}, {}, {} FROM {} WHERE LOWER({}) = LOWER(?) LIMIT 1",
-                self.id_column,
-                self.email_column,
-                self.name_column,
-                self.password_column,
-                self.role_column,
-                self.is_active_column,
-                table,
-                self.email_column
+                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER(?) LIMIT 1"
             )
         };
 
@@ -326,14 +316,19 @@ impl UserProvider for DatabaseUserProvider {
             .try_get("", &self.role_column)
             .unwrap_or_default();
 
+        // Fail-closed: NULL or unreadable `is_active` defaults to `false`.
         let is_active = if let Ok(b) = row.try_get::<bool>("", &self.is_active_column) {
             b
         } else if let Ok(i) = row.try_get::<i64>("", &self.is_active_column) {
             i != 0
         } else if let Ok(i) = row.try_get::<i32>("", &self.is_active_column) {
             i != 0
+        } else if let Ok(i) = row.try_get::<i16>("", &self.is_active_column) {
+            i != 0
+        } else if let Ok(i) = row.try_get::<i8>("", &self.is_active_column) {
+            i != 0
         } else {
-            true
+            false
         };
 
         let mut user = User::new(id, user_email, name);
@@ -347,30 +342,21 @@ impl UserProvider for DatabaseUserProvider {
     async fn find_by_id(&self, id: i64) -> Result<Option<User>> {
         use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let id_col = syathir_orm::validate_sql_ident(&self.id_column)?;
+        let email_col = syathir_orm::validate_sql_ident(&self.email_column)?;
+        let name_col = syathir_orm::validate_sql_ident(&self.name_column)?;
+        let role_col = syathir_orm::validate_sql_ident(&self.role_column)?;
+        let is_active_col = syathir_orm::validate_sql_ident(&self.is_active_column)?;
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!(
-                "SELECT {}, {}, {}, {}, {} FROM {} WHERE {} = $1 LIMIT 1",
-                self.id_column,
-                self.email_column,
-                self.name_column,
-                self.role_column,
-                self.is_active_column,
-                table,
-                self.id_column
+                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = $1 LIMIT 1"
             )
         } else {
             format!(
-                "SELECT {}, {}, {}, {}, {} FROM {} WHERE {} = ? LIMIT 1",
-                self.id_column,
-                self.email_column,
-                self.name_column,
-                self.role_column,
-                self.is_active_column,
-                table,
-                self.id_column
+                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = ? LIMIT 1"
             )
         };
 
@@ -397,14 +383,19 @@ impl UserProvider for DatabaseUserProvider {
             .try_get("", &self.role_column)
             .unwrap_or_default();
 
+        // Fail-closed: NULL or unreadable `is_active` defaults to `false`.
         let is_active = if let Ok(b) = row.try_get::<bool>("", &self.is_active_column) {
             b
         } else if let Ok(i) = row.try_get::<i64>("", &self.is_active_column) {
             i != 0
         } else if let Ok(i) = row.try_get::<i32>("", &self.is_active_column) {
             i != 0
+        } else if let Ok(i) = row.try_get::<i16>("", &self.is_active_column) {
+            i != 0
+        } else if let Ok(i) = row.try_get::<i8>("", &self.is_active_column) {
+            i != 0
         } else {
-            true
+            false
         };
 
         let mut user = User::new(user_id, user_email, name);
@@ -418,19 +409,15 @@ impl UserProvider for DatabaseUserProvider {
     async fn update_password(&self, email: &str, new_password_hash: &str) -> Result<bool> {
         use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let password_col = syathir_orm::validate_sql_ident(&self.password_column)?;
+        let email_col = syathir_orm::validate_sql_ident(&self.email_column)?;
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
-            format!(
-                "UPDATE {} SET {} = $1 WHERE LOWER({}) = LOWER($2)",
-                table, self.password_column, self.email_column
-            )
+            format!("UPDATE {table} SET {password_col} = $1 WHERE LOWER({email_col}) = LOWER($2)")
         } else {
-            format!(
-                "UPDATE {} SET {} = ? WHERE LOWER({}) = LOWER(?)",
-                table, self.password_column, self.email_column
-            )
+            format!("UPDATE {table} SET {password_col} = ? WHERE LOWER({email_col}) = LOWER(?)")
         };
 
         let res = self

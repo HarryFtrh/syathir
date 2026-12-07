@@ -30,7 +30,19 @@ fn strip_sql_string_literals(sql: &str) -> String {
             continue;
         }
 
-        if c == '\'' {
+        if c == '"' {
+            // Skip double-quoted identifier (e.g. "a'b") so embedded single quotes do not desync parser
+            out.push(' ');
+            while let Some(nc) = chars.next() {
+                if nc == '"' {
+                    if chars.peek() == Some(&'"') {
+                        let _ = chars.next();
+                    } else {
+                        break;
+                    }
+                }
+            }
+        } else if c == '\'' {
             in_single_quote = true;
             out.push('\'');
         } else if c == '/' && chars.peek() == Some(&'*') {
@@ -57,17 +69,26 @@ fn strip_sql_string_literals(sql: &str) -> String {
     out
 }
 
-fn has_mutating_select_function(upper: &str) -> bool {
-    upper.contains("FOR UPDATE")
-        || upper.contains("FOR SHARE")
-        || upper.contains("FOR NO KEY UPDATE")
-        || upper.contains(" INTO ")
-        || upper.contains("SET_CONFIG(")
-        || upper.contains("NEXTVAL(")
-        || upper.contains("SETVAL(")
-        || upper.contains("PG_ADVISORY_LOCK")
-        || upper.contains("CURRVAL")
-        || upper.contains("LASTVAL")
+fn has_mutating_select_function(upper_collapsed: &str) -> bool {
+    upper_collapsed.contains("FOR UPDATE")
+        || upper_collapsed.contains("FOR SHARE")
+        || upper_collapsed.contains("FOR NO KEY UPDATE")
+        || upper_collapsed.contains("FOR KEY SHARE")
+        || upper_collapsed.contains(" INTO ")
+        || upper_collapsed.contains("SET_CONFIG(")
+        || upper_collapsed.contains("NEXTVAL(")
+        || upper_collapsed.contains("SETVAL(")
+        || upper_collapsed.contains("PG_ADVISORY_LOCK")
+        || upper_collapsed.contains("CURRVAL")
+        || upper_collapsed.contains("LASTVAL")
+}
+
+/// Returns `true` if `stripped` contains a semicolon followed by another non-empty statement
+/// (e.g. `SELECT 1; UPDATE users SET ...`).
+fn has_multiple_statements(stripped: &str) -> bool {
+    let trimmed = stripped.trim_end();
+    let without_trailing_semi = trimmed.trim_end_matches(';').trim_end();
+    without_trailing_semi.contains(';')
 }
 
 /// Classify a SQL statement string into [`QueryIntent::Read`] or [`QueryIntent::Write`].
@@ -98,9 +119,19 @@ pub fn classify_statement(sql: &str) -> QueryIntent {
 
     match first_word.as_str() {
         "SELECT" => {
-            // Strip string literals and comments first so e.g. WHERE bio ILIKE '% into %' stays Read
-            let upper = strip_sql_string_literals(trimmed).to_ascii_uppercase();
-            if has_mutating_select_function(&upper) {
+            // Strip string literals, double-quoted idents, and comments first so
+            // `WHERE bio ILIKE '% into %'` stays Read while `SELECT 1; UPDATE ...` and
+            // `FOR\nUPDATE` are classified as Write.
+            let stripped = strip_sql_string_literals(trimmed);
+            if has_multiple_statements(&stripped) {
+                return QueryIntent::Write;
+            }
+            let upper_collapsed = stripped
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_uppercase();
+            if has_mutating_select_function(&upper_collapsed) {
                 QueryIntent::Write
             } else {
                 QueryIntent::Read
