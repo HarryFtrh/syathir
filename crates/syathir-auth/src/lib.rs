@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod enterprise;
 pub mod extract;
 pub mod gate;
 pub mod hasher;
@@ -18,6 +19,11 @@ pub mod token;
 pub mod totp;
 pub mod user;
 
+pub use enterprise::{
+    generate_email_verification_token, generate_magic_link_token, verify_email_verification_token,
+    verify_magic_link_token, DeviceSession, ImpersonationAuditEvent, ImpersonationContext,
+    SessionRegistry,
+};
 pub use gate::{Ability, AccessPolicy, Authorizer, BeforeHook, Gate, Guard, GuestGuard, Policy};
 pub use user::{Authorizable, User};
 

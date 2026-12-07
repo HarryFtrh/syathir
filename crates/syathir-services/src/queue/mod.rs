@@ -13,6 +13,7 @@ pub mod crypto;
 pub mod drivers;
 pub mod fake;
 pub mod job;
+pub mod middleware;
 pub mod traits;
 pub mod worker;
 
@@ -28,6 +29,7 @@ pub use drivers::redis::RedisQueue;
 pub use drivers::database::DatabaseQueue;
 pub use fake::*;
 pub use job::*;
+pub use middleware::{ThrottlesExceptions, WithoutOverlapping};
 pub use syathir_core::{Result, SyathirError};
 pub use traits::*;
 pub use worker::*;

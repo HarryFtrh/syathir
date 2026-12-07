@@ -69,7 +69,10 @@ pub use realtime::protocol::{
 pub use cache_control::{CacheControl, WithCacheControl};
 pub use cache_status::{CacheStatus, WithCacheStatus, HEADER_CACHE_STATUS};
 #[cfg(feature = "client")]
-pub use client::{Http, HttpClient, HttpClientError, HttpFake, HttpResponse, RecordedRequest};
+pub use client::{
+    CircuitBreaker, CircuitState, Http, HttpClient, HttpClientError, HttpFake, HttpResponse,
+    RecordedRequest,
+};
 pub use client_cert::{
     ClientCert, MaybeClientCert, RequireClientCert, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
 };

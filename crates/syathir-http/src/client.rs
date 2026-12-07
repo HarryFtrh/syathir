@@ -592,6 +592,96 @@ impl Http {
     }
 }
 
+/// Circuit breaker state for outbound HTTP calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitState {
+    Closed,
+    Open,
+    HalfOpen,
+}
+
+struct CircuitInner {
+    state: CircuitState,
+    consecutive_failures: usize,
+    opened_at: Option<std::time::Instant>,
+}
+
+/// Thread-safe circuit breaker protecting outbound [`HttpClient`] calls against
+/// cascading timeouts when upstream APIs degrade.
+#[derive(Clone)]
+pub struct CircuitBreaker {
+    failure_threshold: usize,
+    recovery_timeout: Duration,
+    inner: Arc<std::sync::Mutex<CircuitInner>>,
+}
+
+impl CircuitBreaker {
+    pub fn new(failure_threshold: usize, recovery_timeout: Duration) -> Self {
+        Self {
+            failure_threshold: failure_threshold.max(1),
+            recovery_timeout,
+            inner: Arc::new(std::sync::Mutex::new(CircuitInner {
+                state: CircuitState::Closed,
+                consecutive_failures: 0,
+                opened_at: None,
+            })),
+        }
+    }
+
+    pub fn state(&self) -> CircuitState {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.state == CircuitState::Open {
+            if let Some(opened_at) = g.opened_at {
+                if opened_at.elapsed() >= self.recovery_timeout {
+                    g.state = CircuitState::HalfOpen;
+                }
+            }
+        }
+        g.state
+    }
+
+    pub fn allow(&self) -> bool {
+        self.state() != CircuitState::Open
+    }
+
+    pub fn record_success(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.state = CircuitState::Closed;
+        g.consecutive_failures = 0;
+        g.opened_at = None;
+    }
+
+    pub fn record_failure(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.consecutive_failures += 1;
+        if g.consecutive_failures >= self.failure_threshold {
+            g.state = CircuitState::Open;
+            g.opened_at = Some(std::time::Instant::now());
+        }
+    }
+
+    /// Execute an outbound async call guarded by this circuit breaker.
+    pub async fn call<T, E, F>(&self, fut: F) -> std::result::Result<T, String>
+    where
+        F: std::future::Future<Output = std::result::Result<T, E>>,
+        E: std::fmt::Display,
+    {
+        if !self.allow() {
+            return Err("Circuit breaker is open".to_string());
+        }
+        match fut.await {
+            Ok(val) => {
+                self.record_success();
+                Ok(val)
+            }
+            Err(err) => {
+                self.record_failure();
+                Err(err.to_string())
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,5 +753,29 @@ mod tests {
                 && idem == "idem-key-abc"
                 && priority == "u=1, i"
         });
+    }
+
+    #[tokio::test]
+    async fn test_circuit_breaker_opens_and_recovers() {
+        let cb = CircuitBreaker::new(2, Duration::from_millis(20));
+        assert_eq!(cb.state(), CircuitState::Closed);
+
+        assert!(cb.call(async { Err::<(), _>("timeout 1") }).await.is_err());
+        assert_eq!(cb.state(), CircuitState::Closed);
+
+        assert!(cb.call(async { Err::<(), _>("timeout 2") }).await.is_err());
+        assert_eq!(cb.state(), CircuitState::Open);
+        assert!(!cb.allow());
+
+        // Fast-fails while open
+        let blocked = cb.call(async { Ok::<_, &str>(123) }).await.unwrap_err();
+        assert!(blocked.contains("Circuit breaker is open"));
+
+        // Recovers to HalfOpen -> Closed after recovery_timeout
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(cb.state(), CircuitState::HalfOpen);
+        let ok = cb.call(async { Ok::<_, &str>(42) }).await.unwrap();
+        assert_eq!(ok, 42);
+        assert_eq!(cb.state(), CircuitState::Closed);
     }
 }

@@ -38,9 +38,9 @@ pub use syathir_http as http;
 pub use syathir_http::security;
 #[cfg(feature = "http")]
 pub use syathir_http::{
-    csv_response, xlsx_response, CsvBuilder, Http, HttpClient, HttpFake, OpenApiBuilder,
-    OpenApiOperation, OpenApiParam, OpenApiParamIn, OpenApiResponse, PageSize, PrintDocument,
-    XlsxBuilder, XlsxCell,
+    csv_response, xlsx_response, CircuitBreaker, CircuitState, CsvBuilder, Http, HttpClient,
+    HttpFake, OpenApiBuilder, OpenApiOperation, OpenApiParam, OpenApiParamIn, OpenApiResponse,
+    PageSize, PrintDocument, XlsxBuilder, XlsxCell,
 };
 #[cfg(feature = "inertia")]
 pub use syathir_http::inertia as inertia;
@@ -56,8 +56,9 @@ pub use syathir_orm as orm;
 pub use syathir_orm::{
     fields, params, preload_belongs_to, preload_has_many, preload_many_to_many, Blueprint, ColumnDef, CursorPage,
     CursorPoint, CursorQuery, DbExec, FromRow as FromRowTrait, FromRowValue, IntoParam, IntoParams,
-    KeysetPage, Migration, ModelQuery, Page, QueryBuilder, Record as RecordTrait, Row, RowExt,
-    RustMigrator, Schema, SchemaStatement, SimplePage, SqlExt, TableBuilder, Tx, WhereGroup, MAX_PER_PAGE,
+    KeysetPage, Migration, ModelQuery, NPlusOneAlert, Page, ProfilerReport, QueryBuilder,
+    QueryProfiler, QueryRecord, Record as RecordTrait, Row, RowExt, RustMigrator, Schema,
+    SchemaStatement, SimplePage, SqlExt, TableBuilder, Tx, WhereGroup, MAX_PER_PAGE,
 };
 #[cfg(feature = "pipeline")]
 pub use syathir_core::pipeline;
@@ -296,13 +297,15 @@ pub mod prelude {
     #[cfg(feature = "auth")]
     pub use syathir_auth::{
         auth_router, bearer_auth, build_clear_session_cookie, build_session_cookie,
-        require_active_user, require_auth, require_verified_email, extract_session_token,
-        generate_reset_token, hash_password, verify_password, verify_reset_token, AccessPolicy,
-        Argon2Hasher, Auth, AuthUser, Authorizer, Credentials, CurrentUser, Gate, Hasher,
-        LoginThrottler, MaybeUser, MemoryTokenStore, MemoryUserProvider, PermissionSpec, Policy,
-        RbacPolicy, RequirePermission, RequireRole, RoleSpec, SocialProvider, SocialUser, OAuth,
-        ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord, JwksKey, JwksSet,
-        SESSION_COOKIE_NAME,
+        extract_session_token, generate_email_verification_token, generate_magic_link_token,
+        generate_reset_token, hash_password, require_active_user, require_auth,
+        require_verified_email, verify_email_verification_token, verify_magic_link_token,
+        verify_password, verify_reset_token, AccessPolicy, Argon2Hasher, Auth, AuthUser,
+        Authorizer, Credentials, CurrentUser, DeviceSession, Gate, Hasher,
+        ImpersonationAuditEvent, ImpersonationContext, JwksKey, JwksSet, LoginThrottler, MaybeUser,
+        MemoryTokenStore, MemoryUserProvider, OAuth, PermissionSpec, Policy, RbacPolicy,
+        RequirePermission, RequireRole, RoleSpec, SessionRegistry, SocialProvider, SocialUser,
+        ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord, SESSION_COOKIE_NAME,
     };
     #[cfg(all(feature = "auth", feature = "database-auth"))]
     pub use syathir_auth::{DatabaseTokenStore, DatabaseUserProvider, DEFAULT_USER_TABLE};
@@ -596,8 +599,12 @@ pub mod prelude {
         Migrator,
         Model,
         ModelQuery,
+        NPlusOneAlert,
         Page,
+        ProfilerReport,
         QueryBuilder,
+        QueryProfiler,
+        QueryRecord,
         QueryResult,
         Record,
         ReplicatedDb,
@@ -632,7 +639,8 @@ pub mod prelude {
     pub use syathir_services::queue::{
         decrypt_payload_or_plain, encrypt_payload, is_encrypted_payload, FailedJob, Job, JobBatch,
         JobChain, JobDispatchExt, JobMetadata, JobPayload, JobRegistry, MemoryQueue, PoolSnapshot,
-        Queue, QueueStats, SupervisorRegistry, Worker, WorkerPoolConfig, WorkerSupervisor,
+        Queue, QueueStats, SupervisorRegistry, ThrottlesExceptions, WithoutOverlapping, Worker,
+        WorkerPoolConfig, WorkerSupervisor,
     };
 
     #[cfg(feature = "resource")]

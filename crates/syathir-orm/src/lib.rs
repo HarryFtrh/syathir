@@ -8,6 +8,7 @@ pub mod cursor;
 mod db;
 pub mod driver;
 mod migrate;
+pub mod profiler;
 pub mod query_builder;
 pub mod record;
 pub mod replicated;
@@ -24,6 +25,7 @@ pub use driver::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, ExecResult,
     FromQueryResult, QueryResult, Statement, TransactionTrait, TryGetable, Value,
 };
+pub use profiler::{normalize_sql_shape, NPlusOneAlert, ProfilerReport, QueryProfiler, QueryRecord};
 pub use query_builder::{DbExec, KeysetPage, Page, QueryBuilder, SimplePage, WhereGroup, MAX_PER_PAGE};
 pub use record::{
     preload_belongs_to, preload_has_many, preload_many_to_many, FromRow, FromRowValue, ModelQuery,

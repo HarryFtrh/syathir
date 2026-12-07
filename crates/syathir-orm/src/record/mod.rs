@@ -538,6 +538,32 @@ pub trait Record: Sized + Send + Sync {
             .get()
             .await
     }
+
+    /// Load polymorphic child records (`WHERE <prefix>_type = Self::TABLE AND <prefix>_id = self.<PK>`).
+    ///
+    /// Example: `invoice.morph_many::<Attachment>(&db, "attachable").await?`
+    async fn morph_many<C: Record, E: DbExec>(&self, exec: &E, morph_prefix: &str) -> Result<Vec<C>> {
+        let type_col = format!("{morph_prefix}_type");
+        let id_col = format!("{morph_prefix}_id");
+        C::query(exec)
+            .where_eq(&type_col, Self::TABLE)
+            .where_eq(&id_col, self.pk_value())
+            .get()
+            .await
+    }
+
+    /// Load a single polymorphic child record (`LIMIT 1`).
+    ///
+    /// Example: `product.morph_one::<Image>(&db, "imageable").await?`
+    async fn morph_one<C: Record, E: DbExec>(&self, exec: &E, morph_prefix: &str) -> Result<Option<C>> {
+        let type_col = format!("{morph_prefix}_type");
+        let id_col = format!("{morph_prefix}_id");
+        C::query(exec)
+            .where_eq(&type_col, Self::TABLE)
+            .where_eq(&id_col, self.pk_value())
+            .first()
+            .await
+    }
 }
 
 /// N+1-free batch preloader for `has_many` relations.
