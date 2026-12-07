@@ -3985,6 +3985,10 @@ fn up_cmd(path: &Path) -> Result<()> {
 async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
     use syathir_orm::{ConnectionTrait, DatabaseBackend, Db, Statement, resolve_database_url};
 
+    let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+    // Load project .env BEFORE checking APP_ENV so production guard cannot be bypassed.
+    let _ = dotenvy::from_path(root.join(".env"));
+
     let env_is_prod = std::env::var("APP_ENV")
         .map(|v| v.eq_ignore_ascii_case("production") || v.eq_ignore_ascii_case("prod"))
         .unwrap_or(false);
@@ -3993,9 +3997,17 @@ async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
         anyhow::bail!("Refusing to wipe database in production without the `--force` flag!");
     }
 
-    let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    println!("Database: {url}");
+    let redacted_url = if let Some(at_idx) = url.rfind('@') {
+        if let Some(scheme_idx) = url.find("://") {
+            format!("{}://***@{}", &url[..scheme_idx], &url[at_idx + 1..])
+        } else {
+            "***".to_string()
+        }
+    } else {
+        url.clone()
+    };
+    println!("Database: {redacted_url}");
     let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let backend = db.conn.get_database_backend();

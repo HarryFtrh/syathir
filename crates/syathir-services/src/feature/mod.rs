@@ -60,7 +60,7 @@ impl MemoryFeatureDriver {
 
     fn key(feature: &str, scope: Option<&str>) -> String {
         match scope {
-            Some(s) => format!("{feature}::{s}"),
+            Some(s) => format!("{feature}::scope:{s}"),
             None => format!("{feature}::global"),
         }
     }

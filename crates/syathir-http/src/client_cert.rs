@@ -35,8 +35,10 @@ impl ClientCert {
             .decode(b64_str)
             .map_err(|e| SyathirError::Validation(format!("Invalid RFC 9440 Client-Cert base64: {e}")))?;
 
-        if der_bytes.is_empty() {
-            return Err(SyathirError::Validation("Empty Client-Cert byte sequence".into()));
+        if der_bytes.len() < 4 || der_bytes[0] != 0x30 {
+            return Err(SyathirError::Validation(
+                "Invalid Client-Cert payload: expected ASN.1 DER X.509 SEQUENCE".into(),
+            ));
         }
 
         Ok(Self { der_bytes })

@@ -137,7 +137,17 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
         sidebar_html.push_str("</ul></div>");
     }
 
-    let safe_content = serde_json::to_string(&active_doc.content).unwrap_or_else(|_| "\"\"".to_string());
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;")
+    };
+    let safe_content = serde_json::to_string(&active_doc.content)
+        .unwrap_or_else(|_| "\"\"".to_string())
+        .replace("</", "<\\/");
+    let safe_title = esc(&active_doc.title);
 
     format!(
         r#"<!DOCTYPE html>
@@ -265,10 +275,10 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
     </script>
 </body>
 </html>"#,
-        active_doc.title,
+        safe_title,
         sidebar_html,
-        active_doc.category,
-        active_doc.slug,
+        esc(&active_doc.category),
+        esc(&active_doc.slug),
         safe_content
     )
 }

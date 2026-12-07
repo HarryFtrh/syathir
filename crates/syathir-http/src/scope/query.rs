@@ -45,16 +45,19 @@ impl QueryScope {
             .and_then(|q| find_query_param(q, param_name));
 
         if let Some(scope_val) = val {
-            req.extensions_mut()
-                .insert(ScopeContext::<M>::new(&scope_val));
+            // Never overwrite an already-established scope (e.g. from verified JWT/subdomain) via query params.
+            if req.extensions().get::<ScopeContext<M>>().is_none() {
+                req.extensions_mut()
+                    .insert(ScopeContext::<M>::new(&scope_val));
 
-            let mut iso = req
-                .extensions()
-                .get::<IsolationScopes>()
-                .cloned()
-                .unwrap_or_default();
-            iso.push(M::SCOPE_NAME, &scope_val);
-            req.extensions_mut().insert(iso);
+                let mut iso = req
+                    .extensions()
+                    .get::<IsolationScopes>()
+                    .cloned()
+                    .unwrap_or_default();
+                iso.push(M::SCOPE_NAME, &scope_val);
+                req.extensions_mut().insert(iso);
+            }
         }
 
         next.run(req).await

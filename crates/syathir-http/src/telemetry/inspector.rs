@@ -408,15 +408,21 @@ pub async fn inspector_api_entries(
 
 /// Clears all entries from the Inspector recorder.
 pub async fn inspector_api_clear(State(inspector): State<Arc<Inspector>>) -> impl IntoResponse {
+    if syathir_core::is_production() {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Not Found" })));
+    }
     inspector.clear().await;
     (StatusCode::OK, Json(serde_json::json!({ "cleared": true })))
 }
 
 /// Serves the standalone, zero-dependency dark-mode Inspector HTML dashboard.
 pub async fn inspector_dashboard() -> impl IntoResponse {
+    if syathir_core::is_production() {
+        return (StatusCode::NOT_FOUND, Html("Not Found")).into_response();
+    }
     let html = include_str!("assets/inspector.html");
 
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], Html(html))
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], Html(html)).into_response()
 }
 
 /// Mounts the Syathir Inspector dashboard and API endpoints into an Axum router.

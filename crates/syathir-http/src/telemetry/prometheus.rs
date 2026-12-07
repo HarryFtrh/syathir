@@ -59,16 +59,21 @@ impl PrometheusMetrics {
 
     /// Record a completed HTTP request with its method, HTTP status code, and elapsed duration.
     pub async fn record(&self, method: &str, status: u16, duration_seconds: f64) {
+        // Cap label cardinality to known HTTP verbs to prevent OOM DoS via arbitrary methods.
+        let safe_method = match method {
+            "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" => method,
+            _ => "OTHER",
+        };
         // 1. Record status counter
         {
             let counts = self.request_counts.read().await;
-            if let Some(counter) = counts.get(&(method.to_string(), status)) {
+            if let Some(counter) = counts.get(&(safe_method.to_string(), status)) {
                 counter.fetch_add(1, Ordering::Relaxed);
             } else {
                 drop(counts);
                 let mut counts = self.request_counts.write().await;
                 counts
-                    .entry((method.to_string(), status))
+                    .entry((safe_method.to_string(), status))
                     .or_insert_with(|| AtomicU64::new(0))
                     .fetch_add(1, Ordering::Relaxed);
             }

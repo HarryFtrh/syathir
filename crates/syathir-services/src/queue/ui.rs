@@ -273,7 +273,7 @@ pub fn render_queue_dashboard_html_full(
         );
     } else {
         for f in failed_jobs {
-            let job_id = &f.metadata.job_id;
+            let job_id = html_escape(&f.metadata.job_id);
             let job_name = html_escape(&f.job_name);
             let queue = html_escape(&f.metadata.queue);
             let attempts = f.attempts;

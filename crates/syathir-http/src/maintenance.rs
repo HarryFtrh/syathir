@@ -180,6 +180,12 @@ pub async fn maintenance_middleware(
                 .unwrap_or_else(|_| (StatusCode::SERVICE_UNAVAILABLE, "Under Maintenance").into_response())
         } else {
             builder = builder.header(header::CONTENT_TYPE, "text/html; charset=utf-8");
+            let safe_msg = msg
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&#39;");
             let html = format!(
                 r#"<!DOCTYPE html>
 <html lang="en">
@@ -203,7 +209,7 @@ pub async fn maintenance_middleware(
     </div>
 </body>
 </html>"#,
-                msg, retry_after
+                safe_msg, retry_after
             );
             builder
                 .body(Body::from(html))
