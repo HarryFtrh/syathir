@@ -145,6 +145,70 @@ impl<'a> QueryBuilder<'a> {
         Ok(total)
     }
 
+    /// Process matching rows in O(1) keyset batches (`WHERE <id_col> > last_id ORDER BY <id_col> ASC LIMIT size`).
+    ///
+    /// Unlike `OFFSET`-based [`Self::chunk`], `chunk_by_id` maintains constant performance on
+    /// millions of rows and never skips rows under concurrent inserts/deletes.
+    pub async fn chunk_by_id<F, Fut>(
+        mut self,
+        id_col: &str,
+        size: u64,
+        mut handler: F,
+    ) -> Result<u64>
+    where
+        F: FnMut(Vec<QueryResult>) -> Fut,
+        Fut: std::future::Future<Output = Result<bool>>,
+    {
+        let batch_size = size.max(1);
+        let mut last_id: Option<i64> = None;
+        let mut total = 0u64;
+        self.orders.clear();
+        self.orders.push((id_col.to_string(), "ASC"));
+        self.offset_val = None;
+
+        loop {
+            let mut batch_qb = QueryBuilder {
+                conn: self.conn,
+                table: self.table.clone(),
+                ctes: self.ctes.clone(),
+                distinct_flag: self.distinct_flag,
+                columns: self.columns.clone(),
+                raw_selects: self.raw_selects.clone(),
+                joins: self.joins.clone(),
+                wheres: self.wheres.clone(),
+                global_scopes: self.global_scopes.clone(),
+                group_bys: self.group_bys.clone(),
+                havings: self.havings.clone(),
+                unions: self.unions.clone(),
+                orders: self.orders.clone(),
+                raw_orders: self.raw_orders.clone(),
+                limit_val: Some(batch_size),
+                offset_val: None,
+                lock_mode: self.lock_mode,
+            };
+            if let Some(cursor) = last_id {
+                batch_qb = batch_qb.where_gt(id_col, cursor);
+            }
+            let rows = batch_qb.rows_ref().await?;
+            let count = rows.len() as u64;
+            if count == 0 {
+                break;
+            }
+            let next_cursor: i64 = rows
+                .last()
+                .ok_or_else(|| SyathirError::Internal("Empty batch".into()))?
+                .try_get("", id_col)
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+            last_id = Some(next_cursor);
+            total += count;
+            let keep_going = handler(rows).await?;
+            if !keep_going || count < batch_size {
+                break;
+            }
+        }
+        Ok(total)
+    }
+
     /// Execute `SELECT ... LIMIT 1` and deserialize into `Option<T>`.
     pub async fn first<T: FromQueryResult>(mut self) -> Result<Option<T>> {
         self.limit_val = Some(1);

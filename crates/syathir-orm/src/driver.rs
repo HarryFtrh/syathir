@@ -1087,6 +1087,65 @@ impl DatabaseTransaction {
             TxInner::MySql(t) => t.rollback().await.map_err(DbErr::from),
         }
     }
+
+    fn validate_savepoint_name(name: &str) -> std::result::Result<&str, DbErr> {
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || name.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            return Err(DbErr::custom(format!("Invalid savepoint name: `{name}`")));
+        }
+        Ok(name)
+    }
+
+    /// Create a named nested transaction `SAVEPOINT`.
+    pub async fn savepoint(&self, name: &str) -> std::result::Result<(), DbErr> {
+        let sp = Self::validate_savepoint_name(name)?;
+        self.execute_unprepared(&format!("SAVEPOINT {sp}")).await?;
+        Ok(())
+    }
+
+    /// Commit / release a named `SAVEPOINT`.
+    pub async fn release_savepoint(&self, name: &str) -> std::result::Result<(), DbErr> {
+        let sp = Self::validate_savepoint_name(name)?;
+        self.execute_unprepared(&format!("RELEASE SAVEPOINT {sp}"))
+            .await?;
+        Ok(())
+    }
+
+    /// Roll back partial changes to a named `SAVEPOINT` while keeping the outer transaction active.
+    pub async fn rollback_to_savepoint(&self, name: &str) -> std::result::Result<(), DbErr> {
+        let sp = Self::validate_savepoint_name(name)?;
+        self.execute_unprepared(&format!("ROLLBACK TO SAVEPOINT {sp}"))
+            .await?;
+        Ok(())
+    }
+
+    /// Execute an async block inside a named `SAVEPOINT`.
+    /// Automatically releases on `Ok` and rolls back to the savepoint on `Err`.
+    pub async fn with_savepoint<T, E, Fut>(
+        &self,
+        name: &str,
+        fut: Fut,
+    ) -> std::result::Result<T, E>
+    where
+        Fut: std::future::Future<Output = std::result::Result<T, E>>,
+        E: From<DbErr>,
+    {
+        self.savepoint(name).await?;
+        match fut.await {
+            Ok(val) => {
+                self.release_savepoint(name).await?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = self.rollback_to_savepoint(name).await;
+                Err(err)
+            }
+        }
+    }
 }
 
 #[async_trait]

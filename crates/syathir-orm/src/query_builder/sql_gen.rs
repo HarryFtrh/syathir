@@ -287,12 +287,22 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub(super) fn build_where(&self, backend: DatabaseBackend, start_idx: usize) -> Result<(String, Vec<Value>)> {
-        if self.wheres.is_empty() {
+        if self.wheres.is_empty() && self.global_scopes.is_empty() {
             return Ok((String::new(), Vec::new()));
         }
         let mut vals = Vec::new();
         let mut idx = start_idx;
-        let inner = Self::build_clauses(&self.wheres, backend, &mut idx, &mut vals)?;
+        let mut combined: Vec<WhereClause> = Vec::with_capacity(self.global_scopes.len() + self.wheres.len());
+        for gs in &self.global_scopes {
+            combined.push(WhereClause::Op {
+                or: false,
+                col: gs.column.clone(),
+                op: "=",
+                val: gs.value.clone(),
+            });
+        }
+        combined.extend(self.wheres.iter().cloned());
+        let inner = Self::build_clauses(&combined, backend, &mut idx, &mut vals)?;
         Ok((format!(" WHERE {inner}"), vals))
     }
 

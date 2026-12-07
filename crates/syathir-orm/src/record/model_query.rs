@@ -61,6 +61,58 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         self
     }
 
+    /// Attach an application-level [`crate::query_builder::GlobalScope`] (e.g. `tenant_id` for SQLite/MySQL).
+    pub fn with_global_scope(mut self, scope: crate::query_builder::GlobalScope) -> Self {
+        self.inner = self.inner.with_global_scope(scope);
+        self
+    }
+
+    /// Remove a previously attached global scope by column name.
+    pub fn without_global_scope(mut self, column: &str) -> Self {
+        self.inner = self.inner.without_global_scope(column);
+        self
+    }
+
+    /// Remove all attached global scopes on this query.
+    pub fn without_global_scopes(mut self) -> Self {
+        self.inner = self.inner.without_global_scopes();
+        self
+    }
+
+    /// Append `ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...) AS alias`.
+    pub fn select_row_number(
+        mut self,
+        partition_by: &[&str],
+        order_by: &[(&str, &str)],
+        alias: &str,
+    ) -> Self {
+        self.inner = self.inner.select_row_number(partition_by, order_by, alias);
+        self
+    }
+
+    /// Append `RANK() OVER (PARTITION BY ... ORDER BY ...) AS alias`.
+    pub fn select_rank(
+        mut self,
+        partition_by: &[&str],
+        order_by: &[(&str, &str)],
+        alias: &str,
+    ) -> Self {
+        self.inner = self.inner.select_rank(partition_by, order_by, alias);
+        self
+    }
+
+    /// Append `SUM(col) OVER (PARTITION BY ... ORDER BY ...) AS alias` (running balance).
+    pub fn select_running_sum(
+        mut self,
+        col: &str,
+        partition_by: &[&str],
+        order_by: &[(&str, &str)],
+        alias: &str,
+    ) -> Self {
+        self.inner = self.inner.select_running_sum(col, partition_by, order_by, alias);
+        self
+    }
+
     /// Add a correlated `COUNT(*)` subquery column for a child relation
     /// (`WHERE related_table.fk_col = M::TABLE.M::PK`).
     pub fn with_count(mut self, related_table: &str, fk_col: &str, alias: &str) -> Self {

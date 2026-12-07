@@ -85,6 +85,22 @@ impl DbExec for crate::sql::Tx {
     }
 }
 
+/// Application-level global scope filter (e.g. `tenant_id` / `branch_id` for SQLite & MySQL).
+#[derive(Debug, Clone)]
+pub struct GlobalScope {
+    pub column: String,
+    pub value: Value,
+}
+
+impl GlobalScope {
+    pub fn eq(column: impl Into<String>, value: impl IntoParam) -> Self {
+        Self {
+            column: column.into(),
+            value: value.into_param(),
+        }
+    }
+}
+
 /// Fluent SQL query builder created via [`crate::Db::table`] or [`crate::Tx::table`].
 pub struct QueryBuilder<'a> {
     conn: QueryConn<'a>,
@@ -95,6 +111,7 @@ pub struct QueryBuilder<'a> {
     raw_selects: Vec<String>,
     joins: Vec<JoinClause>,
     wheres: Vec<WhereClause>,
+    global_scopes: Vec<GlobalScope>,
     group_bys: Vec<String>,
     havings: Vec<HavingClause>,
     unions: Vec<UnionClause>,
@@ -120,6 +137,7 @@ impl<'a> QueryBuilder<'a> {
             raw_selects: Vec::new(),
             joins: Vec::new(),
             wheres: Vec::new(),
+            global_scopes: Vec::new(),
             group_bys: Vec::new(),
             havings: Vec::new(),
             unions: Vec::new(),
@@ -244,6 +262,104 @@ impl<'a> QueryBuilder<'a> {
             self.raw_selects.push(format!(
                 "(SELECT COUNT(*) FROM {rt} WHERE {rt}.{fk} = {base}.{oc}) AS {al}"
             ));
+        }
+        self
+    }
+
+    /// Attach an application-level global scope (e.g. `GlobalScope::eq("tenant_id", 101)`).
+    /// Useful for multi-tenant isolation on SQLite & MySQL where database RLS is unavailable.
+    pub fn with_global_scope(mut self, scope: GlobalScope) -> Self {
+        self.global_scopes.push(scope);
+        self
+    }
+
+    /// Remove a previously attached global scope for `column`.
+    pub fn without_global_scope(mut self, column: &str) -> Self {
+        self.global_scopes.retain(|s| s.column != column);
+        self
+    }
+
+    /// Remove all application-level global scopes for this query (e.g. cross-tenant admin query).
+    pub fn without_global_scopes(mut self) -> Self {
+        self.global_scopes.clear();
+        self
+    }
+
+    fn format_window_over(partition_by: &[&str], order_by: &[(&str, &str)]) -> Option<String> {
+        let mut parts = Vec::new();
+        if !partition_by.is_empty() {
+            let cols: std::result::Result<Vec<_>, _> =
+                partition_by.iter().map(|c| validate_ident(c)).collect();
+            parts.push(format!("PARTITION BY {}", cols.ok()?.join(", ")));
+        }
+        if !order_by.is_empty() {
+            let mut ord = Vec::with_capacity(order_by.len());
+            for (col, dir) in order_by {
+                let c = validate_ident(col).ok()?;
+                let d = if dir.eq_ignore_ascii_case("DESC") {
+                    "DESC"
+                } else {
+                    "ASC"
+                };
+                ord.push(format!("{c} {d}"));
+            }
+            parts.push(format!("ORDER BY {}", ord.join(", ")));
+        }
+        Some(parts.join(" "))
+    }
+
+    fn preserve_base_star(&mut self) {
+        if self.columns.is_empty() && self.raw_selects.is_empty() {
+            if let Ok(base) = validate_ident(&self.table) {
+                self.columns.push(format!("{base}.*"));
+            }
+        }
+    }
+
+    /// Append `ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...) AS alias`.
+    pub fn select_row_number(
+        mut self,
+        partition_by: &[&str],
+        order_by: &[(&str, &str)],
+        alias: &str,
+    ) -> Self {
+        if let (Some(over), Ok(al)) = (Self::format_window_over(partition_by, order_by), validate_ident(alias)) {
+            self.preserve_base_star();
+            self.raw_selects.push(format!("ROW_NUMBER() OVER ({over}) AS {al}"));
+        }
+        self
+    }
+
+    /// Append `RANK() OVER (PARTITION BY ... ORDER BY ...) AS alias`.
+    pub fn select_rank(
+        mut self,
+        partition_by: &[&str],
+        order_by: &[(&str, &str)],
+        alias: &str,
+    ) -> Self {
+        if let (Some(over), Ok(al)) = (Self::format_window_over(partition_by, order_by), validate_ident(alias)) {
+            self.preserve_base_star();
+            self.raw_selects.push(format!("RANK() OVER ({over}) AS {al}"));
+        }
+        self
+    }
+
+    /// Append `SUM(col) OVER (PARTITION BY ... ORDER BY ...) AS alias` for running balances
+    /// (e.g. inventory stock cards & accounting general ledger).
+    pub fn select_running_sum(
+        mut self,
+        col: &str,
+        partition_by: &[&str],
+        order_by: &[(&str, &str)],
+        alias: &str,
+    ) -> Self {
+        if let (Ok(c), Some(over), Ok(al)) = (
+            validate_ident(col),
+            Self::format_window_over(partition_by, order_by),
+            validate_ident(alias),
+        ) {
+            self.preserve_base_star();
+            self.raw_selects.push(format!("SUM({c}) OVER ({over}) AS {al}"));
         }
         self
     }

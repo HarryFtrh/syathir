@@ -56,7 +56,7 @@ pub use syathir_orm as orm;
 pub use syathir_orm::{
     fields, params, preload_belongs_to, preload_has_many, preload_many_to_many, Blueprint, ColumnDef, CursorPage,
     CursorPoint, CursorQuery, DbExec, DirtyTracker, FieldChange, FromRow as FromRowTrait,
-    FromRowValue, IntoParam, IntoParams,
+    FromRowValue, GlobalScope, IntoParam, IntoParams,
     KeysetPage, Migration, ModelQuery, NPlusOneAlert, Page, ProfilerReport, QueryBuilder,
     QueryProfiler, QueryRecord, Record as RecordTrait, Row, RowExt, RustMigrator, Schema,
     SchemaStatement, SimplePage, SqlExt, TableBuilder, Tx, WhereGroup, MAX_PER_PAGE,
@@ -596,6 +596,7 @@ pub mod prelude {
         FromQueryResult,
         FromRow,
         FromRowValue,
+        GlobalScope,
         IntoParam,
         IntoParams,
         KeysetPage,
