@@ -1,3 +1,4 @@
+#[allow(unused_imports)]
 use std::sync::Arc;
 use axum::Extension;
 use syathir_http::App;
@@ -433,6 +434,7 @@ impl AppBootExt for App {
             }
 
             #[cfg(feature = "orm")]
+            #[allow(unused_variables)]
             let maybe_db: Option<syathir_orm::Db> = if let Some(ref db_url) = config.database.url {
                 if !db_url.trim().is_empty() {
                     let db_opts = syathir_orm::DbOptions {
