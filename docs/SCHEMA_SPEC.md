@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Penggunaan Pribadi / Personal-Use Project** — Syathir dikembangkan utamanya untuk kebutuhan produksi pribadi/internal penulis dan dibagikan secara terbuka di bawah lisensi **[MIT](../LICENSE)**.
+
 # Syathir Language & Schema Specification / Spesifikasi Bahasa & Skema Syathir
 
 <p align="center">

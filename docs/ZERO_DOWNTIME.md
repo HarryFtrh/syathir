@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Penggunaan Pribadi / Personal-Use Project** — Syathir dikembangkan utamanya untuk kebutuhan produksi pribadi/internal penulis dan dibagikan secara terbuka di bawah lisensi **[MIT](../LICENSE)**.
+
 # Anti-Downtime & Zero-Downtime Deployment Guide / Panduan Deployment Tanpa Downtime
 
 <p align="center">

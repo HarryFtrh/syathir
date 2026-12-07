@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Penggunaan Pribadi / Personal-Use Project** — Syathir dikembangkan utamanya untuk kebutuhan produksi pribadi/internal penulis dan dibagikan secara terbuka di bawah lisensi **[MIT](LICENSE)**.
+
 # Contributing to Syathir
 
 Thank you for contributing to **Syathir**! This guide covers workspace setup, engineering invariants, testing, and release procedures.
@@ -7,6 +10,7 @@ Thank you for contributing to **Syathir**! This guide covers workspace setup, en
 ## Prerequisites
 
 - **Rust**: Stable toolchain `1.75+` (`rustfmt` and `clippy` components installed)
+- **Fast Linker (Linux)**: `mold` (`sudo apt install mold`, configured in `.cargo/config.toml`)
 - **Optional External Services** (for integration testing cloud drivers): PostgreSQL, Redis, MinIO, Meilisearch (available via `make dev-up`)
 
 ## Common Commands
@@ -40,8 +44,8 @@ make publish-dry-run
 2. **Zero Compiler & Clippy Warnings**
    - All targets (library, binaries, tests, examples) must pass `cargo clippy --workspace --all-targets --all-features -- -D warnings`.
 3. **Strict Modular Boundaries**
-   - Lower-level crates (`syathir-core`, `syathir-contracts`) must remain lightweight and free of HTTP/ORM cyclic dependencies.
-   - Heavy external SDKs (`rust-s3`, `lettre`, `redis`, `meilisearch`) must remain feature-gated behind opt-in Cargo features so default compile times stay fast.
+   - Lower-level crates (`syathir-core`, `syathir-macros`) must remain lightweight and free of HTTP/ORM cyclic dependencies.
+   - Heavy external SDKs (`rust-s3`, `lettre`, `redis`, `reqwest`) must remain feature-gated behind opt-in Cargo features so default and `api-slim` compile times stay fast.
 4. **Tests & Fakes**
    - Every new subsystem feature should include deterministic unit tests using in-memory drivers or `*Fake` test doubles (`QueueFake`, `MailFake`, `StorageFake`, `EventFake`, `FeatureFake`, `OtlpSpanBuffer`).
 
@@ -49,7 +53,7 @@ make publish-dry-run
 
 ## Publishing a New Release
 
-Because the 29 crates in `crates/*` form a directed acyclic dependency graph, publishing to `crates.io` **must** follow topological order:
+Because the 8 crates in `crates/*` form a directed acyclic dependency graph, publishing to `crates.io` **must** follow topological order:
 
 ```bash
 # 1. Dry-run verification
@@ -62,4 +66,4 @@ bash scripts/publish.sh
 bash scripts/publish.sh --from syathir-http
 ```
 
-Pushing a version tag matching `v*.*.*` (for example `git tag v0.1.0 && git push origin v0.1.0`) triggers `.github/workflows/release.yml` to build and attach precompiled `syathir` CLI binaries for Linux, macOS, and Windows.
+Pushing a version tag matching `v*.*.*` (for example `git tag -a v2.3.1 -m "Release v2.3.1" && git push origin v2.3.1`) triggers `.github/workflows/release.yml` to build and attach precompiled `syathir` CLI binaries for Linux, macOS, and Windows.

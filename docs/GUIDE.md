@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Penggunaan Pribadi / Personal-Use Project** — Syathir dikembangkan utamanya untuk kebutuhan produksi pribadi/internal penulis dan dibagikan secara terbuka di bawah lisensi **[MIT](../LICENSE)**.
+
 # Syathir Guide — The Happy Path / Panduan Memulai
 
 <p align="center">
@@ -529,7 +532,7 @@ init_subscriber(
 );
 ```
 
-#### Q. Feature Flags & Gradual Rollouts (`syathir-feature`)
+#### Q. Feature Flags & Gradual Rollouts (`syathir::feature` / `syathir-services`)
 Evaluate global, tenant/user-scoped, or deterministic percentage rollouts (`Feature` / `FeatureManager`):
 ```rust
 use syathir::prelude::*;
@@ -961,7 +964,7 @@ init_subscriber(
 );
 ```
 
-#### Q. Feature Flags & Gradual Rollouts (`syathir-feature`)
+#### Q. Feature Flags & Gradual Rollouts (`syathir::feature` / `syathir-services`)
 Mengelola fitur bertahap global, per-user/tenant, maupun persentase deterministik (`FeatureManager`):
 ```rust
 use syathir::prelude::*;
@@ -997,12 +1000,13 @@ if features.active_for("checkout_baru", "user:42").await {
 2. **Modul Tanpa Field State**: Jangan menyimpan `db`/`cache`/`event_bus` di dalam struct Module — gunakan `app.require::<T>()` di dalam `register()`.
 3. **Aplikasi Referensi**: Pelajari `examples/sample_app` untuk contoh implementasi produksi berskala penuh.
 
-### 9. Tiering Cargo Features (`default` vs `full`)
-Secara default (`syathir = "0.1"`), seluruh fitur inti framework sudah aktif dengan driver lokal/in-memory dan SQLite/PostgreSQL tanpa menarik SDK cloud eksternal yang berat (`rust-s3`, `lettre`, `redis`). Anda dapat mengaktifkan driver eksternal sesuai kebutuhan:
-- `features = ["s3"]` — Driver Amazon S3 / MinIO / R2 (`syathir-storage`)
-- `features = ["smtp"]` — Transport email SMTP (`syathir-mail`)
-- `features = ["redis"]` — Driver Redis untuk Queue, Cache, dan Rate Limiter
-- `features = ["meilisearch"]` — Engine pencarian Meilisearch (`syathir-search`)
-- `features = ["oauth"]` — Klien OAuth2 Google & GitHub (`syathir-auth`)
+### 9. Tiering Cargo Features (`api-slim`, `default`, `full`)
+Secara default (`syathir = "2.3"`), seluruh fitur inti framework sudah aktif dengan driver lokal/in-memory dan SQLite/PostgreSQL tanpa menarik SDK cloud eksternal yang berat (`rust-s3`, `lettre`, `redis`). Untuk compile paling ringan dan bebas `reqwest`/TLS, gunakan preset `api-slim` (`default-features = false, features = ["api-slim"]`). Anda dapat mengaktifkan driver eksternal sesuai kebutuhan:
+- `features = ["http-client"]` — Klien HTTP keluar (`HttpClient`, `HttpMailer`, `HttpWebhookChannel`, `TelegramChannel`, `WhatsAppChannel`)
+- `features = ["s3"]` — Driver Amazon S3 / MinIO / R2 (`syathir-services`)
+- `features = ["smtp"]` — Transport email SMTP (`syathir-services`)
+- `features = ["redis"]` — Driver Redis untuk Queue, Cache, dan Rate Limiter (`syathir-services`)
+- `features = ["meilisearch"]` — Engine pencarian Meilisearch (`syathir-services`)
+- `features = ["oauth"]` — Klien OAuth2 Google, GitHub & Custom PKCE (`syathir-auth`)
 - `features = ["mysql"]` — Driver database MySQL (`syathir-orm`, opt-in terpisah)
 - `features = ["full"]` — Mengaktifkan seluruh fitur dan driver cloud/produksi (`s3`, `smtp`, `redis`, `meilisearch`, `oauth`, `redis-schedule`). Tambahkan `"mysql"` bila menargetkan MySQL/MariaDB.
