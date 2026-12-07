@@ -819,3 +819,141 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     assert_eq!(processed, 2);
     assert_eq!(seen_batches, vec![vec!["inv-1"], vec!["inv-2"]]);
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Record)]
+#[table("versioned_docs")]
+struct VersionedDoc {
+    #[pk(manual)]
+    id: Uuid,
+    title: String,
+    metadata: serde_json::Value,
+    #[version]
+    version: i64,
+}
+
+#[tokio::test]
+async fn complete_orm_v2_5_jsonb_optimistic_locking_native_uuid_cte_and_union() {
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE versioned_docs (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            metadata TEXT NOT NULL,
+            version INTEGER NOT NULL
+        )",
+        (),
+    )
+    .await
+    .unwrap();
+
+    // 1. Native uuid::Uuid PK + JSON metadata
+    let id1 = Uuid::new_v4();
+    let id2 = Uuid::new_v4();
+    let mut doc1 = VersionedDoc {
+        id: id1,
+        title: "PO #001".into(),
+        metadata: json!({
+            "source": "shopee",
+            "priority": 1,
+            "coupon": "PROMO10",
+            "shipping": { "city": "Jakarta" }
+        }),
+        version: 1,
+    };
+    let created1 = doc1.insert_returning(&db).await.unwrap();
+    assert_eq!(created1.id, id1);
+    assert_eq!(created1.version, 1);
+
+    let mut doc2 = VersionedDoc {
+        id: id2,
+        title: "PO #002".into(),
+        metadata: json!({
+            "source": "tokopedia",
+            "priority": 2,
+            "shipping": { "city": "Surabaya" }
+        }),
+        version: 1,
+    };
+    doc2.insert_returning(&db).await.unwrap();
+
+    // 2. Optimistic Locking (#[version]): concurrent stale update returns Conflict (HTTP 409)
+    let mut user_a = VersionedDoc::find_or_fail(&db, id1).await.unwrap();
+    let mut user_b = VersionedDoc::find_or_fail(&db, id1).await.unwrap();
+
+    user_a.title = "PO #001 (Edited by A)".into();
+    user_a.update(&db).await.unwrap(); // version 1 -> 2 OK
+
+    let reloaded = VersionedDoc::find_or_fail(&db, id1).await.unwrap();
+    assert_eq!(reloaded.version, 2);
+    assert_eq!(reloaded.title, "PO #001 (Edited by A)");
+
+    user_b.title = "PO #001 (Stale overwrite by B)".into();
+    let conflict = user_b.update(&db).await.unwrap_err();
+    assert!(
+        matches!(conflict, SyathirError::Conflict(_)),
+        "expected Conflict error, got: {conflict:?}"
+    );
+
+    // 3. JSON / JSONB query helpers (eq, nested path, contains, has_key)
+    let shopee = VersionedDoc::query(&db)
+        .where_json_eq(VersionedDoc::COL_METADATA, "source", "shopee")
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(shopee.len(), 1);
+    assert_eq!(shopee[0].id, id1);
+
+    let jakarta = VersionedDoc::query(&db)
+        .where_json_eq(VersionedDoc::COL_METADATA, "shipping.city", "Jakarta")
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(jakarta.len(), 1);
+    assert_eq!(jakarta[0].id, id1);
+
+    let prio1 = VersionedDoc::query(&db)
+        .where_json_contains(VersionedDoc::COL_METADATA, json!({"priority": 1}))
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(prio1.len(), 1);
+    assert_eq!(prio1[0].id, id1);
+
+    let with_coupon = VersionedDoc::query(&db)
+        .where_json_has_key(VersionedDoc::COL_METADATA, "coupon")
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(with_coupon.len(), 1);
+    assert_eq!(with_coupon[0].id, id1);
+
+    // 4. CTE (WITH ... AS)
+    let cte_titles: Vec<String> = db
+        .table("high_ver")
+        .with_cte(
+            "high_ver",
+            "SELECT title FROM versioned_docs WHERE version >= ?",
+            vec![2_i64.into_param()],
+        )
+        .pluck("title")
+        .await
+        .unwrap();
+    assert_eq!(cte_titles, vec!["PO #001 (Edited by A)".to_string()]);
+
+    // 5. UNION ALL
+    let combined_titles: Vec<String> = db
+        .table("versioned_docs")
+        .select(&["title"])
+        .where_eq("version", 2_i64)
+        .union_all(
+            "SELECT title FROM versioned_docs WHERE version = ?",
+            vec![1_i64.into_param()],
+        )
+        .rows()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| r.str("title"))
+        .collect();
+    assert_eq!(combined_titles.len(), 2);
+}

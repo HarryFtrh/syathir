@@ -446,6 +446,7 @@ fn pluralize_snake(s: &str) -> String {
 /// - `#[skip]` / `#[transient]` — ignore field in SQL (defaults via `Default::default()`).
 /// - `#[skip_insert]` — omit field from `INSERT` (e.g. `created_at` with DB default).
 /// - `#[skip_update]` — omit field from `UPDATE`.
+/// - `#[version]` — optimistic locking integer column (`WHERE version = old` + `SET version = old + 1` on `update`, returns `409 Conflict` if stale).
 ///
 /// Also generates compile-time column constants (`MyModel::COL_<FIELD>`) and `impl FromRow for MyModel`.
 #[proc_macro_derive(
@@ -457,6 +458,7 @@ fn pluralize_snake(s: &str) -> String {
         pk,
         col,
         cast,
+        version,
         skip,
         transient,
         skip_insert,
@@ -550,6 +552,7 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
         cast_type: Option<String>,
         is_pk: bool,
         pk_manual: bool,
+        is_version: bool,
         skip: bool,
         skip_insert: bool,
         skip_update: bool,
@@ -558,6 +561,7 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut fields_info = Vec::new();
     let mut explicit_pk_idx: Option<usize> = None;
     let mut id_field_idx: Option<usize> = None;
+    let mut version_field_idx: Option<usize> = None;
 
     for (idx, field) in named_fields.named.iter().enumerate() {
         let Some(ident) = &field.ident else {
@@ -567,6 +571,7 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let mut cast_type: Option<String> = None;
         let mut is_pk = false;
         let mut pk_manual = false;
+        let mut is_version = false;
         let mut skip = false;
         let mut skip_insert = false;
         let mut skip_update = false;
@@ -590,6 +595,8 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             } else if attr.path().is_ident("cast") {
                 let lit: LitStr = attr.parse_args()?;
                 cast_type = Some(lit.value());
+            } else if attr.path().is_ident("version") {
+                is_version = true;
             } else if attr.path().is_ident("skip") || attr.path().is_ident("transient") {
                 skip = true;
             } else if attr.path().is_ident("skip_insert") {
@@ -597,6 +604,16 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             } else if attr.path().is_ident("skip_update") {
                 skip_update = true;
             }
+        }
+
+        if is_version {
+            if version_field_idx.is_some() {
+                return Err(syn::Error::new_spanned(
+                    ident,
+                    "#[derive(Record)] supports only one #[version] field per struct",
+                ));
+            }
+            version_field_idx = Some(idx);
         }
 
         if is_pk {
@@ -618,6 +635,7 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             cast_type,
             is_pk,
             pk_manual,
+            is_version,
             skip,
             skip_insert,
             skip_update,
@@ -665,7 +683,7 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             });
         }
 
-        if !f.is_pk && !f.skip_update {
+        if !f.is_pk && !f.skip_update && !f.is_version {
             update_pairs.push(quote! {
                 (#col, #orm_crate::IntoParam::into_param(::core::clone::Clone::clone(&self.#ident)))
             });
@@ -707,6 +725,23 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
         },
         None => quote! {},
     };
+    let (version_const, version_method) = match version_field_idx {
+        Some(vidx) => {
+            let vident = fields_info[vidx].ident;
+            let vcol = &fields_info[vidx].col_name;
+            (
+                quote! {
+                    const VERSION_COL: ::core::option::Option<&'static str> = ::core::option::Option::Some(#vcol);
+                },
+                quote! {
+                    fn version_value(&self) -> ::core::option::Option<i64> {
+                        ::core::option::Option::Some(self.#vident as i64)
+                    }
+                },
+            )
+        }
+        None => (quote! {}, quote! {}),
+    };
 
     let mut col_consts = Vec::new();
     for f in &fields_info {
@@ -742,6 +777,7 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             #soft_delete_const
             #created_at_const
             #updated_at_const
+            #version_const
 
             fn from_row(row: &#orm_crate::Row) -> #orm_crate::OrmResult<Self> {
                 ::core::result::Result::Ok(Self {
@@ -752,6 +788,8 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             fn pk_value(&self) -> #orm_crate::ParamValue {
                 #orm_crate::IntoParam::into_param(::core::clone::Clone::clone(&self.#pk_ident))
             }
+
+            #version_method
 
             fn insert_fields(&self) -> ::std::vec::Vec<(&'static str, #orm_crate::ParamValue)> {
                 ::std::vec![

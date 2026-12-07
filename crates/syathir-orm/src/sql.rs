@@ -48,6 +48,21 @@ impl IntoParam for Option<&str> {
         Value::String(self.map(|s| Box::new(s.to_owned())))
     }
 }
+impl IntoParam for uuid::Uuid {
+    fn into_param(self) -> Value {
+        Value::String(Some(Box::new(self.to_string())))
+    }
+}
+impl IntoParam for &uuid::Uuid {
+    fn into_param(self) -> Value {
+        Value::String(Some(Box::new(self.to_string())))
+    }
+}
+impl IntoParam for Option<uuid::Uuid> {
+    fn into_param(self) -> Value {
+        Value::String(self.map(|u| Box::new(u.to_string())))
+    }
+}
 impl IntoParam for i64 {
     fn into_param(self) -> Value {
         Value::BigInt(Some(self))

@@ -584,6 +584,7 @@ pub mod prelude {
         TransactionTrait,
         TryGetable,
         Tx,
+        Uuid,
         Value,
         WhereGroup,
     };

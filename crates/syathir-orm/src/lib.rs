@@ -37,6 +37,7 @@ pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
 pub use sql::{IntoParam, IntoParams, SqlExt, Tx};
 
 pub use chrono;
+pub use uuid::Uuid;
 pub use clickhouse::{ClickHouseClient, ClickHouseConfig, ClickHouseDdl};
 pub use db::{is_retryable_tx_error, Backend, Db, DbOptions};
 pub use migrate::{

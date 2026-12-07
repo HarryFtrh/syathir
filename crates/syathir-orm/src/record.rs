@@ -74,6 +74,17 @@ impl FromRowValue for serde_json::Value {
     }
 }
 
+impl FromRowValue for uuid::Uuid {
+    fn from_row_col(row: &Row, col: &str) -> Result<Self> {
+        let s = row.try_get::<String>("", col).map_err(|e| {
+            SyathirError::Database(format!("Failed to decode UUID column `{col}`: {e}"))
+        })?;
+        uuid::Uuid::parse_str(&s).map_err(|e| {
+            SyathirError::Database(format!("Failed to parse UUID column `{col}` (`{s}`): {e}"))
+        })
+    }
+}
+
 impl<T: FromRowValue> FromRowValue for Option<T> {
     fn from_row_col(row: &Row, col: &str) -> Result<Self> {
         if row.is_null(col) {
@@ -119,11 +130,19 @@ pub trait Record: Sized + Send + Sync {
     /// Optional update timestamp column (populated via `#[timestamps]`).
     const UPDATED_AT_COL: Option<&'static str> = None;
 
+    /// Optional optimistic locking version column (populated via `#[version]` on an integer field).
+    const VERSION_COL: Option<&'static str> = None;
+
     /// Decode a [`Row`] into `Self`.
     fn from_row(row: &Row) -> Result<Self>;
 
     /// Primary key value for this instance.
     fn pk_value(&self) -> Value;
+
+    /// Current optimistic lock version value (when `#[version]` is set).
+    fn version_value(&self) -> Option<i64> {
+        None
+    }
 
     /// Column/value pairs used by `INSERT`.
     fn insert_fields(&self) -> Vec<(&'static str, Value)>;
@@ -406,6 +425,10 @@ pub trait Record: Sized + Send + Sync {
     }
 
     /// Update this record in [`Self::TABLE`] matching `WHERE <PK> = self.pk_value()`.
+    ///
+    /// When `#[version]` is enabled, automatically enforces optimistic locking
+    /// (`WHERE <PK> = id AND <version> = old_ver`, setting `<version> = old_ver + 1`)
+    /// and returns [`SyathirError::Conflict`] (HTTP 409) if another transaction modified the row.
     async fn update<E: DbExec>(&self, exec: &E) -> Result<u64> {
         let mut pairs: Vec<(&str, Value)> = self.update_fields().into_iter().collect();
         if let Some(col) = Self::UPDATED_AT_COL {
@@ -416,10 +439,21 @@ pub trait Record: Sized + Send + Sync {
                 pairs.push((col, now.into_param()));
             }
         }
-        QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
-            .where_eq(Self::PK, self.pk_value())
-            .update(&pairs)
-            .await
+        let mut qb = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+            .where_eq(Self::PK, self.pk_value());
+        if let (Some(vcol), Some(cur_ver)) = (Self::VERSION_COL, self.version_value()) {
+            pairs.push((vcol, (cur_ver + 1).into_param()));
+            qb = qb.where_eq(vcol, cur_ver);
+            let affected = qb.update(&pairs).await?;
+            if affected == 0 {
+                return Err(SyathirError::Conflict(format!(
+                    "Optimistic lock conflict on `{}`: record was modified by another transaction",
+                    Self::TABLE
+                )));
+            }
+            return Ok(affected);
+        }
+        qb.update(&pairs).await
     }
 
     /// Update this record with `before_update` and `after_update` lifecycle hooks.
@@ -846,6 +880,48 @@ impl<'a, M: Record> ModelQuery<'a, M> {
     /// Filter models that have NO related child rows (`NOT EXISTS ...`).
     pub fn where_doesnt_have(mut self, related_table: &str, fk_col: &str) -> Self {
         self.inner = self.inner.where_doesnt_have(related_table, fk_col, M::PK);
+        self
+    }
+
+    /// Attach a CTE (`WITH name AS (cte_sql)`).
+    pub fn with_cte(mut self, name: &str, cte_sql: &str, params: Vec<Value>) -> Self {
+        self.inner = self.inner.with_cte(name, cte_sql, params);
+        self
+    }
+
+    /// Attach a recursive CTE (`WITH RECURSIVE name AS (cte_sql)`).
+    pub fn with_recursive_cte(mut self, name: &str, cte_sql: &str, params: Vec<Value>) -> Self {
+        self.inner = self.inner.with_recursive_cte(name, cte_sql, params);
+        self
+    }
+
+    /// Combine results with another `SELECT` using `UNION`.
+    pub fn union(mut self, select_sql: &str, params: Vec<Value>) -> Self {
+        self.inner = self.inner.union(select_sql, params);
+        self
+    }
+
+    /// Combine results with another `SELECT` using `UNION ALL`.
+    pub fn union_all(mut self, select_sql: &str, params: Vec<Value>) -> Self {
+        self.inner = self.inner.union_all(select_sql, params);
+        self
+    }
+
+    /// Filter a JSON / JSONB column where `key_path` equals `val`.
+    pub fn where_json_eq(mut self, col: &str, key_path: &str, val: impl IntoParam) -> Self {
+        self.inner = self.inner.where_json_eq(col, key_path, val);
+        self
+    }
+
+    /// Filter a JSON / JSONB column that contains `json_val`.
+    pub fn where_json_contains(mut self, col: &str, json_val: serde_json::Value) -> Self {
+        self.inner = self.inner.where_json_contains(col, json_val);
+        self
+    }
+
+    /// Filter a JSON / JSONB column that has a top-level key `key`.
+    pub fn where_json_has_key(mut self, col: &str, key: &str) -> Self {
+        self.inner = self.inner.where_json_has_key(col, key);
         self
     }
 

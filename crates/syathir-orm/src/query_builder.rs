@@ -197,6 +197,21 @@ struct JoinClause {
 }
 
 #[derive(Clone)]
+struct CteClause {
+    name: String,
+    recursive: bool,
+    sql: String,
+    params: Vec<Value>,
+}
+
+#[derive(Clone)]
+struct UnionClause {
+    all: bool,
+    sql: String,
+    params: Vec<Value>,
+}
+
+#[derive(Clone)]
 enum WhereClause {
     Op {
         or: bool,
@@ -251,6 +266,22 @@ enum WhereClause {
         negated: bool,
         subquery_sql: String,
         params: Vec<Value>,
+    },
+    JsonEq {
+        or: bool,
+        col: String,
+        path: String,
+        val: Value,
+    },
+    JsonContains {
+        or: bool,
+        col: String,
+        json: serde_json::Value,
+    },
+    JsonHasKey {
+        or: bool,
+        col: String,
+        key: String,
     },
 }
 
@@ -560,6 +591,7 @@ impl DbExec for crate::sql::Tx {
 pub struct QueryBuilder<'a> {
     conn: QueryConn<'a>,
     table: String,
+    ctes: Vec<CteClause>,
     distinct_flag: bool,
     columns: Vec<String>,
     raw_selects: Vec<String>,
@@ -567,6 +599,7 @@ pub struct QueryBuilder<'a> {
     wheres: Vec<WhereClause>,
     group_bys: Vec<String>,
     havings: Vec<HavingClause>,
+    unions: Vec<UnionClause>,
     orders: Vec<(String, &'static str)>,
     raw_orders: Vec<String>,
     limit_val: Option<u64>,
@@ -583,6 +616,7 @@ impl<'a> QueryBuilder<'a> {
         Self {
             conn,
             table: table.into(),
+            ctes: Vec::new(),
             distinct_flag: false,
             columns: Vec::new(),
             raw_selects: Vec::new(),
@@ -590,12 +624,58 @@ impl<'a> QueryBuilder<'a> {
             wheres: Vec::new(),
             group_bys: Vec::new(),
             havings: Vec::new(),
+            unions: Vec::new(),
             orders: Vec::new(),
             raw_orders: Vec::new(),
             limit_val: None,
             offset_val: None,
             lock_mode: None,
         }
+    }
+
+    /// Attach a Common Table Expression (`WITH name AS (cte_sql)`).
+    /// `?` placeholders inside `cte_sql` automatically adapt to `$N` on PostgreSQL.
+    pub fn with_cte(mut self, name: &str, cte_sql: &str, params: Vec<Value>) -> Self {
+        self.ctes.push(CteClause {
+            name: name.to_string(),
+            recursive: false,
+            sql: cte_sql.to_string(),
+            params,
+        });
+        self
+    }
+
+    /// Attach a recursive Common Table Expression (`WITH RECURSIVE name AS (cte_sql)`).
+    pub fn with_recursive_cte(mut self, name: &str, cte_sql: &str, params: Vec<Value>) -> Self {
+        self.ctes.push(CteClause {
+            name: name.to_string(),
+            recursive: true,
+            sql: cte_sql.to_string(),
+            params,
+        });
+        self
+    }
+
+    /// Combine results with another `SELECT` using `UNION` (deduplicated).
+    /// `?` placeholders automatically adapt to `$N` on PostgreSQL.
+    pub fn union(mut self, select_sql: &str, params: Vec<Value>) -> Self {
+        self.unions.push(UnionClause {
+            all: false,
+            sql: select_sql.to_string(),
+            params,
+        });
+        self
+    }
+
+    /// Combine results with another `SELECT` using `UNION ALL` (preserves duplicates, faster).
+    /// `?` placeholders automatically adapt to `$N` on PostgreSQL.
+    pub fn union_all(mut self, select_sql: &str, params: Vec<Value>) -> Self {
+        self.unions.push(UnionClause {
+            all: true,
+            sql: select_sql.to_string(),
+            params,
+        });
+        self
     }
 
     /// Conditionally apply a builder transformation when `condition` is `true`.
@@ -1176,6 +1256,40 @@ impl<'a> QueryBuilder<'a> {
         self
     }
 
+    /// Filter a JSON / JSONB column where nested `key_path` (e.g. `"source"` or `"shipping.city"`)
+    /// equals `val`. Cross-backend: Postgres `#>>` / `->>`, SQLite `json_extract`, MySQL `JSON_UNQUOTE`.
+    pub fn where_json_eq(mut self, col: &str, key_path: &str, val: impl IntoParam) -> Self {
+        self.wheres.push(WhereClause::JsonEq {
+            or: false,
+            col: col.to_string(),
+            path: key_path.to_string(),
+            val: val.into_param(),
+        });
+        self
+    }
+
+    /// Filter a JSON / JSONB column that contains `json_val` (e.g. `serde_json::json!({"tier": "vip"})`).
+    /// Cross-backend: Postgres `col::jsonb @> $1::jsonb`, SQLite `json_extract` / `json_each`, MySQL `JSON_CONTAINS`.
+    pub fn where_json_contains(mut self, col: &str, json_val: serde_json::Value) -> Self {
+        self.wheres.push(WhereClause::JsonContains {
+            or: false,
+            col: col.to_string(),
+            json: json_val,
+        });
+        self
+    }
+
+    /// Filter a JSON / JSONB column that has a top-level key `key`.
+    /// Cross-backend: Postgres `jsonb_exists`, SQLite `json_type(...) IS NOT NULL`, MySQL `JSON_CONTAINS_PATH`.
+    pub fn where_json_has_key(mut self, col: &str, key: &str) -> Self {
+        self.wheres.push(WhereClause::JsonHasKey {
+            or: false,
+            col: col.to_string(),
+            key: key.to_string(),
+        });
+        self
+    }
+
     /// Add `ORDER BY col ASC`.
     pub fn order_asc(mut self, col: &str) -> Self {
         self.orders.push((col.to_string(), "ASC"));
@@ -1366,6 +1480,114 @@ impl<'a> QueryBuilder<'a> {
                     let kw = if *negated { "NOT EXISTS" } else { "EXISTS" };
                     (*or, format!("{kw} ({rewritten})"))
                 }
+                WhereClause::JsonEq { or, col, path, val } => {
+                    let c = validate_ident(col)?;
+                    let p_clean = validate_ident(path)?;
+                    let p = Self::ph(backend, *idx);
+                    vals.push(val.clone());
+                    *idx += 1;
+                    let frag = match backend {
+                        DatabaseBackend::Postgres => {
+                            if p_clean.contains('.') {
+                                let pg_path = p_clean.split('.').collect::<Vec<_>>().join(",");
+                                format!("{c}::jsonb#>>'{{{pg_path}}}' = {p}")
+                            } else {
+                                format!("{c}::jsonb->>'{p_clean}' = {p}")
+                            }
+                        }
+                        DatabaseBackend::Sqlite => {
+                            format!("json_extract({c}, '$.{p_clean}') = {p}")
+                        }
+                        DatabaseBackend::MySql => {
+                            format!("JSON_UNQUOTE(JSON_EXTRACT({c}, '$.{p_clean}')) = {p}")
+                        }
+                    };
+                    (*or, frag)
+                }
+                WhereClause::JsonContains { or, col, json } => {
+                    let c = validate_ident(col)?;
+                    let frag = match backend {
+                        DatabaseBackend::Postgres => {
+                            let p = Self::ph(backend, *idx);
+                            vals.push(json.to_string().into_param());
+                            *idx += 1;
+                            format!("{c}::jsonb @> {p}::jsonb")
+                        }
+                        DatabaseBackend::MySql => {
+                            let p = Self::ph(backend, *idx);
+                            vals.push(json.to_string().into_param());
+                            *idx += 1;
+                            format!("JSON_CONTAINS({c}, {p})")
+                        }
+                        DatabaseBackend::Sqlite => {
+                            if let Some(obj) = json.as_object() {
+                                if obj.is_empty() {
+                                    "1 = 1".to_string()
+                                } else {
+                                    let mut parts = Vec::with_capacity(obj.len());
+                                    for (k, v) in obj {
+                                        let vk = validate_ident(k)?;
+                                        let p = Self::ph(backend, *idx);
+                                        let param = match v {
+                                            serde_json::Value::String(s) => s.clone().into_param(),
+                                            serde_json::Value::Number(n) => {
+                                                if let Some(i) = n.as_i64() {
+                                                    i.into_param()
+                                                } else if let Some(f) = n.as_f64() {
+                                                    f.into_param()
+                                                } else {
+                                                    n.to_string().into_param()
+                                                }
+                                            }
+                                            serde_json::Value::Bool(b) => (*b).into_param(),
+                                            other => other.to_string().into_param(),
+                                        };
+                                        vals.push(param);
+                                        *idx += 1;
+                                        parts.push(format!("json_extract({c}, '$.{vk}') = {p}"));
+                                    }
+                                    format!("({})", parts.join(" AND "))
+                                }
+                            } else {
+                                let p = Self::ph(backend, *idx);
+                                let param = match json {
+                                    serde_json::Value::String(s) => s.clone().into_param(),
+                                    serde_json::Value::Number(n) => n
+                                        .as_i64()
+                                        .map(IntoParam::into_param)
+                                        .unwrap_or_else(|| n.to_string().into_param()),
+                                    serde_json::Value::Bool(b) => (*b).into_param(),
+                                    other => other.to_string().into_param(),
+                                };
+                                vals.push(param);
+                                *idx += 1;
+                                format!(
+                                    "EXISTS (SELECT 1 FROM json_each({c}) WHERE json_each.value = {p})"
+                                )
+                            }
+                        }
+                    };
+                    (*or, frag)
+                }
+                WhereClause::JsonHasKey { or, col, key } => {
+                    let c = validate_ident(col)?;
+                    let k = validate_ident(key)?;
+                    let frag = match backend {
+                        DatabaseBackend::Postgres => {
+                            let p = Self::ph(backend, *idx);
+                            vals.push(k.to_string().into_param());
+                            *idx += 1;
+                            format!("jsonb_exists({c}::jsonb, {p})")
+                        }
+                        DatabaseBackend::Sqlite => {
+                            format!("json_type({c}, '$.{k}') IS NOT NULL")
+                        }
+                        DatabaseBackend::MySql => {
+                            format!("JSON_CONTAINS_PATH({c}, 'one', '$.{k}')")
+                        }
+                    };
+                    (*or, frag)
+                }
             };
 
             if i > 0 {
@@ -1410,8 +1632,32 @@ impl<'a> QueryBuilder<'a> {
         };
 
         let join_sql = self.build_joins()?;
-        let (where_sql, mut vals) = self.build_where(backend, 1)?;
-        let mut sql = format!("SELECT {distinct}{cols} FROM {table}{join_sql}{where_sql}");
+        let mut vals = Vec::new();
+        let mut idx = 1usize;
+
+        let cte_prefix = if self.ctes.is_empty() {
+            String::new()
+        } else {
+            let any_recursive = self.ctes.iter().any(|c| c.recursive);
+            let mut cte_parts = Vec::with_capacity(self.ctes.len());
+            for cte in &self.ctes {
+                let name = validate_ident(&cte.name)?;
+                let rewritten = rewrite_raw_placeholders(&cte.sql, backend, &mut idx);
+                vals.extend(cte.params.iter().cloned());
+                cte_parts.push(format!("{name} AS ({rewritten})"));
+            }
+            if any_recursive {
+                format!("WITH RECURSIVE {} ", cte_parts.join(", "))
+            } else {
+                format!("WITH {} ", cte_parts.join(", "))
+            }
+        };
+
+        let (where_sql, where_vals) = self.build_where(backend, idx)?;
+        idx += where_vals.len();
+        vals.extend(where_vals);
+
+        let mut sql = format!("{cte_prefix}SELECT {distinct}{cols} FROM {table}{join_sql}{where_sql}");
 
         if override_select.is_none() {
             if !self.group_bys.is_empty() {
@@ -1423,7 +1669,6 @@ impl<'a> QueryBuilder<'a> {
             }
             if !self.havings.is_empty() {
                 let mut hv_parts = Vec::with_capacity(self.havings.len());
-                let mut idx = vals.len() + 1;
                 for h in &self.havings {
                     if h.func == "INVALID_FUNC" {
                         return Err(SyathirError::Validation(
@@ -1446,6 +1691,12 @@ impl<'a> QueryBuilder<'a> {
                     idx += 1;
                 }
                 sql.push_str(&format!(" HAVING {}", hv_parts.join(" AND ")));
+            }
+            for u in &self.unions {
+                let kw = if u.all { "UNION ALL" } else { "UNION" };
+                let rewritten = rewrite_raw_placeholders(&u.sql, backend, &mut idx);
+                vals.extend(u.params.iter().cloned());
+                sql.push_str(&format!(" {kw} {rewritten}"));
             }
             if !self.orders.is_empty() || !self.raw_orders.is_empty() {
                 let mut ord_parts = Vec::with_capacity(self.orders.len() + self.raw_orders.len());
