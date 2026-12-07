@@ -1,6 +1,6 @@
 use syathir::AppBootExt;
 use syathir::prelude::*;
-use syathir_test::TestClient;
+use syathir::testing::TestClient;
 
 #[tokio::test]
 async fn test_boot_with_config_happy_path() {

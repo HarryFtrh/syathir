@@ -1285,7 +1285,7 @@ fn work_cmd(path: &Path, opts: &WorkOptions) -> Result<()> {
     );
     println!("To process queued jobs with your application's registered jobs, create `src/bin/worker.rs`");
     println!("or start your queue worker from your application entrypoint.");
-    println!("Hint: see `syathir::queue::Queue` and `syathir_queue::MemoryQueue`.");
+    println!("Hint: see `syathir::queue::Queue` and `syathir_services::queue::MemoryQueue`.");
     Ok(())
 }
 
@@ -1294,7 +1294,7 @@ async fn queue_failed_cmd(path: PathBuf, queue: String, limit: u64) -> Result<()
     let _ = dotenvy::from_path(root.join(".env"));
     let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db_queue = syathir_queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+    let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
 
     let failed = db_queue.failed_jobs(limit).await.map_err(|e| anyhow::anyhow!("{e}"))?;
     if failed.is_empty() {
@@ -1323,7 +1323,7 @@ async fn queue_retry_cmd(path: PathBuf, queue: String, id: String) -> Result<()>
     let _ = dotenvy::from_path(root.join(".env"));
     let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db_queue = syathir_queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+    let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
 
     if id.eq_ignore_ascii_case("all") {
         let failed = db_queue.failed_jobs(1000).await.map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -1355,7 +1355,7 @@ async fn queue_flush_cmd(path: PathBuf, queue: String) -> Result<()> {
     let _ = dotenvy::from_path(root.join(".env"));
     let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db_queue = syathir_queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+    let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
 
     let removed = db_queue.flush_failed().await.map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("\x1b[1;32m✓\x1b[0m Flushed {removed} failed jobs from dead-letter table in queue '{queue}'.");
@@ -1363,12 +1363,12 @@ async fn queue_flush_cmd(path: PathBuf, queue: String) -> Result<()> {
 }
 
 async fn queue_stats_cmd(path: PathBuf, queue: String) -> Result<()> {
-    use syathir_queue::Queue;
+    use syathir_services::queue::Queue;
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
     let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db_queue = syathir_queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+    let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
 
     let stats = db_queue.stats().await.map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("\x1b[1;37mQueue Statistics\x1b[0m");
@@ -1386,7 +1386,7 @@ async fn queue_monitor_cmd(
     max_pending: u64,
     max_failed: u64,
 ) -> Result<()> {
-    use syathir_queue::Queue;
+    use syathir_services::queue::Queue;
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
     let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -1395,7 +1395,7 @@ async fn queue_monitor_cmd(
     println!("\x1b[1;37mSyathir Queue Backlog Monitor\x1b[0m (threshold: pending <= {max_pending}, failed <= {max_failed})");
     let mut has_alert = false;
     for queue_name in &queues {
-        let db_queue = syathir_queue::DatabaseQueue::new(db.conn.clone()).with_queue(queue_name.clone());
+        let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn.clone()).with_queue(queue_name.clone());
         let stats = db_queue.stats().await.map_err(|e| anyhow::anyhow!("{e}"))?;
         let pending_alert = stats.pending > max_pending;
         let failed_alert = stats.failed > max_failed;
@@ -1427,7 +1427,7 @@ async fn queue_prune_cmd(path: PathBuf, queue: String, days: u64) -> Result<()> 
     let _ = dotenvy::from_path(root.join(".env"));
     let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
     let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db_queue = syathir_queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+    let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
 
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1493,14 +1493,14 @@ async fn search_flush_cmd(path: PathBuf, index: String) -> Result<()> {
                 .or_else(|_| std::env::var("MEILISEARCH_API_KEY"))
                 .ok()
                 .filter(|s| !s.trim().is_empty());
-            syathir_search::Search::meilisearch(host, api_key)
+            syathir_services::search::Search::meilisearch(host, api_key)
         }
         "database" => {
             let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
             let db = syathir_orm::Db::connect(&url)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            syathir_search::Search::database(db.conn)
+            syathir_services::search::Search::database(db.conn)
         }
         "memory" => bail!(
             "SEARCH_DRIVER=memory keeps the index inside the running app process; there is nothing to flush from the CLI"
@@ -3376,8 +3376,8 @@ fn down_cmd(
 
 fn queue_restart_cmd(path: &Path) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let marker = root.join(syathir_queue::DEFAULT_RESTART_SIGNAL_FILE);
-    syathir_queue::signal_queue_restart(&marker)
+    let marker = root.join(syathir_services::queue::DEFAULT_RESTART_SIGNAL_FILE);
+    syathir_services::queue::signal_queue_restart(&marker)
         .with_context(|| format!("Failed to write restart marker {}", marker.display()))?;
     println!("✓ Broadcasting queue restart signal.");
     println!("  Workers will finish their current job, exit gracefully, and be restarted by your supervisor.");
@@ -3387,8 +3387,8 @@ fn queue_restart_cmd(path: &Path) -> Result<()> {
 
 fn queue_pause_cmd(path: &Path) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let marker = root.join(syathir_queue::DEFAULT_PAUSE_SIGNAL_FILE);
-    syathir_queue::signal_queue_pause(&marker)
+    let marker = root.join(syathir_services::queue::DEFAULT_PAUSE_SIGNAL_FILE);
+    syathir_services::queue::signal_queue_pause(&marker)
         .with_context(|| format!("Failed to write pause marker {}", marker.display()))?;
     println!("⏸ Queue processing paused.");
     println!("  Workers will finish their in-flight jobs and idle without popping new jobs.");
@@ -3399,8 +3399,8 @@ fn queue_pause_cmd(path: &Path) -> Result<()> {
 
 fn queue_resume_cmd(path: &Path) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let marker = root.join(syathir_queue::DEFAULT_PAUSE_SIGNAL_FILE);
-    let resumed = syathir_queue::signal_queue_resume(&marker)
+    let marker = root.join(syathir_services::queue::DEFAULT_PAUSE_SIGNAL_FILE);
+    let resumed = syathir_services::queue::signal_queue_resume(&marker)
         .with_context(|| format!("Failed to remove pause marker {}", marker.display()))?;
     if resumed {
         println!("▶ Queue processing resumed.");
@@ -3864,19 +3864,19 @@ mod tests {
 
         // 2b. queue:restart writes a timestamp marker workers can detect
         queue_restart_cmd(root).unwrap();
-        let marker = root.join(syathir_queue::DEFAULT_RESTART_SIGNAL_FILE);
+        let marker = root.join(syathir_services::queue::DEFAULT_RESTART_SIGNAL_FILE);
         assert!(marker.exists());
-        assert!(syathir_queue::restart_requested_since(&marker, 0));
+        assert!(syathir_services::queue::restart_requested_since(&marker, 0));
 
         // 2c. queue:pause and queue:resume lifecycle
         queue_pause_cmd(root).unwrap();
-        let pause_marker = root.join(syathir_queue::DEFAULT_PAUSE_SIGNAL_FILE);
+        let pause_marker = root.join(syathir_services::queue::DEFAULT_PAUSE_SIGNAL_FILE);
         assert!(pause_marker.exists());
-        assert!(syathir_queue::is_queue_paused(&pause_marker));
+        assert!(syathir_services::queue::is_queue_paused(&pause_marker));
 
         queue_resume_cmd(root).unwrap();
         assert!(!pause_marker.exists());
-        assert!(!syathir_queue::is_queue_paused(&pause_marker));
+        assert!(!syathir_services::queue::is_queue_paused(&pause_marker));
 
         // 3. Test env:encrypt and env:decrypt
         let env_file = root.join(".env");

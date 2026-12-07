@@ -332,7 +332,7 @@ async fn main() -> Result<()> {
         fs::create_dir_all(&views_dir)?;
         fs::write(
             views_dir.join("welcome.html"),
-            include_str!("../../syathir-view/src/templates/welcome.html"),
+            include_str!("../../syathir-http/src/inertia/templates/welcome.html"),
         )?;
 
         // Public Assets Directory (Vite builds into public/build/)

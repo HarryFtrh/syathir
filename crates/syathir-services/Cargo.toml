@@ -1,0 +1,100 @@
+[package]
+name = "syathir-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+description = "Pluggable application services for Syathir — storage, cache, queue, schedule, mail, notify, search, feature, limiter, event"
+
+[features]
+default = [
+    "http",
+    "storage",
+    "cache",
+    "queue",
+    "schedule",
+    "mail",
+    "http-mail",
+    "mail-queue",
+    "notify",
+    "http-client",
+    "search",
+    "search-queue",
+    "feature",
+    "limiter",
+    "event",
+    "database-queue",
+    "database-notification",
+    "database-feature",
+    "database-schedule",
+    "database-cache",
+    "database-limiter",
+    "database-search",
+]
+http = ["dep:axum"]
+storage = []
+s3 = ["storage", "dep:rust-s3", "dep:tokio-stream"]
+cache = []
+database-cache = ["cache", "dep:syathir-orm"]
+redis-cache = ["cache", "dep:redis"]
+queue = []
+database-queue = ["queue", "dep:syathir-orm"]
+redis-queue = ["queue", "dep:redis"]
+schedule = ["dep:cron", "dep:chrono"]
+database-schedule = ["schedule", "dep:syathir-orm"]
+redis-schedule = ["schedule", "dep:redis"]
+mail = []
+http-mail = ["mail", "dep:reqwest"]
+smtp = ["mail", "dep:lettre"]
+mail-queue = ["mail", "queue"]
+notify = ["mail"]
+database-notification = ["notify", "dep:syathir-orm"]
+http-client = ["dep:reqwest"]
+search = []
+database-search = ["search", "dep:syathir-orm"]
+meilisearch = ["search", "dep:reqwest"]
+search-queue = ["search", "queue"]
+feature = []
+database-feature = ["feature", "dep:syathir-orm"]
+redis-feature = ["feature", "dep:redis"]
+limiter = ["dep:syathir-http", "http"]
+database-limiter = ["limiter", "dep:syathir-orm"]
+redis-limiter = ["limiter", "dep:redis", "syathir-http/redis"]
+event = ["queue"]
+
+[dependencies]
+syathir-core = { workspace = true }
+syathir-orm = { workspace = true, optional = true }
+syathir-http = { workspace = true, optional = true }
+
+aes-gcm = "0.10"
+async-trait = { workspace = true }
+axum = { workspace = true, optional = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true, optional = true }
+cron = { version = "0.15", optional = true }
+getrandom = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+lettre = { workspace = true, optional = true }
+redis = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+rust-s3 = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { version = "0.1", optional = true }
+tower = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+syathir-orm = { workspace = true, features = ["sqlite"] }

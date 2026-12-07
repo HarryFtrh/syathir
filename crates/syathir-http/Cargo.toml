@@ -10,15 +10,20 @@ documentation.workspace = true
 description = "HTTP layer for syathir — routing, middleware, responses (Axum-powered)"
 
 [features]
-default = []
-redis = []
+default = ["module"]
+redis = ["dep:redis"]
+module = []
+ssr = []
+inertia = ["ssr"]
+view = ["inertia"]
+telemetry = ["dep:tracing-subscriber", "dep:chrono"]
 
 [dependencies]
-syathir-core = { workspace = true }
-syathir-queue = { workspace = true }
-syathir-storage = { workspace = true }
-redis = { workspace = true }
+syathir-core = { workspace = true, features = ["http"] }
+redis = { workspace = true, optional = true }
 reqwest = { workspace = true }
+chrono = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, features = ["env-filter", "json"], optional = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }

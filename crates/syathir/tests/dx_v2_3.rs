@@ -4,7 +4,7 @@
 //! - `where_date_range`, `simple_paginate`, and O(1) `cursor_paginate`
 
 use syathir::prelude::*;
-use syathir_test::TestClient;
+use syathir::testing::TestClient;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Record)]
 #[table("tags")]

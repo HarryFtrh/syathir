@@ -6,6 +6,8 @@
 
 #[cfg(feature = "http")]
 mod boot;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(all(feature = "queue", feature = "schedule"))]
 mod jobs;
 
@@ -23,13 +25,13 @@ pub use syathir_auth::RbacPolicy;
 pub use syathir_core as core;
 pub use syathir_core::VERSION;
 #[cfg(feature = "feature")]
-pub use syathir_feature as feature;
+pub use syathir_services::feature as feature;
 #[cfg(feature = "feature")]
-pub use syathir_feature::{Feature, FeatureDriver, FeatureFake, FeatureManager, MemoryFeatureDriver};
+pub use syathir_services::feature::{Feature, FeatureDriver, FeatureFake, FeatureManager, MemoryFeatureDriver};
 #[cfg(all(feature = "feature", feature = "database-feature"))]
-pub use syathir_feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
+pub use syathir_services::feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
 #[cfg(all(feature = "feature", feature = "redis-feature"))]
-pub use syathir_feature::{RedisFeatureDriver, DEFAULT_REDIS_FEATURE_PREFIX};
+pub use syathir_services::feature::{RedisFeatureDriver, DEFAULT_REDIS_FEATURE_PREFIX};
 #[cfg(feature = "http")]
 pub use syathir_http as http;
 #[cfg(feature = "http")]
@@ -40,13 +42,13 @@ pub use syathir_http::{
     OpenApiParam, OpenApiParamIn, OpenApiResponse,
 };
 #[cfg(feature = "inertia")]
-pub use syathir_inertia as inertia;
+pub use syathir_http::inertia as inertia;
 #[cfg(feature = "mail")]
-pub use syathir_mail as mail;
+pub use syathir_services::mail as mail;
 #[cfg(feature = "module")]
-pub use syathir_module as module;
+pub use syathir_http::module as module;
 #[cfg(feature = "notify")]
-pub use syathir_notify as notify;
+pub use syathir_services::notify as notify;
 #[cfg(feature = "orm")]
 pub use syathir_orm as orm;
 #[cfg(feature = "orm")]
@@ -59,25 +61,25 @@ pub use syathir_orm::{
 #[cfg(feature = "pipeline")]
 pub use syathir_core::pipeline;
 #[cfg(feature = "queue")]
-pub use syathir_queue as queue;
+pub use syathir_services::queue as queue;
 #[cfg(feature = "resource")]
 pub use syathir_http::resource;
 #[cfg(feature = "schedule")]
-pub use syathir_schedule as schedule;
+pub use syathir_services::schedule as schedule;
 #[cfg(feature = "sign")]
 pub use syathir_http::sign;
 #[cfg(feature = "storage")]
-pub use syathir_storage as storage;
+pub use syathir_services::storage as storage;
 #[cfg(feature = "validation")]
-pub use syathir_validation as validation;
+pub use syathir_core::validation as validation;
 #[cfg(feature = "validation")]
-pub use syathir_validation::{
+pub use syathir_core::validation::{
     validator, FormReq, FormRequest, FormRequestRejection, Validate, Validated, ValidatedForm,
     ValidatedJson, ValidatedPath, ValidatedQuery, ValidationError, ValidationErrors,
     ValidationRejection,
 };
 #[cfg(feature = "view")]
-pub use syathir_view as view;
+pub use syathir_http::view as view;
 
 #[cfg(all(feature = "http", feature = "auth"))]
 pub use boot::AppAuthExt;
@@ -143,17 +145,17 @@ pub async fn run(routes: impl Into<syathir_http::Router>) -> core::Result<()> {
 #[cfg(all(feature = "queue", feature = "schedule"))]
 pub use jobs::enqueue;
 #[cfg(feature = "cache")]
-pub use syathir_cache as cache;
+pub use syathir_services::cache as cache;
 #[cfg(all(feature = "cache", feature = "http"))]
-pub use syathir_cache::swr_cache_control_middleware;
+pub use syathir_services::cache::swr_cache_control_middleware;
 #[cfg(all(feature = "cache", feature = "redis-cache"))]
-pub use syathir_cache::RedisDriver;
+pub use syathir_services::cache::RedisDriver;
 #[cfg(all(feature = "cache", feature = "database-cache"))]
-pub use syathir_cache::DatabaseDriver as DatabaseCacheDriver;
+pub use syathir_services::cache::DatabaseDriver as DatabaseCacheDriver;
 #[cfg(all(feature = "cache", feature = "database-cache"))]
-pub use syathir_cache::DatabaseDriver;
+pub use syathir_services::cache::DatabaseDriver;
 #[cfg(feature = "cache")]
-pub use syathir_cache::{
+pub use syathir_services::cache::{
     Cache, CacheDriver, CacheEntry, CacheFake, MemoryDriver, SingleFlight, TaggedCache,
 };
 
@@ -172,10 +174,10 @@ pub use syathir_http::{
     AcmeChallengeStore, AcmeConfig, App, Body, Bytes, ClientCert, ConnectInfo, Extension, Form,
     FromRequest, FromRequestParts, HeaderMap, HeaderName, HeaderValue, Html, HttpMessageSigner,
     HttpResult, IntoResponse, Json, MatchedPath, MaybeClientCert, Method, MethodFilter,
-    MethodRouter, MultipartForm, Next, OriginalUri, PaginationParams, Path, Query, RateLimiter,
+    MethodRouter, Next, OriginalUri, PaginationParams, Path, Query, RateLimiter,
     RateLimiterConfig, RawQuery, Redirect, Request, RequireClientCert, Response, Route, RouteGroup, Router,
     SecurityTxtConfig, SfDictionary, SfItem, SfList, SfParser, SfValue, SortDirection, State,
-    StatusCode, UploadConfig, UploadedFile, Uri, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
+    StatusCode, Uri, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
     HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, JSONLINES_MIME, NDJSON_MIME, ndjson, Ndjson,
     NdjsonStream, ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES,
     HEADER_RANGE, render_sitemap_xml, robots_txt_router, sitemap_xml_router, RobotsConfig,
@@ -183,22 +185,22 @@ pub use syathir_http::{
     ValidSignature, WebhookVerifier,
 };
 #[cfg(feature = "module")]
-pub use syathir_module::{AppContracts, AppModules, ContractRejection, Module};
+pub use syathir_http::module::{AppContracts, AppModules, ContractRejection, Module};
 #[cfg(feature = "search")]
-pub use syathir_search as search;
+pub use syathir_services::search as search;
 #[cfg(all(feature = "search", feature = "meilisearch"))]
-pub use syathir_search::MeilisearchEngine;
+pub use syathir_services::search::MeilisearchEngine;
 #[cfg(feature = "search")]
-pub use syathir_search::{
+pub use syathir_services::search::{
     DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob,
     MemoryEngine, RawSearchResult, Search, SearchFake, SearchDocument, SearchEngine, SearchHit, SearchQuery,
     SearchResult, Searchable,
 };
 
 #[cfg(feature = "telemetry")]
-pub use syathir_telemetry as telemetry;
+pub use syathir_http::telemetry as telemetry;
 #[cfg(feature = "telemetry")]
-pub use syathir_telemetry::{
+pub use syathir_http::telemetry::{
     init_subscriber, metrics_handler, metrics_middleware, request_id_middleware,
     inspector_dashboard, inspector_middleware, inspector_routes, LogFormat, MetricsRegistry,
     MetricsRegistry as TelemetryRegistry, RequestId, Inspector, InspectorConfig, InspectorEntry,
@@ -206,20 +208,20 @@ pub use syathir_telemetry::{
 };
 
 #[cfg(feature = "limiter")]
-pub use syathir_limiter as limiter;
+pub use syathir_services::limiter as limiter;
 #[cfg(all(feature = "limiter", feature = "redis-limiter"))]
-pub use syathir_limiter::RedisLimiter;
+pub use syathir_services::limiter::RedisLimiter;
 #[cfg(all(feature = "limiter", feature = "database-limiter"))]
-pub use syathir_limiter::DatabaseLimiter;
+pub use syathir_services::limiter::DatabaseLimiter;
 #[cfg(feature = "limiter")]
-pub use syathir_limiter::{
+pub use syathir_services::limiter::{
     rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver, MemoryLimiter, RateLimitStatus,
 };
 
 #[cfg(feature = "event")]
-pub use syathir_event as event;
+pub use syathir_services::event as event;
 #[cfg(feature = "event")]
-pub use syathir_event::{
+pub use syathir_services::event::{
     set_queued_event_dispatcher, Event, Event as DomainEventContract, EventBus,
     EventBus as DomainEventBus, EventFake, Listener, QueuedEventDispatcher, QueuedEventJob,
     ShouldQueue,
@@ -233,9 +235,9 @@ pub use syathir_orm::seeder::{
 };
 
 #[cfg(feature = "i18n")]
-pub use syathir_i18n as i18n;
+pub use syathir_core::i18n as i18n;
 #[cfg(feature = "i18n")]
-pub use syathir_i18n::{
+pub use syathir_core::i18n::{
     format_currency, format_int, format_number, locale_middleware, parse_accept_language, Locale,
     Translator,
 };
@@ -302,23 +304,23 @@ pub mod prelude {
     #[cfg(all(feature = "auth", feature = "database-auth"))]
     pub use syathir_auth::{DatabaseTokenStore, DatabaseUserProvider, DEFAULT_USER_TABLE};
     #[cfg(all(feature = "feature", feature = "database-feature"))]
-    pub use syathir_feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
+    pub use syathir_services::feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
     #[cfg(all(feature = "feature", feature = "redis-feature"))]
-    pub use syathir_feature::{RedisFeatureDriver, DEFAULT_REDIS_FEATURE_PREFIX};
+    pub use syathir_services::feature::{RedisFeatureDriver, DEFAULT_REDIS_FEATURE_PREFIX};
     #[cfg(all(feature = "cache", feature = "http"))]
-    pub use syathir_cache::swr_cache_control_middleware;
+    pub use syathir_services::cache::swr_cache_control_middleware;
     #[cfg(all(feature = "cache", feature = "redis-cache"))]
-    pub use syathir_cache::RedisDriver;
+    pub use syathir_services::cache::RedisDriver;
     #[cfg(all(feature = "cache", feature = "database-cache"))]
-    pub use syathir_cache::{DatabaseDriver, DatabaseDriver as DatabaseCacheDriver};
+    pub use syathir_services::cache::{DatabaseDriver, DatabaseDriver as DatabaseCacheDriver};
     #[cfg(feature = "cache")]
-    pub use syathir_cache::{
+    pub use syathir_services::cache::{
         Cache, CacheDriver, CacheEntry, CacheFake, MemoryDriver, SingleFlight, TaggedCache,
     };
 
     pub use syathir_core::config::Env;
     #[cfg(feature = "event")]
-    pub use syathir_event::{
+    pub use syathir_services::event::{
         Event, Event as DomainEventContract, EventBus, EventBus as DomainEventBus, EventFake,
         Listener, QueuedEventJob, ShouldQueue,
     };
@@ -440,7 +442,6 @@ pub mod prelude {
         Method,
         MethodFilter,
         MethodRouter,
-        MultipartForm,
         ndjson,
         Ndjson,
         NdjsonStream,
@@ -486,8 +487,6 @@ pub mod prelude {
         TenantContext,
         TenantScope,
         TrustedScopeHeaders,
-        UploadConfig,
-        UploadedFile,
         Uri,
         WebSocketHub,
         WorkspaceScope,
@@ -498,35 +497,35 @@ pub mod prelude {
         ApiVersionStrategy,
     };
     #[cfg(feature = "i18n")]
-    pub use syathir_i18n::{
+    pub use syathir_core::i18n::{
         format_currency, format_int, format_number, locale_middleware, parse_accept_language,
         Locale, Translator,
     };
     #[cfg(feature = "inertia")]
-    pub use syathir_inertia::{
+    pub use syathir_http::inertia::{
         Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse, InertiaSharedProps,
     };
     #[cfg(all(feature = "limiter", feature = "redis-limiter"))]
-    pub use syathir_limiter::RedisLimiter;
+    pub use syathir_services::limiter::RedisLimiter;
     #[cfg(all(feature = "limiter", feature = "database-limiter"))]
-    pub use syathir_limiter::DatabaseLimiter;
+    pub use syathir_services::limiter::DatabaseLimiter;
     #[cfg(feature = "limiter")]
-    pub use syathir_limiter::{
+    pub use syathir_services::limiter::{
         rate_limit_middleware, tiered_rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver,
         MemoryLimiter, RateLimitStatus, RateLimitTier, TierResolver, TieredLimiter,
     };
     #[cfg(all(feature = "mail", feature = "smtp"))]
-    pub use syathir_mail::SmtpMailer;
+    pub use syathir_services::mail::SmtpMailer;
     #[cfg(feature = "mail")]
-    pub use syathir_mail::{
+    pub use syathir_services::mail::{
         HttpMailProvider, HttpMailer, Mail, Mailable, Message, PendingMail, SmtpConfig,
     };
     #[cfg(all(feature = "mail", feature = "queue"))]
-    pub use syathir_mail::{register_mail_jobs, SendQueuedMailJob};
+    pub use syathir_services::mail::{register_mail_jobs, SendQueuedMailJob};
     #[cfg(all(feature = "notify", feature = "database-notification"))]
-    pub use syathir_notify::SqlDatabaseChannel;
+    pub use syathir_services::notify::SqlDatabaseChannel;
     #[cfg(feature = "notify")]
-    pub use syathir_notify::{
+    pub use syathir_services::notify::{
         channels::HttpWebhookChannel, Channel, CustomChannel, DatabaseChannel, DatabaseNotification,
         LogDatabase, LogWebhookChannel, MemoryDatabase, MemoryWebhookChannel, Notifiable,
         Notification, Notifier, WebhookChannel,
@@ -607,11 +606,11 @@ pub mod prelude {
     #[cfg(feature = "pipeline")]
     pub use syathir_core::pipeline::{Pipe, Pipeline};
     #[cfg(all(feature = "queue", feature = "database-queue"))]
-    pub use syathir_queue::DatabaseQueue;
+    pub use syathir_services::queue::DatabaseQueue;
     #[cfg(all(feature = "queue", feature = "redis-queue"))]
-    pub use syathir_queue::RedisQueue;
+    pub use syathir_services::queue::RedisQueue;
     #[cfg(feature = "queue")]
-    pub use syathir_queue::{
+    pub use syathir_services::queue::{
         decrypt_payload_or_plain, encrypt_payload, is_encrypted_payload, FailedJob, Job, JobBatch,
         JobChain, JobDispatchExt, JobMetadata, JobPayload, JobRegistry, MemoryQueue, Queue,
         QueueStats, Worker,
@@ -624,17 +623,17 @@ pub mod prelude {
     #[cfg(feature = "macros")]
     pub use syathir_macros::{controller, ApiResource, FromRow, Record};
     #[cfg(feature = "schedule")]
-    pub use syathir_schedule::{
+    pub use syathir_services::schedule::{
         job, InMemoryScheduleLockDriver, Schedule, ScheduleLockDriver, Task, Trigger,
     };
     #[cfg(all(feature = "schedule", feature = "database-schedule"))]
-    pub use syathir_schedule::{DatabaseScheduleLockDriver, DEFAULT_SCHEDULE_LOCKS_TABLE};
+    pub use syathir_services::schedule::{DatabaseScheduleLockDriver, DEFAULT_SCHEDULE_LOCKS_TABLE};
     #[cfg(all(feature = "schedule", feature = "redis-schedule"))]
-    pub use syathir_schedule::RedisScheduleLockDriver;
+    pub use syathir_services::schedule::RedisScheduleLockDriver;
     #[cfg(all(feature = "search", feature = "meilisearch"))]
-    pub use syathir_search::MeilisearchEngine;
+    pub use syathir_services::search::MeilisearchEngine;
     #[cfg(feature = "search")]
-    pub use syathir_search::{
+    pub use syathir_services::search::{
         DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob,
         MemoryEngine, RawSearchResult, Search, SearchFake, SearchDocument, SearchEngine, SearchHit, SearchQuery,
         SearchResult, Searchable,
@@ -646,14 +645,15 @@ pub mod prelude {
     #[cfg(feature = "sign")]
     pub use syathir_http::sign::{UrlSigner, WebhookVerifier};
     #[cfg(all(feature = "storage", feature = "s3"))]
-    pub use syathir_storage::S3Driver;
+    pub use syathir_services::storage::S3Driver;
     #[cfg(feature = "storage")]
-    pub use syathir_storage::{
+    pub use syathir_services::storage::{
         detect_magic_kind, DetectedKind, Disk, Driver, EncryptedDisk, ImageWebpMode, LocalDisk,
-        MemoryDisk, S3Config, SecureUpload, Storage, StoredObject,
+        MemoryDisk, MultipartForm, S3Config, SecureUpload, Storage, StoredObject, UploadConfig,
+        UploadedFile,
     };
     #[cfg(feature = "telemetry")]
-    pub use syathir_telemetry::{
+    pub use syathir_http::telemetry::{
         build_otlp_json_payload, init_subscriber, metrics_handler, metrics_middleware,
         request_id_middleware, inspector_dashboard, inspector_middleware, inspector_routes,
         LogFormat, MetricsRegistry, MetricsRegistry as TelemetryRegistry, OtlpConfig,
@@ -661,13 +661,13 @@ pub mod prelude {
         InspectorConfig, InspectorEntry, InspectorSummary, TelemetryConfig, REQUEST_ID_HEADER,
     };
     #[cfg(feature = "validation")]
-    pub use syathir_validation::{
+    pub use syathir_core::validation::{
         validator, FormReq, FormRequest, FormRequestRejection, Password, Validate, Validated,
         ValidatedForm, ValidatedJson, ValidatedPath, ValidatedQuery, ValidationBag,
         ValidationError, ValidationErrors, ValidationRejection,
     };
     #[cfg(feature = "view")]
-    pub use syathir_view::{render, render_template, view, View, ViewEngine};
+    pub use syathir_http::view::{render, render_template, view, View, ViewEngine};
     #[cfg(feature = "http")]
     pub use crate::boot::AppBootExt;
     #[cfg(feature = "http")]

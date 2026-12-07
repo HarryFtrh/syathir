@@ -2845,28 +2845,13 @@ dependencies = [
  "serde",
  "serde_json",
  "syathir-auth",
- "syathir-cache",
  "syathir-core",
- "syathir-event",
- "syathir-feature",
  "syathir-http",
- "syathir-i18n",
- "syathir-inertia",
- "syathir-limiter",
  "syathir-macros",
- "syathir-mail",
- "syathir-module",
- "syathir-notify",
  "syathir-orm",
- "syathir-queue",
- "syathir-schedule",
- "syathir-search",
- "syathir-storage",
- "syathir-telemetry",
- "syathir-test",
- "syathir-validation",
- "syathir-view",
+ "syathir-services",
  "tokio",
+ "tower",
  "tracing",
 ]
 
@@ -2899,22 +2884,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "syathir-cache"
-version = "2.3.0"
-dependencies = [
- "async-trait",
- "axum",
- "redis",
- "serde",
- "serde_json",
- "syathir-core",
- "syathir-orm",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "syathir-cli"
 version = "2.3.0"
 dependencies = [
@@ -2930,9 +2899,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "syathir-orm",
- "syathir-queue",
- "syathir-schedule",
- "syathir-search",
+ "syathir-services",
  "tempfile",
  "tokio",
  "uuid",
@@ -2950,39 +2917,11 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "uuid",
-]
-
-[[package]]
-name = "syathir-event"
-version = "2.3.0"
-dependencies = [
- "async-trait",
- "axum",
- "serde",
- "serde_json",
- "syathir-core",
- "syathir-queue",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "syathir-feature"
-version = "2.3.0"
-dependencies = [
- "async-trait",
- "axum",
- "redis",
- "serde",
- "serde_json",
- "sha2",
- "syathir-core",
- "syathir-orm",
- "tokio",
- "tracing",
+ "validator",
 ]
 
 [[package]]
@@ -2993,6 +2932,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
+ "chrono",
  "futures-util",
  "hex",
  "hmac",
@@ -3004,63 +2944,15 @@ dependencies = [
  "sha2",
  "subtle",
  "syathir-core",
- "syathir-queue",
- "syathir-storage",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tower",
  "tower-http",
  "tracing",
+ "tracing-subscriber",
  "urlencoding",
  "uuid",
-]
-
-[[package]]
-name = "syathir-i18n"
-version = "2.3.0"
-dependencies = [
- "axum",
- "serde",
- "serde_json",
- "syathir-core",
- "tempfile",
- "tokio",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "syathir-inertia"
-version = "2.3.0"
-dependencies = [
- "axum",
- "reqwest",
- "serde",
- "serde_json",
- "syathir-core",
- "thiserror 2.0.21",
- "tokio",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "syathir-limiter"
-version = "2.3.0"
-dependencies = [
- "async-trait",
- "axum",
- "redis",
- "reqwest",
- "serde",
- "serde_json",
- "syathir-core",
- "syathir-http",
- "syathir-orm",
- "tokio",
- "tower",
- "tracing",
 ]
 
 [[package]]
@@ -3074,57 +2966,9 @@ dependencies = [
  "serde_json",
  "syathir-core",
  "syathir-http",
- "syathir-queue",
+ "syathir-services",
  "syn 2.0.119",
  "tokio",
-]
-
-[[package]]
-name = "syathir-mail"
-version = "2.3.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.23.1",
- "lettre",
- "reqwest",
- "serde",
- "serde_json",
- "syathir-core",
- "syathir-queue",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "syathir-module"
-version = "2.3.0"
-dependencies = [
- "async-trait",
- "axum",
- "serde_json",
- "syathir-core",
- "syathir-http",
- "tokio",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "syathir-notify"
-version = "2.3.0"
-dependencies = [
- "async-trait",
- "axum",
- "reqwest",
- "serde",
- "serde_json",
- "syathir-core",
- "syathir-mail",
- "syathir-orm",
- "tokio",
- "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -3147,130 +2991,36 @@ dependencies = [
 ]
 
 [[package]]
-name = "syathir-queue"
+name = "syathir-services"
 version = "2.3.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
+ "axum",
  "base64 0.23.1",
- "getrandom 0.4.3",
- "redis",
- "serde",
- "serde_json",
- "sha2",
- "syathir-core",
- "syathir-orm",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "syathir-schedule"
-version = "2.3.0"
-dependencies = [
- "async-trait",
+ "bytes",
  "chrono",
  "cron",
- "redis",
- "syathir-core",
- "syathir-orm",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "syathir-search"
-version = "2.3.0"
-dependencies = [
- "async-trait",
- "axum",
- "reqwest",
- "serde",
- "serde_json",
- "syathir-core",
- "syathir-orm",
- "syathir-queue",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "syathir-storage"
-version = "2.3.0"
-dependencies = [
- "aes-gcm",
- "async-trait",
- "axum",
- "bytes",
  "getrandom 0.4.3",
  "hex",
  "hmac",
+ "lettre",
+ "redis",
+ "reqwest",
  "rust-s3",
+ "serde",
+ "serde_json",
  "sha2",
  "syathir-core",
+ "syathir-http",
+ "syathir-orm",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
- "uuid",
-]
-
-[[package]]
-name = "syathir-telemetry"
-version = "2.3.0"
-dependencies = [
- "axum",
- "chrono",
- "reqwest",
- "serde",
- "serde_json",
- "syathir-core",
- "tokio",
  "tower",
- "tower-http",
  "tracing",
- "tracing-subscriber",
  "uuid",
-]
-
-[[package]]
-name = "syathir-test"
-version = "2.3.0"
-dependencies = [
- "axum",
- "serde",
- "serde_json",
- "syathir-auth",
- "syathir-orm",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "syathir-validation"
-version = "2.3.0"
-dependencies = [
- "async-trait",
- "axum",
- "serde",
- "serde_json",
- "tokio",
- "tower",
- "validator",
-]
-
-[[package]]
-name = "syathir-view"
-version = "2.3.0"
-dependencies = [
- "axum",
- "serde",
- "serde_json",
- "syathir-core",
- "syathir-inertia",
- "tokio",
 ]
 
 [[package]]

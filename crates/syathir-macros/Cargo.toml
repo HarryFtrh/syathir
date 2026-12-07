@@ -26,7 +26,7 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 syathir-core = { workspace = true }
-syathir-queue = { workspace = true }
+syathir-services = { workspace = true, default-features = false, features = ["queue"] }
 syathir-http = { workspace = true }
 tokio = { workspace = true }
 

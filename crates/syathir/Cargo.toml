@@ -7,16 +7,18 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
-keywords.workspace = true
-categories.workspace = true
-description = "Opinionated modular web application framework for Rust on Axum"
-readme = "../../README.md"
+keywords = ["web-framework", "axum", "orm", "fullstack", "modular-monolith"]
+categories = ["web-programming::http-server", "asynchronous"]
+rust-version = "1.75"
+description = "Syathir — opinionated fullstack app kit for Rust on Axum"
 
 [features]
 default = [
     "http",
-    "auth",
     "orm",
+    "sqlite",
+    "postgres",
+    "auth",
     "validation",
     "module",
     "view",
@@ -46,78 +48,71 @@ default = [
     "database-cache",
     "database-limiter",
 ]
-full = ["default", "production-drivers", "oauth", "redis-schedule"]
+full = ["default", "production-drivers", "oauth", "redis-schedule", "redis-feature", "testing"]
 
-http = ["dep:syathir-http", "dep:axum"]
-search = ["dep:syathir-search"]
-cache = ["dep:syathir-cache"]
-database-cache = ["cache", "syathir-cache/database-driver", "orm"]
-telemetry = ["dep:syathir-telemetry"]
-limiter = ["dep:syathir-limiter"]
-database-limiter = ["limiter", "syathir-limiter/database-driver", "orm"]
-event = ["dep:syathir-event"]
-seeder = ["orm"]
-i18n = ["dep:syathir-i18n"]
-feature = ["dep:syathir-feature"]
-macros = ["dep:syathir-macros"]
-database-feature = ["feature", "syathir-feature/database", "orm"]
-redis-feature = ["feature", "syathir-feature/redis-feature"]
-auth = ["dep:syathir-auth", "http"]
-database-auth = ["auth", "syathir-auth/database", "orm"]
-oauth = ["auth", "syathir-auth/oauth"]
+http = ["dep:syathir-http", "dep:axum", "syathir-core/http", "syathir-services?/http"]
+module = ["http", "syathir-http/module"]
+view = ["http", "syathir-http/view"]
+inertia = ["http", "syathir-http/inertia", "view"]
+telemetry = ["http", "syathir-http/telemetry"]
+sign = ["http"]
+resource = ["http"]
+pipeline = []
+
+i18n = ["syathir-core/i18n"]
+validation = ["syathir-core/validation"]
+
 orm = ["dep:syathir-orm"]
 sqlite = ["orm", "syathir-orm/sqlite"]
 postgres = ["orm", "syathir-orm/postgres"]
 mysql = ["orm", "syathir-orm/mysql"]
-validation = ["dep:syathir-validation"]
-module = ["dep:syathir-module", "http"]
-mail = ["dep:syathir-mail"]
-notify = ["dep:syathir-notify", "mail"]
-queue = ["dep:syathir-queue"]
-schedule = ["dep:syathir-schedule"]
-database-schedule = ["schedule", "syathir-schedule/database-lock", "orm"]
-redis-schedule = ["schedule", "syathir-schedule/redis-lock"]
-storage = ["dep:syathir-storage"]
-sign = ["http"]
-view = ["dep:syathir-view"]
-inertia = ["dep:syathir-inertia", "view"]
-resource = ["http"]
-pipeline = []
+seeder = ["orm"]
+
+auth = ["dep:syathir-auth", "http"]
+database-auth = ["auth", "syathir-auth/database", "orm"]
+oauth = ["auth", "syathir-auth/oauth"]
+
+macros = ["dep:syathir-macros"]
+testing = ["http", "auth", "dep:tower"]
+
+# Service modules (all inside syathir-services behind per-service feature flags)
+storage = ["dep:syathir-services", "syathir-services/storage"]
+cache = ["dep:syathir-services", "syathir-services/cache"]
+queue = ["dep:syathir-services", "syathir-services/queue"]
+schedule = ["dep:syathir-services", "syathir-services/schedule"]
+mail = ["dep:syathir-services", "syathir-services/mail", "syathir-services/http-mail", "syathir-services/mail-queue"]
+notify = ["dep:syathir-services", "mail", "syathir-services/notify", "syathir-services/http-client"]
+search = ["dep:syathir-services", "syathir-services/search", "syathir-services/database-search", "syathir-services/search-queue"]
+feature = ["dep:syathir-services", "syathir-services/feature"]
+limiter = ["dep:syathir-services", "http", "syathir-services/limiter"]
+event = ["dep:syathir-services", "queue", "syathir-services/event"]
+
+# Database-backed service drivers
+database-cache = ["cache", "orm", "syathir-services/database-cache"]
+database-limiter = ["limiter", "orm", "syathir-services/database-limiter"]
+database-feature = ["feature", "orm", "syathir-services/database-feature"]
+database-schedule = ["schedule", "orm", "syathir-services/database-schedule"]
+database-queue = ["queue", "orm", "syathir-services/database-queue"]
+database-notification = ["notify", "orm", "syathir-services/database-notification"]
 
 # Production external drivers (opt-in or via `features = ["full"]`)
 production-drivers = ["smtp", "s3", "redis", "meilisearch", "database-queue", "database-notification"]
-smtp = ["mail", "syathir-mail/smtp"]
-s3 = ["storage", "syathir-storage/s3"]
+smtp = ["mail", "syathir-services/smtp"]
+s3 = ["storage", "syathir-services/s3"]
 redis = ["redis-queue", "redis-cache", "redis-limiter"]
-redis-queue = ["queue", "syathir-queue/redis-driver"]
-redis-cache = ["cache", "syathir-cache/redis-driver"]
-redis-limiter = ["limiter", "syathir-limiter/redis-driver"]
-meilisearch = ["search", "syathir-search/meilisearch"]
-database-queue = ["queue", "orm", "syathir-queue/database-driver"]
-database-notification = ["notify", "orm", "syathir-notify/database-channel"]
+redis-queue = ["queue", "syathir-services/redis-queue"]
+redis-cache = ["cache", "syathir-services/redis-cache"]
+redis-limiter = ["limiter", "syathir-services/redis-limiter"]
+redis-schedule = ["schedule", "syathir-services/redis-schedule"]
+redis-feature = ["feature", "syathir-services/redis-feature"]
+meilisearch = ["search", "syathir-services/meilisearch"]
 
 [dependencies]
 syathir-core = { workspace = true, features = ["http"] }
 syathir-http = { workspace = true, optional = true }
-syathir-validation = { workspace = true, optional = true }
 syathir-orm = { workspace = true, optional = true }
-syathir-view = { workspace = true, optional = true }
-syathir-inertia = { workspace = true, optional = true }
-
 syathir-auth = { workspace = true, optional = true }
-syathir-queue = { workspace = true, optional = true }
-syathir-storage = { workspace = true, optional = true }
-syathir-schedule = { workspace = true, optional = true }
-syathir-mail = { workspace = true, optional = true }
-syathir-notify = { workspace = true, optional = true }
-syathir-module = { workspace = true, optional = true }
-syathir-search = { workspace = true, optional = true }
-syathir-cache = { workspace = true, optional = true }
-syathir-telemetry = { workspace = true, optional = true }
-syathir-limiter = { workspace = true, optional = true }
-syathir-event = { workspace = true, optional = true }
-syathir-i18n = { workspace = true, optional = true }
-syathir-feature = { workspace = true, optional = true }
+syathir-services = { workspace = true, default-features = false, optional = true }
 syathir-macros = { workspace = true, optional = true }
 
 anyhow = { workspace = true }
@@ -126,9 +121,8 @@ axum = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+tower = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-syathir-test = { workspace = true }
-syathir-queue = { workspace = true }
-syathir-schedule = { workspace = true }
+tower = { workspace = true }

@@ -5,26 +5,10 @@ members = [
     "crates/syathir-core",
     "crates/syathir-http",
     "crates/syathir-orm",
-    "crates/syathir-view",
     "crates/syathir-auth",
-    "crates/syathir-queue",
-    "crates/syathir-validation",
-    "crates/syathir-storage",
-    "crates/syathir-test",
-    "crates/syathir-schedule",
-    "crates/syathir-mail",
-    "crates/syathir-notify",
-    "crates/syathir-module",
-    "crates/syathir-cli",
-    "crates/syathir-inertia",
-    "crates/syathir-search",
-    "crates/syathir-cache",
-    "crates/syathir-telemetry",
-    "crates/syathir-limiter",
-    "crates/syathir-event",
-    "crates/syathir-i18n",
-    "crates/syathir-feature",
+    "crates/syathir-services",
     "crates/syathir-macros",
+    "crates/syathir-cli",
     "examples/sample_app",
 ]
 default-members = [
@@ -32,26 +16,10 @@ default-members = [
     "crates/syathir-core",
     "crates/syathir-http",
     "crates/syathir-orm",
-    "crates/syathir-view",
     "crates/syathir-auth",
-    "crates/syathir-queue",
-    "crates/syathir-validation",
-    "crates/syathir-storage",
-    "crates/syathir-test",
-    "crates/syathir-schedule",
-    "crates/syathir-mail",
-    "crates/syathir-notify",
-    "crates/syathir-module",
-    "crates/syathir-cli",
-    "crates/syathir-inertia",
-    "crates/syathir-search",
-    "crates/syathir-cache",
-    "crates/syathir-telemetry",
-    "crates/syathir-limiter",
-    "crates/syathir-event",
-    "crates/syathir-i18n",
-    "crates/syathir-feature",
+    "crates/syathir-services",
     "crates/syathir-macros",
+    "crates/syathir-cli",
 ]
 
 
@@ -78,25 +46,8 @@ syathir = { version = "2.3.0", path = "crates/syathir" }
 syathir-core = { version = "2.3.0", path = "crates/syathir-core" }
 syathir-http = { version = "2.3.0", path = "crates/syathir-http" }
 syathir-orm = { version = "2.3.0", path = "crates/syathir-orm" }
-syathir-view = { version = "2.3.0", path = "crates/syathir-view" }
-syathir-inertia = { version = "2.3.0", path = "crates/syathir-inertia" }
 syathir-auth = { version = "2.3.0", path = "crates/syathir-auth" }
-
-syathir-queue = { version = "2.3.0", path = "crates/syathir-queue" }
-syathir-validation = { version = "2.3.0", path = "crates/syathir-validation" }
-syathir-storage = { version = "2.3.0", path = "crates/syathir-storage" }
-syathir-test = { version = "2.3.0", path = "crates/syathir-test" }
-syathir-schedule = { version = "2.3.0", path = "crates/syathir-schedule" }
-syathir-mail = { version = "2.3.0", path = "crates/syathir-mail" }
-syathir-notify = { version = "2.3.0", path = "crates/syathir-notify" }
-syathir-module = { version = "2.3.0", path = "crates/syathir-module" }
-syathir-search = { version = "2.3.0", path = "crates/syathir-search" }
-syathir-cache = { version = "2.3.0", path = "crates/syathir-cache" }
-syathir-telemetry = { version = "2.3.0", path = "crates/syathir-telemetry" }
-syathir-limiter = { version = "2.3.0", path = "crates/syathir-limiter" }
-syathir-event = { version = "2.3.0", path = "crates/syathir-event" }
-syathir-i18n = { version = "2.3.0", path = "crates/syathir-i18n" }
-syathir-feature = { version = "2.3.0", path = "crates/syathir-feature" }
+syathir-services = { version = "2.3.0", path = "crates/syathir-services", default-features = false }
 syathir-macros = { version = "2.3.0", path = "crates/syathir-macros" }
 
 anyhow = "1"

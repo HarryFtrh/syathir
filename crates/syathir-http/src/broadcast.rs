@@ -59,12 +59,14 @@ pub trait BroadcastClusterDriver: Send + Sync {
 }
 
 /// Redis-backed Pub/Sub driver for cross-pod cluster broadcasting.
+#[cfg(feature = "redis")]
 pub struct RedisBroadcastClusterDriver {
     client: redis::Client,
     conn: Arc<tokio::sync::OnceCell<redis::aio::MultiplexedConnection>>,
     prefix: String,
 }
 
+#[cfg(feature = "redis")]
 impl RedisBroadcastClusterDriver {
     pub fn new(redis_url: &str) -> std::result::Result<Self, String> {
         let client = redis::Client::open(redis_url)
@@ -89,6 +91,7 @@ impl RedisBroadcastClusterDriver {
     }
 }
 
+#[cfg(feature = "redis")]
 #[async_trait]
 impl BroadcastClusterDriver for RedisBroadcastClusterDriver {
     async fn publish(&self, channel: &str, message: &BroadcastMessage) -> std::result::Result<(), String> {
@@ -140,6 +143,7 @@ impl BroadcastHub {
     }
 
     /// Enable Redis Pub/Sub cluster broadcasting with a Redis connection URL.
+    #[cfg(feature = "redis")]
     pub fn with_redis_cluster(self, redis_url: &str) -> std::result::Result<Self, String> {
         let driver = RedisBroadcastClusterDriver::new(redis_url)?;
         Ok(self.with_cluster(driver))

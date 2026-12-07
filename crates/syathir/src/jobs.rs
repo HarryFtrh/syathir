@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use syathir_queue::{Job, Queue};
-use syathir_schedule::{job, JobFn};
+use syathir_services::queue::{Job, Queue};
+use syathir_services::schedule::{job, JobFn};
 
 /// Build a schedule job that **enqueues** work instead of running it inline.
 ///
@@ -38,8 +38,8 @@ mod tests {
 
     use async_trait::async_trait;
     use syathir_core::Result;
-    use syathir_queue::MemoryQueue;
-    use syathir_schedule::{Schedule, Task};
+    use syathir_services::queue::MemoryQueue;
+    use syathir_services::schedule::{Schedule, Task};
 
     struct Inc(&'static AtomicUsize);
 

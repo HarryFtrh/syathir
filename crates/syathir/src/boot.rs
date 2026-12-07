@@ -14,49 +14,49 @@ use syathir_auth::{auth_router, bearer_auth, Auth};
 use syathir_orm::Db;
 
 #[cfg(feature = "inertia")]
-use syathir_inertia::InertiaConfig;
+use syathir_http::inertia::InertiaConfig;
 
 #[cfg(feature = "view")]
-use syathir_view::ViewEngine;
+use syathir_http::view::ViewEngine;
 
 #[cfg(feature = "mail")]
-use syathir_mail::Mail;
+use syathir_services::mail::Mail;
 
 #[cfg(feature = "storage")]
-use syathir_storage::Storage;
+use syathir_services::storage::Storage;
 
 #[cfg(feature = "queue")]
-use syathir_queue::MemoryQueue;
+use syathir_services::queue::MemoryQueue;
 
 #[cfg(all(feature = "queue", feature = "redis-queue"))]
-use syathir_queue::RedisQueue;
+use syathir_services::queue::RedisQueue;
 
 #[cfg(all(feature = "queue", feature = "database-queue"))]
-use syathir_queue::DatabaseQueue;
+use syathir_services::queue::DatabaseQueue;
 
 #[cfg(feature = "notify")]
-use syathir_notify::Notifier;
+use syathir_services::notify::Notifier;
 
 #[cfg(feature = "cache")]
-use syathir_cache::Cache;
+use syathir_services::cache::Cache;
 
 #[cfg(feature = "limiter")]
-use syathir_limiter::{Limiter, TieredLimiter};
+use syathir_services::limiter::{Limiter, TieredLimiter};
 
 #[cfg(feature = "event")]
-use syathir_event::EventBus;
+use syathir_services::event::EventBus;
 
 #[cfg(feature = "i18n")]
-use syathir_i18n::Translator;
+use syathir_core::i18n::Translator;
 
 #[cfg(feature = "telemetry")]
-use syathir_telemetry::{metrics_handler, metrics_middleware, MetricsRegistry};
+use syathir_http::telemetry::{metrics_handler, metrics_middleware, MetricsRegistry};
 
 #[cfg(feature = "search")]
-use syathir_search::Search;
+use syathir_services::search::Search;
 
 #[cfg(feature = "schedule")]
-use syathir_schedule::Schedule;
+use syathir_services::schedule::Schedule;
 
 /// Core application extension trait for general typed state wiring.
 pub trait AppCoreExt {
@@ -204,13 +204,13 @@ pub trait AppQueueExt {
     fn with_database_queue(self, queue: DatabaseQueue) -> Self;
 
     /// Mount Syathir Queue Monitor Dashboard at the given path prefix (e.g. `"/queue"` or `"/admin/jobs"`).
-    fn with_queue_dashboard(self, prefix: &str, queue: Arc<dyn syathir_queue::Queue>, app_name: &str) -> Self;
+    fn with_queue_dashboard(self, prefix: &str, queue: Arc<dyn syathir_services::queue::Queue>, app_name: &str) -> Self;
 }
 
 #[cfg(feature = "queue")]
 impl AppQueueExt for App {
     fn with_memory_queue(self, queue: MemoryQueue) -> Self {
-        let dyn_queue: Arc<dyn syathir_queue::Queue> = Arc::new(queue.clone());
+        let dyn_queue: Arc<dyn syathir_services::queue::Queue> = Arc::new(queue.clone());
         self.set_service(queue.clone())
             .with_extension(queue)
             .set_service(dyn_queue.clone())
@@ -219,7 +219,7 @@ impl AppQueueExt for App {
 
     #[cfg(feature = "redis-queue")]
     fn with_redis_queue(self, queue: RedisQueue) -> Self {
-        let dyn_queue: Arc<dyn syathir_queue::Queue> = Arc::new(queue.clone());
+        let dyn_queue: Arc<dyn syathir_services::queue::Queue> = Arc::new(queue.clone());
         self.set_service(queue.clone())
             .with_extension(queue)
             .set_service(dyn_queue.clone())
@@ -228,16 +228,16 @@ impl AppQueueExt for App {
 
     #[cfg(feature = "database-queue")]
     fn with_database_queue(self, queue: DatabaseQueue) -> Self {
-        let dyn_queue: Arc<dyn syathir_queue::Queue> = Arc::new(queue.clone());
+        let dyn_queue: Arc<dyn syathir_services::queue::Queue> = Arc::new(queue.clone());
         self.set_service(queue.clone())
             .with_extension(queue)
             .set_service(dyn_queue.clone())
             .with_extension(dyn_queue)
     }
 
-    fn with_queue_dashboard(self, prefix: &str, queue: Arc<dyn syathir_queue::Queue>, app_name: &str) -> Self {
-        let state = syathir_http::QueueDashboardState::new(queue, app_name);
-        self.nest(prefix, syathir_http::queue_dashboard_routes(state))
+    fn with_queue_dashboard(self, prefix: &str, queue: Arc<dyn syathir_services::queue::Queue>, app_name: &str) -> Self {
+        let state = syathir_services::queue::QueueDashboardState::new(queue, app_name);
+        self.nest(prefix, syathir_services::queue::queue_dashboard_routes(state))
     }
 }
 
@@ -260,10 +260,10 @@ impl AppNotifyExt for App {
 
     #[cfg(feature = "database-notification")]
     fn with_database_notifications(self, db: &Db) -> Self {
-        let channel = std::sync::Arc::new(syathir_notify::SqlDatabaseChannel::new(db.conn.clone()));
+        let channel = std::sync::Arc::new(syathir_services::notify::SqlDatabaseChannel::new(db.conn.clone()));
         let mut notifier = Notifier::new().with_database(channel.clone());
         #[cfg(feature = "mail")]
-        if let Some(mail) = self.services().get::<syathir_mail::Mail>() {
+        if let Some(mail) = self.services().get::<syathir_services::mail::Mail>() {
             notifier = notifier.with_mail((*mail).clone());
         }
         self.set_service(notifier.clone())
@@ -304,7 +304,7 @@ impl AppLimiterExt for App {
             .with_extension(limiter.clone())
             .layer(axum::middleware::from_fn_with_state(
                 limiter,
-                syathir_limiter::rate_limit_middleware,
+                syathir_services::limiter::rate_limit_middleware,
             ))
     }
 
@@ -339,7 +339,7 @@ impl AppI18nExt for App {
     fn with_i18n(self, translator: Translator) -> Self {
         self.set_service(translator.clone())
             .with_extension(translator)
-            .layer(axum::middleware::from_fn(syathir_i18n::locale_middleware))
+            .layer(axum::middleware::from_fn(syathir_core::i18n::locale_middleware))
     }
 }
 
@@ -356,7 +356,7 @@ pub trait AppTelemetryExt {
     /// - `GET /__syathir/inspector` (Interactive DevTools Dashboard)
     /// - `GET /__syathir/inspector/api/entries`
     /// - `DELETE /__syathir/inspector/api/clear`
-    fn with_inspector(self, inspector: Arc<syathir_telemetry::Inspector>) -> Self;
+    fn with_inspector(self, inspector: Arc<syathir_http::telemetry::Inspector>) -> Self;
 }
 
 #[cfg(feature = "telemetry")]
@@ -377,17 +377,17 @@ impl AppTelemetryExt for App {
                 metrics_middleware,
             ))
             .layer(axum::middleware::from_fn(
-                syathir_telemetry::request_id_middleware,
+                syathir_http::telemetry::request_id_middleware,
             ))
     }
 
-    fn with_inspector(self, inspector: Arc<syathir_telemetry::Inspector>) -> Self {
+    fn with_inspector(self, inspector: Arc<syathir_http::telemetry::Inspector>) -> Self {
         self.set_service(inspector.clone())
             .with_extension(inspector.clone())
-            .merge(syathir_telemetry::inspector_routes(inspector.clone()))
+            .merge(syathir_http::telemetry::inspector_routes(inspector.clone()))
             .layer(axum::middleware::from_fn_with_state(
                 inspector,
-                syathir_telemetry::inspector_middleware,
+                syathir_http::telemetry::inspector_middleware,
             ))
     }
 }
@@ -423,13 +423,13 @@ impl AppScheduleExt for App {
 #[cfg(feature = "feature")]
 /// Feature flags extension methods on [`App`].
 pub trait AppFeatureExt {
-    /// Wire feature flags manager: registers [`syathir_feature::FeatureManager`] in container & extensions.
-    fn with_feature_flags(self, features: syathir_feature::FeatureManager) -> Self;
+    /// Wire feature flags manager: registers [`syathir_services::feature::FeatureManager`] in container & extensions.
+    fn with_feature_flags(self, features: syathir_services::feature::FeatureManager) -> Self;
 }
 
 #[cfg(feature = "feature")]
 impl AppFeatureExt for App {
-    fn with_feature_flags(self, features: syathir_feature::FeatureManager) -> Self {
+    fn with_feature_flags(self, features: syathir_services::feature::FeatureManager) -> Self {
         self.set_service(features.clone()).with_extension(features)
     }
 }
@@ -467,13 +467,13 @@ impl AppBootExt for App {
             // 1. Storage
             #[cfg(feature = "storage")]
             {
-                let mut storage = syathir_storage::Storage::with_local(&config.storage.local_root);
+                let mut storage = syathir_services::storage::Storage::with_local(&config.storage.local_root);
                 let default_disk = config.storage.default_disk.trim();
                 if !default_disk.is_empty() && default_disk != "local" {
                     match default_disk {
                         "memory" => {
-                            let disk = syathir_storage::Disk::new(std::sync::Arc::new(
-                                syathir_storage::MemoryDisk::default(),
+                            let disk = syathir_services::storage::Disk::new(std::sync::Arc::new(
+                                syathir_services::storage::MemoryDisk::default(),
                             ));
                             storage.register("memory", disk);
                         }
@@ -488,12 +488,12 @@ impl AppBootExt for App {
                             let s3_endpoint = std::env::var("AWS_ENDPOINT").or_else(|_| std::env::var("S3_ENDPOINT")).ok();
 
                             if let (Ok(bucket), Ok(key), Ok(secret)) = (s3_bucket, s3_key, s3_secret) {
-                                let mut s3_conf = syathir_storage::S3Config::new(bucket, s3_region, key, secret);
+                                let mut s3_conf = syathir_services::storage::S3Config::new(bucket, s3_region, key, secret);
                                 if let Some(endpoint) = s3_endpoint {
                                     s3_conf = s3_conf.endpoint(endpoint);
                                 }
-                                let s3_driver = syathir_storage::S3Driver::new(s3_conf)?;
-                                storage.register("s3", syathir_storage::Disk::new(std::sync::Arc::new(s3_driver)));
+                                let s3_driver = syathir_services::storage::S3Driver::new(s3_conf)?;
+                                storage.register("s3", syathir_services::storage::Disk::new(std::sync::Arc::new(s3_driver)));
                             } else {
                                 return Err(syathir_core::SyathirError::Config(
                                     "STORAGE_DISK=s3 requires AWS_BUCKET, AWS_ACCESS_KEY_ID, and AWS_SECRET_ACCESS_KEY environment variables".into(),
@@ -556,9 +556,9 @@ impl AppBootExt for App {
                                         .into(),
                                 ));
                             };
-                            let driver = syathir_cache::DatabaseDriver::new(db.conn.clone());
+                            let driver = syathir_services::cache::DatabaseDriver::new(db.conn.clone());
                             driver.ensure_table().await?;
-                            syathir_cache::Cache::new(std::sync::Arc::new(driver))
+                            syathir_services::cache::Cache::new(std::sync::Arc::new(driver))
                                 .with_prefix(&config.cache.prefix)
                         }
                         #[cfg(not(all(feature = "database-cache", feature = "orm")))]
@@ -569,30 +569,30 @@ impl AppBootExt for App {
                             ));
                         }
                     }
-                    _ => syathir_cache::Cache::from_config(&config.cache)?,
+                    _ => syathir_services::cache::Cache::from_config(&config.cache)?,
                 };
                 app = app.with_cache(cache);
             }
 
             // 4. Job Queue (explicit driver selection via `config.queue.driver`)
             #[cfg(feature = "queue")]
-            let job_registry = syathir_queue::JobRegistry::new();
+            let job_registry = syathir_services::queue::JobRegistry::new();
             #[cfg(feature = "queue")]
             {
                 #[cfg(feature = "event")]
-                syathir_event::register_event_jobs(&job_registry);
+                syathir_services::event::register_event_jobs(&job_registry);
                 app = app.with_extension(job_registry.clone());
 
                 let driver = config.queue.driver.trim().to_ascii_lowercase();
                 match driver.as_str() {
                     "memory" | "sync" | "" => {
-                        let queue = syathir_queue::MemoryQueue::new();
+                        let queue = syathir_services::queue::MemoryQueue::new();
                         app = app.with_memory_queue(queue);
                     }
                     "redis" => {
                         #[cfg(feature = "redis-queue")]
                         {
-                            let queue = syathir_queue::RedisQueue::try_from_env()?
+                            let queue = syathir_services::queue::RedisQueue::try_from_env()?
                                 .with_queue(&config.queue.default_queue);
                             app = app.with_redis_queue(queue);
                         }
@@ -613,7 +613,7 @@ impl AppBootExt for App {
                                         .into(),
                                 ));
                             };
-                            let queue = syathir_queue::DatabaseQueue::try_from_env(db.conn.clone())?
+                            let queue = syathir_services::queue::DatabaseQueue::try_from_env(db.conn.clone())?
                                 .with_queue(&config.queue.default_queue);
                             queue.ensure_table().await?;
                             app = app.with_database_queue(queue);
@@ -637,11 +637,11 @@ impl AppBootExt for App {
             // 5. Event Bus
             #[cfg(feature = "event")]
             {
-                let mut bus = syathir_event::EventBus::new();
+                let mut bus = syathir_services::event::EventBus::new();
                 #[cfg(feature = "queue")]
                 if let Some(dyn_queue) = app
                     .services()
-                    .get::<std::sync::Arc<dyn syathir_queue::Queue>>()
+                    .get::<std::sync::Arc<dyn syathir_services::queue::Queue>>()
                 {
                     bus = bus.with_queue((*dyn_queue).clone());
                 }
@@ -651,13 +651,13 @@ impl AppBootExt for App {
             // 6. Inertia.js protocol
             #[cfg(feature = "inertia")]
             {
-                app = app.with_inertia(syathir_inertia::InertiaConfig::default());
+                app = app.with_inertia(syathir_http::inertia::InertiaConfig::default());
             }
 
             // 6. View Engine & optional default welcome landing page
             #[cfg(feature = "view")]
             {
-                let engine = syathir_view::ViewEngine::default();
+                let engine = syathir_http::view::ViewEngine::default();
                 app = app.with_view_engine(engine.clone());
 
                 let show_welcome = std::env::var("APP_WELCOME_PAGE")
@@ -713,7 +713,7 @@ impl AppBootExt for App {
             // 7. i18n
             #[cfg(feature = "i18n")]
             {
-                let translator = syathir_i18n::Translator::from_config(&config.i18n);
+                let translator = syathir_core::i18n::Translator::from_config(&config.i18n);
                 app = app.with_i18n(translator);
             }
 
@@ -763,9 +763,9 @@ impl AppBootExt for App {
             // 9. Mail Service
             #[cfg(feature = "mail")]
             {
-                let mail = syathir_mail::Mail::from_config(&config.mail)?;
+                let mail = syathir_services::mail::Mail::from_config(&config.mail)?;
                 #[cfg(feature = "queue")]
-                syathir_mail::register_mail_jobs(&job_registry, mail.clone());
+                syathir_services::mail::register_mail_jobs(&job_registry, mail.clone());
                 app = app.with_mail(mail);
             }
 
@@ -778,7 +778,7 @@ impl AppBootExt for App {
                     .map(|s| s.trim().to_ascii_lowercase())
                     .unwrap_or_default();
 
-                let mut limiter = syathir_limiter::Limiter::from_config(&config.limiter);
+                let mut limiter = syathir_services::limiter::Limiter::from_config(&config.limiter);
                 match limiter_driver.as_str() {
                     "" | "memory" => {}
                     "database" | "db" => {
@@ -790,7 +790,7 @@ impl AppBootExt for App {
                                         .into(),
                                 ));
                             };
-                            let driver = syathir_limiter::DatabaseLimiter::new(db.conn.clone());
+                            let driver = syathir_services::limiter::DatabaseLimiter::new(db.conn.clone());
                             driver.ensure_table().await?;
                             limiter = limiter.with_driver(std::sync::Arc::new(driver));
                         }
@@ -815,7 +815,7 @@ impl AppBootExt for App {
                                             .into(),
                                     )
                                 })?;
-                            let driver = syathir_limiter::RedisLimiter::new(redis_url)?;
+                            let driver = syathir_services::limiter::RedisLimiter::new(redis_url)?;
                             limiter = limiter.with_driver(std::sync::Arc::new(driver));
                         }
                         #[cfg(not(feature = "redis-limiter"))]
@@ -838,13 +838,13 @@ impl AppBootExt for App {
             // 11. Telemetry & Metrics (/metrics) and Inspector Profiler (/__syathir/inspector)
             #[cfg(feature = "telemetry")]
             {
-                let registry = std::sync::Arc::new(syathir_telemetry::MetricsRegistry::new());
+                let registry = std::sync::Arc::new(syathir_http::telemetry::MetricsRegistry::new());
                 app = app.with_telemetry(registry);
 
                 let is_prod =
                     config.server.env.is_production() || syathir_core::is_production();
                 if !is_prod || syathir_core::env_bool("INSPECTOR_ENABLED", false) {
-                    let inspector = std::sync::Arc::new(syathir_telemetry::Inspector::default());
+                    let inspector = std::sync::Arc::new(syathir_http::telemetry::Inspector::default());
                     app = app.with_inspector(inspector);
                 }
             }
@@ -857,7 +857,7 @@ impl AppBootExt for App {
                     .map(|s| s.trim().to_ascii_lowercase())
                     .unwrap_or_default();
 
-                let mut scheduler = syathir_schedule::Schedule::new();
+                let mut scheduler = syathir_services::schedule::Schedule::new();
                 match lock_driver.as_str() {
                     "memory" => {}
                     "redis" => {
@@ -873,7 +873,7 @@ impl AppBootExt for App {
                                             .into(),
                                     )
                                 })?;
-                            let driver = syathir_schedule::RedisScheduleLockDriver::from_url(redis_url)?;
+                            let driver = syathir_services::schedule::RedisScheduleLockDriver::from_url(redis_url)?;
                             scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
                         }
                         #[cfg(not(feature = "redis-schedule"))]
@@ -893,7 +893,7 @@ impl AppBootExt for App {
                                         .into(),
                                 ));
                             };
-                            let driver = syathir_schedule::DatabaseScheduleLockDriver::new(db.conn.clone());
+                            let driver = syathir_services::schedule::DatabaseScheduleLockDriver::new(db.conn.clone());
                             driver.ensure_table().await?;
                             scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
                         }
@@ -908,7 +908,7 @@ impl AppBootExt for App {
                     "" => {
                         #[cfg(all(feature = "database-schedule", feature = "orm"))]
                         if let Some(ref db) = maybe_db {
-                            let driver = syathir_schedule::DatabaseScheduleLockDriver::new(db.conn.clone());
+                            let driver = syathir_services::schedule::DatabaseScheduleLockDriver::new(db.conn.clone());
                             driver.ensure_table().await?;
                             scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
                         }
@@ -928,16 +928,16 @@ impl AppBootExt for App {
                 #[cfg(feature = "orm")]
                 let search = if config.search.driver.eq_ignore_ascii_case("database") {
                     if let Some(ref db) = maybe_db {
-                        syathir_search::Search::database(db.conn.clone())
+                        syathir_services::search::Search::database(db.conn.clone())
                     } else {
-                        syathir_search::Search::from_config(&config.search)
+                        syathir_services::search::Search::from_config(&config.search)
                     }
                 } else {
-                    syathir_search::Search::from_config(&config.search)
+                    syathir_services::search::Search::from_config(&config.search)
                 };
 
                 #[cfg(not(feature = "orm"))]
-                let search = syathir_search::Search::from_config(&config.search);
+                let search = syathir_services::search::Search::from_config(&config.search);
 
                 app = app.with_search(search);
             }
@@ -980,7 +980,7 @@ mod tests {
             }),
         );
 
-        let client = syathir_test::TestClient::new(app.into_router());
+        let client = crate::testing::TestClient::new(app.into_router());
         let res = client.get("/after-boot").await;
 
         assert_eq!(res.status(), StatusCode::OK);

@@ -30,9 +30,7 @@ dotenvy = { workspace = true }
 getrandom = { workspace = true }
 sha2 = { workspace = true }
 syathir-orm = { workspace = true }
-syathir-queue = { workspace = true }
-syathir-schedule = { workspace = true }
-syathir-search = { workspace = true, features = ["database", "meilisearch"] }
+syathir-services = { workspace = true, default-features = false, features = ["queue", "database-queue", "schedule", "database-schedule", "search", "database-search", "meilisearch"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

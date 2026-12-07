@@ -26,7 +26,6 @@ pub mod openapi_ui;
 pub mod pagination;
 pub mod problem;
 pub mod proxy_status;
-pub mod queue_ui;
 pub mod range;
 pub mod rate_limit;
 pub mod reporting;
@@ -41,14 +40,22 @@ pub mod server_timing;
 pub mod sign;
 pub mod sse;
 pub mod structured_fields;
-pub mod upload;
 pub mod versioning;
 pub mod ws;
 
+#[cfg(feature = "module")]
+pub mod module;
+#[cfg(feature = "inertia")]
+pub mod inertia;
+#[cfg(feature = "view")]
+pub mod view;
+#[cfg(feature = "telemetry")]
+pub mod telemetry;
+
 pub use acme::{acme_challenge_router, AcmeChallengeStore, AcmeConfig};
-pub use broadcast::{
-    BroadcastClusterDriver, BroadcastHub, BroadcastMessage, RedisBroadcastClusterDriver,
-};
+#[cfg(feature = "redis")]
+pub use broadcast::RedisBroadcastClusterDriver;
+pub use broadcast::{BroadcastClusterDriver, BroadcastHub, BroadcastMessage};
 pub use cache_control::{CacheControl, WithCacheControl};
 pub use cache_status::{CacheStatus, WithCacheStatus, HEADER_CACHE_STATUS};
 pub use client::{Http, HttpClient, HttpClientError, HttpFake, HttpResponse, RecordedRequest};
@@ -108,7 +115,6 @@ pub use openapi_ui::{
     OpenApiParamIn, OpenApiResponse,
 };
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
-pub use queue_ui::{queue_dashboard_routes, render_queue_dashboard_html, QueueDashboardState};
 pub use resource::{Resource, ResourceObject};
 pub use sign::{
     signed_middleware, UrlSigner, ValidSignature, WebhookVerifier, HEADER_WEBHOOK_ID,
@@ -126,8 +132,6 @@ pub use middleware::{
     RequestId, W3cBaggage, W3cTraceContext, HEADER_BAGGAGE, HEADER_REQUEST_ID, HEADER_TRACEPARENT,
     HEADER_TRACESTATE,
 };
-
-pub use upload::{MultipartForm, UploadConfig, UploadedFile};
 
 // Full Axum and HTTP crate re-exports for batteries-included developer experience
 pub use axum;

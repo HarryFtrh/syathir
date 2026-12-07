@@ -12,6 +12,8 @@ description = "Core runtime, config, and application builder for syathir"
 [features]
 default = []
 http = ["dep:axum"]
+i18n = []
+validation = ["dep:validator"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -25,3 +27,7 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
+validator = { workspace = true, optional = true }
+
+[dev-dependencies]
+tower = { workspace = true }

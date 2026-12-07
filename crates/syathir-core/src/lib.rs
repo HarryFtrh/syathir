@@ -16,6 +16,11 @@ pub mod tx;
 pub mod uuid_v7;
 pub mod w3c;
 
+#[cfg(feature = "i18n")]
+pub mod i18n;
+#[cfg(feature = "validation")]
+pub mod validation;
+
 pub use contract::{Contract, ContractRejection, DomainEvent, ServiceContract};
 pub use pipeline::{pipe_fn, Pipe, PipeStack, Pipeline};
 pub use proxy::{

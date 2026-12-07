@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use syathir_core::Result;
 use syathir_macros::{job, ApiResource};
-use syathir_queue::{Job, MemoryQueue, Queue, Worker};
+use syathir_services::queue::{Job, MemoryQueue, Queue, Worker};
 use syathir_http::resource::Resource;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,7 +17,7 @@ struct SendReceiptEmail {
 static RECEIPTS_SENT: AtomicUsize = AtomicUsize::new(0);
 
 #[job(
-    crate_path = "syathir_queue",
+    crate_path = "syathir_services::queue",
     queue = "emails",
     retries = 4,
     backoff_ms = 250,
@@ -140,7 +140,7 @@ fn test_derive_api_resource_generic_struct_and_collection() {
 
 struct DefaultJob;
 
-#[job(crate_path = "syathir_queue", name = "custom.sync.job", unique_for = 600)]
+#[job(crate_path = "syathir_services::queue", name = "custom.sync.job", unique_for = 600)]
 impl DefaultJob {
     async fn handle(&self) -> Result<()> {
         Ok(())
