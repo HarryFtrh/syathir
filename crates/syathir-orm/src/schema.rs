@@ -264,12 +264,31 @@ pub struct Blueprint {
     fulltext_indexes: Vec<Vec<String>>,
     drop_columns: Vec<String>,
     rename_columns: Vec<(String, String)>,
+    partition_by: Option<(&'static str, String)>,
 }
 
 impl Blueprint {
     /// Add auto-incrementing primary key column named `id`.
     pub fn id(&mut self) -> &mut ColumnDef {
         self.big_increments("id")
+    }
+
+    /// Declare PostgreSQL `PARTITION BY RANGE (<column>)` (e.g. monthly audit/ledger partitions).
+    pub fn partition_by_range(&mut self, column: &str) -> &mut Self {
+        self.partition_by = Some(("RANGE", column.to_string()));
+        self
+    }
+
+    /// Declare PostgreSQL `PARTITION BY LIST (<column>)`.
+    pub fn partition_by_list(&mut self, column: &str) -> &mut Self {
+        self.partition_by = Some(("LIST", column.to_string()));
+        self
+    }
+
+    /// Declare PostgreSQL `PARTITION BY HASH (<column>)`.
+    pub fn partition_by_hash(&mut self, column: &str) -> &mut Self {
+        self.partition_by = Some(("HASH", column.to_string()));
+        self
     }
 
     /// Add custom-named auto-incrementing primary key column.
@@ -406,6 +425,24 @@ enum SchemaOp {
     Alter { table: String, blueprint: Blueprint },
     Drop { table: String, if_exists: bool },
     Rename { from: String, to: String },
+    CreateRangePartition {
+        parent: String,
+        partition: String,
+        from: String,
+        to: String,
+    },
+    CreateMaterializedView {
+        name: String,
+        select_sql: String,
+    },
+    RefreshMaterializedView {
+        name: String,
+        concurrently: bool,
+    },
+    DropMaterializedView {
+        name: String,
+        if_exists: bool,
+    },
 }
 
 /// Executable DDL operation built via [`Schema::create`], [`Schema::table`], [`Schema::drop`], etc.
@@ -429,8 +466,15 @@ impl SchemaStatement {
                 for col in &blueprint.columns {
                     col_defs.push(col.render(backend)?);
                 }
+                let partition_suffix = match (&blueprint.partition_by, backend) {
+                    (Some((strategy, col)), DatabaseBackend::Postgres) => {
+                        let c = validate_sql_ident(col)?;
+                        format!(" PARTITION BY {strategy} ({c})")
+                    }
+                    _ => String::new(),
+                };
                 stmts.push(format!(
-                    "CREATE TABLE IF NOT EXISTS {tbl} (\n    {}\n)",
+                    "CREATE TABLE IF NOT EXISTS {tbl} (\n    {}\n){partition_suffix}",
                     col_defs.join(",\n    ")
                 ));
                 // Single-column .index() flags
@@ -525,6 +569,36 @@ impl SchemaStatement {
                 let f = validate_sql_ident(from)?;
                 let t = validate_sql_ident(to)?;
                 Ok(vec![format!("ALTER TABLE {f} RENAME TO {t}")])
+            }
+            SchemaOp::CreateRangePartition {
+                parent,
+                partition,
+                from,
+                to,
+            } => {
+                let p = validate_sql_ident(parent)?;
+                let part = validate_sql_ident(partition)?;
+                let f = from.replace('\'', "''");
+                let t = to.replace('\'', "''");
+                Ok(vec![format!(
+                    "CREATE TABLE IF NOT EXISTS {part} PARTITION OF {p} FOR VALUES FROM ('{f}') TO ('{t}')"
+                )])
+            }
+            SchemaOp::CreateMaterializedView { name, select_sql } => {
+                let v = validate_sql_ident(name)?;
+                Ok(vec![format!(
+                    "CREATE MATERIALIZED VIEW IF NOT EXISTS {v} AS {select_sql}"
+                )])
+            }
+            SchemaOp::RefreshMaterializedView { name, concurrently } => {
+                let v = validate_sql_ident(name)?;
+                let conc = if *concurrently { "CONCURRENTLY " } else { "" };
+                Ok(vec![format!("REFRESH MATERIALIZED VIEW {conc}{v}")])
+            }
+            SchemaOp::DropMaterializedView { name, if_exists } => {
+                let v = validate_sql_ident(name)?;
+                let ie = if *if_exists { "IF EXISTS " } else { "" };
+                Ok(vec![format!("DROP MATERIALIZED VIEW {ie}{v}")])
             }
         }
     }
@@ -657,6 +731,60 @@ impl Schema {
             op: SchemaOp::Rename {
                 from: from.into(),
                 to: to.into(),
+            },
+        }
+    }
+
+    /// Create a PostgreSQL range partition child table
+    /// (`CREATE TABLE IF NOT EXISTS <partition> PARTITION OF <parent> FOR VALUES FROM ('<from>') TO ('<to>')`).
+    pub fn create_range_partition(
+        parent: impl Into<String>,
+        partition: impl Into<String>,
+        from: impl Into<String>,
+        to: impl Into<String>,
+    ) -> SchemaStatement {
+        SchemaStatement {
+            op: SchemaOp::CreateRangePartition {
+                parent: parent.into(),
+                partition: partition.into(),
+                from: from.into(),
+                to: to.into(),
+            },
+        }
+    }
+
+    /// Create a PostgreSQL Materialized View (`CREATE MATERIALIZED VIEW IF NOT EXISTS <name> AS <select_sql>`).
+    pub fn create_materialized_view(
+        name: impl Into<String>,
+        select_sql: impl Into<String>,
+    ) -> SchemaStatement {
+        SchemaStatement {
+            op: SchemaOp::CreateMaterializedView {
+                name: name.into(),
+                select_sql: select_sql.into(),
+            },
+        }
+    }
+
+    /// Refresh a PostgreSQL Materialized View (`REFRESH MATERIALIZED VIEW [CONCURRENTLY] <name>`).
+    pub fn refresh_materialized_view(
+        name: impl Into<String>,
+        concurrently: bool,
+    ) -> SchemaStatement {
+        SchemaStatement {
+            op: SchemaOp::RefreshMaterializedView {
+                name: name.into(),
+                concurrently,
+            },
+        }
+    }
+
+    /// Drop a PostgreSQL Materialized View (`DROP MATERIALIZED VIEW IF EXISTS <name>`).
+    pub fn drop_materialized_view(name: impl Into<String>) -> SchemaStatement {
+        SchemaStatement {
+            op: SchemaOp::DropMaterializedView {
+                name: name.into(),
+                if_exists: true,
             },
         }
     }

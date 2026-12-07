@@ -153,3 +153,49 @@ async fn test_fluent_window_functions_running_balance_and_row_number() {
     assert_eq!(balances, vec![100, 70, 120]);
     assert_eq!(seqs, vec![1, 2, 3]);
 }
+
+#[test]
+fn test_postgres_partitioning_and_materialized_view_ddl() {
+    use syathir::orm::Schema;
+
+    let create_sql = Schema::create("audit_events", |t| {
+        t.big_integer("id");
+        t.string("action");
+        t.timestamp("created_at");
+        t.partition_by_range("created_at");
+    })
+    .to_sql(DatabaseBackend::Postgres)
+    .unwrap();
+    assert!(create_sql[0].contains("PARTITION BY RANGE (created_at)"));
+
+    let part_sql = Schema::create_range_partition(
+        "audit_events",
+        "audit_events_2026_12",
+        "2026-12-01",
+        "2027-01-01",
+    )
+    .to_sql(DatabaseBackend::Postgres)
+    .unwrap();
+    assert_eq!(
+        part_sql[0],
+        "CREATE TABLE IF NOT EXISTS audit_events_2026_12 PARTITION OF audit_events FOR VALUES FROM ('2026-12-01') TO ('2027-01-01')"
+    );
+
+    let mv_create = Schema::create_materialized_view(
+        "mv_daily_sales",
+        "SELECT DATE(created_at) AS day, SUM(total) AS revenue FROM orders GROUP BY 1",
+    )
+    .to_sql(DatabaseBackend::Postgres)
+    .unwrap();
+    assert!(mv_create[0].starts_with("CREATE MATERIALIZED VIEW IF NOT EXISTS mv_daily_sales AS SELECT"));
+
+    let mv_refresh = Schema::refresh_materialized_view("mv_daily_sales", true)
+        .to_sql(DatabaseBackend::Postgres)
+        .unwrap();
+    assert_eq!(mv_refresh[0], "REFRESH MATERIALIZED VIEW CONCURRENTLY mv_daily_sales");
+
+    let mv_drop = Schema::drop_materialized_view("mv_daily_sales")
+        .to_sql(DatabaseBackend::Postgres)
+        .unwrap();
+    assert_eq!(mv_drop[0], "DROP MATERIALIZED VIEW IF EXISTS mv_daily_sales");
+}

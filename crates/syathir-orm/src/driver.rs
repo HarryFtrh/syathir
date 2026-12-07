@@ -877,6 +877,15 @@ impl DatabaseConnection {
         }
         Ok(())
     }
+
+    #[cfg(feature = "postgres")]
+    pub(crate) fn as_pg_pool(&self) -> Option<&sqlx::PgPool> {
+        match &self.inner {
+            PoolInner::Postgres(p) => Some(p),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
 }
 
 macro_rules! exec_prepared {

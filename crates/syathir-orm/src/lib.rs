@@ -4,11 +4,14 @@
 
 pub mod audit;
 pub mod clickhouse;
+pub mod crypto;
 pub mod cursor;
 mod db;
 pub mod dirty;
 pub mod driver;
 mod migrate;
+#[cfg(feature = "postgres")]
+pub mod pg_ext;
 pub mod profiler;
 pub mod query_builder;
 pub mod record;
@@ -21,8 +24,13 @@ pub mod soft_delete;
 pub mod sql;
 
 pub use audit::{AuditLog, AuditLogger, Auditable};
+pub use crypto::{blind_index, decrypt_field, encrypt_field, is_encrypted_field};
 pub use cursor::{CursorPage, CursorPoint, CursorQuery};
 pub use dirty::{DirtyTracker, FieldChange};
+#[cfg(feature = "postgres")]
+pub use pg_ext::{
+    build_copy_from_stdin_sql, pg_copy_csv_in, pg_notify, PgEventListener, PgNotification,
+};
 pub use driver::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, ExecResult,
     FromQueryResult, QueryResult, Statement, TransactionTrait, TryGetable, Value,

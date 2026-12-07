@@ -54,12 +54,17 @@ pub use syathir_services::notify as notify;
 pub use syathir_orm as orm;
 #[cfg(feature = "orm")]
 pub use syathir_orm::{
-    fields, params, preload_belongs_to, preload_has_many, preload_many_to_many, Blueprint, ColumnDef, CursorPage,
+    blind_index, decrypt_field, encrypt_field, fields, is_encrypted_field, params,
+    preload_belongs_to, preload_has_many, preload_many_to_many, Blueprint, ColumnDef, CursorPage,
     CursorPoint, CursorQuery, DbExec, DirtyTracker, FieldChange, FromRow as FromRowTrait,
-    FromRowValue, GlobalScope, IntoParam, IntoParams,
-    KeysetPage, Migration, ModelQuery, NPlusOneAlert, Page, ProfilerReport, QueryBuilder,
-    QueryProfiler, QueryRecord, Record as RecordTrait, Row, RowExt, RustMigrator, Schema,
-    SchemaStatement, SimplePage, SqlExt, TableBuilder, Tx, WhereGroup, MAX_PER_PAGE,
+    FromRowValue, GlobalScope, IntoParam, IntoParams, KeysetPage, Migration, ModelQuery,
+    NPlusOneAlert, Page, ProfilerReport, QueryBuilder, QueryProfiler, QueryRecord,
+    Record as RecordTrait, Row, RowExt, RustMigrator, Schema, SchemaStatement, SimplePage, SqlExt,
+    TableBuilder, Tx, WhereGroup, MAX_PER_PAGE,
+};
+#[cfg(all(feature = "orm", feature = "postgres"))]
+pub use syathir_orm::{
+    build_copy_from_stdin_sql, pg_copy_csv_in, pg_notify, PgEventListener, PgNotification,
 };
 #[cfg(feature = "pipeline")]
 pub use syathir_core::pipeline;
@@ -562,8 +567,12 @@ pub mod prelude {
         migration_status,
         rollback,
         // Syathir Native ORM & SQL DX (pure sqlx)
+        blind_index,
         chrono,
+        decrypt_field,
+        encrypt_field,
         fields,
+        is_encrypted_field,
         params,
         preload_belongs_to,
         preload_has_many,
@@ -632,6 +641,10 @@ pub mod prelude {
         Uuid,
         Value,
         WhereGroup,
+    };
+    #[cfg(all(feature = "orm", feature = "postgres"))]
+    pub use syathir_orm::{
+        build_copy_from_stdin_sql, pg_copy_csv_in, pg_notify, PgEventListener, PgNotification,
     };
     pub use serde::{Deserialize, Serialize};
     pub use serde_json::json;
