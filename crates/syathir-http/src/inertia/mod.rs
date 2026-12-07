@@ -24,7 +24,7 @@ pub use extractor::{Inertia, InertiaSharedProps};
 pub use headers::*;
 pub use page::InertiaPage;
 pub use response::InertiaResponse;
-pub use view::{escape_html, render, render_template, view, ViewEngine};
+pub use view::{escape_html, render, render_template, view, View, ViewEngine};
 
 #[cfg(test)]
 mod tests {

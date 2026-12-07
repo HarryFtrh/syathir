@@ -239,9 +239,10 @@ pub use syathir_orm::seeder::{
 pub use syathir_core::i18n as i18n;
 #[cfg(feature = "i18n")]
 pub use syathir_core::i18n::{
-    format_currency, format_int, format_number, locale_middleware, parse_accept_language, Locale,
-    Translator,
+    format_currency, format_int, format_number, parse_accept_language, Locale, Translator,
 };
+#[cfg(all(feature = "i18n", feature = "http"))]
+pub use syathir_http::i18n::locale_middleware;
 
 /// Prelude for application crates — import everything common in one go.
 pub mod prelude {
@@ -511,9 +512,10 @@ pub mod prelude {
     };
     #[cfg(feature = "i18n")]
     pub use syathir_core::i18n::{
-        format_currency, format_int, format_number, locale_middleware, parse_accept_language,
-        Locale, Translator,
+        format_currency, format_int, format_number, parse_accept_language, Locale, Translator,
     };
+    #[cfg(all(feature = "i18n", feature = "http"))]
+    pub use syathir_http::i18n::locale_middleware;
     #[cfg(feature = "inertia")]
     pub use syathir_http::inertia::{
         Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse, InertiaSharedProps,

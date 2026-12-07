@@ -9,14 +9,10 @@
 
 pub mod format;
 pub mod locale;
-#[cfg(feature = "http")]
-pub mod middleware;
 pub mod translator;
 
 pub use format::{format_currency, format_int, format_number};
 pub use locale::{parse_accept_language, Locale};
-#[cfg(feature = "http")]
-pub use middleware::locale_middleware;
 pub use translator::Translator;
 
 #[cfg(feature = "http")]

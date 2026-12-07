@@ -3,32 +3,29 @@
 #![forbid(unsafe_code)]
 
 pub mod acme;
-pub mod broadcast;
 pub mod cache_control;
 pub mod cache_status;
 pub mod client;
+pub mod client_cert;
 pub mod client_hints;
 pub mod csrf;
-pub mod csv;
 pub mod drain;
 pub mod early_data;
 pub mod etag;
 pub mod export;
-pub mod client_cert;
 pub mod health;
 pub mod http_signatures;
+#[cfg(feature = "i18n")]
+pub mod i18n;
 pub mod idempotency;
 pub mod limiter;
 pub mod maintenance;
-pub mod metrics;
 pub mod middleware;
-pub mod ndjson;
 pub mod openapi_ui;
 pub mod pagination;
 pub mod problem;
 pub mod proxy_status;
 pub mod range;
-pub mod rate_limit;
 pub mod realtime;
 pub mod reporting;
 pub mod resource;
@@ -40,25 +37,30 @@ pub mod security;
 pub mod security_txt;
 pub mod server_timing;
 pub mod sign;
-pub mod sse;
 pub mod structured_fields;
+pub mod telemetry;
 pub mod versioning;
-pub mod ws;
+
+// Backward-compatible module path aliases after folder consolidation:
+pub use export::{csv, ndjson};
+pub use limiter::bucket as rate_limit;
+pub use realtime::{broadcast, sse, ws};
+pub use telemetry::prometheus as metrics;
 
 #[cfg(feature = "module")]
 pub mod module;
 #[cfg(feature = "inertia")]
 pub mod inertia;
 #[cfg(feature = "view")]
-pub mod view;
-#[cfg(feature = "telemetry")]
-pub mod telemetry;
+pub use inertia::view;
 
 pub use acme::{acme_challenge_router, AcmeChallengeStore, AcmeConfig};
 #[cfg(feature = "redis")]
-pub use broadcast::RedisBroadcastClusterDriver;
-pub use broadcast::{BroadcastClusterDriver, BroadcastHub, BroadcastMessage, ClusterEnvelope};
-pub use realtime::{
+pub use realtime::broadcast::RedisBroadcastClusterDriver;
+pub use realtime::broadcast::{
+    BroadcastClusterDriver, BroadcastHub, BroadcastMessage, ClusterEnvelope,
+};
+pub use realtime::protocol::{
     serve_realtime_ws_stream, RealtimeCommand, RealtimeServerFrame, RealtimeSession,
 };
 pub use cache_control::{CacheControl, WithCacheControl};
@@ -72,14 +74,14 @@ pub use client_hints::{
     HEADER_SEC_CH_UA, HEADER_SEC_CH_UA_MOBILE, HEADER_SEC_CH_UA_PLATFORM,
     HEADER_SEC_CH_VIEWPORT_WIDTH,
 };
-pub use csv::{csv_response, CsvBuilder};
-pub use export::{xlsx_response, PageSize, PrintDocument, XlsxBuilder, XlsxCell};
+pub use export::csv::{csv_response, CsvBuilder};
+pub use export::document::{xlsx_response, PageSize, PrintDocument, XlsxBuilder, XlsxCell};
 pub use drain::{connection_drain_middleware, ConnectionDrainState};
 pub use early_data::{early_data_middleware, EarlyData, HEADER_EARLY_DATA};
 pub use http_signatures::{
     HttpMessageSigner, DEFAULT_SIGNATURE_TOLERANCE_SECS, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
 };
-pub use ndjson::{ndjson, JSONLINES_MIME, NDJSON_MIME, Ndjson, NdjsonStream};
+pub use export::ndjson::{JSONLINES_MIME, NDJSON_MIME, Ndjson, NdjsonStream};
 pub use proxy_status::{ProxyStatus, ProxyStatusError, WithProxyStatus, HEADER_PROXY_STATUS};
 pub use range::{
     ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES, HEADER_RANGE,
@@ -95,14 +97,14 @@ pub use security::{
     escape_html, safe_upload_headers, validate_upload_bytes, LoginThrottle, ValidatedUpload,
 };
 pub use security_txt::{security_txt_router, SecurityTxtConfig};
-pub use sse::{sse, LastEventId, SseEvent, SseStream, HEADER_LAST_EVENT_ID};
+pub use realtime::sse::{LastEventId, SseEvent, SseStream, HEADER_LAST_EVENT_ID};
 pub use structured_fields::{
     SfDictionary, SfItem, SfList, SfParser, SfValue,
 };
 pub use versioning::{
     api_version_middleware, ApiVersion, ApiVersionConfig, ApiVersionStrategy,
 };
-pub use ws::{
+pub use realtime::ws::{
     compute_accept_key, decode_client_frame, decode_frame, encode_frame, read_frame, validate_handshake,
     validate_handshake_with_origins, write_frame, Message as WsMessage, MessageAssembler,
     WebSocketHub, WsError,
@@ -112,7 +114,7 @@ pub use health::{
     ComponentHealth, HealthCheckRegistry, HealthReport, HealthStatus, HEALTH_JSON_MIME,
 };
 pub use maintenance::{maintenance_middleware, MaintenanceConfig, MaintenancePayload};
-pub use metrics::{
+pub use telemetry::prometheus::{
     prometheus_metrics_handler, prometheus_metrics_middleware, PrometheusMetrics,
     DEFAULT_LATENCY_BUCKETS,
 };
@@ -157,7 +159,7 @@ pub use csrf::{csrf_middleware, CsrfConfig, CsrfProtection, CsrfToken};
 pub use idempotency::{
     idempotency_middleware, IdempotencyRecord, IdempotencyStore, DEFAULT_IDEMPOTENCY_TTL_SECS,
 };
-pub use rate_limit::{rate_limit_middleware, RateLimitDecision, RateLimiter, RateLimiterConfig};
+pub use limiter::bucket::{rate_limit_middleware, RateLimitDecision, RateLimiter, RateLimiterConfig};
 pub use response::{
     bad_request, conflict, created, forbidden, internal_error, no_content, not_found, ok,
     unauthorized, unprocessable, ApiError, ApiResponse, ApiResult, CreatedResult, HttpResult,

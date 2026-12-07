@@ -339,7 +339,7 @@ impl AppI18nExt for App {
     fn with_i18n(self, translator: Translator) -> Self {
         self.set_service(translator.clone())
             .with_extension(translator)
-            .layer(axum::middleware::from_fn(syathir_core::i18n::locale_middleware))
+            .layer(axum::middleware::from_fn(syathir_http::i18n::locale_middleware))
     }
 }
 

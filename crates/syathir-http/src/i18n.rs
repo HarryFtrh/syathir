@@ -1,6 +1,9 @@
-//! Axum middleware for locale resolution.
+//! HTTP locale detection middleware & i18n re-exports for Syathir.
 
-use super::locale::{parse_accept_language, Locale};
+pub use syathir_core::i18n::{
+    format_currency, format_int, format_number, parse_accept_language, Locale, Translator,
+};
+
 use axum::extract::Request;
 use axum::http::{header, HeaderValue};
 use axum::middleware::Next;
@@ -8,7 +11,7 @@ use axum::response::Response;
 
 /// Inspects request query `?lang=...` or `Accept-Language` header and injects `Locale` into request extensions.
 ///
-/// Dual-emits RFC 9110 Section 8.7 [`Content-Language`] and RFC 9110 Section 12.5.5 [`Vary: Accept-Language`]
+/// Dual-emits RFC 9110 Section 8.7 `Content-Language` and RFC 9110 Section 12.5.5 `Vary: Accept-Language`
 /// on the response to enable standard CDN caching, client content negotiation, and SEO indexing.
 pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
     // 1. Check query parameter ?lang= (must be <= 16 chars and valid ASCII alphanumeric/hyphen/underscore)
@@ -28,12 +31,12 @@ pub async fn locale_middleware(mut req: Request, next: Next) -> Response {
 
     let default_locale = req
         .extensions()
-        .get::<std::sync::Arc<crate::AppState>>()
+        .get::<std::sync::Arc<syathir_core::AppState>>()
         .map(|s| s.app_config.i18n.default_locale.clone())
         .unwrap_or_else(|| {
-            crate::env_or(
+            syathir_core::env_or(
                 "APP_LOCALE",
-                super::translator::DEFAULT_LOCALE,
+                syathir_core::i18n::translator::DEFAULT_LOCALE,
             )
         });
 

@@ -10,7 +10,8 @@ documentation.workspace = true
 description = "HTTP layer for syathir — routing, middleware, responses (Axum-powered)"
 
 [features]
-default = ["module"]
+default = ["module", "i18n"]
+i18n = ["syathir-core/i18n"]
 redis = ["dep:redis"]
 module = []
 ssr = []
