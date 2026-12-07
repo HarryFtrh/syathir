@@ -239,6 +239,27 @@ macro_rules! params {
     };
 }
 
+/// Build a stack-allocated `[(&str, Value); N]` array of column-value pairs without repetitive
+/// `.into_param()` boilerplate. Coerces directly to `&[(&str, Value)]` via `&fields!{ ... }`.
+///
+/// # Example
+/// ```ignore
+/// Product::create(&db, &fields! {
+///     Product::COL_SKU => "LKB-48",
+///     Product::COL_NAME => "Lakban Bening",
+///     "is_active" => true,
+/// }).await?;
+/// ```
+#[macro_export]
+macro_rules! fields {
+    () => {
+        [] as [(&str, $crate::Value); 0]
+    };
+    ($($col:expr => $val:expr),+ $(,)?) => {
+        [$(($col, $crate::IntoParam::into_param($val))),+]
+    };
+}
+
 /// Ergonomic ACID transaction wrapper around [`DatabaseTransaction`].
 /// Automatically rolls back if dropped without calling [`Tx::commit`].
 pub struct Tx(pub DatabaseTransaction);

@@ -49,10 +49,10 @@ pub use syathir_notify as notify;
 pub use syathir_orm as orm;
 #[cfg(feature = "orm")]
 pub use syathir_orm::{
-    params, preload_belongs_to, preload_has_many, Blueprint, ColumnDef, CursorPage, CursorPoint,
-    CursorQuery, DbExec, FromRow as FromRowTrait, FromRowValue, IntoParam, IntoParams, KeysetPage,
-    Migration, ModelQuery, Page, QueryBuilder, Record as RecordTrait, Row, RowExt, RustMigrator,
-    Schema, SchemaStatement, SimplePage, SqlExt, Tx, WhereGroup, MAX_PER_PAGE,
+    fields, params, preload_belongs_to, preload_has_many, Blueprint, ColumnDef, CursorPage,
+    CursorPoint, CursorQuery, DbExec, FromRow as FromRowTrait, FromRowValue, IntoParam, IntoParams,
+    KeysetPage, Migration, ModelQuery, Page, QueryBuilder, Record as RecordTrait, Row, RowExt,
+    RustMigrator, Schema, SchemaStatement, SimplePage, SqlExt, Tx, WhereGroup, MAX_PER_PAGE,
 };
 #[cfg(feature = "pipeline")]
 pub use syathir_core::pipeline;
@@ -528,6 +528,7 @@ pub mod prelude {
         rollback,
         // Syathir Native ORM & SQL DX (pure sqlx)
         chrono,
+        fields,
         params,
         preload_belongs_to,
         preload_has_many,

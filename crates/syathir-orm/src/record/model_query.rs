@@ -341,6 +341,22 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         self
     }
 
+    /// Order by primary key descending (`ORDER BY <PK> DESC`).
+    pub fn latest(self) -> Self {
+        self.order_desc(M::PK)
+    }
+
+    /// Order by primary key ascending (`ORDER BY <PK> ASC`).
+    pub fn oldest(self) -> Self {
+        self.order_asc(M::PK)
+    }
+
+    /// Apply safe `1`-based pagination (`LIMIT` clamped to `1..=MAX_PER_PAGE`, `OFFSET` auto-computed).
+    pub fn page(mut self, page: u64, per_page: u64) -> Self {
+        self.inner = self.inner.page(page, per_page);
+        self
+    }
+
     pub fn limit(mut self, n: u64) -> Self {
         self.inner = self.inner.limit(n);
         self
