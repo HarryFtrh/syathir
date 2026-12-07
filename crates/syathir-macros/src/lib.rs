@@ -434,9 +434,10 @@ fn pluralize_snake(s: &str) -> String {
 /// - `#[pk]` — primary key column (auto-increment; omitted on `INSERT`). Defaults to field named `id`.
 /// - `#[pk(manual)]` — primary key column included on `INSERT` (e.g. UUID / custom string PK).
 /// - `#[col("column_name")]` — override SQL column name.
+/// - `#[cast("text")]` — cast column in `SELECT` (e.g. Postgres `uuid::text AS uuid` or `price::text AS price`).
 /// - `#[skip_insert]` — omit field from `INSERT` (e.g. `created_at` with DB default).
 /// - `#[skip_update]` — omit field from `UPDATE`.
-#[proc_macro_derive(Record, attributes(table, pk, col, skip, transient, skip_insert, skip_update, record))]
+#[proc_macro_derive(Record, attributes(table, pk, col, cast, skip, transient, skip_insert, skip_update, record))]
 pub fn derive_record(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
     match expand_record(&input) {
@@ -487,6 +488,7 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
     struct FieldInfo<'a> {
         ident: &'a syn::Ident,
         col_name: String,
+        cast_type: Option<String>,
         is_pk: bool,
         pk_manual: bool,
         skip: bool,
@@ -503,6 +505,7 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             continue;
         };
         let mut col_name = ident.to_string();
+        let mut cast_type: Option<String> = None;
         let mut is_pk = false;
         let mut pk_manual = false;
         let mut skip = false;
@@ -525,6 +528,9 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             } else if attr.path().is_ident("col") {
                 let lit: LitStr = attr.parse_args()?;
                 col_name = lit.value();
+            } else if attr.path().is_ident("cast") {
+                let lit: LitStr = attr.parse_args()?;
+                cast_type = Some(lit.value());
             } else if attr.path().is_ident("skip") || attr.path().is_ident("transient") {
                 skip = true;
             } else if attr.path().is_ident("skip_insert") {
@@ -550,6 +556,7 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
         fields_info.push(FieldInfo {
             ident,
             col_name,
+            cast_type,
             is_pk,
             pk_manual,
             skip,
@@ -606,12 +613,30 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     }
 
+    let has_cast = fields_info.iter().any(|f| !f.skip && f.cast_type.is_some());
+    let select_cols_const = if has_cast {
+        let exprs: Vec<String> = fields_info
+            .iter()
+            .filter(|f| !f.skip)
+            .map(|f| match &f.cast_type {
+                Some(ty) => format!("{}::{} AS {}", f.col_name, ty, f.col_name),
+                None => f.col_name.clone(),
+            })
+            .collect();
+        quote! {
+            const SELECT_COLS: &'static [&'static str] = &[#(#exprs),*];
+        }
+    } else {
+        quote! {}
+    };
+
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
     Ok(quote! {
         impl #impl_generics #orm_crate::Record for #struct_ident #ty_generics #where_clause {
             const TABLE: &'static str = #table_name;
             const PK: &'static str = #pk_col;
+            #select_cols_const
 
             fn from_row(row: &#orm_crate::Row) -> #orm_crate::OrmResult<Self> {
                 ::core::result::Result::Ok(Self {

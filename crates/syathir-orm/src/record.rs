@@ -96,6 +96,10 @@ pub trait Record: Sized + Send + Sync {
     /// Primary key column name (defaults to `"id"`).
     const PK: &'static str = "id";
 
+    /// Columns selected by [`Self::query`] / [`Self::find`] (defaults to `&["*"]`).
+    /// Automatically populated by `#[derive(Record)]` when fields use `#[cast("text")]`.
+    const SELECT_COLS: &'static [&'static str] = &["*"];
+
     /// Decode a [`Row`] into `Self`.
     fn from_row(row: &Row) -> Result<Self>;
 
@@ -110,7 +114,11 @@ pub trait Record: Sized + Send + Sync {
 
     /// Start a typed [`ModelQuery`] scoped to [`Self::TABLE`] on either `&Db` or `&Tx`.
     fn query<E: DbExec>(exec: &E) -> ModelQuery<'_, Self> {
-        ModelQuery::new(QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE))
+        let mut qb = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE);
+        if Self::SELECT_COLS != ["*"] {
+            qb = qb.select(Self::SELECT_COLS);
+        }
+        ModelQuery::new(qb)
     }
 
     /// Fetch every row in [`Self::TABLE`].
