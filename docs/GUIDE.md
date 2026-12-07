@@ -380,17 +380,17 @@ Run parallel Tokio worker pools and manage dead-letter queues (DLQ) via CLI:
 syathir work --queue emails -c 16 --max-jobs 1000 --max-time 3600 --memory 512 --timeout 60 --drain-timeout 30
 
 # Inspect real-time queue health (pending, in-flight, failed)
-syathir queue:stats
+syathir queue stats
 
 # List permanently failed jobs in the dead-letter queue
-syathir queue:failed --limit 50
+syathir queue failed --limit 50
 
 # Retry a failed job (or 'all' failed jobs) with attempt reset
-syathir queue:retry job-9876543210
-syathir queue:retry all
+syathir queue retry job-9876543210
+syathir queue retry all
 
 # Purge all failed jobs from dead-letter storage
-syathir queue:flush
+syathir queue flush
 ```
 
 #### I. Task Lifecycle Hooks & Worker Timeouts
@@ -822,17 +822,17 @@ Menjalankan pool worker Tokio paralel dan mengelola job yang gagal secara tuntas
 syathir work --queue emails -c 16 --max-jobs 1000 --max-time 3600 --memory 512 --timeout 60 --drain-timeout 30
 
 # Memeriksa statistik antrean real-time (pending, in-flight, failed)
-syathir queue:stats
+syathir queue stats
 
 # Melihat daftar job yang gagal di dead-letter queue
-syathir queue:failed --limit 50
+syathir queue failed --limit 50
 
 # Menjadwalkan ulang job yang gagal (atau seluruhnya dengan 'all')
-syathir queue:retry job-9876543210
-syathir queue:retry all
+syathir queue retry job-9876543210
+syathir queue retry all
 
 # Membersihkan seluruh riwayat job gagal dari DLQ
-syathir queue:flush
+syathir queue flush
 ```
 
 #### I. Hook Siklus Hidup Task & Timeout Worker
