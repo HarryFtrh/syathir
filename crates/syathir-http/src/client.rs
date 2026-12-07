@@ -306,19 +306,59 @@ impl Default for HttpClient {
     }
 }
 
+/// Custom DNS resolver for `reqwest` that validates every resolved IP against
+/// [`syathir_core::proxy::is_private_or_reserved_ip`] at connection time.
+///
+/// Closes both DNS rebinding (TOCTOU) and `302 -> http://169.254.169.254.nip.io/` redirect SSRF
+/// because `reqwest` connects exclusively to the validated IP addresses returned here.
+struct SafeDnsResolver;
+
+impl reqwest::dns::Resolve for SafeDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+            let mut safe_addrs: Vec<std::net::SocketAddr> = Vec::new();
+            for sock in addrs {
+                if syathir_core::proxy::is_private_or_reserved_ip(&sock.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "SSRF protection: host '{host}' resolved to private/reserved IP '{}'",
+                            sock.ip()
+                        ),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                safe_addrs.push(sock);
+            }
+            if safe_addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::AddrNotAvailable,
+                    format!("SSRF protection: host '{host}' resolved to no addresses"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(safe_addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 impl HttpClient {
     fn build_reqwest(allow_private_ips: bool) -> reqwest::Client {
         let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(30));
         if !allow_private_ips {
-            builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 10 {
-                    return attempt.error("Too many redirects");
-                }
-                if let Err(e) = syathir_core::proxy::validate_outbound_url(attempt.url().as_str()) {
-                    return attempt.error(e);
-                }
-                attempt.follow()
-            }));
+            builder = builder
+                .dns_resolver(Arc::new(SafeDnsResolver))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if attempt.previous().len() >= 10 {
+                        return attempt.error("Too many redirects");
+                    }
+                    if let Err(e) = syathir_core::proxy::validate_outbound_url(attempt.url().as_str()) {
+                        return attempt.error(e);
+                    }
+                    attempt.follow()
+                }));
         }
         builder.build().unwrap_or_default()
     }
@@ -536,9 +576,10 @@ impl RequestBuilder {
             return fake.handle(req);
         }
 
-        // SSRF guard (syntax + DNS resolution check) before issuing real outbound network requests
+        // SSRF syntax guard before issuing real outbound network requests (DNS resolution
+        // and redirect hops are enforced authoritatively at connect time by `SafeDnsResolver`).
         if !self.client.allow_private_ips {
-            if let Err(e) = syathir_core::proxy::validate_outbound_url_async(&self.url).await {
+            if let Err(e) = syathir_core::proxy::validate_outbound_url(&self.url) {
                 return Err(HttpClientError::Network(e.to_string()));
             }
         }

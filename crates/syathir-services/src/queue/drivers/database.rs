@@ -795,6 +795,9 @@ impl Queue for DatabaseQueue {
                 .push_payload_delay_conn(&txn, name, &payload, retries, delay_ms)
                 .await?;
             if let Ok(mut map) = self.job_backoffs.write() {
+                if map.len() > 4096 {
+                    map.clear();
+                }
                 map.insert(id, backoff);
                 map.insert(name.to_string(), backoff);
             }

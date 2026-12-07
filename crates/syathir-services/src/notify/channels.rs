@@ -426,11 +426,49 @@ impl WebhookChannel for LogWebhookChannel {
     }
 }
 
+/// Custom DNS resolver for webhook `reqwest::Client` that blocks private/reserved IPs at
+/// connection time (prevents DNS rebinding TOCTOU and `302 -> *.nip.io` redirect SSRF).
+#[cfg(feature = "http-client")]
+struct SafeWebhookDnsResolver;
+
+#[cfg(feature = "http-client")]
+impl reqwest::dns::Resolve for SafeWebhookDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+            let mut safe_addrs: Vec<std::net::SocketAddr> = Vec::new();
+            for sock in addrs {
+                if syathir_core::proxy::is_private_or_reserved_ip(&sock.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "SSRF protection: webhook host '{host}' resolved to private/reserved IP '{}'",
+                            sock.ip()
+                        ),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                safe_addrs.push(sock);
+            }
+            if safe_addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::AddrNotAvailable,
+                    format!("SSRF protection: webhook host '{host}' resolved to no addresses"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(safe_addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 /// HTTP-backed webhook dispatcher with customizable client, timeouts, SSRF protection, and payload builders.
 #[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct HttpWebhookChannel {
     client: reqwest::Client,
+    timeout: std::time::Duration,
     allow_private_ips: bool,
 }
 
@@ -439,22 +477,26 @@ impl HttpWebhookChannel {
     fn build_client(timeout: std::time::Duration, allow_private_ips: bool) -> reqwest::Client {
         let mut builder = reqwest::Client::builder().timeout(timeout);
         if !allow_private_ips {
-            builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 5 {
-                    return attempt.error("Too many webhook redirects");
-                }
-                if let Err(e) = syathir_core::proxy::validate_outbound_url(attempt.url().as_str()) {
-                    return attempt.error(e);
-                }
-                attempt.follow()
-            }));
+            builder = builder
+                .dns_resolver(std::sync::Arc::new(SafeWebhookDnsResolver))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if attempt.previous().len() >= 5 {
+                        return attempt.error("Too many webhook redirects");
+                    }
+                    if let Err(e) = syathir_core::proxy::validate_outbound_url(attempt.url().as_str()) {
+                        return attempt.error(e);
+                    }
+                    attempt.follow()
+                }));
         }
         builder.build().unwrap_or_else(|_| reqwest::Client::new())
     }
 
     pub fn new() -> Self {
+        let timeout = std::time::Duration::from_secs(10);
         Self {
-            client: Self::build_client(std::time::Duration::from_secs(10), false),
+            client: Self::build_client(timeout, false),
+            timeout,
             allow_private_ips: false,
         }
     }
@@ -462,6 +504,7 @@ impl HttpWebhookChannel {
     pub fn with_client(client: reqwest::Client) -> Self {
         Self {
             client,
+            timeout: std::time::Duration::from_secs(10),
             allow_private_ips: false,
         }
     }
@@ -469,6 +512,7 @@ impl HttpWebhookChannel {
     pub fn with_timeout(timeout: std::time::Duration) -> Self {
         Self {
             client: Self::build_client(timeout, false),
+            timeout,
             allow_private_ips: false,
         }
     }
@@ -476,7 +520,7 @@ impl HttpWebhookChannel {
     /// Explicitly allow webhook delivery to private/loopback addresses (default: `false`).
     pub fn allow_private_ips(mut self, allow: bool) -> Self {
         self.allow_private_ips = allow;
-        self.client = Self::build_client(std::time::Duration::from_secs(10), allow);
+        self.client = Self::build_client(self.timeout, allow);
         self
     }
 
@@ -505,7 +549,7 @@ impl Default for HttpWebhookChannel {
 impl WebhookChannel for HttpWebhookChannel {
     async fn send(&self, webhook_url: &str, payload: Value) -> Result<()> {
         if !self.allow_private_ips {
-            syathir_core::proxy::validate_outbound_url_async(webhook_url).await?;
+            syathir_core::proxy::validate_outbound_url(webhook_url)?;
         }
 
         let response = self

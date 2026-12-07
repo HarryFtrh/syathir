@@ -92,7 +92,11 @@ pub fn parse_rfc7239_forwarded_strict(forwarded: &str) -> Option<Vec<IpAddr>> {
     for element in forwarded.split(',') {
         for param in element.split(';') {
             let param = param.trim();
-            if param.len() >= 4 && param[..4].eq_ignore_ascii_case("for=") {
+            if param
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|b| b.eq_ignore_ascii_case(b"for="))
+            {
                 let val = &param[4..];
                 let unquoted = val.trim().trim_matches('"');
                 let ip_str = if let Some(bracket_end) = unquoted.find(']') {
@@ -355,6 +359,7 @@ pub fn parse_and_validate_outbound_host(raw_url: &str) -> crate::Result<(String,
 
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if lower.is_empty()
+        || lower.contains('%')
         || lower == "localhost"
         || lower.ends_with(".localhost")
         || lower.ends_with(".local")

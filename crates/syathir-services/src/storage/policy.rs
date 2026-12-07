@@ -234,10 +234,15 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
             const MAX_WEBP_OUT: u64 = 25 * 1024 * 1024;
             let mut buf = Vec::new();
             if let Some(out) = stdout.take() {
-                out.take(MAX_WEBP_OUT)
+                out.take(MAX_WEBP_OUT + 1)
                     .read_to_end(&mut buf)
                     .await
                     .map_err(|e| SyathirError::Internal(format!("Failed reading cwebp stdout: {e}")))?;
+            }
+            if buf.len() > MAX_WEBP_OUT as usize {
+                return Err(SyathirError::Validation(
+                    "Converted WebP image exceeds maximum 25 MiB output size".into(),
+                ));
             }
             Ok::<Vec<u8>, SyathirError>(buf)
         };

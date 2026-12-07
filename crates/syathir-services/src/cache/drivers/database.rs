@@ -243,21 +243,47 @@ impl CacheDriver for DatabaseDriver {
         use syathir_orm::TransactionTrait;
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
         let now = current_timestamp_ms();
 
+        // Postgres & SQLite support atomic single-statement `DELETE ... RETURNING` (zero race window).
+        if matches!(
+            backend,
+            syathir_orm::DatabaseBackend::Postgres | syathir_orm::DatabaseBackend::Sqlite
+        ) {
+            let sql = if backend == syathir_orm::DatabaseBackend::Postgres {
+                format!("DELETE FROM {table} WHERE key = $1 RETURNING value, expiration_ms")
+            } else {
+                format!("DELETE FROM {table} WHERE key = ? RETURNING value, expiration_ms")
+            };
+            let row = self
+                .db
+                .query_one(Statement::from_sql_and_values(
+                    backend,
+                    &sql,
+                    [key.to_string().into()],
+                ))
+                .await
+                .map_err(|e| SyathirError::Database(format!("Database cache pull error: {e}")))?;
+
+            if let Some(r) = row {
+                let exp: i64 = r.try_get("", "expiration_ms").unwrap_or(0);
+                if exp > now {
+                    return Ok(r.try_get::<String>("", "value").ok());
+                }
+            }
+            return Ok(None);
+        }
+
+        // MySQL: lock row with `SELECT ... FOR UPDATE` inside a transaction and verify `rows_affected() > 0`.
         let tx = self
             .db
             .begin()
             .await
             .map_err(|e| SyathirError::Database(format!("Database cache pull tx begin error: {e}")))?;
 
-        let select_sql = if pg {
-            format!("SELECT value, expiration_ms FROM {table} WHERE key = $1 LIMIT 1")
-        } else {
-            format!("SELECT value, expiration_ms FROM {table} WHERE key = ? LIMIT 1")
-        };
-
+        let select_sql = format!(
+            "SELECT value, expiration_ms FROM {table} WHERE key = ? LIMIT 1 FOR UPDATE"
+        );
         let row = tx
             .query_one(Statement::from_sql_and_values(
                 backend,
@@ -267,22 +293,18 @@ impl CacheDriver for DatabaseDriver {
             .await
             .map_err(|e| SyathirError::Database(format!("Database cache pull select error: {e}")))?;
 
-        let del_sql = if pg {
-            format!("DELETE FROM {table} WHERE key = $1")
-        } else {
-            format!("DELETE FROM {table} WHERE key = ?")
-        };
-
+        let del_sql = format!("DELETE FROM {table} WHERE key = ?");
         let result = if let Some(r) = row {
-            tx.execute(Statement::from_sql_and_values(
-                backend,
-                &del_sql,
-                [key.to_string().into()],
-            ))
-            .await
-            .map_err(|e| SyathirError::Database(format!("Database cache pull delete error: {e}")))?;
+            let del_res = tx
+                .execute(Statement::from_sql_and_values(
+                    backend,
+                    &del_sql,
+                    [key.to_string().into()],
+                ))
+                .await
+                .map_err(|e| SyathirError::Database(format!("Database cache pull delete error: {e}")))?;
             let exp: i64 = r.try_get("", "expiration_ms").unwrap_or(0);
-            if exp > now {
+            if del_res.rows_affected() > 0 && exp > now {
                 r.try_get::<String>("", "value").ok()
             } else {
                 None
@@ -314,16 +336,17 @@ impl CacheDriver for DatabaseDriver {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
+        // Use `!` as ESCAPE character so SQLite, Postgres, and MySQL default mode all parse identically.
         let escaped = prefix
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_");
         let pattern = format!("{escaped}%");
 
         let sql = if pg {
-            format!("DELETE FROM {table} WHERE key LIKE $1 ESCAPE '\\'")
+            format!("DELETE FROM {table} WHERE key LIKE $1 ESCAPE '!'")
         } else {
-            format!("DELETE FROM {table} WHERE key LIKE ? ESCAPE '\\'")
+            format!("DELETE FROM {table} WHERE key LIKE ? ESCAPE '!'")
         };
 
         self.db
