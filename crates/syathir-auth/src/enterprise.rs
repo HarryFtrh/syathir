@@ -156,8 +156,10 @@ impl ImpersonationContext {
 }
 
 fn sign_purpose_token(purpose: &str, subject: &str, ttl_secs: u64, secret: &str) -> Result<String> {
-    let exp = chrono::Utc::now().timestamp() + ttl_secs as i64;
-    let payload = format!("{purpose}|{subject}|{exp}");
+    let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
+    let exp = chrono::Utc::now().timestamp().saturating_add(ttl_i64);
+    let encoded_subject = URL_SAFE_NO_PAD.encode(subject.as_bytes());
+    let payload = format!("{purpose}|{encoded_subject}|{exp}");
     let encoded_payload = URL_SAFE_NO_PAD.encode(payload.as_bytes());
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
         .map_err(|_| SyathirError::Config("Invalid signing secret".into()))?;
@@ -189,7 +191,7 @@ fn verify_purpose_token(purpose: &str, token: &str, secret: &str) -> Result<Stri
     let payload = String::from_utf8(raw).map_err(|_| SyathirError::Unauthorized)?;
     let mut parts = payload.splitn(3, '|');
     let tok_purpose = parts.next().ok_or(SyathirError::Unauthorized)?;
-    let subject = parts.next().ok_or(SyathirError::Unauthorized)?;
+    let encoded_subject = parts.next().ok_or(SyathirError::Unauthorized)?;
     let exp: i64 = parts
         .next()
         .and_then(|s| s.parse().ok())
@@ -198,7 +200,10 @@ fn verify_purpose_token(purpose: &str, token: &str, secret: &str) -> Result<Stri
     if tok_purpose != purpose || chrono::Utc::now().timestamp() > exp {
         return Err(SyathirError::Unauthorized);
     }
-    Ok(subject.to_string())
+    let subject_bytes = URL_SAFE_NO_PAD
+        .decode(encoded_subject)
+        .map_err(|_| SyathirError::Unauthorized)?;
+    String::from_utf8(subject_bytes).map_err(|_| SyathirError::Unauthorized)
 }
 
 /// Generate a time-limited, HMAC-signed passwordless magic-link token for `email`.

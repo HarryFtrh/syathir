@@ -832,6 +832,18 @@ impl<'a> QueryBuilder<'a> {
         self
     }
 
+    fn table_qualifier(&self) -> Result<String> {
+        let trimmed = self.table.trim();
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        let candidate = match parts.as_slice() {
+            [tbl] => *tbl,
+            [_, alias] => *alias,
+            [_, kw, alias] if kw.eq_ignore_ascii_case("AS") => *alias,
+            _ => trimmed,
+        };
+        validate_ident(candidate)
+    }
+
     /// Filter rows that have at least one related row in `related_table`
     /// (`EXISTS (SELECT 1 FROM related_table WHERE related_table.fk_col = table.owner_col)`).
     pub fn where_has(mut self, related_table: &str, fk_col: &str, owner_col: &str) -> Self {
@@ -839,12 +851,19 @@ impl<'a> QueryBuilder<'a> {
             validate_ident(related_table),
             validate_ident(fk_col),
             validate_ident(owner_col),
-            validate_ident(&self.table),
+            self.table_qualifier(),
         ) {
             self.wheres.push(WhereClause::Exists {
                 or: false,
                 negated: false,
                 subquery_sql: format!("SELECT 1 FROM {rt} WHERE {rt}.{fk} = {base}.{oc}"),
+                params: Vec::new(),
+            });
+        } else {
+            // Fail closed rather than silently dropping the filter on invalid identifiers.
+            self.wheres.push(WhereClause::Raw {
+                or: false,
+                sql: "1 = 0".to_string(),
                 params: Vec::new(),
             });
         }
@@ -858,12 +877,18 @@ impl<'a> QueryBuilder<'a> {
             validate_ident(related_table),
             validate_ident(fk_col),
             validate_ident(owner_col),
-            validate_ident(&self.table),
+            self.table_qualifier(),
         ) {
             self.wheres.push(WhereClause::Exists {
                 or: false,
                 negated: true,
                 subquery_sql: format!("SELECT 1 FROM {rt} WHERE {rt}.{fk} = {base}.{oc}"),
+                params: Vec::new(),
+            });
+        } else {
+            self.wheres.push(WhereClause::Raw {
+                or: false,
+                sql: "1 = 0".to_string(),
                 params: Vec::new(),
             });
         }

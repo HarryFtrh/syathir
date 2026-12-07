@@ -6,7 +6,6 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Credential algorithm parameter supported by browser WebAuthn.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,12 +66,12 @@ impl PasskeyRegistrationChallenge {
         user_email: impl Into<String>,
     ) -> Self {
         let mut random_bytes = [0u8; 32];
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        for (i, b) in random_bytes.iter_mut().enumerate() {
-            *b = ((now >> (i * 3)) ^ (i as u128 * 0x517cc1b727220a95)) as u8;
+        if getrandom::fill(&mut random_bytes).is_err() {
+            // Fallback only if OS CSPRNG is somehow unavailable
+            let fallback = uuid::Uuid::new_v4();
+            let fallback2 = uuid::Uuid::new_v4();
+            random_bytes[..16].copy_from_slice(fallback.as_bytes());
+            random_bytes[16..].copy_from_slice(fallback2.as_bytes());
         }
         let challenge = URL_SAFE_NO_PAD.encode(random_bytes);
         let email = user_email.into();
@@ -130,12 +129,11 @@ impl PasskeyAuthenticationChallenge {
     /// Create a new authentication challenge for logging in with a passkey.
     pub fn new(rp_id: impl Into<String>, allowed_credential_ids: &[String]) -> Self {
         let mut random_bytes = [0u8; 32];
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        for (i, b) in random_bytes.iter_mut().enumerate() {
-            *b = ((now >> (i * 3)) ^ (i as u128 * 0x9e3779b97f4a7c15)) as u8;
+        if getrandom::fill(&mut random_bytes).is_err() {
+            let fallback = uuid::Uuid::new_v4();
+            let fallback2 = uuid::Uuid::new_v4();
+            random_bytes[..16].copy_from_slice(fallback.as_bytes());
+            random_bytes[16..].copy_from_slice(fallback2.as_bytes());
         }
         let challenge = URL_SAFE_NO_PAD.encode(random_bytes);
 

@@ -292,7 +292,7 @@ impl<'a> QueryBuilder<'a> {
         }
         let mut vals = Vec::new();
         let mut idx = start_idx;
-        let mut combined: Vec<WhereClause> = Vec::with_capacity(self.global_scopes.len() + self.wheres.len());
+        let mut combined: Vec<WhereClause> = Vec::with_capacity(self.global_scopes.len() + 1);
         for gs in &self.global_scopes {
             combined.push(WhereClause::Op {
                 or: false,
@@ -301,7 +301,18 @@ impl<'a> QueryBuilder<'a> {
                 val: gs.value.clone(),
             });
         }
-        combined.extend(self.wheres.iter().cloned());
+        if !self.wheres.is_empty() {
+            if self.global_scopes.is_empty() {
+                combined.extend(self.wheres.iter().cloned());
+            } else {
+                // Always parenthesize caller-supplied WHERE clauses when global scopes are active
+                // so an `OR` condition can never bypass tenant/soft-delete global scope isolation.
+                combined.push(WhereClause::Group {
+                    or: false,
+                    clauses: self.wheres.clone(),
+                });
+            }
+        }
         let inner = Self::build_clauses(&combined, backend, &mut idx, &mut vals)?;
         Ok((format!(" WHERE {inner}"), vals))
     }

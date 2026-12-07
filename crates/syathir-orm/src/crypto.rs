@@ -93,9 +93,10 @@ pub fn blind_index(column_context: &str, plaintext: &str, secret: &str) -> Resul
     let normalized = plaintext.trim().to_ascii_lowercase();
     let mut mac = <HmacSha256 as Mac>::new_from_slice(secret.as_bytes())
         .map_err(|_| SyathirError::Config("Invalid blind index key".into()))?;
-    mac.update(b"syathir-bidx-v1:");
+    mac.update(b"syathir-bidx-v2:");
+    mac.update(&(column_context.len() as u64).to_be_bytes());
     mac.update(column_context.as_bytes());
-    mac.update(b":");
+    mac.update(&(normalized.len() as u64).to_be_bytes());
     mac.update(normalized.as_bytes());
     Ok(hex::encode(mac.finalize().into_bytes()))
 }

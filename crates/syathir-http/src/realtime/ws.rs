@@ -503,7 +503,8 @@ impl WebSocketHub {
 
         let mut delivered = 0;
         for sender in senders {
-            if sender.send(msg.clone()).await.is_ok() {
+            // Non-blocking try_send prevents a slow/stalled client from head-of-line blocking others.
+            if sender.try_send(msg.clone()).is_ok() {
                 delivered += 1;
             }
         }
@@ -519,7 +520,8 @@ impl WebSocketHub {
 
         let mut delivered = 0;
         for sender in senders {
-            if sender.send(msg.clone()).await.is_ok() {
+            // Non-blocking try_send prevents a slow/stalled client from head-of-line blocking others.
+            if sender.try_send(msg.clone()).is_ok() {
                 delivered += 1;
             }
         }

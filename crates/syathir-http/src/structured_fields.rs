@@ -104,11 +104,16 @@ impl SfDictionary {
     }
 
     pub fn insert(&mut self, key: impl Into<String>, value: SfValue) {
-        self.entries.push((key.into(), value));
+        let key = key.into();
+        if let Some(existing) = self.entries.iter_mut().find(|(k, _)| *k == key) {
+            existing.1 = value;
+        } else {
+            self.entries.push((key, value));
+        }
     }
 
     pub fn get(&self, key: &str) -> Option<&SfValue> {
-        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.entries.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
     pub fn serialize(&self) -> String {
@@ -181,11 +186,22 @@ impl<'a> SfParser<'a> {
         }
     }
 
-    pub fn parse_item(&mut self) -> Result<SfValue> {
+    fn parse_item_inner(&mut self) -> Result<SfValue> {
         self.skip_whitespace();
         let item = self.parse_bare_item()?;
         let parameters = self.parse_parameters()?;
         Ok(SfValue { item, parameters })
+    }
+
+    pub fn parse_item(&mut self) -> Result<SfValue> {
+        let val = self.parse_item_inner()?;
+        self.skip_whitespace();
+        if self.pos < self.input.len() {
+            return Err(SyathirError::Validation(
+                "Unexpected trailing characters in structured field item".into(),
+            ));
+        }
+        Ok(val)
     }
 
     fn parse_bare_item(&mut self) -> Result<SfItem> {
@@ -363,9 +379,21 @@ impl<'a> SfParser<'a> {
             self.skip_whitespace();
             if self.peek() == Some(',') {
                 self.pos += 1;
+                self.skip_whitespace();
+                if self.pos >= self.input.len() {
+                    return Err(SyathirError::Validation(
+                        "Trailing comma in structured field dictionary".into(),
+                    ));
+                }
             } else {
                 break;
             }
+        }
+        self.skip_whitespace();
+        if self.pos < self.input.len() {
+            return Err(SyathirError::Validation(
+                "Unexpected trailing characters in structured field dictionary".into(),
+            ));
         }
         Ok(dict)
     }
@@ -377,15 +405,27 @@ impl<'a> SfParser<'a> {
             if self.pos >= self.input.len() {
                 break;
             }
-            let item = self.parse_item()?;
+            let item = self.parse_item_inner()?;
             list.push(item);
 
             self.skip_whitespace();
             if self.peek() == Some(',') {
                 self.pos += 1;
+                self.skip_whitespace();
+                if self.pos >= self.input.len() {
+                    return Err(SyathirError::Validation(
+                        "Trailing comma in structured field list".into(),
+                    ));
+                }
             } else {
                 break;
             }
+        }
+        self.skip_whitespace();
+        if self.pos < self.input.len() {
+            return Err(SyathirError::Validation(
+                "Unexpected trailing characters in structured field list".into(),
+            ));
         }
         Ok(list)
     }

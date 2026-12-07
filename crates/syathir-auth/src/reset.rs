@@ -27,7 +27,7 @@ pub fn generate_reset_token_bound(
     secret: &str,
     expires_in_secs: u64,
 ) -> Result<String> {
-    let exp = chrono::Utc::now().timestamp() as u64 + expires_in_secs;
+    let exp = (chrono::Utc::now().timestamp().max(0) as u64).saturating_add(expires_in_secs);
     let email_hex = hex::encode(email);
     let payload = format!("{email_hex}.{exp}");
 

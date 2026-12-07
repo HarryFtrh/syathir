@@ -154,7 +154,7 @@ impl ByteRange {
         }
         match *self {
             ByteRange::FromTo(start, end) => {
-                if start >= total_len {
+                if start >= total_len || start > end {
                     None
                 } else {
                     Some((start, std::cmp::min(end, total_len - 1)))

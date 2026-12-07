@@ -45,12 +45,16 @@ impl CsvBuilder {
                 self.buf.push(',');
             }
             let raw = col.as_ref();
+            let trimmed = raw.trim_start_matches(' ');
             let safe = if self.neutralize_formulas
-                && raw
+                && (raw
                     .chars()
                     .next()
-                    .map(|c| matches!(c, '=' | '+' | '@' | '\t' | '\r'))
-                    .unwrap_or(false)
+                    .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r'))
+                    || trimmed
+                        .chars()
+                        .next()
+                        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r')))
             {
                 format!("'{raw}")
             } else {

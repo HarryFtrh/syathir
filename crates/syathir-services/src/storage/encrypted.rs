@@ -57,7 +57,7 @@ impl<D: Driver> EncryptedDisk<D> {
         &self.inner
     }
 
-    fn encrypt_bytes(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
+    fn encrypt_bytes(&self, path: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
         let mut nonce_bytes = [0u8; NONCE_LEN];
         getrandom::fill(&mut nonce_bytes)
             .map_err(|e| SyathirError::Internal(format!("CSPRNG failure: {e}")))?;
@@ -65,8 +65,12 @@ impl<D: Driver> EncryptedDisk<D> {
         let cipher = Aes256Gcm::new_from_slice(&self.key)
             .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
         let nonce = Nonce::from_slice(&nonce_bytes);
+        let payload = aes_gcm::aead::Payload {
+            msg: plaintext,
+            aad: path.as_bytes(),
+        };
         let ciphertext = cipher
-            .encrypt(nonce, plaintext)
+            .encrypt(nonce, payload)
             .map_err(|e| SyathirError::Internal(format!("Storage encryption failed: {e}")))?;
 
         let mut out = Vec::with_capacity(ENC_MAGIC.len() + NONCE_LEN + ciphertext.len());
@@ -76,7 +80,7 @@ impl<D: Driver> EncryptedDisk<D> {
         Ok(out)
     }
 
-    fn decrypt_bytes(&self, blob: &[u8]) -> Result<Vec<u8>> {
+    fn decrypt_bytes(&self, path: &str, blob: &[u8]) -> Result<Vec<u8>> {
         let min_len = ENC_MAGIC.len() + NONCE_LEN + 16;
         if blob.len() < min_len || &blob[..ENC_MAGIC.len()] != ENC_MAGIC {
             return Err(SyathirError::Internal(
@@ -88,22 +92,26 @@ impl<D: Driver> EncryptedDisk<D> {
         let nonce = Nonce::from_slice(&blob[nonce_start..ct_start]);
         let cipher = Aes256Gcm::new_from_slice(&self.key)
             .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
+        let payload = aes_gcm::aead::Payload {
+            msg: &blob[ct_start..],
+            aad: path.as_bytes(),
+        };
         cipher
-            .decrypt(nonce, &blob[ct_start..])
-            .map_err(|_| SyathirError::Internal("Storage decryption/authentication failed (wrong key or tampered data)".into()))
+            .decrypt(nonce, payload)
+            .map_err(|_| SyathirError::Internal("Storage decryption/authentication failed (wrong key, wrong path, or tampered data)".into()))
     }
 }
 
 #[async_trait]
 impl<D: Driver> Driver for EncryptedDisk<D> {
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        let encrypted = self.encrypt_bytes(bytes)?;
+        let encrypted = self.encrypt_bytes(path, bytes)?;
         self.inner.put(path, &encrypted).await
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
         let blob = self.inner.get(path).await?;
-        self.decrypt_bytes(&blob)
+        self.decrypt_bytes(path, &blob)
     }
 
     async fn delete(&self, path: &str) -> Result<()> {

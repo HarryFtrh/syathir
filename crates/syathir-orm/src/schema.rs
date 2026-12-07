@@ -112,7 +112,7 @@ impl ColumnDef {
 
     /// Set a safely single-quoted string literal default (e.g. `"DRAFT"` → `'DRAFT'`).
     pub fn default_str(&mut self, value: &str) -> &mut Self {
-        let escaped = value.replace('\'', "''");
+        let escaped = value.replace('\\', "\\\\").replace('\'', "''");
         self.default_expr = Some(format!("'{escaped}'"));
         self
     }

@@ -22,7 +22,7 @@ impl CursorQuery {
 
     /// Returns `clamped_limit + 1` so callers can detect `has_more` without a `COUNT(*)` scan.
     pub fn fetch_limit(&self, default_limit: i64, max_limit: i64) -> i64 {
-        self.clamped_limit(default_limit, max_limit) + 1
+        self.clamped_limit(default_limit, max_limit).saturating_add(1)
     }
 
     /// Returns `Some((cursor_date, cursor_id))` when both cursor fields are present and non-empty.

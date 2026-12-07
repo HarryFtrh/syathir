@@ -449,9 +449,16 @@ pub async fn broadcasting_auth_handler(
     }
 
     let socket = payload.socket_id.as_deref().unwrap_or("default");
-    let sig = format!("{}:{}", payload.channel_name, socket);
+    let secret = std::env::var("APP_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "syathir-dev-broadcast-secret".to_string());
+    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(secret.as_bytes())
+        .expect("HMAC accepts any key length");
+    hmac::Mac::update(&mut mac, format!("{socket}:{}", payload.channel_name).as_bytes());
+    let sig_hex = hex::encode(hmac::Mac::finalize(mac).into_bytes());
     let resp = BroadcastAuthResponse {
-        auth: format!("auth_{sig}"),
+        auth: format!("{socket}:{sig_hex}"),
         channel_data: None,
     };
 

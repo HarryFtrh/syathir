@@ -123,7 +123,7 @@ pub fn compute_hmac_signature(path: &str, expires: u64, secret: &str) -> String 
         Ok(m) => m,
         Err(_) => return String::new(),
     };
-    mac.update(format!("{path}:{expires}").as_bytes());
+    mac.update(format!("download:{path}:{expires}").as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
 
@@ -157,7 +157,7 @@ pub fn verify_temporary_url(path: &str, expires: u64, signature: &str, secret: &
     let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else {
         return false;
     };
-    mac.update(format!("{path}:{expires}").as_bytes());
+    mac.update(format!("download:{path}:{expires}").as_bytes());
     // Constant-time comparison to prevent timing attacks.
     mac.verify_slice(&sig_bytes).is_ok()
 }
@@ -184,9 +184,19 @@ pub fn verify_temporary_upload_url(path: &str, expires: u64, signature: &str, se
 }
 
 fn validate_relative_path(path: &str) -> Result<&str> {
-    if path.contains('\0') {
+    if path.is_empty() {
+        return Err(SyathirError::Validation(
+            "Storage path cannot be empty".to_string(),
+        ));
+    }
+    if path.chars().any(|c| c.is_control()) {
         return Err(SyathirError::Validation(format!(
-            "Null byte detected in storage path '{path}'"
+            "Control character detected in storage path '{path}'"
+        )));
+    }
+    if path.starts_with('/') || path.starts_with('\\') {
+        return Err(SyathirError::Validation(format!(
+            "Absolute path is forbidden in storage path '{path}'"
         )));
     }
     // Reject Windows 8.3 short-name aliases (e.g. env~1, git~1) to prevent disclosure of protected files
@@ -195,25 +205,22 @@ fn validate_relative_path(path: &str) -> Result<&str> {
             "Windows 8.3 short-name alias pattern '~' is forbidden in storage path '{path}'"
         )));
     }
-    let clean = path.trim_start_matches(['/', '\\']);
-    if clean.is_empty() {
-        return Err(SyathirError::Validation(
-            "Storage path cannot be empty".to_string(),
-        ));
+    if path.contains('?') || path.contains('#') {
+        return Err(SyathirError::Validation(format!(
+            "URL query or fragment character is forbidden in storage path '{path}'"
+        )));
     }
-    for segment in clean.split(['/', '\\']) {
-        if segment == ".." {
-            return Err(SyathirError::Validation(format!(
-                "Path traversal attempt detected in storage path '{path}'"
-            )));
-        }
+    if path.contains("..") {
+        return Err(SyathirError::Validation(format!(
+            "Path traversal attempt detected in storage path '{path}'"
+        )));
     }
-    let rel = Path::new(clean);
+    let rel = Path::new(path);
     for c in rel.components() {
         match c {
-            std::path::Component::ParentDir => {
+            std::path::Component::ParentDir | std::path::Component::CurDir => {
                 return Err(SyathirError::Validation(format!(
-                    "Path traversal attempt detected in storage path '{path}'"
+                    "Path traversal or relative segment detected in storage path '{path}'"
                 )));
             }
             std::path::Component::RootDir | std::path::Component::Prefix(_) => {
@@ -224,7 +231,7 @@ fn validate_relative_path(path: &str) -> Result<&str> {
             _ => {}
         }
     }
-    Ok(clean)
+    Ok(path)
 }
 
 pub struct LocalDisk {
@@ -262,6 +269,45 @@ impl LocalDisk {
         let clean = Self::validate_relative_path(path)?;
         Ok(self.root.join(clean))
     }
+
+    /// Ensure an existing target path (and any symlinks in its chain) stays strictly inside `self.root`.
+    async fn ensure_within_root(&self, full: &Path) -> Result<()> {
+        let canon_root = fs::canonicalize(&self.root).await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                SyathirError::NotFound("Storage root does not exist".into())
+            } else {
+                SyathirError::Io(e)
+            }
+        })?;
+        // Check symlink metadata first so dangling symlinks are also rejected.
+        if let Ok(meta) = fs::symlink_metadata(full).await {
+            if meta.file_type().is_symlink() {
+                let target = fs::canonicalize(full).await.map_err(|_| {
+                    SyathirError::Validation("Symlink escape detected in storage path".into())
+                })?;
+                if !target.starts_with(&canon_root) {
+                    return Err(SyathirError::Validation(
+                        "Symlink escape detected in storage path".into(),
+                    ));
+                }
+            }
+        }
+        if let Ok(canon_full) = fs::canonicalize(full).await {
+            if !canon_full.starts_with(&canon_root) {
+                return Err(SyathirError::Validation(
+                    "Symlink escape detected in storage path".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn resolve_secret(&self) -> Result<String> {
+        if let Some(ref s) = self.secret_key {
+            return Ok(s.clone());
+        }
+        resolve_storage_secret()
+    }
 }
 
 #[async_trait]
@@ -271,12 +317,14 @@ impl Driver for LocalDisk {
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent).await?;
         }
+        self.ensure_within_root(&full).await?;
         fs::write(full, bytes).await?;
         Ok(())
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>> {
         let full = self.resolve(path)?;
+        self.ensure_within_root(&full).await?;
         match fs::read(full).await {
             Ok(bytes) => Ok(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -288,6 +336,7 @@ impl Driver for LocalDisk {
 
     async fn delete(&self, path: &str) -> Result<()> {
         let full = self.resolve(path)?;
+        self.ensure_within_root(&full).await?;
         match fs::remove_file(full).await {
             Ok(_) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -297,6 +346,11 @@ impl Driver for LocalDisk {
 
     async fn exists(&self, path: &str) -> Result<bool> {
         let full = self.resolve(path)?;
+        if let Err(SyathirError::NotFound(_)) = self.ensure_within_root(&full).await {
+            return Ok(false);
+        } else {
+            self.ensure_within_root(&full).await?;
+        }
         match fs::try_exists(full).await {
             Ok(exists) => Ok(exists),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -313,6 +367,7 @@ impl Driver for LocalDisk {
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent).await?;
         }
+        self.ensure_within_root(&full).await?;
         let mut file = fs::File::create(&full).await?;
         tokio::io::copy(&mut reader, &mut file).await?;
         tokio::io::AsyncWriteExt::flush(&mut file).await?;
@@ -324,6 +379,7 @@ impl Driver for LocalDisk {
         path: &str,
     ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
         let full = self.resolve(path)?;
+        self.ensure_within_root(&full).await?;
         match fs::File::open(full).await {
             Ok(file) => Ok(Box::new(file)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -335,6 +391,7 @@ impl Driver for LocalDisk {
 
     async fn size(&self, path: &str) -> Result<u64> {
         let full = self.resolve(path)?;
+        self.ensure_within_root(&full).await?;
         match fs::metadata(full).await {
             Ok(meta) => Ok(meta.len()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -353,13 +410,9 @@ impl Driver for LocalDisk {
         let clean = Self::validate_relative_path(path)?;
         let expires = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() + expires_in.as_secs())
+            .map(|d| d.as_secs().saturating_add(expires_in.as_secs()))
             .unwrap_or(0);
-        let secret = self
-            .secret_key
-            .clone()
-            .or_else(|| std::env::var("APP_KEY").ok())
-            .unwrap_or_else(|| "syathir-temporary-url-secret".to_string());
+        let secret = self.resolve_secret().await?;
         let signature = compute_hmac_signature(clean, expires, &secret);
         Ok(format!("{}/{}?expires={expires}&signature={signature}", self.base_url, clean))
     }
@@ -368,13 +421,9 @@ impl Driver for LocalDisk {
         let clean = Self::validate_relative_path(path)?;
         let expires = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() + expires_in.as_secs())
+            .map(|d| d.as_secs().saturating_add(expires_in.as_secs()))
             .unwrap_or(0);
-        let secret = self
-            .secret_key
-            .clone()
-            .or_else(|| std::env::var("APP_KEY").ok())
-            .unwrap_or_else(|| "syathir-temporary-url-secret".to_string());
+        let secret = self.resolve_secret().await?;
         let signature = compute_hmac_upload_signature(clean, expires, &secret);
         Ok(format!("{}/upload/{}?expires={expires}&signature={signature}", self.base_url, clean))
     }
