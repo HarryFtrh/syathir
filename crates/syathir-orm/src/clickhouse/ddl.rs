@@ -27,9 +27,65 @@ fn sanitize_partition_expr(expr: &str) -> String {
     sanitize_identifier(trimmed)
 }
 
+fn is_allowed_clickhouse_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "UInt8"
+            | "UInt16"
+            | "UInt32"
+            | "UInt64"
+            | "UInt128"
+            | "UInt256"
+            | "Int8"
+            | "Int16"
+            | "Int32"
+            | "Int64"
+            | "Int128"
+            | "Int256"
+            | "Float32"
+            | "Float64"
+            | "Decimal"
+            | "Decimal32"
+            | "Decimal64"
+            | "Decimal128"
+            | "Decimal256"
+            | "Bool"
+            | "Boolean"
+            | "String"
+            | "FixedString"
+            | "UUID"
+            | "Date"
+            | "Date32"
+            | "DateTime"
+            | "DateTime64"
+            | "IPv4"
+            | "IPv6"
+            | "JSON"
+            | "Nullable"
+            | "LowCardinality"
+            | "Array"
+            | "Map"
+            | "Tuple"
+    )
+}
+
+fn is_safe_timezone_literal(s: &str) -> bool {
+    if let Some(inner) = s.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+        !inner.is_empty()
+            && inner.len() <= 64
+            && inner
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+' | ':'))
+    } else {
+        false
+    }
+}
+
 /// Strictly validate a ClickHouse column type expression (e.g. `UInt64`, `String`,
-/// `Nullable(DateTime64(3))`, `Decimal(18, 2)`, `Array(LowCardinality(String))`).
-/// Rejects quotes, semicolons, comments, and arbitrary SQL keywords; falls back to `"String"`.
+/// `Nullable(DateTime64(3, 'UTC'))`, `DateTime('Asia/Jakarta')`, `Decimal(18, 2)`,
+/// `Array(LowCardinality(String))`).
+/// Rejects arbitrary SQL keywords (`DEFAULT(...)`, `MATERIALIZED(...)`, `ALIAS(...)`),
+/// comments, semicolons, and unbalanced parens; falls back to `"String"`.
 fn is_valid_clickhouse_type(expr: &str, depth: usize) -> bool {
     if depth > 4 {
         return false;
@@ -38,11 +94,15 @@ fn is_valid_clickhouse_type(expr: &str, depth: usize) -> bool {
     if s.is_empty() || s.len() > 128 {
         return false;
     }
-    // Simple identifier or unsigned integer parameter (e.g. `UInt64`, `String`, `18`, `3`)
-    if s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    // Inside parameterized types, allow unsigned integer precision (e.g. `3`, `18`) or safe timezone literal (`'UTC'`)
+    if depth > 0 && (s.chars().all(|c| c.is_ascii_digit()) || is_safe_timezone_literal(s)) {
         return true;
     }
-    // Parameterized type: `TypeName(arg1, arg2, ...)`
+    // Plain whitelisted type name (e.g. `UInt64`, `String`, `DateTime`)
+    if !s.contains('(') {
+        return is_allowed_clickhouse_type_name(s);
+    }
+    // Parameterized type: `WhitelistedTypeName(arg1, arg2, ...)`
     let Some(open) = s.find('(') else {
         return false;
     };
@@ -50,17 +110,13 @@ fn is_valid_clickhouse_type(expr: &str, depth: usize) -> bool {
         return false;
     }
     let name = &s[..open];
-    if name.is_empty()
-        || !name.starts_with(|c: char| c.is_ascii_alphabetic())
-        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    if !is_allowed_clickhouse_type_name(name) {
         return false;
     }
     let inner = &s[open + 1..s.len() - 1];
     if inner.trim().is_empty() {
         return false;
     }
-    // Split top-level comma-separated arguments respecting nested parentheses
     let mut paren_depth = 0usize;
     let mut start = 0usize;
     for (idx, ch) in inner.char_indices() {

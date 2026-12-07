@@ -136,22 +136,25 @@ impl IdempotencyStore {
         None
     }
 
-    /// Try to acquire an in-flight processing lock for the given idempotency key.
-    /// Prunes expired entries and returns `true` if lock acquired, `false` if active
-    /// or if the store is full of active in-flight `Processing` locks (never evicts `Processing`).
-    pub async fn acquire(&self, key: &str) -> bool {
+    /// Atomically look up an existing non-expired record OR acquire a new `Processing` lock
+    /// under a single write lock (eliminates the `get()` -> `acquire()` TOCTOU race).
+    ///
+    /// Returns:
+    /// - `Ok(None)` — lock acquired; caller should execute the handler and call `complete()`.
+    /// - `Ok(Some(record))` — existing `Processing` or `Completed` record found.
+    /// - `Err(())` — store is completely full of active `Processing` locks (fail closed).
+    pub async fn get_or_acquire(&self, key: &str) -> Result<Option<IdempotencyRecord>, ()> {
         let mut state = self.inner.write().await;
         let now = std::time::Instant::now();
         state.prune_expired(self.ttl);
 
-        if state.records.contains_key(key) {
-            return false;
+        if let Some(existing) = state.records.get(key) {
+            return Ok(Some(existing.record.clone()));
         }
 
         while state.records.len() >= MAX_IDEMPOTENCY_ENTRIES {
             if !state.evict_oldest_completed() {
-                // All slots are occupied by in-flight Processing locks: fail closed rather than double-execute.
-                return false;
+                return Err(());
             }
         }
 
@@ -162,7 +165,14 @@ impl IdempotencyStore {
                 created_at: now,
             },
         );
-        true
+        Ok(None)
+    }
+
+    /// Try to acquire an in-flight processing lock for the given idempotency key.
+    /// Prunes expired entries and returns `true` if lock acquired, `false` if active
+    /// or if the store is full of active in-flight `Processing` locks (never evicts `Processing`).
+    pub async fn acquire(&self, key: &str) -> bool {
+        matches!(self.get_or_acquire(key).await, Ok(None))
     }
 
     /// Save the finished response for a key while enforcing the total-byte memory cap.
@@ -358,64 +368,45 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
 
     let req = axum::extract::Request::from_parts(req_parts, axum::body::Body::from(req_body_bytes));
 
-    // Check existing state
-    if let Some(existing) = store.get(&scoped_key).await {
-        match existing {
-            IdempotencyRecord::Processing => {
-                // In flight: return 409 Conflict with RFC 9457 Problem Details
-                let mut resp = crate::problem::ProblemDetails::new(StatusCode::CONFLICT, "Conflict")
-                    .detail("A request with this Idempotency-Key is currently being processed.")
-                    .into_response();
-                resp.headers_mut().insert(
-                    "idempotency-status",
-                    HeaderValue::from_static("processing"),
-                );
-                resp.headers_mut().insert(
-                    "X-Idempotency-Status",
-                    HeaderValue::from_static("processing"),
-                );
-                return resp;
-            }
-            IdempotencyRecord::Completed {
-                status_code,
-                headers,
-                body,
-            } => {
-                // Replay cached response
-                let status =
-                    StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                let mut resp = (status, body).into_response();
-                for (name, val) in headers {
-                    if let (Ok(hname), Ok(hval)) = (
-                        HeaderName::from_bytes(name.as_bytes()),
-                        HeaderValue::from_str(&val),
-                    ) {
-                        resp.headers_mut().append(hname, hval);
-                    }
-                }
-                resp.headers_mut()
-                    .insert("idempotency-status", HeaderValue::from_static("cached"));
-                resp.headers_mut()
-                    .insert("X-Idempotency-Status", HeaderValue::from_static("cached"));
-                return resp;
-            }
+    // Atomically check existing record or acquire Processing lock under a single write lock.
+    match store.get_or_acquire(&scoped_key).await {
+        Ok(None) => {}
+        Ok(Some(IdempotencyRecord::Processing)) | Err(()) => {
+            let mut resp = crate::problem::ProblemDetails::new(StatusCode::CONFLICT, "Conflict")
+                .detail("A request with this Idempotency-Key is currently being processed.")
+                .into_response();
+            resp.headers_mut().insert(
+                "idempotency-status",
+                HeaderValue::from_static("processing"),
+            );
+            resp.headers_mut().insert(
+                "X-Idempotency-Status",
+                HeaderValue::from_static("processing"),
+            );
+            return resp;
         }
-    }
-
-    // Try to acquire the processing lock
-    if !store.acquire(&scoped_key).await {
-        let mut resp = crate::problem::ProblemDetails::new(StatusCode::CONFLICT, "Conflict")
-            .detail("A request with this Idempotency-Key is already in progress.")
-            .into_response();
-        resp.headers_mut().insert(
-            "idempotency-status",
-            HeaderValue::from_static("processing"),
-        );
-        resp.headers_mut().insert(
-            "X-Idempotency-Status",
-            HeaderValue::from_static("processing"),
-        );
-        return resp;
+        Ok(Some(IdempotencyRecord::Completed {
+            status_code,
+            headers,
+            body,
+        })) => {
+            let status =
+                StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let mut resp = (status, body).into_response();
+            for (name, val) in headers {
+                if let (Ok(hname), Ok(hval)) = (
+                    HeaderName::from_bytes(name.as_bytes()),
+                    HeaderValue::from_str(&val),
+                ) {
+                    resp.headers_mut().append(hname, hval);
+                }
+            }
+            resp.headers_mut()
+                .insert("idempotency-status", HeaderValue::from_static("cached"));
+            resp.headers_mut()
+                .insert("X-Idempotency-Status", HeaderValue::from_static("cached"));
+            return resp;
+        }
     }
 
     let mut lock_guard = IdempotencyProcessingGuard {

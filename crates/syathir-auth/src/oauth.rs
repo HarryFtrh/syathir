@@ -7,7 +7,7 @@ use serde_json::Value;
 use syathir_core::{Result, SyathirError};
 
 /// Standardized social user profile returned after OAuth2 token exchange.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SocialUser {
     pub id: String,
     pub name: Option<String>,
@@ -15,6 +15,19 @@ pub struct SocialUser {
     pub avatar_url: Option<String>,
     pub token: String,
     pub raw: Value,
+}
+
+impl std::fmt::Debug for SocialUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SocialUser")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("email", &self.email)
+            .field("avatar_url", &self.avatar_url)
+            .field("token", &"[REDACTED]")
+            .field("raw", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Supported social authentication providers.
@@ -338,7 +351,7 @@ impl OAuth {
             .map_err(|e| SyathirError::Internal(format!("OAuth2 token exchange network error: {}", e.without_url())))?
             .json::<Value>()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse token response JSON: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Failed to parse token response JSON: {}", e.without_url())))?;
 
         let access_token = token_resp["access_token"]
             .as_str()
@@ -353,7 +366,7 @@ impl OAuth {
             .map_err(|e| SyathirError::Internal(format!("OAuth2 userinfo fetch error: {}", e.without_url())))?
             .json::<Value>()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse userinfo JSON: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Failed to parse userinfo JSON: {}", e.without_url())))?;
 
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
@@ -407,7 +420,7 @@ impl OAuth {
             .map_err(|e| SyathirError::Internal(format!("Google token exchange network error: {}", e.without_url())))?
             .json::<Value>()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse Google token JSON: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Failed to parse Google token JSON: {}", e.without_url())))?;
 
         let access_token = token_resp["access_token"]
             .as_str()
@@ -422,7 +435,7 @@ impl OAuth {
             .map_err(|e| SyathirError::Internal(format!("Google profile fetch error: {}", e.without_url())))?
             .json::<Value>()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse Google profile JSON: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Failed to parse Google profile JSON: {}", e.without_url())))?;
 
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
@@ -470,7 +483,7 @@ impl OAuth {
             .map_err(|e| SyathirError::Internal(format!("GitHub token exchange network error: {}", e.without_url())))?
             .json::<Value>()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse GitHub token JSON: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Failed to parse GitHub token JSON: {}", e.without_url())))?;
 
         let access_token = token_resp["access_token"]
             .as_str()
@@ -486,7 +499,7 @@ impl OAuth {
             .map_err(|e| SyathirError::Internal(format!("GitHub profile fetch error: {}", e.without_url())))?
             .json::<Value>()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Failed to parse GitHub profile JSON: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Failed to parse GitHub profile JSON: {}", e.without_url())))?;
 
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());

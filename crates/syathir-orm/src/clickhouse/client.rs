@@ -114,16 +114,17 @@ impl ClickHouseClient {
     pub async fn flush(&self) -> syathir_core::Result<usize> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let batches = self.drain_batches().await;
-        if batches.is_empty() {
-            return Ok(0);
-        }
-
-        let is_https = self.config.url.starts_with("https://");
+        // Validate transport scheme BEFORE draining batches so buffered rows are never lost on config error.
+        let is_https = self.config.url.trim().to_ascii_lowercase().starts_with("https://");
         if is_https {
             return Err(syathir_core::SyathirError::Config(
                 "ClickHouse raw TCP client does not implement TLS for https:// URLs (would send X-ClickHouse-Key in plaintext). Use an internal http:// endpoint or a local TLS-terminating proxy.".into(),
             ));
+        }
+
+        let batches = self.drain_batches().await;
+        if batches.is_empty() {
+            return Ok(0);
         }
         let raw_host_port = self
             .config

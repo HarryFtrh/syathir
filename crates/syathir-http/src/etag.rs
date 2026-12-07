@@ -127,13 +127,18 @@ pub async fn etag_middleware(req: Request, next: Next) -> Response {
                 total_len += chunk.len();
                 buffered_chunks.push(chunk);
             }
-            Err(_) => {
+            Err(e) => {
+                if buffered_chunks.is_empty() {
+                    return (StatusCode::BAD_GATEWAY, "Upstream response stream error")
+                        .into_response();
+                }
                 let prefix = futures_util::stream::iter(
                     buffered_chunks
                         .into_iter()
                         .map(Ok::<Bytes, axum::Error>),
                 );
-                let combined = prefix.chain(stream);
+                let tail_err = futures_util::stream::once(async move { Err(e) });
+                let combined = prefix.chain(tail_err);
                 return Response::from_parts(parts, Body::from_stream(combined));
             }
         }
