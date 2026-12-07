@@ -109,7 +109,7 @@ debug = 0
 debug = false
 
 [profile.release]
-opt-level = "z"
+opt-level = 3
 strip = "symbols"
 lto = "thin"
 codegen-units = 1
