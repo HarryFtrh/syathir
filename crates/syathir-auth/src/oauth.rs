@@ -53,8 +53,46 @@ impl std::fmt::Debug for OAuth {
     }
 }
 
+#[cfg(feature = "oauth")]
+struct SafeOAuthDnsResolver;
+
+#[cfg(feature = "oauth")]
+impl reqwest::dns::Resolve for SafeOAuthDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+            let mut safe_addrs: Vec<std::net::SocketAddr> = Vec::new();
+            for sock in addrs {
+                if syathir_core::proxy::is_private_or_reserved_ip(&sock.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "SSRF protection: OAuth endpoint '{host}' resolved to private/reserved IP '{}'",
+                            sock.ip()
+                        ),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                safe_addrs.push(sock);
+            }
+            if safe_addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::AddrNotAvailable,
+                    format!("SSRF protection: OAuth endpoint '{host}' resolved to no addresses"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(safe_addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 impl OAuth {
     /// Construct a new `OAuth` instance for the given provider.
+    ///
+    /// Uses connection-time SSRF DNS validation and disables HTTP redirects so OAuth2
+    /// `client_secret` and `access_token` credentials are never leaked to redirect targets.
     pub fn new(
         provider: SocialProvider,
         client_id: impl Into<String>,
@@ -65,6 +103,8 @@ impl OAuth {
         #[cfg(feature = "oauth")]
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
+            .dns_resolver(std::sync::Arc::new(SafeOAuthDnsResolver))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -82,6 +122,16 @@ impl OAuth {
     /// Generate a cryptographically random CSRF `state` token for OAuth2 authorization redirects.
     pub fn generate_state() -> String {
         crate::token::generate_secure_token()
+    }
+
+    /// Generate an RFC 7636 PKCE `(code_verifier, code_challenge)` pair using `S256` (SHA-256 + base64url).
+    pub fn generate_pkce() -> (String, String) {
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        let verifier = crate::token::generate_secure_token();
+        let digest = Sha256::digest(verifier.as_bytes());
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
+        (verifier, challenge)
     }
 
     /// Verify the returned OAuth2 `state` parameter against the expected session state using constant-time comparison.
@@ -211,19 +261,52 @@ impl OAuth {
         }
     }
 
+    /// Generate authorization redirect URL with RFC 7636 PKCE (`S256`) challenge.
+    pub fn redirect_url_with_pkce(&self, state: &str, code_challenge: &str) -> String {
+        let base = self.redirect_url(state);
+        format!(
+            "{base}&code_challenge={}&code_challenge_method=S256",
+            urlencoding::encode(code_challenge)
+        )
+    }
+
     /// Exchange authorization `code` for an access token and fetch user profile.
     #[cfg(feature = "oauth")]
     pub async fn user_from_code(&self, code: &str) -> Result<SocialUser> {
+        self.user_from_code_internal(code, None).await
+    }
+
+    /// Exchange authorization `code` with RFC 7636 PKCE `code_verifier` and fetch user profile.
+    #[cfg(feature = "oauth")]
+    pub async fn user_from_code_with_pkce(
+        &self,
+        code: &str,
+        code_verifier: &str,
+    ) -> Result<SocialUser> {
+        self.user_from_code_internal(code, Some(code_verifier)).await
+    }
+
+    #[cfg(feature = "oauth")]
+    async fn user_from_code_internal(
+        &self,
+        code: &str,
+        code_verifier: Option<&str>,
+    ) -> Result<SocialUser> {
         let http = &self.client;
 
         match self.provider {
-            SocialProvider::Google => self.fetch_google_user(http, code).await,
-            SocialProvider::GitHub => self.fetch_github_user(http, code).await,
+            SocialProvider::Google => self.fetch_google_user(http, code, code_verifier).await,
+            SocialProvider::GitHub => self.fetch_github_user(http, code, code_verifier).await,
             SocialProvider::Custom {
                 ref token_url,
                 ref userinfo_url,
                 ..
-            } => self.fetch_custom_user(http, code, token_url, userinfo_url).await,
+            } => {
+                syathir_core::proxy::validate_outbound_url(token_url)?;
+                syathir_core::proxy::validate_outbound_url(userinfo_url)?;
+                self.fetch_custom_user(http, code, code_verifier, token_url, userinfo_url)
+                    .await
+            }
         }
     }
 
@@ -232,23 +315,27 @@ impl OAuth {
         &self,
         http: &reqwest::Client,
         code: &str,
+        code_verifier: Option<&str>,
         token_url: &str,
         userinfo_url: &str,
     ) -> Result<SocialUser> {
-        let params = [
+        let mut params = vec![
             ("code", code),
             ("client_id", &self.client_id),
             ("client_secret", &self.client_secret),
             ("redirect_uri", &self.redirect_uri),
             ("grant_type", "authorization_code"),
         ];
+        if let Some(verifier) = code_verifier {
+            params.push(("code_verifier", verifier));
+        }
 
         let token_resp = http
             .post(token_url)
             .form(&params)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("OAuth2 token exchange network error: {e}")))?
+            .map_err(|e| SyathirError::Internal(format!("OAuth2 token exchange network error: {}", e.without_url())))?
             .json::<Value>()
             .await
             .map_err(|e| SyathirError::Internal(format!("Failed to parse token response JSON: {e}")))?;
@@ -263,14 +350,22 @@ impl OAuth {
             .bearer_auth(&access_token)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("OAuth2 userinfo fetch error: {e}")))?
+            .map_err(|e| SyathirError::Internal(format!("OAuth2 userinfo fetch error: {}", e.without_url())))?
             .json::<Value>()
             .await
             .map_err(|e| SyathirError::Internal(format!("Failed to parse userinfo JSON: {e}")))?;
 
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
-        let email = profile["email"].as_str().map(|s| s.to_string());
+        // Only trust verified emails from custom OIDC/OAuth2 providers to prevent account takeover.
+        let email = if profile["email_verified"].as_bool() == Some(true) {
+            profile["email"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        } else {
+            None
+        };
         let avatar_url = profile["picture"]
             .as_str()
             .or_else(|| profile["avatar_url"].as_str())
@@ -287,21 +382,29 @@ impl OAuth {
     }
 
     #[cfg(feature = "oauth")]
-    async fn fetch_google_user(&self, http: &reqwest::Client, code: &str) -> Result<SocialUser> {
-        let params = [
+    async fn fetch_google_user(
+        &self,
+        http: &reqwest::Client,
+        code: &str,
+        code_verifier: Option<&str>,
+    ) -> Result<SocialUser> {
+        let mut params = vec![
             ("code", code),
             ("client_id", &self.client_id),
             ("client_secret", &self.client_secret),
             ("redirect_uri", &self.redirect_uri),
             ("grant_type", "authorization_code"),
         ];
+        if let Some(verifier) = code_verifier {
+            params.push(("code_verifier", verifier));
+        }
 
         let token_resp = http
             .post("https://oauth2.googleapis.com/token")
             .form(&params)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Google token exchange network error: {e}")))?
+            .map_err(|e| SyathirError::Internal(format!("Google token exchange network error: {}", e.without_url())))?
             .json::<Value>()
             .await
             .map_err(|e| SyathirError::Internal(format!("Failed to parse Google token JSON: {e}")))?;
@@ -316,7 +419,7 @@ impl OAuth {
             .bearer_auth(&access_token)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Google profile fetch error: {e}")))?
+            .map_err(|e| SyathirError::Internal(format!("Google profile fetch error: {}", e.without_url())))?
             .json::<Value>()
             .await
             .map_err(|e| SyathirError::Internal(format!("Failed to parse Google profile JSON: {e}")))?;
@@ -342,13 +445,21 @@ impl OAuth {
     }
 
     #[cfg(feature = "oauth")]
-    async fn fetch_github_user(&self, http: &reqwest::Client, code: &str) -> Result<SocialUser> {
-        let params = [
+    async fn fetch_github_user(
+        &self,
+        http: &reqwest::Client,
+        code: &str,
+        code_verifier: Option<&str>,
+    ) -> Result<SocialUser> {
+        let mut params = vec![
             ("code", code),
             ("client_id", &self.client_id),
             ("client_secret", &self.client_secret),
             ("redirect_uri", &self.redirect_uri),
         ];
+        if let Some(verifier) = code_verifier {
+            params.push(("code_verifier", verifier));
+        }
 
         let token_resp = http
             .post("https://github.com/login/oauth/access_token")
@@ -356,7 +467,7 @@ impl OAuth {
             .form(&params)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("GitHub token exchange network error: {e}")))?
+            .map_err(|e| SyathirError::Internal(format!("GitHub token exchange network error: {}", e.without_url())))?
             .json::<Value>()
             .await
             .map_err(|e| SyathirError::Internal(format!("Failed to parse GitHub token JSON: {e}")))?;
@@ -372,43 +483,40 @@ impl OAuth {
             .bearer_auth(&access_token)
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("GitHub profile fetch error: {e}")))?
+            .map_err(|e| SyathirError::Internal(format!("GitHub profile fetch error: {}", e.without_url())))?
             .json::<Value>()
             .await
             .map_err(|e| SyathirError::Internal(format!("Failed to parse GitHub profile JSON: {e}")))?;
 
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
-        let mut email = profile["email"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string());
 
-        if email.is_none() {
-            if let Ok(resp) = http
-                .get("https://api.github.com/user/emails")
-                .header("User-Agent", "Syathir-OAuth")
-                .header("Accept", "application/json")
-                .bearer_auth(&access_token)
-                .send()
-                .await
-            {
-                if let Ok(emails) = resp.json::<Vec<Value>>().await {
-                    email = emails
-                        .iter()
-                        .find(|e| {
-                            e["primary"].as_bool().unwrap_or(false)
-                                && e["verified"].as_bool().unwrap_or(false)
-                        })
-                        .or_else(|| {
-                            emails
-                                .iter()
-                                .find(|e| e["verified"].as_bool().unwrap_or(false))
-                        })
-                        .and_then(|e| e["email"].as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string());
-                }
+        // Always verify GitHub email via `/user/emails` (`verified == true`) instead of trusting
+        // the public `profile["email"]` field which can be unverified.
+        let mut email = None;
+        if let Ok(resp) = http
+            .get("https://api.github.com/user/emails")
+            .header("User-Agent", "Syathir-OAuth")
+            .header("Accept", "application/json")
+            .bearer_auth(&access_token)
+            .send()
+            .await
+        {
+            if let Ok(emails) = resp.json::<Vec<Value>>().await {
+                email = emails
+                    .iter()
+                    .find(|e| {
+                        e["primary"].as_bool().unwrap_or(false)
+                            && e["verified"].as_bool().unwrap_or(false)
+                    })
+                    .or_else(|| {
+                        emails
+                            .iter()
+                            .find(|e| e["verified"].as_bool().unwrap_or(false))
+                    })
+                    .and_then(|e| e["email"].as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
             }
         }
 

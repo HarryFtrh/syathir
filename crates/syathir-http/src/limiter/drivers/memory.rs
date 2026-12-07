@@ -17,10 +17,19 @@ fn now_millis() -> u64 {
         .as_millis() as u64
 }
 
+#[derive(Default)]
+struct LimiterState {
+    /// Maps rate-limit key -> `(hit_timestamps_ms, key_window_ms)`.
+    /// Storing each key's own `window_ms` prevents short-window tiers (e.g. 1s)
+    /// from wiping history belonging to longer-window tiers (e.g. 1h) during cleanup.
+    entries: HashMap<String, (Vec<u64>, u64)>,
+    last_cleanup_ms: u64,
+}
+
 /// In-memory sliding window driver backed by thread-safe RwLock.
 #[derive(Clone, Default)]
 pub struct MemoryLimiter {
-    storage: Arc<RwLock<HashMap<String, Vec<u64>>>>,
+    storage: Arc<RwLock<LimiterState>>,
 }
 
 impl MemoryLimiter {
@@ -37,32 +46,46 @@ impl LimiterDriver for MemoryLimiter {
         let window_ms = window.as_millis() as u64;
         let window_start = now.saturating_sub(window_ms);
 
-        let mut map = self.storage.write().await;
+        let mut state = self.storage.write().await;
 
-        // Periodically purge empty keys if map size grows large (prevent unbounded memory leak)
-        if map.len() > 5_000 {
-            map.retain(|_, ts| {
-                ts.retain(|&t| t >= window_start);
+        // Throttle global cleanup to at most once every 5 seconds (avoids O(N) scan on every request >5,000 keys)
+        // and prune each key against its OWN stored window duration.
+        const CLEANUP_INTERVAL_MS: u64 = 5_000;
+        if state.entries.len() > 5_000
+            && (now.saturating_sub(state.last_cleanup_ms) >= CLEANUP_INTERVAL_MS
+                || state.entries.len() > 12_000)
+        {
+            state.last_cleanup_ms = now;
+            state.entries.retain(|_, (ts, entry_window_ms)| {
+                let entry_start = now.saturating_sub(*entry_window_ms);
+                ts.retain(|&t| t >= entry_start);
                 !ts.is_empty()
             });
-            if map.len() > 10_000 {
+            if state.entries.len() > 10_000 {
                 // Prioritize evicting keys with fewest hits (not locked out) and oldest timestamp
-                let mut candidates: Vec<(String, usize, u64)> = map
+                let mut candidates: Vec<(String, usize, u64)> = state
+                    .entries
                     .iter()
-                    .map(|(k, ts)| (k.clone(), ts.len(), ts.first().copied().unwrap_or(0)))
+                    .map(|(k, (ts, _))| (k.clone(), ts.len(), ts.first().copied().unwrap_or(0)))
                     .collect();
                 candidates.sort_by(|a, b| match a.1.cmp(&b.1) {
                     std::cmp::Ordering::Equal => a.2.cmp(&b.2),
                     other => other,
                 });
-                let evict_count = map.len().saturating_sub(8_000);
+                let evict_count = state.entries.len().saturating_sub(8_000);
                 for (k, _, _) in candidates.into_iter().take(evict_count) {
-                    map.remove(&k);
+                    state.entries.remove(&k);
                 }
             }
         }
 
-        let timestamps = map.entry(key.to_string()).or_default();
+        let (timestamps, stored_window_ms) = state
+            .entries
+            .entry(key.to_string())
+            .or_insert_with(|| (Vec::new(), window_ms));
+        if window_ms > *stored_window_ms {
+            *stored_window_ms = window_ms;
+        }
 
         // Evict expired hits outside current sliding window
         timestamps.retain(|&ts| ts >= window_start);
@@ -97,8 +120,8 @@ impl LimiterDriver for MemoryLimiter {
     }
 
     async fn reset(&self, key: &str) -> Result<()> {
-        let mut map = self.storage.write().await;
-        map.remove(key);
+        let mut state = self.storage.write().await;
+        state.entries.remove(key);
         Ok(())
     }
 }

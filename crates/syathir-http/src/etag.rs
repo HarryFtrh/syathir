@@ -8,12 +8,13 @@
 //! the computed entity tag of the payload, the server immediately returns `304 Not Modified`
 //! with a 0-byte body, saving bandwidth and accelerating roundtrip latency.
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, Bytes};
 use axum::extract::Request;
-use axum::http::header::{ETAG, IF_NONE_MATCH};
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 
 /// Maximum response body size (in bytes) buffered for automatic ETag computation (default: 8 MB).
@@ -76,13 +77,72 @@ pub async fn etag_middleware(req: Request, next: Next) -> Response {
         return response;
     }
 
+    // Skip streaming / SSE / binary download responses and known oversized payloads
+    // so they are never buffered or truncated.
+    if let Some(ct) = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    {
+        let ct_lower = ct.to_ascii_lowercase();
+        if ct_lower.starts_with("text/event-stream")
+            || ct_lower.starts_with("application/octet-stream")
+        {
+            return response;
+        }
+    }
+    if let Some(cl) = response
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        if cl > DEFAULT_MAX_ETAG_BUFFER_BYTES {
+            return response;
+        }
+    }
+
     let (parts, body) = response.into_parts();
 
-    // Buffer body to calculate deterministic hash
-    let bytes = match to_bytes(body, DEFAULT_MAX_ETAG_BUFFER_BYTES).await {
-        Ok(b) => b,
-        Err(_) => return Response::from_parts(parts, Body::empty()),
-    };
+    // Incrementally buffer chunks up to `DEFAULT_MAX_ETAG_BUFFER_BYTES`.
+    // If the body exceeds the cap, chain the already-buffered chunks back in front of
+    // the remaining stream and return the complete unbuffered response untouched.
+    let mut stream = body.into_data_stream();
+    let mut buffered_chunks: Vec<Bytes> = Vec::new();
+    let mut total_len: usize = 0;
+
+    while let Some(next_item) = stream.next().await {
+        match next_item {
+            Ok(chunk) => {
+                if total_len.saturating_add(chunk.len()) > DEFAULT_MAX_ETAG_BUFFER_BYTES {
+                    buffered_chunks.push(chunk);
+                    let prefix = futures_util::stream::iter(
+                        buffered_chunks
+                            .into_iter()
+                            .map(Ok::<Bytes, axum::Error>),
+                    );
+                    let combined = prefix.chain(stream);
+                    return Response::from_parts(parts, Body::from_stream(combined));
+                }
+                total_len += chunk.len();
+                buffered_chunks.push(chunk);
+            }
+            Err(_) => {
+                let prefix = futures_util::stream::iter(
+                    buffered_chunks
+                        .into_iter()
+                        .map(Ok::<Bytes, axum::Error>),
+                );
+                let combined = prefix.chain(stream);
+                return Response::from_parts(parts, Body::from_stream(combined));
+            }
+        }
+    }
+
+    let mut bytes = Vec::with_capacity(total_len);
+    for chunk in buffered_chunks {
+        bytes.extend_from_slice(&chunk);
+    }
 
     let etag_str = compute_etag(&bytes);
 

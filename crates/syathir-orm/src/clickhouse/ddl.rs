@@ -27,18 +27,72 @@ fn sanitize_partition_expr(expr: &str) -> String {
     sanitize_identifier(trimmed)
 }
 
+/// Strictly validate a ClickHouse column type expression (e.g. `UInt64`, `String`,
+/// `Nullable(DateTime64(3))`, `Decimal(18, 2)`, `Array(LowCardinality(String))`).
+/// Rejects quotes, semicolons, comments, and arbitrary SQL keywords; falls back to `"String"`.
+fn is_valid_clickhouse_type(expr: &str, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    let s = expr.trim();
+    if s.is_empty() || s.len() > 128 {
+        return false;
+    }
+    // Simple identifier or unsigned integer parameter (e.g. `UInt64`, `String`, `18`, `3`)
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return true;
+    }
+    // Parameterized type: `TypeName(arg1, arg2, ...)`
+    let Some(open) = s.find('(') else {
+        return false;
+    };
+    if !s.ends_with(')') {
+        return false;
+    }
+    let name = &s[..open];
+    if name.is_empty()
+        || !name.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return false;
+    }
+    let inner = &s[open + 1..s.len() - 1];
+    if inner.trim().is_empty() {
+        return false;
+    }
+    // Split top-level comma-separated arguments respecting nested parentheses
+    let mut paren_depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => {
+                if paren_depth == 0 {
+                    return false;
+                }
+                paren_depth -= 1;
+            }
+            ',' if paren_depth == 0 => {
+                if !is_valid_clickhouse_type(&inner[start..idx], depth + 1) {
+                    return false;
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if paren_depth != 0 {
+        return false;
+    }
+    is_valid_clickhouse_type(&inner[start..], depth + 1)
+}
+
 fn sanitize_column_type(col_type: &str) -> String {
-    let without_line_comment = col_type.split("--").next().unwrap_or("");
-    let without_comments = without_line_comment.replace("/*", "").replace("*/", "");
-    let clean: String = without_comments
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '(' | ')' | ',' | ' ' | '\''))
-        .collect();
-    let trimmed = clean.trim();
-    if trimmed.is_empty() {
-        "String".to_string()
-    } else {
+    let trimmed = col_type.trim();
+    if is_valid_clickhouse_type(trimmed, 0) {
         trimmed.to_string()
+    } else {
+        "String".to_string()
     }
 }
 
@@ -202,7 +256,8 @@ mod tests {
             &["tenant-id", "id; --"],
             Some("tenant-id; DROP"),
         );
-        assert!(ddl.contains("idDROPTABLEx UInt64 DROP TABLE y,"));
+        assert!(ddl.contains("idDROPTABLEx String,"));
+        assert!(!ddl.contains("DROP TABLE y"));
         assert!(ddl.contains("PARTITION BY tenantidDROP"));
         assert!(ddl.contains("ORDER BY (tenantid, id);"));
         assert!(!ddl.contains("--"));

@@ -42,10 +42,63 @@ pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 =
 /// Maximum number of entries retained in the in-memory idempotency store.
 pub const MAX_IDEMPOTENCY_ENTRIES: usize = 10_000;
 
+/// Maximum total cached response body bytes retained in the in-memory idempotency store (64 MiB).
+pub const MAX_IDEMPOTENCY_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Default)]
+struct IdempotencyInner {
+    records: HashMap<String, StoredRecord>,
+    total_bytes: usize,
+}
+
+impl IdempotencyInner {
+    fn entry_size(rec: &StoredRecord) -> usize {
+        match &rec.record {
+            IdempotencyRecord::Processing => 0,
+            IdempotencyRecord::Completed { body, .. } => body.len(),
+        }
+    }
+
+    fn remove_key(&mut self, key: &str) {
+        if let Some(old) = self.records.remove(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(Self::entry_size(&old));
+        }
+    }
+
+    fn prune_expired(&mut self, ttl: std::time::Duration) {
+        let mut removed_bytes = 0usize;
+        self.records.retain(|_, v| {
+            if v.created_at.elapsed() <= ttl {
+                true
+            } else {
+                removed_bytes = removed_bytes.saturating_add(Self::entry_size(v));
+                false
+            }
+        });
+        self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+    }
+
+    /// Evict oldest `Completed` entry ONLY — never evicts in-flight `Processing` locks.
+    fn evict_oldest_completed(&mut self) -> bool {
+        let oldest_completed_key = self
+            .records
+            .iter()
+            .filter(|(_, v)| matches!(v.record, IdempotencyRecord::Completed { .. }))
+            .min_by_key(|(_, v)| v.created_at)
+            .map(|(k, _)| k.clone());
+        if let Some(evict_key) = oldest_completed_key {
+            self.remove_key(&evict_key);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Thread-safe in-memory store for tracking request idempotency.
 #[derive(Clone)]
 pub struct IdempotencyStore {
-    records: Arc<RwLock<HashMap<String, StoredRecord>>>,
+    inner: Arc<RwLock<IdempotencyInner>>,
     ttl: std::time::Duration,
 }
 
@@ -54,7 +107,7 @@ impl Default for IdempotencyStore {
         let ttl_secs = syathir_core::env_parse("IDEMPOTENCY_TTL_SECS", DEFAULT_IDEMPOTENCY_TTL_SECS)
             .unwrap_or(DEFAULT_IDEMPOTENCY_TTL_SECS);
         Self {
-            records: Arc::new(RwLock::new(HashMap::new())),
+            inner: Arc::new(RwLock::new(IdempotencyInner::default())),
             ttl: std::time::Duration::from_secs(ttl_secs),
         }
     }
@@ -67,15 +120,15 @@ impl IdempotencyStore {
 
     pub fn with_ttl(ttl: std::time::Duration) -> Self {
         Self {
-            records: Arc::new(RwLock::new(HashMap::new())),
+            inner: Arc::new(RwLock::new(IdempotencyInner::default())),
             ttl,
         }
     }
 
     /// Check if a key exists and return its current record status if not expired.
     pub async fn get(&self, key: &str) -> Option<IdempotencyRecord> {
-        let read = self.records.read().await;
-        if let Some(stored) = read.get(key) {
+        let read = self.inner.read().await;
+        if let Some(stored) = read.records.get(key) {
             if stored.created_at.elapsed() <= self.ttl {
                 return Some(stored.record.clone());
             }
@@ -84,34 +137,25 @@ impl IdempotencyStore {
     }
 
     /// Try to acquire an in-flight processing lock for the given idempotency key.
-    /// Prunes expired entries and returns `true` if lock acquired, `false` if active.
+    /// Prunes expired entries and returns `true` if lock acquired, `false` if active
+    /// or if the store is full of active in-flight `Processing` locks (never evicts `Processing`).
     pub async fn acquire(&self, key: &str) -> bool {
-        let mut lock = self.records.write().await;
+        let mut state = self.inner.write().await;
         let now = std::time::Instant::now();
-        lock.retain(|_, v| v.created_at.elapsed() <= self.ttl);
+        state.prune_expired(self.ttl);
 
-        if lock.contains_key(key) {
+        if state.records.contains_key(key) {
             return false;
         }
 
-        if lock.len() >= MAX_IDEMPOTENCY_ENTRIES {
-            // Evict oldest completed entry first, or oldest entry overall if all are processing
-            let oldest_completed_key = lock
-                .iter()
-                .filter(|(_, v)| matches!(v.record, IdempotencyRecord::Completed { .. }))
-                .min_by_key(|(_, v)| v.created_at)
-                .map(|(k, _)| k.clone())
-                .or_else(|| {
-                    lock.iter()
-                        .min_by_key(|(_, v)| v.created_at)
-                        .map(|(k, _)| k.clone())
-                });
-            if let Some(evict_key) = oldest_completed_key {
-                lock.remove(&evict_key);
+        while state.records.len() >= MAX_IDEMPOTENCY_ENTRIES {
+            if !state.evict_oldest_completed() {
+                // All slots are occupied by in-flight Processing locks: fail closed rather than double-execute.
+                return false;
             }
         }
 
-        lock.insert(
+        state.records.insert(
             key.to_string(),
             StoredRecord {
                 record: IdempotencyRecord::Processing,
@@ -121,7 +165,7 @@ impl IdempotencyStore {
         true
     }
 
-    /// Save the finished response for a key.
+    /// Save the finished response for a key while enforcing the total-byte memory cap.
     pub async fn complete(
         &self,
         key: &str,
@@ -129,8 +173,22 @@ impl IdempotencyStore {
         headers: Vec<(String, String)>,
         body: Bytes,
     ) {
-        let mut lock = self.records.write().await;
-        lock.insert(
+        let mut state = self.inner.write().await;
+        state.remove_key(key);
+
+        let body_len = body.len();
+        if body_len > MAX_IDEMPOTENCY_TOTAL_BYTES {
+            // Response body alone exceeds the entire store memory budget; do not cache.
+            return;
+        }
+        while state.total_bytes.saturating_add(body_len) > MAX_IDEMPOTENCY_TOTAL_BYTES {
+            if !state.evict_oldest_completed() {
+                break;
+            }
+        }
+
+        state.total_bytes = state.total_bytes.saturating_add(body_len);
+        state.records.insert(
             key.to_string(),
             StoredRecord {
                 record: IdempotencyRecord::Completed {
@@ -145,14 +203,14 @@ impl IdempotencyStore {
 
     /// Clear a key (e.g. if processing panicked or failed).
     pub async fn clear(&self, key: &str) {
-        let mut lock = self.records.write().await;
-        lock.remove(key);
+        let mut state = self.inner.write().await;
+        state.remove_key(key);
     }
 
     /// Prune expired records older than TTL.
     pub async fn prune_expired(&self) {
-        let mut lock = self.records.write().await;
-        lock.retain(|_, v| v.created_at.elapsed() <= self.ttl);
+        let mut state = self.inner.write().await;
+        state.prune_expired(self.ttl);
     }
 }
 
@@ -259,10 +317,9 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     let hashed_auth_scope = if auth_scope == "anon" {
         "anon".to_string()
     } else {
-        use sha1::Digest;
-        let mut hasher = sha1::Sha1::new();
-        hasher.update(auth_scope.as_bytes());
-        format!("hash:{:x}", hasher.finalize())
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(auth_scope.as_bytes());
+        format!("sha256:{}", hex::encode(digest))
     };
 
     let (req_parts, req_body) = req.into_parts();
@@ -281,19 +338,23 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         }
     };
 
-    use sha1::Digest;
-    let mut req_hasher = sha1::Sha1::new();
-    req_hasher.update(&req_body_bytes);
-    let body_hash: String = req_hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    use sha2::{Digest, Sha256};
+    let body_hash = hex::encode(Sha256::digest(&req_body_bytes));
 
     let method = req_parts.method.as_str();
     let path = req_parts.uri.path();
     let query = req_parts.uri.query().unwrap_or("");
-    let scoped_key = format!("{isolation_prefix}:{hashed_auth_scope}:{method}:{path}:{query}:{body_hash}:{idempotency_key}");
+    // Length-prefix every component so embedded delimiters (e.g. `:`) cannot cause key collisions.
+    let scoped_key = format!(
+        "{}:{isolation_prefix}|{}:{hashed_auth_scope}|{}:{method}|{}:{path}|{}:{query}|{}:{body_hash}|{}:{idempotency_key}",
+        isolation_prefix.len(),
+        hashed_auth_scope.len(),
+        method.len(),
+        path.len(),
+        query.len(),
+        body_hash.len(),
+        idempotency_key.len(),
+    );
 
     let req = axum::extract::Request::from_parts(req_parts, axum::body::Body::from(req_body_bytes));
 

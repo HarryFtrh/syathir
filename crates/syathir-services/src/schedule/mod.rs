@@ -71,6 +71,7 @@ impl ScheduleLockDriver for InMemoryScheduleLockDriver {
 pub struct RedisScheduleLockDriver {
     client: redis::Client,
     prefix: String,
+    owner_id: String,
 }
 
 #[cfg(feature = "redis-schedule")]
@@ -79,6 +80,7 @@ impl RedisScheduleLockDriver {
         Self {
             client,
             prefix: "syathir:schedule:lock:".to_string(),
+            owner_id: uuid::Uuid::new_v4().to_string(),
         }
     }
 
@@ -91,6 +93,11 @@ impl RedisScheduleLockDriver {
 
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();
+        self
+    }
+
+    pub fn with_owner_id(mut self, owner_id: impl Into<String>) -> Self {
+        self.owner_id = owner_id.into();
         self
     }
 }
@@ -106,11 +113,11 @@ impl ScheduleLockDriver for RedisScheduleLockDriver {
             .map_err(|e| SyathirError::Internal(format!("Redis schedule lock connection error: {e}")))?;
 
         let redis_key = format!("{}{key}", self.prefix);
-        let ttl_ms = ttl.as_millis() as u64;
+        let ttl_ms = ttl.as_millis().max(1) as u64;
 
         let res: Option<String> = redis::cmd("SET")
             .arg(&redis_key)
-            .arg("1")
+            .arg(&self.owner_id)
             .arg("NX")
             .arg("PX")
             .arg(ttl_ms)
@@ -122,7 +129,6 @@ impl ScheduleLockDriver for RedisScheduleLockDriver {
     }
 
     async fn release(&self, key: &str) -> Result<()> {
-        use redis::AsyncCommands;
         let mut conn = self
             .client
             .get_multiplexed_async_connection()
@@ -130,8 +136,20 @@ impl ScheduleLockDriver for RedisScheduleLockDriver {
             .map_err(|e| SyathirError::Internal(format!("Redis schedule lock connection error: {e}")))?;
 
         let redis_key = format!("{}{key}", self.prefix);
-        let _: () = conn
-            .del(redis_key)
+        // Atomic compare-and-delete: only delete if this instance still owns the lock.
+        let script = redis::Script::new(
+            r#"
+            if redis.call("GET", KEYS[1]) == ARGV[1] then
+                return redis.call("DEL", KEYS[1])
+            else
+                return 0
+            end
+            "#,
+        );
+        let _: i64 = script
+            .key(&redis_key)
+            .arg(&self.owner_id)
+            .invoke_async(&mut conn)
             .await
             .map_err(|e| SyathirError::Internal(format!("Redis schedule lock release error: {e}")))?;
 
