@@ -432,12 +432,38 @@ fn pluralize_snake(s: &str) -> String {
 ///
 /// Field attributes:
 /// - `#[pk]` — primary key column (auto-increment; omitted on `INSERT`). Defaults to field named `id`.
+/// Struct attributes:
+/// - `#[table("products")]` — explicit SQL table name (defaults to pluralized snake_case).
+/// - `#[soft_delete]` or `#[soft_delete("deleted_at")]` — auto-filter `WHERE deleted_at IS NULL` on `query()` and soft-delete on `delete()`.
+/// - `#[timestamps]` or `#[timestamps(created = "created_at", updated = "updated_at")]` — auto-populate timestamps on `create`/`update`/`save`.
+/// - `#[record(crate_path = "crate")]` — override path to ORM crate (default `::syathir::orm`).
+///
+/// Field attributes:
+/// - `#[pk]` — primary key column (defaults to field named `id`).
 /// - `#[pk(manual)]` — primary key column included on `INSERT` (e.g. UUID / custom string PK).
 /// - `#[col("column_name")]` — override SQL column name.
 /// - `#[cast("text")]` — cast column in `SELECT` (e.g. Postgres `uuid::text AS uuid` or `price::text AS price`).
+/// - `#[skip]` / `#[transient]` — ignore field in SQL (defaults via `Default::default()`).
 /// - `#[skip_insert]` — omit field from `INSERT` (e.g. `created_at` with DB default).
 /// - `#[skip_update]` — omit field from `UPDATE`.
-#[proc_macro_derive(Record, attributes(table, pk, col, cast, skip, transient, skip_insert, skip_update, record))]
+///
+/// Also generates compile-time column constants (`MyModel::COL_<FIELD>`) and `impl FromRow for MyModel`.
+#[proc_macro_derive(
+    Record,
+    attributes(
+        table,
+        soft_delete,
+        timestamps,
+        pk,
+        col,
+        cast,
+        skip,
+        transient,
+        skip_insert,
+        skip_update,
+        record
+    )
+)]
 pub fn derive_record(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
     match expand_record(&input) {
@@ -449,11 +475,44 @@ pub fn derive_record(item: TokenStream) -> TokenStream {
 fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut orm_crate: Path = syn::parse_quote!(::syathir::orm);
     let mut table_override: Option<String> = None;
+    let mut soft_delete_col: Option<String> = None;
+    let mut created_at_col: Option<String> = None;
+    let mut updated_at_col: Option<String> = None;
 
     for attr in &input.attrs {
         if attr.path().is_ident("table") {
             let lit: LitStr = attr.parse_args()?;
             table_override = Some(lit.value());
+        } else if attr.path().is_ident("soft_delete") {
+            if matches!(attr.meta, syn::Meta::Path(_)) {
+                soft_delete_col = Some("deleted_at".to_string());
+            } else {
+                let lit: LitStr = attr.parse_args()?;
+                soft_delete_col = Some(lit.value());
+            }
+        } else if attr.path().is_ident("timestamps") {
+            if matches!(attr.meta, syn::Meta::Path(_)) {
+                created_at_col = Some("created_at".to_string());
+                updated_at_col = Some("updated_at".to_string());
+            } else {
+                let mut c = Some("created_at".to_string());
+                let mut u = Some("updated_at".to_string());
+                attr.parse_nested_meta(|meta| {
+                    if meta.path.is_ident("created") {
+                        let lit: LitStr = meta.value()?.parse()?;
+                        c = if lit.value().is_empty() { None } else { Some(lit.value()) };
+                        Ok(())
+                    } else if meta.path.is_ident("updated") {
+                        let lit: LitStr = meta.value()?.parse()?;
+                        u = if lit.value().is_empty() { None } else { Some(lit.value()) };
+                        Ok(())
+                    } else {
+                        Err(meta.error("unsupported #[timestamps(...)] option; expected `created` or `updated`"))
+                    }
+                })?;
+                created_at_col = c;
+                updated_at_col = u;
+            }
         } else if attr.path().is_ident("record") {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("crate_path") {
@@ -630,13 +689,59 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
         quote! {}
     };
 
+    let soft_delete_const = match &soft_delete_col {
+        Some(col) => quote! {
+            const SOFT_DELETE_COL: ::core::option::Option<&'static str> = ::core::option::Option::Some(#col);
+        },
+        None => quote! {},
+    };
+    let created_at_const = match &created_at_col {
+        Some(col) => quote! {
+            const CREATED_AT_COL: ::core::option::Option<&'static str> = ::core::option::Option::Some(#col);
+        },
+        None => quote! {},
+    };
+    let updated_at_const = match &updated_at_col {
+        Some(col) => quote! {
+            const UPDATED_AT_COL: ::core::option::Option<&'static str> = ::core::option::Option::Some(#col);
+        },
+        None => quote! {},
+    };
+
+    let mut col_consts = Vec::new();
+    for f in &fields_info {
+        if f.skip {
+            continue;
+        }
+        let upper = f.ident.to_string().to_ascii_uppercase();
+        let const_ident = syn::Ident::new(&format!("COL_{upper}"), f.ident.span());
+        let col = &f.col_name;
+        col_consts.push(quote! {
+            #[allow(dead_code)]
+            pub const #const_ident: &'static str = #col;
+        });
+    }
+
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
     Ok(quote! {
+        impl #impl_generics #struct_ident #ty_generics #where_clause {
+            #(#col_consts)*
+        }
+
+        impl #impl_generics #orm_crate::FromRow for #struct_ident #ty_generics #where_clause {
+            fn from_row(row: &#orm_crate::Row) -> #orm_crate::OrmResult<Self> {
+                <Self as #orm_crate::Record>::from_row(row)
+            }
+        }
+
         impl #impl_generics #orm_crate::Record for #struct_ident #ty_generics #where_clause {
             const TABLE: &'static str = #table_name;
             const PK: &'static str = #pk_col;
             #select_cols_const
+            #soft_delete_const
+            #created_at_const
+            #updated_at_const
 
             fn from_row(row: &#orm_crate::Row) -> #orm_crate::OrmResult<Self> {
                 ::core::result::Result::Ok(Self {
@@ -658,6 +763,98 @@ fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 ::std::vec![
                     #(#update_pairs,)*
                 ]
+            }
+        }
+    })
+}
+
+/// Lightweight row-decoding derive for custom DTOs, `JOIN` results, `GROUP BY` summaries,
+/// and `with_count` projections — no `#[table]` or `#[pk]` required.
+///
+/// Uses `FromRowValue` so PostgreSQL `UUID`, `NUMERIC`, `TIMESTAMPTZ`, `DATE`, `JSONB`,
+/// and `Option<T>` auto-decode seamlessly.
+///
+/// Struct attributes:
+/// - `#[from_row(crate_path = "crate")]` — override path to ORM crate (default `::syathir::orm`).
+///
+/// Field attributes:
+/// - `#[col("column_alias")]` — map field to a specific SQL column or alias.
+/// - `#[skip]` / `#[transient]` — populate with `Default::default()` instead of reading from SQL.
+#[proc_macro_derive(FromRow, attributes(col, skip, transient, from_row))]
+pub fn derive_from_row(item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
+    match expand_from_row(&input) {
+        Ok(ts) => ts.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+fn expand_from_row(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let mut orm_crate: Path = syn::parse_quote!(::syathir::orm);
+
+    for attr in &input.attrs {
+        if attr.path().is_ident("from_row") {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("crate_path") {
+                    let s: LitStr = meta.value()?.parse()?;
+                    orm_crate = syn::parse_str::<Path>(&s.value())?;
+                    Ok(())
+                } else {
+                    Err(meta.error("unsupported #[from_row(...)] attribute; expected `crate_path`"))
+                }
+            })?;
+        }
+    }
+
+    let Data::Struct(data_struct) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(FromRow)] can only be derived for structs with named fields",
+        ));
+    };
+
+    let Fields::Named(named_fields) = &data_struct.fields else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(FromRow)] requires named struct fields",
+        ));
+    };
+
+    let mut assigns = Vec::new();
+    for field in &named_fields.named {
+        let Some(ident) = &field.ident else {
+            continue;
+        };
+        let mut col_name = ident.to_string();
+        let mut skip = false;
+        for attr in &field.attrs {
+            if attr.path().is_ident("col") {
+                let lit: LitStr = attr.parse_args()?;
+                col_name = lit.value();
+            } else if attr.path().is_ident("skip") || attr.path().is_ident("transient") {
+                skip = true;
+            }
+        }
+        if skip {
+            assigns.push(quote! {
+                #ident: ::core::default::Default::default()
+            });
+        } else {
+            assigns.push(quote! {
+                #ident: #orm_crate::FromRowValue::from_row_col(row, #col_name)?
+            });
+        }
+    }
+
+    let struct_ident = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    Ok(quote! {
+        impl #impl_generics #orm_crate::FromRow for #struct_ident #ty_generics #where_clause {
+            fn from_row(row: &#orm_crate::Row) -> #orm_crate::OrmResult<Self> {
+                ::core::result::Result::Ok(Self {
+                    #(#assigns,)*
+                })
             }
         }
     })

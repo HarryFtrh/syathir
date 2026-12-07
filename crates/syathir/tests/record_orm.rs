@@ -548,3 +548,274 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
         .unwrap();
     assert_eq!(roles.len(), 2);
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Record)]
+#[table("uuid_customers")]
+#[soft_delete]
+#[timestamps]
+struct UuidCustomer {
+    #[pk(manual)]
+    id: String,
+    name: String,
+    tier: String,
+    created_at: String,
+    updated_at: String,
+    deleted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Record)]
+#[table("uuid_invoices")]
+struct UuidInvoice {
+    #[pk(manual)]
+    id: String,
+    customer_id: String,
+    total_amount: i64,
+    paid_amount: i64,
+    status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, FromRow)]
+struct CustomerInvoiceSummary {
+    id: String,
+    name: String,
+    orders_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, FromRow)]
+struct TierRevenueDto {
+    tier: String,
+    total_revenue: i64,
+    #[col("inv_count")]
+    invoice_count: i64,
+}
+
+#[tokio::test]
+async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_and_relations() {
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE uuid_customers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            tier TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            deleted_at TEXT NULL
+        )",
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "CREATE TABLE uuid_invoices (
+            id TEXT PRIMARY KEY,
+            customer_id TEXT NOT NULL,
+            total_amount INTEGER NOT NULL,
+            paid_amount INTEGER NOT NULL,
+            status TEXT NOT NULL
+        )",
+        (),
+    )
+    .await
+    .unwrap();
+
+    // 1. Type-safe COL_* constants + UUID Record::create with auto #[timestamps]
+    assert_eq!(UuidCustomer::COL_ID, "id");
+    assert_eq!(UuidCustomer::COL_NAME, "name");
+    assert_eq!(UuidCustomer::COL_DELETED_AT, "deleted_at");
+
+    let c1 = UuidCustomer::create(
+        &db,
+        &[
+            (UuidCustomer::COL_ID, "cust-001".into_param()),
+            (UuidCustomer::COL_NAME, "PT Lakban Jaya".into_param()),
+            (UuidCustomer::COL_TIER, "VIP".into_param()),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(c1.id, "cust-001");
+    assert!(!c1.created_at.is_empty());
+    assert!(!c1.updated_at.is_empty());
+    assert!(c1.deleted_at.is_none());
+
+    // 2. insert_returning + save (upsert returning) on UUID PK
+    let mut c2 = UuidCustomer {
+        id: "cust-002".into(),
+        name: "CV Kardus Makmur".into(),
+        tier: "STANDARD".into(),
+        created_at: String::new(),
+        updated_at: String::new(),
+        deleted_at: None,
+    };
+    let c2_saved = c2.insert_returning(&db).await.unwrap();
+    assert_eq!(c2_saved.id, "cust-002");
+
+    c2.name = "CV Kardus Makmur Tbk".into();
+    let c2_upserted = c2.save(&db).await.unwrap();
+    assert_eq!(c2_upserted.name, "CV Kardus Makmur Tbk");
+
+    // 3. first_or_create & update_or_create
+    let c3 = UuidCustomer::first_or_create(
+        &db,
+        &[(UuidCustomer::COL_ID, "cust-003".into_param())],
+        &[
+            (UuidCustomer::COL_NAME, "Toko Online C".into_param()),
+            (UuidCustomer::COL_TIER, "VIP".into_param()),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(c3.name, "Toko Online C");
+
+    let c3_again = UuidCustomer::first_or_create(
+        &db,
+        &[(UuidCustomer::COL_ID, "cust-003".into_param())],
+        &[(UuidCustomer::COL_NAME, "Should Not Overwrite".into_param())],
+    )
+    .await
+    .unwrap();
+    assert_eq!(c3_again.name, "Toko Online C");
+
+    let c3_updated = UuidCustomer::update_or_create(
+        &db,
+        &[(UuidCustomer::COL_ID, "cust-003".into_param())],
+        &[(UuidCustomer::COL_NAME, "Toko Online C Updated".into_param())],
+    )
+    .await
+    .unwrap();
+    assert_eq!(c3_updated.name, "Toko Online C Updated");
+
+    // 4. ModelQuery::update & update_returning
+    let updated_rows = UuidCustomer::query(&db)
+        .where_eq(UuidCustomer::COL_ID, "cust-001")
+        .update_returning(&[(UuidCustomer::COL_NAME, "PT Lakban Jaya Utama".into_param())])
+        .await
+        .unwrap();
+    assert_eq!(updated_rows.len(), 1);
+    assert_eq!(updated_rows[0].name, "PT Lakban Jaya Utama");
+
+    // 5. Auto #[soft_delete]: delete() hides from query(), visible in query_with_trashed/only_trashed, restore() brings back
+    c3_updated.delete(&db).await.unwrap();
+    assert_eq!(UuidCustomer::count(&db).await.unwrap(), 2);
+    assert_eq!(UuidCustomer::query_with_trashed(&db).count().await.unwrap(), 3);
+    assert_eq!(UuidCustomer::query_only_trashed(&db).count().await.unwrap(), 1);
+
+    c3_updated.restore(&db).await.unwrap();
+    assert_eq!(UuidCustomer::count(&db).await.unwrap(), 3);
+
+    c3_updated.force_delete(&db).await.unwrap();
+    assert_eq!(UuidCustomer::query_with_trashed(&db).count().await.unwrap(), 2);
+
+    // 6. Invoices for where_column, where_has, where_doesnt_have, with_count, FromRow JOIN/GROUP BY
+    UuidInvoice::create(
+        &db,
+        &[
+            (UuidInvoice::COL_ID, "inv-1".into_param()),
+            (UuidInvoice::COL_CUSTOMER_ID, "cust-001".into_param()),
+            (UuidInvoice::COL_TOTAL_AMOUNT, 100_000_i64.into_param()),
+            (UuidInvoice::COL_PAID_AMOUNT, 40_000_i64.into_param()),
+            (UuidInvoice::COL_STATUS, "PARTIAL".into_param()),
+        ],
+    )
+    .await
+    .unwrap();
+    UuidInvoice::create(
+        &db,
+        &[
+            (UuidInvoice::COL_ID, "inv-2".into_param()),
+            (UuidInvoice::COL_CUSTOMER_ID, "cust-001".into_param()),
+            (UuidInvoice::COL_TOTAL_AMOUNT, 250_000_i64.into_param()),
+            (UuidInvoice::COL_PAID_AMOUNT, 250_000_i64.into_param()),
+            (UuidInvoice::COL_STATUS, "PAID".into_param()),
+        ],
+    )
+    .await
+    .unwrap();
+
+    // 7. where_column + when + when_some + for_update_skip_locked + where_raw + order_raw
+    let filter_status: Option<&str> = Some("PARTIAL");
+    let unpaid = UuidInvoice::query(&db)
+        .where_column(UuidInvoice::COL_PAID_AMOUNT, "<", UuidInvoice::COL_TOTAL_AMOUNT)
+        .when(true, |q| q.where_raw("total_amount >= ?", vec![50_000_i64.into_param()]))
+        .when_some(filter_status, |q, st| q.where_eq(UuidInvoice::COL_STATUS, st))
+        .order_raw("total_amount DESC")
+        .for_update_skip_locked()
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(unpaid.len(), 1);
+    assert_eq!(unpaid[0].id, "inv-1");
+
+    // 8. pluck & value
+    let ids: Vec<String> = UuidInvoice::query(&db)
+        .order_asc(UuidInvoice::COL_ID)
+        .pluck(UuidInvoice::COL_ID)
+        .await
+        .unwrap();
+    assert_eq!(ids, vec!["inv-1".to_string(), "inv-2".to_string()]);
+
+    let top_status: Option<String> = UuidInvoice::query(&db)
+        .order_desc(UuidInvoice::COL_TOTAL_AMOUNT)
+        .value(UuidInvoice::COL_STATUS)
+        .await
+        .unwrap();
+    assert_eq!(top_status.as_deref(), Some("PAID"));
+
+    // 9. where_has & where_doesnt_have
+    let with_inv = UuidCustomer::query(&db)
+        .where_has(UuidInvoice::TABLE, UuidInvoice::COL_CUSTOMER_ID)
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(with_inv.len(), 1);
+    assert_eq!(with_inv[0].id, "cust-001");
+
+    let without_inv = UuidCustomer::query(&db)
+        .where_doesnt_have(UuidInvoice::TABLE, UuidInvoice::COL_CUSTOMER_ID)
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(without_inv.len(), 1);
+    assert_eq!(without_inv[0].id, "cust-002");
+
+    // 10. with_count + #[derive(FromRow)] get_as
+    let summaries: Vec<CustomerInvoiceSummary> = UuidCustomer::query(&db)
+        .with_count(UuidInvoice::TABLE, UuidInvoice::COL_CUSTOMER_ID, "orders_count")
+        .order_asc(UuidCustomer::COL_ID)
+        .get_as()
+        .await
+        .unwrap();
+    assert_eq!(summaries.len(), 2);
+    assert_eq!(summaries[0].orders_count, 2);
+    assert_eq!(summaries[1].orders_count, 0);
+
+    // 11. JOIN + GROUP BY + select_raw + #[derive(FromRow)] with #[col("alias")]
+    let tier_rev: Vec<TierRevenueDto> = db
+        .table("uuid_customers")
+        .select(&["uuid_customers.tier"])
+        .select_raw("SUM(uuid_invoices.total_amount) AS total_revenue")
+        .select_raw("COUNT(uuid_invoices.id) AS inv_count")
+        .join("uuid_invoices", "uuid_invoices.customer_id", "uuid_customers.id")
+        .group_by(&["uuid_customers.tier"])
+        .get_as()
+        .await
+        .unwrap();
+    assert_eq!(tier_rev.len(), 1);
+    assert_eq!(tier_rev[0].tier, "VIP");
+    assert_eq!(tier_rev[0].total_revenue, 350_000);
+    assert_eq!(tier_rev[0].invoice_count, 2);
+
+    // 12. Memory-safe chunk() batching (with local variable capture!)
+    let mut seen_batches = Vec::new();
+    let processed = UuidInvoice::query(&db)
+        .order_asc(UuidInvoice::COL_ID)
+        .chunk(1, |batch| {
+            let ids: Vec<String> = batch.into_iter().map(|i| i.id).collect();
+            seen_batches.push(ids);
+            async { Ok(true) }
+        })
+        .await
+        .unwrap();
+    assert_eq!(processed, 2);
+    assert_eq!(seen_batches, vec![vec!["inv-1"], vec!["inv-2"]]);
+}

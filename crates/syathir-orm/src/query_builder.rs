@@ -27,6 +27,48 @@ fn validate_ident(ident: &str) -> Result<&str> {
     Ok(trimmed)
 }
 
+fn validate_col_op(op: &str) -> Result<&'static str> {
+    match op.trim() {
+        "=" => Ok("="),
+        "!=" => Ok("!="),
+        "<>" => Ok("<>"),
+        ">" => Ok(">"),
+        ">=" => Ok(">="),
+        "<" => Ok("<"),
+        "<=" => Ok("<="),
+        _ => Err(SyathirError::Validation(format!(
+            "Invalid SQL comparison operator: `{op}`"
+        ))),
+    }
+}
+
+/// Rewrites `?` placeholders (outside single-quoted string literals) to `$N` on PostgreSQL,
+/// advancing `idx` for every bound parameter.
+fn rewrite_raw_placeholders(raw: &str, backend: DatabaseBackend, idx: &mut usize) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut in_single_quote = false;
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            out.push(c);
+            if in_single_quote && chars.peek() == Some(&'\'') {
+                out.push(chars.next().unwrap());
+            } else {
+                in_single_quote = !in_single_quote;
+            }
+        } else if c == '?' && !in_single_quote {
+            match backend {
+                DatabaseBackend::Postgres => out.push_str(&format!("${}", *idx)),
+                _ => out.push('?'),
+            }
+            *idx += 1;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Validates either `ident` or `ident AS alias` (case-insensitive `AS`), where both parts
 /// strictly match `[A-Za-z0-9_.]`. Also allows `*` or `table.*`.
 fn validate_ident_or_cast(expr: &str) -> Result<String> {
@@ -193,12 +235,33 @@ enum WhereClause {
         cols: Vec<String>,
         query: String,
     },
+    ColOp {
+        or: bool,
+        left: String,
+        op: String,
+        right: String,
+    },
+    Raw {
+        or: bool,
+        sql: String,
+        params: Vec<Value>,
+    },
+    Exists {
+        or: bool,
+        negated: bool,
+        subquery_sql: String,
+        params: Vec<Value>,
+    },
 }
 
 #[derive(Clone, Copy)]
 enum LockMode {
     ForUpdate,
+    ForUpdateSkipLocked,
+    ForUpdateNowait,
     ForShare,
+    ForShareSkipLocked,
+    ForShareNowait,
 }
 
 #[derive(Clone)]
@@ -391,6 +454,48 @@ impl WhereGroup {
         }
         self
     }
+
+    /// Compare two columns (`AND left <op> right`).
+    pub fn where_column(mut self, left: &str, op: &str, right: &str) -> Self {
+        self.clauses.push(WhereClause::ColOp {
+            or: false,
+            left: left.to_string(),
+            op: op.to_string(),
+            right: right.to_string(),
+        });
+        self
+    }
+
+    /// Compare two columns (`OR left <op> right`).
+    pub fn or_where_column(mut self, left: &str, op: &str, right: &str) -> Self {
+        self.clauses.push(WhereClause::ColOp {
+            or: true,
+            left: left.to_string(),
+            op: op.to_string(),
+            right: right.to_string(),
+        });
+        self
+    }
+
+    /// Add a parameterized raw SQL predicate (`?` placeholders auto-adapt to `$N` on PostgreSQL).
+    pub fn where_raw(mut self, sql: &str, params: Vec<Value>) -> Self {
+        self.clauses.push(WhereClause::Raw {
+            or: false,
+            sql: sql.to_string(),
+            params,
+        });
+        self
+    }
+
+    /// Add an `OR` parameterized raw SQL predicate (`?` placeholders auto-adapt to `$N` on PostgreSQL).
+    pub fn or_where_raw(mut self, sql: &str, params: Vec<Value>) -> Self {
+        self.clauses.push(WhereClause::Raw {
+            or: true,
+            sql: sql.to_string(),
+            params,
+        });
+        self
+    }
 }
 
 /// Borrowed database connection or active transaction for [`QueryBuilder`].
@@ -457,11 +562,13 @@ pub struct QueryBuilder<'a> {
     table: String,
     distinct_flag: bool,
     columns: Vec<String>,
+    raw_selects: Vec<String>,
     joins: Vec<JoinClause>,
     wheres: Vec<WhereClause>,
     group_bys: Vec<String>,
     havings: Vec<HavingClause>,
     orders: Vec<(String, &'static str)>,
+    raw_orders: Vec<String>,
     limit_val: Option<u64>,
     offset_val: Option<u64>,
     lock_mode: Option<LockMode>,
@@ -478,14 +585,40 @@ impl<'a> QueryBuilder<'a> {
             table: table.into(),
             distinct_flag: false,
             columns: Vec::new(),
+            raw_selects: Vec::new(),
             joins: Vec::new(),
             wheres: Vec::new(),
             group_bys: Vec::new(),
             havings: Vec::new(),
             orders: Vec::new(),
+            raw_orders: Vec::new(),
             limit_val: None,
             offset_val: None,
             lock_mode: None,
+        }
+    }
+
+    /// Conditionally apply a builder transformation when `condition` is `true`.
+    pub fn when<F>(self, condition: bool, f: F) -> Self
+    where
+        F: FnOnce(Self) -> Self,
+    {
+        if condition {
+            f(self)
+        } else {
+            self
+        }
+    }
+
+    /// Conditionally apply a builder transformation when `opt` is `Some(value)`.
+    pub fn when_some<T, F>(self, opt: Option<T>, f: F) -> Self
+    where
+        F: FnOnce(Self, T) -> Self,
+    {
+        if let Some(val) = opt {
+            f(self, val)
+        } else {
+            self
         }
     }
 
@@ -498,6 +631,42 @@ impl<'a> QueryBuilder<'a> {
     /// Restrict selected columns (defaults to `*`). Supports `col`, `t.col`, `t.*`, and `t.col AS alias`.
     pub fn select(mut self, cols: &[&str]) -> Self {
         self.columns = cols.iter().map(|c| (*c).to_string()).collect();
+        self
+    }
+
+    /// Append a raw SQL expression to the `SELECT` clause (e.g. `"COALESCE(SUM(total), 0) AS revenue"`).
+    ///
+    /// Note: Caller is responsible for ensuring the expression is trusted SQL (never interpolate user input).
+    pub fn select_raw(mut self, expr: &str) -> Self {
+        self.raw_selects.push(expr.to_string());
+        self
+    }
+
+    /// Add a correlated `COUNT(*)` subquery column for a child relation.
+    ///
+    /// Example: `db.table("customers").with_count("sales_orders", "customer_id", "id", "orders_count")`
+    /// automatically preserves `customers.*` if no explicit `.select(...)` was called.
+    pub fn with_count(
+        mut self,
+        related_table: &str,
+        fk_col: &str,
+        owner_col: &str,
+        alias: &str,
+    ) -> Self {
+        if let (Ok(rt), Ok(fk), Ok(oc), Ok(al), Ok(base)) = (
+            validate_ident(related_table),
+            validate_ident(fk_col),
+            validate_ident(owner_col),
+            validate_ident(alias),
+            validate_ident(&self.table),
+        ) {
+            if self.columns.is_empty() && self.raw_selects.is_empty() {
+                self.columns.push(format!("{base}.*"));
+            }
+            self.raw_selects.push(format!(
+                "(SELECT COUNT(*) FROM {rt} WHERE {rt}.{fk} = {base}.{oc}) AS {al}"
+            ));
+        }
         self
     }
 
@@ -874,9 +1043,136 @@ impl<'a> QueryBuilder<'a> {
         self
     }
 
+    /// Append `FOR UPDATE SKIP LOCKED` row lock (PostgreSQL / MySQL; no-op on SQLite).
+    /// Ideal for concurrent job/batch workers without lock contention.
+    pub fn for_update_skip_locked(mut self) -> Self {
+        self.lock_mode = Some(LockMode::ForUpdateSkipLocked);
+        self
+    }
+
+    /// Append `FOR UPDATE NOWAIT` row lock (PostgreSQL / MySQL; no-op on SQLite).
+    pub fn for_update_nowait(mut self) -> Self {
+        self.lock_mode = Some(LockMode::ForUpdateNowait);
+        self
+    }
+
     /// Append `FOR SHARE` / `LOCK IN SHARE MODE` row lock (PostgreSQL / MySQL; no-op on SQLite).
     pub fn for_share(mut self) -> Self {
         self.lock_mode = Some(LockMode::ForShare);
+        self
+    }
+
+    /// Append `FOR SHARE SKIP LOCKED` row lock (PostgreSQL; no-op on SQLite).
+    pub fn for_share_skip_locked(mut self) -> Self {
+        self.lock_mode = Some(LockMode::ForShareSkipLocked);
+        self
+    }
+
+    /// Append `FOR SHARE NOWAIT` row lock (PostgreSQL; no-op on SQLite).
+    pub fn for_share_nowait(mut self) -> Self {
+        self.lock_mode = Some(LockMode::ForShareNowait);
+        self
+    }
+
+    /// Compare two columns (`WHERE left <op> right`, e.g. `where_column("paid_amount", "<", "total_amount")`).
+    pub fn where_column(mut self, left: &str, op: &str, right: &str) -> Self {
+        self.wheres.push(WhereClause::ColOp {
+            or: false,
+            left: left.to_string(),
+            op: op.to_string(),
+            right: right.to_string(),
+        });
+        self
+    }
+
+    /// Compare two columns with `OR` (`OR left <op> right`).
+    pub fn or_where_column(mut self, left: &str, op: &str, right: &str) -> Self {
+        self.wheres.push(WhereClause::ColOp {
+            or: true,
+            left: left.to_string(),
+            op: op.to_string(),
+            right: right.to_string(),
+        });
+        self
+    }
+
+    /// Add a parameterized raw SQL `WHERE` predicate (`?` placeholders auto-adapt to `$N` on PostgreSQL).
+    pub fn where_raw(mut self, sql: &str, params: Vec<Value>) -> Self {
+        self.wheres.push(WhereClause::Raw {
+            or: false,
+            sql: sql.to_string(),
+            params,
+        });
+        self
+    }
+
+    /// Add an `OR` parameterized raw SQL `WHERE` predicate (`?` placeholders auto-adapt to `$N` on PostgreSQL).
+    pub fn or_where_raw(mut self, sql: &str, params: Vec<Value>) -> Self {
+        self.wheres.push(WhereClause::Raw {
+            or: true,
+            sql: sql.to_string(),
+            params,
+        });
+        self
+    }
+
+    /// Add a parameterized `EXISTS (...)` subquery predicate (`?` placeholders auto-adapt to `$N` on PostgreSQL).
+    pub fn where_exists_raw(mut self, subquery_sql: &str, params: Vec<Value>) -> Self {
+        self.wheres.push(WhereClause::Exists {
+            or: false,
+            negated: false,
+            subquery_sql: subquery_sql.to_string(),
+            params,
+        });
+        self
+    }
+
+    /// Add a parameterized `NOT EXISTS (...)` subquery predicate.
+    pub fn where_not_exists_raw(mut self, subquery_sql: &str, params: Vec<Value>) -> Self {
+        self.wheres.push(WhereClause::Exists {
+            or: false,
+            negated: true,
+            subquery_sql: subquery_sql.to_string(),
+            params,
+        });
+        self
+    }
+
+    /// Filter rows that have at least one related row in `related_table`
+    /// (`EXISTS (SELECT 1 FROM related_table WHERE related_table.fk_col = table.owner_col)`).
+    pub fn where_has(mut self, related_table: &str, fk_col: &str, owner_col: &str) -> Self {
+        if let (Ok(rt), Ok(fk), Ok(oc), Ok(base)) = (
+            validate_ident(related_table),
+            validate_ident(fk_col),
+            validate_ident(owner_col),
+            validate_ident(&self.table),
+        ) {
+            self.wheres.push(WhereClause::Exists {
+                or: false,
+                negated: false,
+                subquery_sql: format!("SELECT 1 FROM {rt} WHERE {rt}.{fk} = {base}.{oc}"),
+                params: Vec::new(),
+            });
+        }
+        self
+    }
+
+    /// Filter rows that have NO related rows in `related_table`
+    /// (`NOT EXISTS (SELECT 1 FROM related_table WHERE related_table.fk_col = table.owner_col)`).
+    pub fn where_doesnt_have(mut self, related_table: &str, fk_col: &str, owner_col: &str) -> Self {
+        if let (Ok(rt), Ok(fk), Ok(oc), Ok(base)) = (
+            validate_ident(related_table),
+            validate_ident(fk_col),
+            validate_ident(owner_col),
+            validate_ident(&self.table),
+        ) {
+            self.wheres.push(WhereClause::Exists {
+                or: false,
+                negated: true,
+                subquery_sql: format!("SELECT 1 FROM {rt} WHERE {rt}.{fk} = {base}.{oc}"),
+                params: Vec::new(),
+            });
+        }
         self
     }
 
@@ -889,6 +1185,12 @@ impl<'a> QueryBuilder<'a> {
     /// Add `ORDER BY col DESC`.
     pub fn order_desc(mut self, col: &str) -> Self {
         self.orders.push((col.to_string(), "DESC"));
+        self
+    }
+
+    /// Append a raw SQL expression to the `ORDER BY` clause (e.g. `"CASE WHEN status = 'OPEN' THEN 0 ELSE 1 END, created_at DESC"`).
+    pub fn order_raw(mut self, expr: &str) -> Self {
+        self.raw_orders.push(expr.to_string());
         self
     }
 
@@ -1037,6 +1339,33 @@ impl<'a> QueryBuilder<'a> {
                         (false, format!("({})", token_groups.join(" AND ")))
                     }
                 }
+                WhereClause::ColOp {
+                    or,
+                    left,
+                    op,
+                    right,
+                } => {
+                    let l = validate_ident(left)?;
+                    let r = validate_ident(right)?;
+                    let valid_op = validate_col_op(op)?;
+                    (*or, format!("{l} {valid_op} {r}"))
+                }
+                WhereClause::Raw { or, sql, params } => {
+                    let rewritten = rewrite_raw_placeholders(sql, backend, idx);
+                    vals.extend(params.iter().cloned());
+                    (*or, format!("({rewritten})"))
+                }
+                WhereClause::Exists {
+                    or,
+                    negated,
+                    subquery_sql,
+                    params,
+                } => {
+                    let rewritten = rewrite_raw_placeholders(subquery_sql, backend, idx);
+                    vals.extend(params.iter().cloned());
+                    let kw = if *negated { "NOT EXISTS" } else { "EXISTS" };
+                    (*or, format!("{kw} ({rewritten})"))
+                }
             };
 
             if i > 0 {
@@ -1067,14 +1396,17 @@ impl<'a> QueryBuilder<'a> {
         };
         let cols = if let Some(ov) = override_select {
             ov.to_string()
-        } else if self.columns.is_empty() {
+        } else if self.columns.is_empty() && self.raw_selects.is_empty() {
             "*".to_string()
         } else {
-            let mut validated = Vec::with_capacity(self.columns.len());
+            let mut parts = Vec::with_capacity(self.columns.len() + self.raw_selects.len());
             for c in &self.columns {
-                validated.push(validate_expr_or_alias(c)?);
+                parts.push(validate_expr_or_alias(c)?);
             }
-            validated.join(", ")
+            for raw in &self.raw_selects {
+                parts.push(raw.clone());
+            }
+            parts.join(", ")
         };
 
         let join_sql = self.build_joins()?;
@@ -1115,10 +1447,13 @@ impl<'a> QueryBuilder<'a> {
                 }
                 sql.push_str(&format!(" HAVING {}", hv_parts.join(" AND ")));
             }
-            if !self.orders.is_empty() {
-                let mut ord_parts = Vec::with_capacity(self.orders.len());
+            if !self.orders.is_empty() || !self.raw_orders.is_empty() {
+                let mut ord_parts = Vec::with_capacity(self.orders.len() + self.raw_orders.len());
                 for (c, dir) in &self.orders {
                     ord_parts.push(format!("{} {dir}", validate_ident(c)?));
+                }
+                for raw in &self.raw_orders {
+                    ord_parts.push(raw.clone());
                 }
                 sql.push_str(&format!(" ORDER BY {}", ord_parts.join(", ")));
             } else if backend == DatabaseBackend::Postgres {
@@ -1153,8 +1488,24 @@ impl<'a> QueryBuilder<'a> {
                 match (backend, lock) {
                     (DatabaseBackend::Postgres, LockMode::ForUpdate)
                     | (DatabaseBackend::MySql, LockMode::ForUpdate) => sql.push_str(" FOR UPDATE"),
+                    (DatabaseBackend::Postgres, LockMode::ForUpdateSkipLocked)
+                    | (DatabaseBackend::MySql, LockMode::ForUpdateSkipLocked) => {
+                        sql.push_str(" FOR UPDATE SKIP LOCKED")
+                    }
+                    (DatabaseBackend::Postgres, LockMode::ForUpdateNowait)
+                    | (DatabaseBackend::MySql, LockMode::ForUpdateNowait) => {
+                        sql.push_str(" FOR UPDATE NOWAIT")
+                    }
                     (DatabaseBackend::Postgres, LockMode::ForShare) => sql.push_str(" FOR SHARE"),
-                    (DatabaseBackend::MySql, LockMode::ForShare) => {
+                    (DatabaseBackend::Postgres, LockMode::ForShareSkipLocked) => {
+                        sql.push_str(" FOR SHARE SKIP LOCKED")
+                    }
+                    (DatabaseBackend::Postgres, LockMode::ForShareNowait) => {
+                        sql.push_str(" FOR SHARE NOWAIT")
+                    }
+                    (DatabaseBackend::MySql, LockMode::ForShare)
+                    | (DatabaseBackend::MySql, LockMode::ForShareSkipLocked)
+                    | (DatabaseBackend::MySql, LockMode::ForShareNowait) => {
                         sql.push_str(" LOCK IN SHARE MODE")
                     }
                     (DatabaseBackend::Sqlite, _) => {}
@@ -1193,6 +1544,112 @@ impl<'a> QueryBuilder<'a> {
         rows.iter()
             .map(|r| T::from_query_result(r, "").map_err(|e| SyathirError::Database(e.to_string())))
             .collect()
+    }
+
+    /// Execute `SELECT` and decode all rows into any `#[derive(FromRow)]` or `#[derive(Record)]` DTO.
+    pub async fn get_as<T: crate::record::FromRow>(self) -> Result<Vec<T>> {
+        let rows = self.rows().await?;
+        rows.iter().map(T::from_row).collect()
+    }
+
+    /// Execute `SELECT ... LIMIT 1` and decode into `Option<T>` using [`crate::record::FromRow`].
+    pub async fn first_as<T: crate::record::FromRow>(mut self) -> Result<Option<T>> {
+        self.limit_val = Some(1);
+        let mut items = self.get_as::<T>().await?;
+        Ok(items.pop())
+    }
+
+    /// Execute `SELECT ... LIMIT 1` using [`crate::record::FromRow`], returning `NotFound` if empty.
+    pub async fn first_or_fail_as<T: crate::record::FromRow>(self) -> Result<T> {
+        self.first_as::<T>()
+            .await?
+            .ok_or_else(|| SyathirError::NotFound("Record not found".to_string()))
+    }
+
+    /// Execute a paginated query decoded via [`crate::record::FromRow`] (ideal for `JOIN` / `GROUP BY` DTOs).
+    pub async fn paginate_as<T: crate::record::FromRow>(
+        mut self,
+        page: u64,
+        per_page: u64,
+    ) -> Result<Page<T>> {
+        let safe_page = page.max(1);
+        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        let total = self.count_ref().await?;
+        self.limit_val = Some(safe_per_page);
+        self.offset_val = Some((safe_page - 1) * safe_per_page);
+        let rows = self.rows_ref().await?;
+        let items: Result<Vec<T>> = rows.iter().map(T::from_row).collect();
+        Ok(Page::new(items?, total, safe_page, safe_per_page))
+    }
+
+    /// Fetch a single column across all matching rows as `Vec<T>` (e.g. `pluck::<String>("id")`).
+    pub async fn pluck<T: TryGetable>(mut self, col: &str) -> Result<Vec<T>> {
+        let c = validate_ident(col)?.to_string();
+        let alias = c.rsplit('.').next().unwrap_or(&c).to_string();
+        self.columns = vec![c];
+        self.raw_selects.clear();
+        let backend = self.conn.backend();
+        let (sql, vals) = self.build_select(None)?;
+        let rows = self
+            .conn
+            .query_all(Statement::from_sql_and_values(backend, sql, vals))
+            .await?;
+        rows.iter()
+            .map(|r| {
+                r.try_get::<T>("", &alias)
+                    .map_err(|e| SyathirError::Database(format!("Failed to pluck `{col}`: {e}")))
+            })
+            .collect()
+    }
+
+    /// Fetch a single scalar column value from the first matching row (`LIMIT 1`).
+    pub async fn value<T: TryGetable>(mut self, col: &str) -> Result<Option<T>> {
+        let c = validate_ident(col)?.to_string();
+        let alias = c.rsplit('.').next().unwrap_or(&c).to_string();
+        self.columns = vec![c];
+        self.raw_selects.clear();
+        self.limit_val = Some(1);
+        let backend = self.conn.backend();
+        let (sql, vals) = self.build_select(None)?;
+        let row = self
+            .conn
+            .query_one(Statement::from_sql_and_values(backend, sql, vals))
+            .await?;
+        match row {
+            Some(r) => r
+                .try_get::<Option<T>>("", &alias)
+                .map_err(|e| SyathirError::Database(format!("Failed to fetch value `{col}`: {e}"))),
+            None => Ok(None),
+        }
+    }
+
+    /// Process matching rows in fixed-size memory-safe batches (`LIMIT size OFFSET ...`).
+    ///
+    /// Stops early if `handler` returns `Ok(false)`. Returns the total number of rows processed.
+    pub async fn chunk<F, Fut>(mut self, size: u64, mut handler: F) -> Result<u64>
+    where
+        F: FnMut(Vec<QueryResult>) -> Fut,
+        Fut: std::future::Future<Output = Result<bool>>,
+    {
+        let batch_size = size.max(1);
+        let mut offset = 0u64;
+        let mut total = 0u64;
+        loop {
+            self.limit_val = Some(batch_size);
+            self.offset_val = Some(offset);
+            let rows = self.rows_ref().await?;
+            let count = rows.len() as u64;
+            if count == 0 {
+                break;
+            }
+            total += count;
+            let keep_going = handler(rows).await?;
+            if !keep_going || count < batch_size {
+                break;
+            }
+            offset += batch_size;
+        }
+        Ok(total)
     }
 
     /// Execute `SELECT ... LIMIT 1` and deserialize into `Option<T>`.
@@ -1616,6 +2073,92 @@ impl<'a> QueryBuilder<'a> {
         }
     }
 
+    /// Insert a new row and return the inserted [`QueryResult`] row via `RETURNING *`.
+    /// Works on PostgreSQL and SQLite 3.35+ (ideal for UUID primary keys and DB defaults).
+    pub async fn insert_returning_row(self, fields: &[(&str, Value)]) -> Result<QueryResult> {
+        if fields.is_empty() {
+            return Err(SyathirError::Validation(
+                "Insert requires at least 1 field".into(),
+            ));
+        }
+        let backend = self.conn.backend();
+        let table = validate_ident(&self.table)?;
+        let mut cols = Vec::with_capacity(fields.len());
+        let mut phs = Vec::with_capacity(fields.len());
+        let mut vals = Vec::with_capacity(fields.len());
+        for (i, (col, val)) in fields.iter().enumerate() {
+            cols.push(validate_ident(col)?);
+            phs.push(Self::ph(backend, i + 1));
+            vals.push(val.clone());
+        }
+        let sql = format!(
+            "INSERT INTO {table} ({}) VALUES ({}) RETURNING *",
+            cols.join(", "),
+            phs.join(", ")
+        );
+        self.conn
+            .query_one(Statement::from_sql_and_values(backend, sql, vals))
+            .await?
+            .ok_or_else(|| SyathirError::Database("INSERT RETURNING * returned no row".into()))
+    }
+
+    /// Upsert a row and return the resulting [`QueryResult`] row via `RETURNING *` (PostgreSQL / SQLite).
+    pub async fn upsert_returning_row(
+        self,
+        fields: &[(&str, Value)],
+        conflict_cols: &[&str],
+        update_cols: &[&str],
+    ) -> Result<Option<QueryResult>> {
+        if fields.is_empty() {
+            return Err(SyathirError::Validation(
+                "Upsert requires at least 1 field".into(),
+            ));
+        }
+        if conflict_cols.is_empty() {
+            return Err(SyathirError::Validation(
+                "Upsert requires at least 1 conflict column".into(),
+            ));
+        }
+        let backend = self.conn.backend();
+        let table = validate_ident(&self.table)?;
+        let mut cols = Vec::with_capacity(fields.len());
+        let mut phs = Vec::with_capacity(fields.len());
+        let mut vals = Vec::with_capacity(fields.len());
+        for (i, (col, val)) in fields.iter().enumerate() {
+            cols.push(validate_ident(col)?);
+            phs.push(Self::ph(backend, i + 1));
+            vals.push(val.clone());
+        }
+        let mut ccols = Vec::with_capacity(conflict_cols.len());
+        for c in conflict_cols {
+            ccols.push(validate_ident(c)?);
+        }
+        let sql = if update_cols.is_empty() {
+            format!(
+                "INSERT INTO {table} ({}) VALUES ({}) ON CONFLICT ({}) DO NOTHING RETURNING *",
+                cols.join(", "),
+                phs.join(", "),
+                ccols.join(", ")
+            )
+        } else {
+            let mut sets = Vec::with_capacity(update_cols.len());
+            for u in update_cols {
+                let uc = validate_ident(u)?;
+                sets.push(format!("{uc} = EXCLUDED.{uc}"));
+            }
+            format!(
+                "INSERT INTO {table} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {} RETURNING *",
+                cols.join(", "),
+                phs.join(", "),
+                ccols.join(", "),
+                sets.join(", ")
+            )
+        };
+        self.conn
+            .query_one(Statement::from_sql_and_values(backend, sql, vals))
+            .await
+    }
+
     /// Update matching rows from `(column, Value)` pairs and return `rows_affected`.
     pub async fn update(self, fields: &[(&str, Value)]) -> Result<u64> {
         if fields.is_empty() {
@@ -1643,6 +2186,40 @@ impl<'a> QueryBuilder<'a> {
         Ok(res.rows_affected())
     }
 
+    /// Update matching rows and return all updated [`QueryResult`] rows via `RETURNING *`
+    /// (PostgreSQL / SQLite 3.35+).
+    pub async fn update_returning_rows(
+        self,
+        fields: &[(&str, Value)],
+    ) -> Result<Vec<QueryResult>> {
+        if fields.is_empty() {
+            return Err(SyathirError::Validation(
+                "Update requires at least 1 field".into(),
+            ));
+        }
+        let backend = self.conn.backend();
+        let table = validate_ident(&self.table)?;
+        let mut sets = Vec::with_capacity(fields.len());
+        let mut vals = Vec::with_capacity(fields.len());
+        for (i, (col, val)) in fields.iter().enumerate() {
+            sets.push(format!(
+                "{} = {}",
+                validate_ident(col)?,
+                Self::ph(backend, i + 1)
+            ));
+            vals.push(val.clone());
+        }
+        let (where_sql, where_vals) = self.build_where(backend, fields.len() + 1)?;
+        vals.extend(where_vals);
+        let sql = format!(
+            "UPDATE {table} SET {}{where_sql} RETURNING *",
+            sets.join(", ")
+        );
+        self.conn
+            .query_all(Statement::from_sql_and_values(backend, sql, vals))
+            .await
+    }
+
     /// Soft-delete matching rows by setting `deleted_col = CURRENT_TIMESTAMP`.
     pub async fn soft_delete(self, deleted_col: &str) -> Result<u64> {
         let backend = self.conn.backend();
@@ -1650,6 +2227,20 @@ impl<'a> QueryBuilder<'a> {
         let col = validate_ident(deleted_col)?;
         let (where_sql, vals) = self.build_where(backend, 1)?;
         let sql = format!("UPDATE {table} SET {col} = CURRENT_TIMESTAMP{where_sql}");
+        let res = self
+            .conn
+            .execute(Statement::from_sql_and_values(backend, sql, vals))
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Restore soft-deleted matching rows by setting `deleted_col = NULL`.
+    pub async fn restore(self, deleted_col: &str) -> Result<u64> {
+        let backend = self.conn.backend();
+        let table = validate_ident(&self.table)?;
+        let col = validate_ident(deleted_col)?;
+        let (where_sql, vals) = self.build_where(backend, 1)?;
+        let sql = format!("UPDATE {table} SET {col} = NULL{where_sql}");
         let res = self
             .conn
             .execute(Statement::from_sql_and_values(backend, sql, vals))

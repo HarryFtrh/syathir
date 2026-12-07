@@ -14,7 +14,7 @@ pub use tracing;
 #[cfg(feature = "macros")]
 pub use syathir_macros as macros;
 #[cfg(feature = "macros")]
-pub use syathir_macros::{controller, job, main, ApiResource, FromQueryResult, Record};
+pub use syathir_macros::{controller, job, main, ApiResource, FromQueryResult, FromRow, Record};
 
 #[cfg(feature = "auth")]
 pub use syathir_auth as auth;
@@ -50,9 +50,9 @@ pub use syathir_orm as orm;
 #[cfg(feature = "orm")]
 pub use syathir_orm::{
     params, preload_belongs_to, preload_has_many, Blueprint, ColumnDef, CursorPage, CursorPoint,
-    CursorQuery, DbExec, FromRowValue, IntoParam, IntoParams, KeysetPage, Migration, ModelQuery,
-    Page, QueryBuilder, Record as RecordTrait, Row, RowExt, RustMigrator, Schema, SchemaStatement,
-    SimplePage, SqlExt, Tx, WhereGroup, MAX_PER_PAGE,
+    CursorQuery, DbExec, FromRow as FromRowTrait, FromRowValue, IntoParam, IntoParams, KeysetPage,
+    Migration, ModelQuery, Page, QueryBuilder, Record as RecordTrait, Row, RowExt, RustMigrator,
+    Schema, SchemaStatement, SimplePage, SqlExt, Tx, WhereGroup, MAX_PER_PAGE,
 };
 #[cfg(feature = "pipeline")]
 pub use syathir_core::pipeline;
@@ -555,6 +555,7 @@ pub mod prelude {
         ExecResult,
         Factory,
         FromQueryResult,
+        FromRow,
         FromRowValue,
         IntoParam,
         IntoParams,
@@ -607,7 +608,7 @@ pub mod prelude {
         PaginatedResponse, PaginationMeta, PaginationQuery, Resource, ResourceObject,
     };
     #[cfg(feature = "macros")]
-    pub use syathir_macros::{controller, ApiResource, Record};
+    pub use syathir_macros::{controller, ApiResource, FromRow, Record};
     #[cfg(feature = "schedule")]
     pub use syathir_schedule::{
         job, InMemoryScheduleLockDriver, Schedule, ScheduleLockDriver, Task, Trigger,

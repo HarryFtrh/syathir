@@ -15,8 +15,18 @@ use syathir_core::{Result, SyathirError};
 use crate::query_builder::{DbExec, KeysetPage, Page, QueryBuilder, SimplePage, WhereGroup, MAX_PER_PAGE};
 use crate::sql::IntoParam;
 
-/// Opaque database row alias used by [`Record::from_row`].
+/// Opaque database row alias used by [`Record::from_row`] and [`FromRow::from_row`].
 pub type Row = QueryResult;
+
+/// Lightweight trait for decoding any SQL [`Row`] into a custom DTO struct
+/// (e.g. `JOIN` results, `GROUP BY` reports, `with_count` projections) without needing
+/// `#[table]` or `#[pk]`.
+///
+/// Typically derived via `#[derive(FromRow)]`. Every `#[derive(Record)]` model also
+/// implements `FromRow` automatically.
+pub trait FromRow: Sized {
+    fn from_row(row: &Row) -> Result<Self>;
+}
 
 /// Decode a single typed column value from a [`Row`].
 ///
@@ -100,6 +110,15 @@ pub trait Record: Sized + Send + Sync {
     /// Automatically populated by `#[derive(Record)]` when fields use `#[cast("text")]`.
     const SELECT_COLS: &'static [&'static str] = &["*"];
 
+    /// Optional soft-delete timestamp column (populated via `#[soft_delete]` / `#[soft_delete("deleted_at")]`).
+    const SOFT_DELETE_COL: Option<&'static str> = None;
+
+    /// Optional creation timestamp column (populated via `#[timestamps]`).
+    const CREATED_AT_COL: Option<&'static str> = None;
+
+    /// Optional update timestamp column (populated via `#[timestamps]`).
+    const UPDATED_AT_COL: Option<&'static str> = None;
+
     /// Decode a [`Row`] into `Self`.
     fn from_row(row: &Row) -> Result<Self>;
 
@@ -112,8 +131,44 @@ pub trait Record: Sized + Send + Sync {
     /// Column/value pairs used by `UPDATE` (excludes primary key).
     fn update_fields(&self) -> Vec<(&'static str, Value)>;
 
+    /// Lifecycle hook invoked before `insert_returning` / `save`. Override for validation or audit setup.
+    async fn before_create<E: DbExec>(&mut self, _exec: &E) -> Result<()> {
+        Ok(())
+    }
+
+    /// Lifecycle hook invoked after `insert_returning` / `save`.
+    async fn after_create<E: DbExec>(&self, _exec: &E) -> Result<()> {
+        Ok(())
+    }
+
+    /// Lifecycle hook invoked before `update_with_hooks`.
+    async fn before_update<E: DbExec>(&mut self, _exec: &E) -> Result<()> {
+        Ok(())
+    }
+
+    /// Lifecycle hook invoked after `update_with_hooks`.
+    async fn after_update<E: DbExec>(&self, _exec: &E) -> Result<()> {
+        Ok(())
+    }
+
+    /// Lifecycle hook invoked before `delete` / `force_delete`.
+    async fn before_delete<E: DbExec>(&self, _exec: &E) -> Result<()> {
+        Ok(())
+    }
+
     /// Start a typed [`ModelQuery`] scoped to [`Self::TABLE`] on either `&Db` or `&Tx`.
+    ///
+    /// Automatically applies `WHERE <deleted_at> IS NULL` when `#[soft_delete]` is enabled.
     fn query<E: DbExec>(exec: &E) -> ModelQuery<'_, Self> {
+        let mut q = Self::query_with_trashed(exec);
+        if let Some(col) = Self::SOFT_DELETE_COL {
+            q = q.where_null(col);
+        }
+        q
+    }
+
+    /// Start a typed [`ModelQuery`] including soft-deleted rows.
+    fn query_with_trashed<E: DbExec>(exec: &E) -> ModelQuery<'_, Self> {
         let mut qb = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE);
         if Self::SELECT_COLS != ["*"] {
             qb = qb.select(Self::SELECT_COLS);
@@ -121,17 +176,26 @@ pub trait Record: Sized + Send + Sync {
         ModelQuery::new(qb)
     }
 
-    /// Fetch every row in [`Self::TABLE`].
+    /// Start a typed [`ModelQuery`] returning ONLY soft-deleted rows.
+    fn query_only_trashed<E: DbExec>(exec: &E) -> ModelQuery<'_, Self> {
+        let mut q = Self::query_with_trashed(exec);
+        if let Some(col) = Self::SOFT_DELETE_COL {
+            q = q.where_not_null(col);
+        }
+        q
+    }
+
+    /// Fetch every active row in [`Self::TABLE`].
     async fn all<E: DbExec>(exec: &E) -> Result<Vec<Self>> {
         Self::query(exec).get().await
     }
 
-    /// Find a single record by its primary key.
+    /// Find a single active record by its primary key.
     async fn find<E: DbExec, K: IntoParam + Send>(exec: &E, id: K) -> Result<Option<Self>> {
         Self::query(exec).where_eq(Self::PK, id).first().await
     }
 
-    /// Find a single record by its primary key, or return [`SyathirError::NotFound`].
+    /// Find a single active record by its primary key, or return [`SyathirError::NotFound`].
     async fn find_or_fail<E: DbExec, K: IntoParam + Send>(exec: &E, id: K) -> Result<Self> {
         Self::query(exec)
             .where_eq(Self::PK, id)
@@ -139,14 +203,55 @@ pub trait Record: Sized + Send + Sync {
             .await
     }
 
-    /// Count all rows in [`Self::TABLE`].
+    /// Count all active rows in [`Self::TABLE`].
     async fn count<E: DbExec>(exec: &E) -> Result<i64> {
         Self::query(exec).count().await
     }
 
-    /// Delete a record by its primary key and return `rows_affected`.
+    /// Delete (or soft-delete if `#[soft_delete]` is enabled) a record by its primary key.
     async fn delete_by_id<E: DbExec, K: IntoParam + Send>(exec: &E, id: K) -> Result<u64> {
         Self::query(exec).where_eq(Self::PK, id).delete().await
+    }
+
+    /// Permanently hard-delete a record by its primary key (even if `#[soft_delete]` is enabled).
+    async fn force_delete_by_id<E: DbExec, K: IntoParam + Send>(exec: &E, id: K) -> Result<u64> {
+        Self::query_with_trashed(exec)
+            .where_eq(Self::PK, id)
+            .force_delete()
+            .await
+    }
+
+    /// Restore a soft-deleted record by its primary key (`SET deleted_at = NULL`).
+    async fn restore_by_id<E: DbExec, K: IntoParam + Send>(exec: &E, id: K) -> Result<u64> {
+        Self::query_with_trashed(exec)
+            .where_eq(Self::PK, id)
+            .restore()
+            .await
+    }
+
+    /// Insert a new row from `(column, Value)` pairs and return the decoded `Self` via `RETURNING *`.
+    ///
+    /// Works seamlessly with both `UUID`/`String` and `i64` primary keys. Automatically populates
+    /// `created_at` / `updated_at` if `#[timestamps]` is enabled and not already supplied.
+    async fn create<E: DbExec>(exec: &E, fields: &[(&str, Value)]) -> Result<Self> {
+        let mut pairs: Vec<(&str, Value)> = fields.to_vec();
+        let now = chrono::Utc::now().to_rfc3339();
+        if let Some(col) = Self::CREATED_AT_COL {
+            if !pairs.iter().any(|(c, _)| *c == col) {
+                pairs.push((col, now.clone().into_param()));
+            }
+        }
+        if let Some(col) = Self::UPDATED_AT_COL {
+            if !pairs.iter().any(|(c, _)| *c == col) {
+                pairs.push((col, now.into_param()));
+            }
+        }
+        let row = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+            .insert_returning_row(&pairs)
+            .await?;
+        let created = Self::from_row(&row)?;
+        created.after_create(exec).await?;
+        Ok(created)
     }
 
     /// Insert this record into [`Self::TABLE`] and return the generated `i64` primary key.
@@ -156,6 +261,131 @@ pub trait Record: Sized + Send + Sync {
         QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
             .insert_returning_id(&pairs, Self::PK)
             .await
+    }
+
+    /// Insert this record with lifecycle hooks (`before_create` / `after_create`), auto-timestamps,
+    /// and return the newly inserted `Self` via `RETURNING *` (supports UUID & integer PKs).
+    async fn insert_returning<E: DbExec>(&mut self, exec: &E) -> Result<Self> {
+        self.before_create(exec).await?;
+        let mut pairs: Vec<(&str, Value)> = self.insert_fields().into_iter().collect();
+        let now = chrono::Utc::now().to_rfc3339();
+        if let Some(col) = Self::CREATED_AT_COL {
+            if !pairs.iter().any(|(c, _)| *c == col) {
+                pairs.push((col, now.clone().into_param()));
+            }
+        }
+        if let Some(col) = Self::UPDATED_AT_COL {
+            if !pairs.iter().any(|(c, _)| *c == col) {
+                pairs.push((col, now.into_param()));
+            }
+        }
+        let row = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+            .insert_returning_row(&pairs)
+            .await?;
+        let created = Self::from_row(&row)?;
+        created.after_create(exec).await?;
+        Ok(created)
+    }
+
+    /// Save (upsert on `Self::PK`) this record and return the persisted `Self` via `RETURNING *`.
+    /// Invokes `before_create` and `after_create` hooks and auto-populates `#[timestamps]`.
+    async fn save<E: DbExec>(&mut self, exec: &E) -> Result<Self> {
+        self.before_create(exec).await?;
+        let mut pairs: Vec<(&str, Value)> = self.insert_fields().into_iter().collect();
+        if !pairs.iter().any(|(c, _)| *c == Self::PK) {
+            pairs.insert(0, (Self::PK, self.pk_value()));
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        if let Some(col) = Self::CREATED_AT_COL {
+            if !pairs.iter().any(|(c, _)| *c == col) {
+                pairs.push((col, now.clone().into_param()));
+            }
+        }
+        if let Some(col) = Self::UPDATED_AT_COL {
+            if let Some(slot) = pairs.iter_mut().find(|(c, _)| *c == col) {
+                slot.1 = now.into_param();
+            } else {
+                pairs.push((col, now.into_param()));
+            }
+        }
+        let update_cols: Vec<&str> = pairs
+            .iter()
+            .map(|(c, _)| *c)
+            .filter(|c| *c != Self::PK && Self::CREATED_AT_COL != Some(*c))
+            .collect();
+        let row = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+            .upsert_returning_row(&pairs, &[Self::PK], &update_cols)
+            .await?
+            .ok_or_else(|| SyathirError::Database("UPSERT RETURNING * returned no row".into()))?;
+        let saved = Self::from_row(&row)?;
+        saved.after_create(exec).await?;
+        Ok(saved)
+    }
+
+    /// Cross-backend `UPSERT` on [`Self::TABLE`].
+    async fn upsert<E: DbExec>(
+        exec: &E,
+        fields: &[(&str, Value)],
+        conflict_cols: &[&str],
+        update_cols: &[&str],
+    ) -> Result<u64> {
+        QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+            .upsert(fields, conflict_cols, update_cols)
+            .await
+    }
+
+    /// Return the first record matching `match_fields`, or insert a new record combining
+    /// `match_fields` + `extra_fields` and return it.
+    async fn first_or_create<E: DbExec>(
+        exec: &E,
+        match_fields: &[(&str, Value)],
+        extra_fields: &[(&str, Value)],
+    ) -> Result<Self> {
+        let mut q = Self::query(exec);
+        for (col, val) in match_fields {
+            q = q.where_eq(col, val.clone());
+        }
+        if let Some(found) = q.first().await? {
+            return Ok(found);
+        }
+        let mut all_fields = Vec::with_capacity(match_fields.len() + extra_fields.len());
+        all_fields.extend_from_slice(match_fields);
+        for (col, val) in extra_fields {
+            if !all_fields.iter().any(|(c, _)| c == col) {
+                all_fields.push((*col, val.clone()));
+            }
+        }
+        Self::create(exec, &all_fields).await
+    }
+
+    /// Update the first record matching `match_fields` with `update_fields` (and return it),
+    /// or insert a new record combining `match_fields` + `update_fields`.
+    async fn update_or_create<E: DbExec>(
+        exec: &E,
+        match_fields: &[(&str, Value)],
+        update_fields: &[(&str, Value)],
+    ) -> Result<Self> {
+        let mut q = Self::query(exec);
+        for (col, val) in match_fields {
+            q = q.where_eq(col, val.clone());
+        }
+        if let Some(existing) = q.first().await? {
+            let mut updated = Self::query(exec)
+                .where_eq(Self::PK, existing.pk_value())
+                .update_returning(update_fields)
+                .await?;
+            return Ok(updated.pop().unwrap_or(existing));
+        }
+        let mut all_fields = Vec::with_capacity(match_fields.len() + update_fields.len());
+        all_fields.extend_from_slice(match_fields);
+        for (col, val) in update_fields {
+            if let Some(slot) = all_fields.iter_mut().find(|(c, _)| c == col) {
+                slot.1 = val.clone();
+            } else {
+                all_fields.push((*col, val.clone()));
+            }
+        }
+        Self::create(exec, &all_fields).await
     }
 
     /// Bulk-insert multiple records in a single multi-row `INSERT` statement.
@@ -177,19 +407,58 @@ pub trait Record: Sized + Send + Sync {
 
     /// Update this record in [`Self::TABLE`] matching `WHERE <PK> = self.pk_value()`.
     async fn update<E: DbExec>(&self, exec: &E) -> Result<u64> {
-        let fields = self.update_fields();
-        let pairs: Vec<(&str, Value)> = fields.into_iter().collect();
+        let mut pairs: Vec<(&str, Value)> = self.update_fields().into_iter().collect();
+        if let Some(col) = Self::UPDATED_AT_COL {
+            let now = chrono::Utc::now().to_rfc3339();
+            if let Some(slot) = pairs.iter_mut().find(|(c, _)| *c == col) {
+                slot.1 = now.into_param();
+            } else {
+                pairs.push((col, now.into_param()));
+            }
+        }
         QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
             .where_eq(Self::PK, self.pk_value())
             .update(&pairs)
             .await
     }
 
-    /// Delete this record from [`Self::TABLE`] matching `WHERE <PK> = self.pk_value()`.
+    /// Update this record with `before_update` and `after_update` lifecycle hooks.
+    async fn update_with_hooks<E: DbExec>(&mut self, exec: &E) -> Result<u64> {
+        self.before_update(exec).await?;
+        let affected = self.update(exec).await?;
+        self.after_update(exec).await?;
+        Ok(affected)
+    }
+
+    /// Delete (or soft-delete if `#[soft_delete]` is enabled) this record from [`Self::TABLE`].
     async fn delete<E: DbExec>(&self, exec: &E) -> Result<u64> {
+        self.before_delete(exec).await?;
+        let qb = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+            .where_eq(Self::PK, self.pk_value());
+        if let Some(col) = Self::SOFT_DELETE_COL {
+            qb.soft_delete(col).await
+        } else {
+            qb.delete().await
+        }
+    }
+
+    /// Permanently hard-delete this record from [`Self::TABLE`] (ignores `#[soft_delete]`).
+    async fn force_delete<E: DbExec>(&self, exec: &E) -> Result<u64> {
+        self.before_delete(exec).await?;
         QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
             .where_eq(Self::PK, self.pk_value())
             .delete()
+            .await
+    }
+
+    /// Restore this soft-deleted record (`SET deleted_at = NULL`).
+    async fn restore<E: DbExec>(&self, exec: &E) -> Result<u64> {
+        let Some(col) = Self::SOFT_DELETE_COL else {
+            return Ok(0);
+        };
+        QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+            .where_eq(Self::PK, self.pk_value())
+            .restore(col)
             .await
     }
 
@@ -322,8 +591,45 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         self
     }
 
+    /// Conditionally apply a query transformation when `condition` is `true`.
+    pub fn when<F>(self, condition: bool, f: F) -> Self
+    where
+        F: FnOnce(Self) -> Self,
+    {
+        if condition {
+            f(self)
+        } else {
+            self
+        }
+    }
+
+    /// Conditionally apply a query transformation when `opt` is `Some(val)`.
+    pub fn when_some<T, F>(self, opt: Option<T>, f: F) -> Self
+    where
+        F: FnOnce(Self, T) -> Self,
+    {
+        if let Some(val) = opt {
+            f(self, val)
+        } else {
+            self
+        }
+    }
+
     pub fn select(mut self, cols: &[&str]) -> Self {
         self.inner = self.inner.select(cols);
+        self
+    }
+
+    /// Append a raw SQL expression to the `SELECT` clause.
+    pub fn select_raw(mut self, expr: &str) -> Self {
+        self.inner = self.inner.select_raw(expr);
+        self
+    }
+
+    /// Add a correlated `COUNT(*)` subquery column for a child relation
+    /// (`WHERE related_table.fk_col = M::TABLE.M::PK`).
+    pub fn with_count(mut self, related_table: &str, fk_col: &str, alias: &str) -> Self {
+        self.inner = self.inner.with_count(related_table, fk_col, M::PK, alias);
         self
     }
 
@@ -476,8 +782,70 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         self
     }
 
+    pub fn for_update_skip_locked(mut self) -> Self {
+        self.inner = self.inner.for_update_skip_locked();
+        self
+    }
+
+    pub fn for_update_nowait(mut self) -> Self {
+        self.inner = self.inner.for_update_nowait();
+        self
+    }
+
     pub fn for_share(mut self) -> Self {
         self.inner = self.inner.for_share();
+        self
+    }
+
+    pub fn for_share_skip_locked(mut self) -> Self {
+        self.inner = self.inner.for_share_skip_locked();
+        self
+    }
+
+    pub fn for_share_nowait(mut self) -> Self {
+        self.inner = self.inner.for_share_nowait();
+        self
+    }
+
+    pub fn where_column(mut self, left: &str, op: &str, right: &str) -> Self {
+        self.inner = self.inner.where_column(left, op, right);
+        self
+    }
+
+    pub fn or_where_column(mut self, left: &str, op: &str, right: &str) -> Self {
+        self.inner = self.inner.or_where_column(left, op, right);
+        self
+    }
+
+    pub fn where_raw(mut self, sql: &str, params: Vec<Value>) -> Self {
+        self.inner = self.inner.where_raw(sql, params);
+        self
+    }
+
+    pub fn or_where_raw(mut self, sql: &str, params: Vec<Value>) -> Self {
+        self.inner = self.inner.or_where_raw(sql, params);
+        self
+    }
+
+    pub fn where_exists_raw(mut self, subquery_sql: &str, params: Vec<Value>) -> Self {
+        self.inner = self.inner.where_exists_raw(subquery_sql, params);
+        self
+    }
+
+    pub fn where_not_exists_raw(mut self, subquery_sql: &str, params: Vec<Value>) -> Self {
+        self.inner = self.inner.where_not_exists_raw(subquery_sql, params);
+        self
+    }
+
+    /// Filter models that have at least one related child row (`WHERE related_table.fk_col = M::TABLE.M::PK`).
+    pub fn where_has(mut self, related_table: &str, fk_col: &str) -> Self {
+        self.inner = self.inner.where_has(related_table, fk_col, M::PK);
+        self
+    }
+
+    /// Filter models that have NO related child rows (`NOT EXISTS ...`).
+    pub fn where_doesnt_have(mut self, related_table: &str, fk_col: &str) -> Self {
+        self.inner = self.inner.where_doesnt_have(related_table, fk_col, M::PK);
         self
     }
 
@@ -488,6 +856,11 @@ impl<'a, M: Record> ModelQuery<'a, M> {
 
     pub fn order_desc(mut self, col: &str) -> Self {
         self.inner = self.inner.order_desc(col);
+        self
+    }
+
+    pub fn order_raw(mut self, expr: &str) -> Self {
+        self.inner = self.inner.order_raw(expr);
         self
     }
 
@@ -505,6 +878,65 @@ impl<'a, M: Record> ModelQuery<'a, M> {
     pub async fn get(self) -> Result<Vec<M>> {
         let rows = self.inner.rows().await?;
         rows.iter().map(M::from_row).collect()
+    }
+
+    /// Execute `SELECT` and decode every row into a custom `#[derive(FromRow)]` DTO
+    /// (ideal for `JOIN`, `GROUP BY`, or `with_count` queries).
+    pub async fn get_as<T: FromRow>(self) -> Result<Vec<T>> {
+        self.inner.get_as::<T>().await
+    }
+
+    /// Execute `SELECT ... LIMIT 1` and decode into `Option<T>` using [`FromRow`].
+    pub async fn first_as<T: FromRow>(self) -> Result<Option<T>> {
+        self.inner.first_as::<T>().await
+    }
+
+    /// Execute `SELECT ... LIMIT 1` using [`FromRow`], returning `NotFound` if empty.
+    pub async fn first_or_fail_as<T: FromRow>(self) -> Result<T> {
+        self.inner.first_or_fail_as::<T>().await
+    }
+
+    /// Execute a paginated query decoded into a custom `#[derive(FromRow)]` DTO.
+    pub async fn paginate_as<T: FromRow>(self, page: u64, per_page: u64) -> Result<Page<T>> {
+        self.inner.paginate_as::<T>(page, per_page).await
+    }
+
+    /// Fetch a single column across all matching rows as `Vec<T>`.
+    pub async fn pluck<T: TryGetable>(self, col: &str) -> Result<Vec<T>> {
+        self.inner.pluck::<T>(col).await
+    }
+
+    /// Fetch a single scalar column value from the first matching row.
+    pub async fn value<T: TryGetable>(self, col: &str) -> Result<Option<T>> {
+        self.inner.value::<T>(col).await
+    }
+
+    /// Process matching models in fixed-size memory-safe batches (`LIMIT size OFFSET ...`).
+    /// Stops early if `handler` returns `Ok(false)`. Returns total models processed.
+    pub async fn chunk<F, Fut>(mut self, size: u64, mut handler: F) -> Result<u64>
+    where
+        F: FnMut(Vec<M>) -> Fut,
+        Fut: std::future::Future<Output = Result<bool>>,
+    {
+        let batch_size = size.max(1);
+        let mut offset = 0u64;
+        let mut total = 0u64;
+        loop {
+            self.inner = self.inner.limit(batch_size).offset(offset);
+            let rows = self.inner.rows_ref().await?;
+            let count = rows.len() as u64;
+            if count == 0 {
+                break;
+            }
+            let models: Result<Vec<M>> = rows.iter().map(M::from_row).collect();
+            total += count;
+            let keep_going = handler(models?).await?;
+            if !keep_going || count < batch_size {
+                break;
+            }
+            offset += batch_size;
+        }
+        Ok(total)
     }
 
     /// Execute `SELECT ... LIMIT 1` and decode into `Option<M>`.
@@ -632,13 +1064,55 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         self.inner.decrement(col, amount).await
     }
 
+    /// Partial-update matching rows from `(column, Value)` pairs and return `rows_affected`.
+    /// Automatically sets `updated_at` if `#[timestamps]` is enabled on `M`.
+    pub async fn update(self, fields: &[(&str, Value)]) -> Result<u64> {
+        let mut pairs: Vec<(&str, Value)> = fields.to_vec();
+        if let Some(col) = M::UPDATED_AT_COL {
+            if !pairs.iter().any(|(c, _)| *c == col) {
+                pairs.push((col, chrono::Utc::now().to_rfc3339().into_param()));
+            }
+        }
+        self.inner.update(&pairs).await
+    }
+
+    /// Partial-update matching rows and return the updated models via `RETURNING *`.
+    /// Automatically sets `updated_at` if `#[timestamps]` is enabled on `M`.
+    pub async fn update_returning(self, fields: &[(&str, Value)]) -> Result<Vec<M>> {
+        let mut pairs: Vec<(&str, Value)> = fields.to_vec();
+        if let Some(col) = M::UPDATED_AT_COL {
+            if !pairs.iter().any(|(c, _)| *c == col) {
+                pairs.push((col, chrono::Utc::now().to_rfc3339().into_param()));
+            }
+        }
+        let rows = self.inner.update_returning_rows(&pairs).await?;
+        rows.iter().map(M::from_row).collect()
+    }
+
     /// Soft-delete matching rows by setting `deleted_col = CURRENT_TIMESTAMP`.
     pub async fn soft_delete(self, deleted_col: &str) -> Result<u64> {
         self.inner.soft_delete(deleted_col).await
     }
 
-    /// Delete matching rows and return `rows_affected`.
+    /// Restore soft-deleted matching rows (`SET deleted_at = NULL`) when `#[soft_delete]` is enabled.
+    pub async fn restore(self) -> Result<u64> {
+        let Some(col) = M::SOFT_DELETE_COL else {
+            return Ok(0);
+        };
+        self.inner.restore(col).await
+    }
+
+    /// Delete (or soft-delete if `#[soft_delete]` is enabled on `M`) matching rows.
     pub async fn delete(self) -> Result<u64> {
+        if let Some(col) = M::SOFT_DELETE_COL {
+            self.inner.soft_delete(col).await
+        } else {
+            self.inner.delete().await
+        }
+    }
+
+    /// Permanently hard-delete matching rows (even if `#[soft_delete]` is enabled on `M`).
+    pub async fn force_delete(self) -> Result<u64> {
         self.inner.delete().await
     }
 }

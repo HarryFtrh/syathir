@@ -25,13 +25,13 @@ pub use driver::{
     FromQueryResult, QueryResult, Statement, TransactionTrait, TryGetable, Value,
 };
 pub use query_builder::{DbExec, KeysetPage, Page, QueryBuilder, SimplePage, WhereGroup, MAX_PER_PAGE};
-pub use record::{preload_belongs_to, preload_has_many, FromRowValue, ModelQuery, Record, Row};
+pub use record::{preload_belongs_to, preload_has_many, FromRow, FromRowValue, ModelQuery, Record, Row};
 pub use row_ext::RowExt;
 pub use rules::DbRule;
 pub use schema::{Blueprint, ColumnDef, Migration, RustMigrator, Schema, SchemaStatement};
 pub use driver::Value as ParamValue;
 pub use syathir_core::Result as OrmResult;
-pub use syathir_macros::FromQueryResult;
+pub use syathir_macros::{FromQueryResult, FromRow as FromRowDerive};
 pub use seeder::{DatabaseSeeder, Faker, FixtureLoader, FixtureReport, FixtureTable, Seeder};
 pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
 pub use sql::{IntoParam, IntoParams, SqlExt, Tx};
