@@ -97,8 +97,8 @@ async fn store(
 }
 ```
 
-- If `authorize()` returns `false` $\rightarrow$ **HTTP 403 Forbidden**.
-- If validation fails $\rightarrow$ **HTTP 422 Unprocessable Entity** with uniform JSON error schema `{ "success": false, "message": "...", "errors": { ... } }`.
+- If `authorize()` returns `false` → **HTTP 403 Forbidden**.
+- If validation fails → **HTTP 422 Unprocessable Entity** with uniform JSON error schema `{ "success": false, "message": "...", "errors": { ... } }`.
 
 ### CLI Workflow
 
@@ -200,8 +200,8 @@ async fn store(
 }
 ```
 
-- Jika `authorize()` mengembalikan `false` $\rightarrow$ **HTTP 403 Forbidden**.
-- Jika validasi gagal $\rightarrow$ **HTTP 422 Unprocessable Entity** dengan skema error JSON seragam `{ "success": false, "message": "...", "errors": { ... } }`.
+- Jika `authorize()` mengembalikan `false` → **HTTP 403 Forbidden**.
+- Jika validasi gagal → **HTTP 422 Unprocessable Entity** dengan skema error JSON seragam `{ "success": false, "message": "...", "errors": { ... } }`.
 
 ### Alur Kerja CLI
 
