@@ -29,6 +29,24 @@ fn validate_ident(ident: &str) -> Result<&str> {
 
 /// Validates either `ident` or `ident AS alias` (case-insensitive `AS`), where both parts
 /// strictly match `[A-Za-z0-9_.]`. Also allows `*` or `table.*`.
+fn validate_ident_or_cast(expr: &str) -> Result<String> {
+    if let Some((col, ty)) = expr.split_once("::") {
+        let c = validate_ident(col)?;
+        let ty_lower = ty.trim().to_ascii_lowercase();
+        let allowed = matches!(
+            ty_lower.as_str(),
+            "text" | "bigint" | "int" | "integer" | "smallint" | "numeric" | "boolean" | "bool" | "date" | "varchar"
+        );
+        if !allowed {
+            return Err(SyathirError::Validation(format!(
+                "Disallowed SQL cast type: `{ty}`"
+            )));
+        }
+        return Ok(format!("{c}::{ty_lower}"));
+    }
+    Ok(validate_ident(expr)?.to_string())
+}
+
 fn validate_expr_or_alias(expr: &str) -> Result<String> {
     let trimmed = expr.trim();
     if trimmed == "*" {
@@ -41,9 +59,9 @@ fn validate_expr_or_alias(expr: &str) -> Result<String> {
     // Check for ` AS ` (case-insensitive)
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
     match parts.as_slice() {
-        [col] => Ok(validate_ident(col)?.to_string()),
+        [col] => validate_ident_or_cast(col),
         [col, kw, alias] if kw.eq_ignore_ascii_case("AS") => {
-            let c = validate_ident(col)?;
+            let c = validate_ident_or_cast(col)?;
             let a = validate_ident(alias)?;
             Ok(format!("{c} AS {a}"))
         }
