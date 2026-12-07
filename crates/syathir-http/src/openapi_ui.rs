@@ -505,28 +505,9 @@ pub fn render_scalar_html(spec_url_or_json: &str, title: &str) -> String {
         format!(r#"data-url="{}""#, html_escape(spec_url_or_json))
     };
 
-    format!(
-        r#"<!doctype html>
-<html>
-  <head>
-    <title>{title}</title>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <style>
-      body {{ margin: 0; padding: 0; }}
-    </style>
-  </head>
-  <body>
-    <script
-      id="api-reference"
-      {data_attr}
-      src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"
-    ></script>
-  </body>
-</html>"#,
-        title = html_escape(title),
-        data_attr = data_attr
-    )
+    include_str!("assets/scalar.html")
+        .replace("{{TITLE}}", &html_escape(title))
+        .replace("{{DATA_ATTR}}", &data_attr)
 }
 
 /// Render self-contained HTML for classic [Swagger UI](https://swagger.io/tools/swagger-ui/).
@@ -543,42 +524,9 @@ pub fn render_swagger_html(spec_url_or_json: &str, title: &str) -> String {
         format!("url: '{}',", escaped_url)
     };
 
-    format!(
-        r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>{title}</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css" />
-  <style>
-    html {{ box-sizing: border-box; overflow: -moz-scrollbars-vertical; overflow-y: scroll; }}
-    *, *:before, *:after {{ box-sizing: inherit; }}
-    body {{ margin:0; background: #fafafa; }}
-  </style>
-</head>
-<body>
-  <div id="swagger-ui"></div>
-  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-standalone-preset.js"></script>
-  <script>
-    window.onload = function() {{
-      SwaggerUIBundle({{
-        {url_config}
-        dom_id: '#swagger-ui',
-        deepLinking: true,
-        presets: [
-          SwaggerUIBundle.presets.apis,
-          SwaggerUIStandalonePreset
-        ],
-        layout: "StandaloneLayout"
-      }});
-    }};
-  </script>
-</body>
-</html>"#,
-        title = html_escape(title),
-        url_config = url_config
-    )
+    include_str!("assets/swagger.html")
+        .replace("{{TITLE}}", &html_escape(title))
+        .replace("{{URL_CONFIG}}", &url_config)
 }
 
 fn html_escape(s: &str) -> String {

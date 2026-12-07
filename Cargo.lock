@@ -2929,7 +2929,6 @@ dependencies = [
 name = "syathir-http"
 version = "2.3.0"
 dependencies = [
- "anyhow",
  "async-trait",
  "axum",
  "base64 0.23.1",

@@ -147,46 +147,40 @@ impl AppInertiaExt for App {
     }
 }
 
-#[cfg(feature = "view")]
-/// Template rendering extension methods on [`App`].
-pub trait AppViewExt {
-    /// Register custom [`ViewEngine`] for template rendering.
-    fn with_view_engine(self, engine: ViewEngine) -> Self;
+macro_rules! impl_simple_service_ext {
+    ($feat:literal, $trait_name:ident, $method:ident, $ty:ty, $doc:literal) => {
+        #[cfg(feature = $feat)]
+        #[doc = $doc]
+        pub trait $trait_name {
+            #[doc = $doc]
+            fn $method(self, service: $ty) -> Self;
+        }
+
+        #[cfg(feature = $feat)]
+        impl $trait_name for App {
+            fn $method(self, service: $ty) -> Self {
+                self.with_extension(service)
+            }
+        }
+    };
 }
 
-#[cfg(feature = "view")]
-impl AppViewExt for App {
-    fn with_view_engine(self, engine: ViewEngine) -> Self {
-        self.set_service(engine.clone()).with_extension(engine)
-    }
-}
+impl_simple_service_ext!("view", AppViewExt, with_view_engine, ViewEngine, "Register custom [`ViewEngine`] for template rendering.");
+impl_simple_service_ext!("mail", AppMailExt, with_mail, Mail, "Wire mail service: registers [`Mail`] in container & extensions.");
+impl_simple_service_ext!("storage", AppStorageExt, with_storage, Storage, "Wire storage service: registers [`Storage`] disk manager in container & extensions.");
+impl_simple_service_ext!("cache", AppCacheExt, with_cache, Cache, "Wire cache manager: registers [`Cache`] in container & extensions.");
+impl_simple_service_ext!("event", AppEventExt, with_event_bus, EventBus, "Wire event bus: registers [`EventBus`] in container & extensions.");
+impl_simple_service_ext!("search", AppSearchExt, with_search, Search, "Wire Search engine: registers [`Search`] in container & extensions.");
+impl_simple_service_ext!("schedule", AppScheduleExt, with_scheduler, Schedule, "Wire task scheduler: registers [`Schedule`] in container & extensions.");
+impl_simple_service_ext!("feature", AppFeatureExt, with_feature_flags, syathir_services::feature::FeatureManager, "Wire feature flags manager: registers [`syathir_services::feature::FeatureManager`] in container & extensions.");
 
-#[cfg(feature = "mail")]
-/// Mail service extension methods on [`App`].
-pub trait AppMailExt {
-    /// Wire mail service: registers [`Mail`] in container & extensions.
-    fn with_mail(self, mail: Mail) -> Self;
-}
-
-#[cfg(feature = "mail")]
-impl AppMailExt for App {
-    fn with_mail(self, mail: Mail) -> Self {
-        self.set_service(mail.clone()).with_extension(mail)
-    }
-}
-
-#[cfg(feature = "storage")]
-/// Cloud and local disk storage extension methods on [`App`].
-pub trait AppStorageExt {
-    /// Wire storage service: registers [`Storage`] disk manager in container & extensions.
-    fn with_storage(self, storage: Storage) -> Self;
-}
-
-#[cfg(feature = "storage")]
-impl AppStorageExt for App {
-    fn with_storage(self, storage: Storage) -> Self {
-        self.set_service(storage.clone()).with_extension(storage)
-    }
+#[cfg(feature = "queue")]
+fn wire_queue_driver<Q>(app: App, queue: Q) -> App
+where
+    Q: syathir_services::queue::Queue + Clone + Send + Sync + 'static,
+{
+    let dyn_queue: Arc<dyn syathir_services::queue::Queue> = Arc::new(queue.clone());
+    app.with_extension(queue).with_extension(dyn_queue)
 }
 
 #[cfg(feature = "queue")]
@@ -210,29 +204,17 @@ pub trait AppQueueExt {
 #[cfg(feature = "queue")]
 impl AppQueueExt for App {
     fn with_memory_queue(self, queue: MemoryQueue) -> Self {
-        let dyn_queue: Arc<dyn syathir_services::queue::Queue> = Arc::new(queue.clone());
-        self.set_service(queue.clone())
-            .with_extension(queue)
-            .set_service(dyn_queue.clone())
-            .with_extension(dyn_queue)
+        wire_queue_driver(self, queue)
     }
 
     #[cfg(feature = "redis-queue")]
     fn with_redis_queue(self, queue: RedisQueue) -> Self {
-        let dyn_queue: Arc<dyn syathir_services::queue::Queue> = Arc::new(queue.clone());
-        self.set_service(queue.clone())
-            .with_extension(queue)
-            .set_service(dyn_queue.clone())
-            .with_extension(dyn_queue)
+        wire_queue_driver(self, queue)
     }
 
     #[cfg(feature = "database-queue")]
     fn with_database_queue(self, queue: DatabaseQueue) -> Self {
-        let dyn_queue: Arc<dyn syathir_services::queue::Queue> = Arc::new(queue.clone());
-        self.set_service(queue.clone())
-            .with_extension(queue)
-            .set_service(dyn_queue.clone())
-            .with_extension(dyn_queue)
+        wire_queue_driver(self, queue)
     }
 
     fn with_queue_dashboard(self, prefix: &str, queue: Arc<dyn syathir_services::queue::Queue>, app_name: &str) -> Self {
@@ -255,7 +237,7 @@ pub trait AppNotifyExt {
 #[cfg(feature = "notify")]
 impl AppNotifyExt for App {
     fn with_notifier(self, notifier: Notifier) -> Self {
-        self.set_service(notifier.clone()).with_extension(notifier)
+        self.with_extension(notifier)
     }
 
     #[cfg(feature = "database-notification")]
@@ -266,24 +248,7 @@ impl AppNotifyExt for App {
         if let Some(mail) = self.services().get::<syathir_services::mail::Mail>() {
             notifier = notifier.with_mail((*mail).clone());
         }
-        self.set_service(notifier.clone())
-            .with_extension(notifier)
-            .set_service(channel.clone())
-            .with_extension(channel)
-    }
-}
-
-#[cfg(feature = "cache")]
-/// Cache service extension methods on [`App`].
-pub trait AppCacheExt {
-    /// Wire cache manager: registers [`Cache`] in container & extensions.
-    fn with_cache(self, cache: Cache) -> Self;
-}
-
-#[cfg(feature = "cache")]
-impl AppCacheExt for App {
-    fn with_cache(self, cache: Cache) -> Self {
-        self.set_service(cache.clone()).with_extension(cache)
+        self.with_extension(notifier).with_extension(channel)
     }
 }
 
@@ -300,8 +265,7 @@ pub trait AppLimiterExt {
 #[cfg(feature = "limiter")]
 impl AppLimiterExt for App {
     fn with_limiter(self, limiter: Limiter) -> Self {
-        self.set_service(limiter.clone())
-            .with_extension(limiter.clone())
+        self.with_extension(limiter.clone())
             .layer(axum::middleware::from_fn_with_state(
                 limiter,
                 syathir_services::limiter::rate_limit_middleware,
@@ -309,21 +273,7 @@ impl AppLimiterExt for App {
     }
 
     fn with_tiered_limiter(self, limiter: TieredLimiter) -> Self {
-        self.set_service(limiter.clone()).with_extension(limiter)
-    }
-}
-
-#[cfg(feature = "event")]
-/// Domain event bus extension methods on [`App`].
-pub trait AppEventExt {
-    /// Wire event bus: registers [`EventBus`] in container & extensions.
-    fn with_event_bus(self, bus: EventBus) -> Self;
-}
-
-#[cfg(feature = "event")]
-impl AppEventExt for App {
-    fn with_event_bus(self, bus: EventBus) -> Self {
-        self.set_service(bus.clone()).with_extension(bus)
+        self.with_extension(limiter)
     }
 }
 
@@ -337,8 +287,7 @@ pub trait AppI18nExt {
 #[cfg(feature = "i18n")]
 impl AppI18nExt for App {
     fn with_i18n(self, translator: Translator) -> Self {
-        self.set_service(translator.clone())
-            .with_extension(translator)
+        self.with_extension(translator)
             .layer(axum::middleware::from_fn(syathir_http::i18n::locale_middleware))
     }
 }
@@ -363,8 +312,7 @@ pub trait AppTelemetryExt {
 impl AppTelemetryExt for App {
     fn with_telemetry(self, registry: Arc<MetricsRegistry>) -> Self {
         let reg_for_handler = registry.clone();
-        self.set_service(registry.clone())
-            .with_extension(registry.clone())
+        self.with_extension(registry.clone())
             .route(
                 "/metrics",
                 axum::routing::get(move || {
@@ -382,55 +330,12 @@ impl AppTelemetryExt for App {
     }
 
     fn with_inspector(self, inspector: Arc<syathir_http::telemetry::Inspector>) -> Self {
-        self.set_service(inspector.clone())
-            .with_extension(inspector.clone())
+        self.with_extension(inspector.clone())
             .merge(syathir_http::telemetry::inspector_routes(inspector.clone()))
             .layer(axum::middleware::from_fn_with_state(
                 inspector,
                 syathir_http::telemetry::inspector_middleware,
             ))
-    }
-}
-
-#[cfg(feature = "search")]
-/// Full-text search engine extension methods on [`App`].
-pub trait AppSearchExt {
-    /// Wire Search search engine: registers [`Search`] in container & extensions.
-    fn with_search(self, search: Search) -> Self;
-}
-
-#[cfg(feature = "search")]
-impl AppSearchExt for App {
-    fn with_search(self, search: Search) -> Self {
-        self.set_service(search.clone()).with_extension(search)
-    }
-}
-
-#[cfg(feature = "schedule")]
-/// Task scheduler extension methods on [`App`].
-pub trait AppScheduleExt {
-    /// Wire task scheduler: registers [`Schedule`] in container & extensions.
-    fn with_scheduler(self, schedule: Schedule) -> Self;
-}
-
-#[cfg(feature = "schedule")]
-impl AppScheduleExt for App {
-    fn with_scheduler(self, schedule: Schedule) -> Self {
-        self.set_service(schedule.clone()).with_extension(schedule)
-    }
-}
-
-#[cfg(feature = "feature")]
-/// Feature flags extension methods on [`App`].
-pub trait AppFeatureExt {
-    /// Wire feature flags manager: registers [`syathir_services::feature::FeatureManager`] in container & extensions.
-    fn with_feature_flags(self, features: syathir_services::feature::FeatureManager) -> Self;
-}
-
-#[cfg(feature = "feature")]
-impl AppFeatureExt for App {
-    fn with_feature_flags(self, features: syathir_services::feature::FeatureManager) -> Self {
-        self.set_service(features.clone()).with_extension(features)
     }
 }
 

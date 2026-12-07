@@ -63,165 +63,68 @@ pub enum Value {
     NaiveDateTime(Option<chrono::NaiveDateTime>),
 }
 
-impl From<bool> for Value {
-    fn from(v: bool) -> Self {
-        Self::Bool(Some(v))
-    }
+macro_rules! impl_value_from {
+    ($($ty:ty => $variant:ident),* $(,)?) => {
+        $(
+            impl From<$ty> for Value {
+                fn from(v: $ty) -> Self { Self::$variant(Some(v)) }
+            }
+            impl From<Option<$ty>> for Value {
+                fn from(v: Option<$ty>) -> Self { Self::$variant(v) }
+            }
+        )*
+    };
 }
-impl From<Option<bool>> for Value {
-    fn from(v: Option<bool>) -> Self {
-        Self::Bool(v)
-    }
+
+macro_rules! impl_value_from_boxed {
+    ($($ty:ty => $variant:ident),* $(,)?) => {
+        $(
+            impl From<$ty> for Value {
+                fn from(v: $ty) -> Self { Self::$variant(Some(Box::new(v))) }
+            }
+            impl From<Option<$ty>> for Value {
+                fn from(v: Option<$ty>) -> Self { Self::$variant(v.map(Box::new)) }
+            }
+        )*
+    };
 }
-impl From<i8> for Value {
-    fn from(v: i8) -> Self {
-        Self::TinyInt(Some(v))
-    }
-}
-impl From<Option<i8>> for Value {
-    fn from(v: Option<i8>) -> Self {
-        Self::TinyInt(v)
-    }
-}
-impl From<i16> for Value {
-    fn from(v: i16) -> Self {
-        Self::SmallInt(Some(v))
-    }
-}
-impl From<Option<i16>> for Value {
-    fn from(v: Option<i16>) -> Self {
-        Self::SmallInt(v)
-    }
-}
-impl From<i32> for Value {
-    fn from(v: i32) -> Self {
-        Self::Int(Some(v))
-    }
-}
-impl From<Option<i32>> for Value {
-    fn from(v: Option<i32>) -> Self {
-        Self::Int(v)
-    }
-}
-impl From<i64> for Value {
-    fn from(v: i64) -> Self {
-        Self::BigInt(Some(v))
-    }
-}
-impl From<Option<i64>> for Value {
-    fn from(v: Option<i64>) -> Self {
-        Self::BigInt(v)
-    }
-}
+
+impl_value_from!(
+    bool => Bool,
+    i8 => TinyInt,
+    i16 => SmallInt,
+    i32 => Int,
+    i64 => BigInt,
+    f32 => Float,
+    f64 => Double,
+    chrono::DateTime<chrono::Utc> => DateTime,
+    chrono::NaiveDate => NaiveDate,
+    chrono::NaiveDateTime => NaiveDateTime,
+);
+
+impl_value_from_boxed!(
+    String => String,
+    Vec<u8> => Bytes,
+    serde_json::Value => Json,
+);
+
 impl From<u32> for Value {
-    fn from(v: u32) -> Self {
-        Self::BigInt(Some(i64::from(v)))
-    }
+    fn from(v: u32) -> Self { Self::BigInt(Some(i64::from(v))) }
 }
 impl From<u64> for Value {
-    fn from(v: u64) -> Self {
-        Self::BigInt(Some(v as i64))
-    }
+    fn from(v: u64) -> Self { Self::BigInt(Some(v as i64)) }
 }
 impl From<usize> for Value {
-    fn from(v: usize) -> Self {
-        Self::BigInt(Some(v as i64))
-    }
-}
-impl From<f32> for Value {
-    fn from(v: f32) -> Self {
-        Self::Float(Some(v))
-    }
-}
-impl From<Option<f32>> for Value {
-    fn from(v: Option<f32>) -> Self {
-        Self::Float(v)
-    }
-}
-impl From<f64> for Value {
-    fn from(v: f64) -> Self {
-        Self::Double(Some(v))
-    }
-}
-impl From<Option<f64>> for Value {
-    fn from(v: Option<f64>) -> Self {
-        Self::Double(v)
-    }
-}
-impl From<String> for Value {
-    fn from(v: String) -> Self {
-        Self::String(Some(Box::new(v)))
-    }
+    fn from(v: usize) -> Self { Self::BigInt(Some(v as i64)) }
 }
 impl From<&str> for Value {
-    fn from(v: &str) -> Self {
-        Self::String(Some(Box::new(v.to_owned())))
-    }
+    fn from(v: &str) -> Self { Self::String(Some(Box::new(v.to_owned()))) }
 }
 impl From<&String> for Value {
-    fn from(v: &String) -> Self {
-        Self::String(Some(Box::new(v.clone())))
-    }
-}
-impl From<Option<String>> for Value {
-    fn from(v: Option<String>) -> Self {
-        Self::String(v.map(Box::new))
-    }
+    fn from(v: &String) -> Self { Self::String(Some(Box::new(v.clone()))) }
 }
 impl From<Option<&str>> for Value {
-    fn from(v: Option<&str>) -> Self {
-        Self::String(v.map(|s| Box::new(s.to_owned())))
-    }
-}
-impl From<Vec<u8>> for Value {
-    fn from(v: Vec<u8>) -> Self {
-        Self::Bytes(Some(Box::new(v)))
-    }
-}
-impl From<Option<Vec<u8>>> for Value {
-    fn from(v: Option<Vec<u8>>) -> Self {
-        Self::Bytes(v.map(Box::new))
-    }
-}
-impl From<serde_json::Value> for Value {
-    fn from(v: serde_json::Value) -> Self {
-        Self::Json(Some(Box::new(v)))
-    }
-}
-impl From<Option<serde_json::Value>> for Value {
-    fn from(v: Option<serde_json::Value>) -> Self {
-        Self::Json(v.map(Box::new))
-    }
-}
-impl From<chrono::DateTime<chrono::Utc>> for Value {
-    fn from(v: chrono::DateTime<chrono::Utc>) -> Self {
-        Self::DateTime(Some(v))
-    }
-}
-impl From<Option<chrono::DateTime<chrono::Utc>>> for Value {
-    fn from(v: Option<chrono::DateTime<chrono::Utc>>) -> Self {
-        Self::DateTime(v)
-    }
-}
-impl From<chrono::NaiveDate> for Value {
-    fn from(v: chrono::NaiveDate) -> Self {
-        Self::NaiveDate(Some(v))
-    }
-}
-impl From<Option<chrono::NaiveDate>> for Value {
-    fn from(v: Option<chrono::NaiveDate>) -> Self {
-        Self::NaiveDate(v)
-    }
-}
-impl From<chrono::NaiveDateTime> for Value {
-    fn from(v: chrono::NaiveDateTime) -> Self {
-        Self::NaiveDateTime(Some(v))
-    }
-}
-impl From<Option<chrono::NaiveDateTime>> for Value {
-    fn from(v: Option<chrono::NaiveDateTime>) -> Self {
-        Self::NaiveDateTime(v)
-    }
+    fn from(v: Option<&str>) -> Self { Self::String(v.map(|s| Box::new(s.to_owned()))) }
 }
 
 /// Parameterized SQL statement ready for execution on any backend.
@@ -818,80 +721,62 @@ impl<T: TryGetable> TryGetable for Option<T> {
     }
 }
 
-#[cfg(feature = "sqlite")]
-fn bind_sqlite<'q>(
-    mut q: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
-    values: &'q [Value],
-) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
-    for val in values {
-        q = match val {
-            Value::Bool(v) => q.bind(*v),
-            Value::TinyInt(v) => q.bind(v.map(i32::from)),
-            Value::SmallInt(v) => q.bind(v.map(i32::from)),
-            Value::Int(v) => q.bind(*v),
-            Value::BigInt(v) => q.bind(*v),
-            Value::Float(v) => q.bind(*v),
-            Value::Double(v) => q.bind(*v),
-            Value::String(v) => q.bind(v.as_deref().map(String::as_str)),
-            Value::Bytes(v) => q.bind(v.as_deref().map(Vec::as_slice)),
-            Value::Json(v) => q.bind(v.as_deref().map(|j| j.to_string())),
-            Value::DateTime(v) => q.bind(*v),
-            Value::NaiveDate(v) => q.bind(*v),
-            Value::NaiveDateTime(v) => q.bind(*v),
-        };
-    }
-    q
+macro_rules! define_binder {
+    ($fn_name:ident, $feat:literal, $db:ty, $args:ty, $tv:ident => $tiny:expr, $sv:ident => $small:expr, $jv:ident => $json:expr) => {
+        #[cfg(feature = $feat)]
+        fn $fn_name<'q>(
+            mut q: sqlx::query::Query<'q, $db, $args>,
+            values: &'q [Value],
+        ) -> sqlx::query::Query<'q, $db, $args> {
+            for val in values {
+                q = match val {
+                    Value::Bool(v) => q.bind(*v),
+                    Value::TinyInt($tv) => q.bind($tiny),
+                    Value::SmallInt($sv) => q.bind($small),
+                    Value::Int(v) => q.bind(*v),
+                    Value::BigInt(v) => q.bind(*v),
+                    Value::Float(v) => q.bind(*v),
+                    Value::Double(v) => q.bind(*v),
+                    Value::String(v) => q.bind(v.as_deref().map(String::as_str)),
+                    Value::Bytes(v) => q.bind(v.as_deref().map(Vec::as_slice)),
+                    Value::Json($jv) => q.bind($json),
+                    Value::DateTime(v) => q.bind(*v),
+                    Value::NaiveDate(v) => q.bind(*v),
+                    Value::NaiveDateTime(v) => q.bind(*v),
+                };
+            }
+            q
+        }
+    };
 }
 
-#[cfg(feature = "postgres")]
-fn bind_postgres<'q>(
-    mut q: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
-    values: &'q [Value],
-) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
-    for val in values {
-        q = match val {
-            Value::Bool(v) => q.bind(*v),
-            Value::TinyInt(v) => q.bind(v.map(i16::from)),
-            Value::SmallInt(v) => q.bind(*v),
-            Value::Int(v) => q.bind(*v),
-            Value::BigInt(v) => q.bind(*v),
-            Value::Float(v) => q.bind(*v),
-            Value::Double(v) => q.bind(*v),
-            Value::String(v) => q.bind(v.as_deref().map(String::as_str)),
-            Value::Bytes(v) => q.bind(v.as_deref().map(Vec::as_slice)),
-            Value::Json(v) => q.bind(v.as_deref()),
-            Value::DateTime(v) => q.bind(*v),
-            Value::NaiveDate(v) => q.bind(*v),
-            Value::NaiveDateTime(v) => q.bind(*v),
-        };
-    }
-    q
-}
-
-#[cfg(feature = "mysql")]
-fn bind_mysql<'q>(
-    mut q: sqlx::query::Query<'q, sqlx::MySql, sqlx::mysql::MySqlArguments>,
-    values: &'q [Value],
-) -> sqlx::query::Query<'q, sqlx::MySql, sqlx::mysql::MySqlArguments> {
-    for val in values {
-        q = match val {
-            Value::Bool(v) => q.bind(*v),
-            Value::TinyInt(v) => q.bind(*v),
-            Value::SmallInt(v) => q.bind(*v),
-            Value::Int(v) => q.bind(*v),
-            Value::BigInt(v) => q.bind(*v),
-            Value::Float(v) => q.bind(*v),
-            Value::Double(v) => q.bind(*v),
-            Value::String(v) => q.bind(v.as_deref().map(String::as_str)),
-            Value::Bytes(v) => q.bind(v.as_deref().map(Vec::as_slice)),
-            Value::Json(v) => q.bind(v.as_deref()),
-            Value::DateTime(v) => q.bind(*v),
-            Value::NaiveDate(v) => q.bind(*v),
-            Value::NaiveDateTime(v) => q.bind(*v),
-        };
-    }
-    q
-}
+define_binder!(
+    bind_sqlite,
+    "sqlite",
+    sqlx::Sqlite,
+    sqlx::sqlite::SqliteArguments<'q>,
+    v => v.map(i32::from),
+    v => v.map(i32::from),
+    v => v.as_deref().map(|j| j.to_string())
+);
+define_binder!(
+    bind_postgres,
+    "postgres",
+    sqlx::Postgres,
+    sqlx::postgres::PgArguments,
+    v => v.map(i16::from),
+    v => *v,
+    v => v.as_deref()
+);
+define_binder!(
+    bind_mysql,
+    "mysql",
+    sqlx::MySql,
+    sqlx::mysql::MySqlArguments,
+    v => *v,
+    v => *v,
+    v => v.as_deref()
+);
 
 /// Core async SQL execution trait implemented for [`DatabaseConnection`], [`DatabaseTransaction`],
 /// and [`crate::ReplicatedDb`].
@@ -938,75 +823,43 @@ impl fmt::Debug for DatabaseConnection {
     }
 }
 
+macro_rules! connect_backend_pool {
+    ($feat:literal, $opts_ty:ty, $variant:ident, $url:expr, $opts:expr) => {{
+        #[cfg(feature = $feat)]
+        {
+            let mut pool_opts = <$opts_ty>::new()
+                .max_connections($opts.max_connections)
+                .min_connections($opts.min_connections)
+                .acquire_timeout($opts.connect_timeout);
+            if let Some(idle) = $opts.idle_timeout {
+                pool_opts = pool_opts.idle_timeout(idle);
+            }
+            if let Some(life) = $opts.max_lifetime {
+                pool_opts = pool_opts.max_lifetime(life);
+            }
+            let pool = pool_opts.connect($url).await.map_err(DbErr::from)?;
+            return Ok(Self {
+                inner: PoolInner::$variant(pool),
+            });
+        }
+        #[cfg(not(feature = $feat))]
+        return Err(DbErr::custom(concat!($feat, " feature is not enabled")));
+    }};
+}
+
 impl DatabaseConnection {
     pub(crate) async fn connect_sqlx(
         url: &str,
         opts: &DbOptions,
     ) -> std::result::Result<Self, DbErr> {
         if url.starts_with("sqlite:") {
-            #[cfg(feature = "sqlite")]
-            {
-                let mut pool_opts = sqlx::sqlite::SqlitePoolOptions::new()
-                    .max_connections(opts.max_connections)
-                    .min_connections(opts.min_connections)
-                    .acquire_timeout(opts.connect_timeout);
-                if let Some(idle) = opts.idle_timeout {
-                    pool_opts = pool_opts.idle_timeout(idle);
-                }
-                if let Some(life) = opts.max_lifetime {
-                    pool_opts = pool_opts.max_lifetime(life);
-                }
-                let pool = pool_opts.connect(url).await.map_err(DbErr::from)?;
-                return Ok(Self {
-                    inner: PoolInner::Sqlite(pool),
-                });
-            }
-            #[cfg(not(feature = "sqlite"))]
-            return Err(DbErr::custom("sqlite feature is not enabled"));
+            connect_backend_pool!("sqlite", sqlx::sqlite::SqlitePoolOptions, Sqlite, url, opts);
         }
-
         if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-            #[cfg(feature = "postgres")]
-            {
-                let mut pool_opts = sqlx::postgres::PgPoolOptions::new()
-                    .max_connections(opts.max_connections)
-                    .min_connections(opts.min_connections)
-                    .acquire_timeout(opts.connect_timeout);
-                if let Some(idle) = opts.idle_timeout {
-                    pool_opts = pool_opts.idle_timeout(idle);
-                }
-                if let Some(life) = opts.max_lifetime {
-                    pool_opts = pool_opts.max_lifetime(life);
-                }
-                let pool = pool_opts.connect(url).await.map_err(DbErr::from)?;
-                return Ok(Self {
-                    inner: PoolInner::Postgres(pool),
-                });
-            }
-            #[cfg(not(feature = "postgres"))]
-            return Err(DbErr::custom("postgres feature is not enabled"));
+            connect_backend_pool!("postgres", sqlx::postgres::PgPoolOptions, Postgres, url, opts);
         }
-
         if url.starts_with("mysql://") || url.starts_with("mariadb://") {
-            #[cfg(feature = "mysql")]
-            {
-                let mut pool_opts = sqlx::mysql::MySqlPoolOptions::new()
-                    .max_connections(opts.max_connections)
-                    .min_connections(opts.min_connections)
-                    .acquire_timeout(opts.connect_timeout);
-                if let Some(idle) = opts.idle_timeout {
-                    pool_opts = pool_opts.idle_timeout(idle);
-                }
-                if let Some(life) = opts.max_lifetime {
-                    pool_opts = pool_opts.max_lifetime(life);
-                }
-                let pool = pool_opts.connect(url).await.map_err(DbErr::from)?;
-                return Ok(Self {
-                    inner: PoolInner::MySql(pool),
-                });
-            }
-            #[cfg(not(feature = "mysql"))]
-            return Err(DbErr::custom("mysql feature is not enabled"));
+            connect_backend_pool!("mysql", sqlx::mysql::MySqlPoolOptions, MySql, url, opts);
         }
 
         Err(DbErr::custom(format!("Unsupported DATABASE_URL scheme: {url}")))
@@ -1026,6 +879,102 @@ impl DatabaseConnection {
     }
 }
 
+macro_rules! exec_prepared {
+    ($enum_ty:ident, $val:expr, $conn:ident => $exec:expr, $stmt:expr) => {
+        match $val {
+            #[cfg(feature = "sqlite")]
+            $enum_ty::Sqlite($conn) => {
+                let res = bind_sqlite(sqlx::query(&$stmt.sql), &$stmt.values)
+                    .execute($exec)
+                    .await
+                    .map_err(DbErr::from)?;
+                Ok(ExecResult {
+                    rows_affected: res.rows_affected(),
+                    last_insert_id: res.last_insert_rowid().max(0) as u64,
+                })
+            }
+            #[cfg(feature = "postgres")]
+            $enum_ty::Postgres($conn) => {
+                let res = bind_postgres(sqlx::query(&$stmt.sql), &$stmt.values)
+                    .execute($exec)
+                    .await
+                    .map_err(DbErr::from)?;
+                Ok(ExecResult {
+                    rows_affected: res.rows_affected(),
+                    last_insert_id: 0,
+                })
+            }
+            #[cfg(feature = "mysql")]
+            $enum_ty::MySql($conn) => {
+                let res = bind_mysql(sqlx::query(&$stmt.sql), &$stmt.values)
+                    .execute($exec)
+                    .await
+                    .map_err(DbErr::from)?;
+                Ok(ExecResult {
+                    rows_affected: res.rows_affected(),
+                    last_insert_id: res.last_insert_id(),
+                })
+            }
+        }
+    };
+}
+
+macro_rules! fetch_one_prepared {
+    ($enum_ty:ident, $val:expr, $conn:ident => $exec:expr, $stmt:expr) => {
+        match $val {
+            #[cfg(feature = "sqlite")]
+            $enum_ty::Sqlite($conn) => Ok(bind_sqlite(sqlx::query(&$stmt.sql), &$stmt.values)
+                .fetch_optional($exec)
+                .await
+                .map_err(DbErr::from)?
+                .map(|r| QueryResult { inner: RowInner::Sqlite(r) })),
+            #[cfg(feature = "postgres")]
+            $enum_ty::Postgres($conn) => Ok(bind_postgres(sqlx::query(&$stmt.sql), &$stmt.values)
+                .fetch_optional($exec)
+                .await
+                .map_err(DbErr::from)?
+                .map(|r| QueryResult { inner: RowInner::Postgres(r) })),
+            #[cfg(feature = "mysql")]
+            $enum_ty::MySql($conn) => Ok(bind_mysql(sqlx::query(&$stmt.sql), &$stmt.values)
+                .fetch_optional($exec)
+                .await
+                .map_err(DbErr::from)?
+                .map(|r| QueryResult { inner: RowInner::MySql(r) })),
+        }
+    };
+}
+
+macro_rules! fetch_all_prepared {
+    ($enum_ty:ident, $val:expr, $conn:ident => $exec:expr, $stmt:expr) => {
+        match $val {
+            #[cfg(feature = "sqlite")]
+            $enum_ty::Sqlite($conn) => Ok(bind_sqlite(sqlx::query(&$stmt.sql), &$stmt.values)
+                .fetch_all($exec)
+                .await
+                .map_err(DbErr::from)?
+                .into_iter()
+                .map(|r| QueryResult { inner: RowInner::Sqlite(r) })
+                .collect()),
+            #[cfg(feature = "postgres")]
+            $enum_ty::Postgres($conn) => Ok(bind_postgres(sqlx::query(&$stmt.sql), &$stmt.values)
+                .fetch_all($exec)
+                .await
+                .map_err(DbErr::from)?
+                .into_iter()
+                .map(|r| QueryResult { inner: RowInner::Postgres(r) })
+                .collect()),
+            #[cfg(feature = "mysql")]
+            $enum_ty::MySql($conn) => Ok(bind_mysql(sqlx::query(&$stmt.sql), &$stmt.values)
+                .fetch_all($exec)
+                .await
+                .map_err(DbErr::from)?
+                .into_iter()
+                .map(|r| QueryResult { inner: RowInner::MySql(r) })
+                .collect()),
+        }
+    };
+}
+
 #[async_trait]
 impl ConnectionTrait for DatabaseConnection {
     fn get_database_backend(&self) -> DatabaseBackend {
@@ -1040,41 +989,7 @@ impl ConnectionTrait for DatabaseConnection {
     }
 
     async fn execute(&self, stmt: Statement) -> std::result::Result<ExecResult, DbErr> {
-        match &self.inner {
-            #[cfg(feature = "sqlite")]
-            PoolInner::Sqlite(pool) => {
-                let res = bind_sqlite(sqlx::query(&stmt.sql), &stmt.values)
-                    .execute(pool)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(ExecResult {
-                    rows_affected: res.rows_affected(),
-                    last_insert_id: res.last_insert_rowid().max(0) as u64,
-                })
-            }
-            #[cfg(feature = "postgres")]
-            PoolInner::Postgres(pool) => {
-                let res = bind_postgres(sqlx::query(&stmt.sql), &stmt.values)
-                    .execute(pool)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(ExecResult {
-                    rows_affected: res.rows_affected(),
-                    last_insert_id: 0,
-                })
-            }
-            #[cfg(feature = "mysql")]
-            PoolInner::MySql(pool) => {
-                let res = bind_mysql(sqlx::query(&stmt.sql), &stmt.values)
-                    .execute(pool)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(ExecResult {
-                    rows_affected: res.rows_affected(),
-                    last_insert_id: res.last_insert_id(),
-                })
-            }
-        }
+        exec_prepared!(PoolInner, &self.inner, p => p, stmt)
     }
 
     async fn execute_unprepared(&self, sql: &str) -> std::result::Result<ExecResult, DbErr> {
@@ -1107,82 +1022,11 @@ impl ConnectionTrait for DatabaseConnection {
     }
 
     async fn query_one(&self, stmt: Statement) -> std::result::Result<Option<QueryResult>, DbErr> {
-        match &self.inner {
-            #[cfg(feature = "sqlite")]
-            PoolInner::Sqlite(pool) => {
-                let row = bind_sqlite(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(row.map(|r| QueryResult {
-                    inner: RowInner::Sqlite(r),
-                }))
-            }
-            #[cfg(feature = "postgres")]
-            PoolInner::Postgres(pool) => {
-                let row = bind_postgres(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(row.map(|r| QueryResult {
-                    inner: RowInner::Postgres(r),
-                }))
-            }
-            #[cfg(feature = "mysql")]
-            PoolInner::MySql(pool) => {
-                let row = bind_mysql(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(row.map(|r| QueryResult {
-                    inner: RowInner::MySql(r),
-                }))
-            }
-        }
+        fetch_one_prepared!(PoolInner, &self.inner, p => p, stmt)
     }
 
     async fn query_all(&self, stmt: Statement) -> std::result::Result<Vec<QueryResult>, DbErr> {
-        match &self.inner {
-            #[cfg(feature = "sqlite")]
-            PoolInner::Sqlite(pool) => {
-                let rows = bind_sqlite(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(rows
-                    .into_iter()
-                    .map(|r| QueryResult {
-                        inner: RowInner::Sqlite(r),
-                    })
-                    .collect())
-            }
-            #[cfg(feature = "postgres")]
-            PoolInner::Postgres(pool) => {
-                let rows = bind_postgres(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(rows
-                    .into_iter()
-                    .map(|r| QueryResult {
-                        inner: RowInner::Postgres(r),
-                    })
-                    .collect())
-            }
-            #[cfg(feature = "mysql")]
-            PoolInner::MySql(pool) => {
-                let rows = bind_mysql(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(rows
-                    .into_iter()
-                    .map(|r| QueryResult {
-                        inner: RowInner::MySql(r),
-                    })
-                    .collect())
-            }
-        }
+        fetch_all_prepared!(PoolInner, &self.inner, p => p, stmt)
     }
 }
 
@@ -1275,41 +1119,7 @@ impl ConnectionTrait for DatabaseTransaction {
         let tx = guard
             .as_mut()
             .ok_or_else(|| DbErr::custom("Transaction already completed"))?;
-        match tx {
-            #[cfg(feature = "sqlite")]
-            TxInner::Sqlite(t) => {
-                let res = bind_sqlite(sqlx::query(&stmt.sql), &stmt.values)
-                    .execute(&mut **t)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(ExecResult {
-                    rows_affected: res.rows_affected(),
-                    last_insert_id: res.last_insert_rowid().max(0) as u64,
-                })
-            }
-            #[cfg(feature = "postgres")]
-            TxInner::Postgres(t) => {
-                let res = bind_postgres(sqlx::query(&stmt.sql), &stmt.values)
-                    .execute(&mut **t)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(ExecResult {
-                    rows_affected: res.rows_affected(),
-                    last_insert_id: 0,
-                })
-            }
-            #[cfg(feature = "mysql")]
-            TxInner::MySql(t) => {
-                let res = bind_mysql(sqlx::query(&stmt.sql), &stmt.values)
-                    .execute(&mut **t)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(ExecResult {
-                    rows_affected: res.rows_affected(),
-                    last_insert_id: res.last_insert_id(),
-                })
-            }
-        }
+        exec_prepared!(TxInner, tx, t => &mut **t, stmt)
     }
 
     async fn execute_unprepared(&self, sql: &str) -> std::result::Result<ExecResult, DbErr> {
@@ -1356,38 +1166,7 @@ impl ConnectionTrait for DatabaseTransaction {
         let tx = guard
             .as_mut()
             .ok_or_else(|| DbErr::custom("Transaction already completed"))?;
-        match tx {
-            #[cfg(feature = "sqlite")]
-            TxInner::Sqlite(t) => {
-                let row = bind_sqlite(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_optional(&mut **t)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(row.map(|r| QueryResult {
-                    inner: RowInner::Sqlite(r),
-                }))
-            }
-            #[cfg(feature = "postgres")]
-            TxInner::Postgres(t) => {
-                let row = bind_postgres(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_optional(&mut **t)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(row.map(|r| QueryResult {
-                    inner: RowInner::Postgres(r),
-                }))
-            }
-            #[cfg(feature = "mysql")]
-            TxInner::MySql(t) => {
-                let row = bind_mysql(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_optional(&mut **t)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(row.map(|r| QueryResult {
-                    inner: RowInner::MySql(r),
-                }))
-            }
-        }
+        fetch_one_prepared!(TxInner, tx, t => &mut **t, stmt)
     }
 
     async fn query_all(&self, stmt: Statement) -> std::result::Result<Vec<QueryResult>, DbErr> {
@@ -1395,47 +1174,7 @@ impl ConnectionTrait for DatabaseTransaction {
         let tx = guard
             .as_mut()
             .ok_or_else(|| DbErr::custom("Transaction already completed"))?;
-        match tx {
-            #[cfg(feature = "sqlite")]
-            TxInner::Sqlite(t) => {
-                let rows = bind_sqlite(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_all(&mut **t)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(rows
-                    .into_iter()
-                    .map(|r| QueryResult {
-                        inner: RowInner::Sqlite(r),
-                    })
-                    .collect())
-            }
-            #[cfg(feature = "postgres")]
-            TxInner::Postgres(t) => {
-                let rows = bind_postgres(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_all(&mut **t)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(rows
-                    .into_iter()
-                    .map(|r| QueryResult {
-                        inner: RowInner::Postgres(r),
-                    })
-                    .collect())
-            }
-            #[cfg(feature = "mysql")]
-            TxInner::MySql(t) => {
-                let rows = bind_mysql(sqlx::query(&stmt.sql), &stmt.values)
-                    .fetch_all(&mut **t)
-                    .await
-                    .map_err(DbErr::from)?;
-                Ok(rows
-                    .into_iter()
-                    .map(|r| QueryResult {
-                        inner: RowInner::MySql(r),
-                    })
-                    .collect())
-            }
-        }
+        fetch_all_prepared!(TxInner, tx, t => &mut **t, stmt)
     }
 }
 

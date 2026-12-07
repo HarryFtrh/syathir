@@ -10,23 +10,23 @@ documentation.workspace = true
 description = "HTTP layer for syathir — routing, middleware, responses (Axum-powered)"
 
 [features]
-default = ["module", "i18n"]
+default = ["module", "i18n", "client"]
 i18n = ["syathir-core/i18n"]
+client = ["dep:reqwest"]
 redis = ["dep:redis"]
 module = []
-ssr = []
+ssr = ["client"]
 inertia = ["ssr"]
 view = ["inertia"]
-telemetry = ["dep:tracing-subscriber", "dep:chrono"]
+telemetry = ["dep:tracing-subscriber", "dep:chrono", "client"]
 
 [dependencies]
 syathir-core = { workspace = true, features = ["http"] }
 redis = { workspace = true, optional = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "json"], optional = true }
 
-anyhow = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
@@ -45,7 +45,6 @@ tower-http = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 urlencoding = "2"
-tempfile = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
