@@ -414,10 +414,210 @@ impl_try_get_direct!(i8);
 impl_try_get_direct!(i16);
 impl_try_get_direct!(i32);
 impl_try_get_direct!(f32);
-impl_try_get_direct!(String);
 impl_try_get_direct!(Vec<u8>);
 impl_try_get_direct!(chrono::NaiveDate);
 impl_try_get_direct!(chrono::NaiveDateTime);
+
+/// Decode PostgreSQL 16-byte binary UUID wire format into canonical lowercase hyphenated string.
+#[cfg(any(feature = "postgres", test))]
+fn decode_pg_uuid_bytes(bytes: &[u8]) -> std::result::Result<String, DbErr> {
+    if bytes.len() != 16 {
+        return Err(DbErr::custom(format!(
+            "Invalid PostgreSQL UUID binary length: {}",
+            bytes.len()
+        )));
+    }
+    Ok(format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3],
+        bytes[4], bytes[5],
+        bytes[6], bytes[7],
+        bytes[8], bytes[9],
+        bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+    ))
+}
+
+/// Decode PostgreSQL binary `NUMERIC` wire format (base-10000 groups) into an exact decimal string
+/// with zero floating-point precision loss and full `dscale` preservation.
+#[cfg(any(feature = "postgres", test))]
+fn decode_pg_numeric_bytes(bytes: &[u8]) -> std::result::Result<String, DbErr> {
+    if bytes.len() < 8 {
+        return Err(DbErr::custom("Truncated PostgreSQL NUMERIC header"));
+    }
+    let ndigits = u16::from_be_bytes([bytes[0], bytes[1]]) as usize;
+    let weight = i16::from_be_bytes([bytes[2], bytes[3]]) as i32;
+    let sign = u16::from_be_bytes([bytes[4], bytes[5]]);
+    let dscale = u16::from_be_bytes([bytes[6], bytes[7]]) as usize;
+
+    match sign {
+        0xC000 => return Ok("NaN".to_string()),
+        0xD000 => return Ok("Infinity".to_string()),
+        0xF000 => return Ok("-Infinity".to_string()),
+        0x0000 | 0x4000 => {}
+        other => {
+            return Err(DbErr::custom(format!(
+                "Unknown PostgreSQL NUMERIC sign flag: 0x{other:04x}"
+            )));
+        }
+    }
+
+    if bytes.len() < 8 + ndigits * 2 {
+        return Err(DbErr::custom("Truncated PostgreSQL NUMERIC digits"));
+    }
+
+    let mut digits = Vec::with_capacity(ndigits);
+    for i in 0..ndigits {
+        let off = 8 + i * 2;
+        digits.push(u16::from_be_bytes([bytes[off], bytes[off + 1]]));
+    }
+
+    let mut out = String::new();
+    if sign == 0x4000 {
+        out.push('-');
+    }
+
+    // Integer part: groups from index 0..=weight
+    if ndigits == 0 || weight < 0 {
+        out.push('0');
+    } else {
+        for idx in 0..=(weight as usize) {
+            let group = digits.get(idx).copied().unwrap_or(0);
+            if idx == 0 {
+                out.push_str(&group.to_string());
+            } else {
+                out.push_str(&format!("{group:04}"));
+            }
+        }
+    }
+
+    // Fractional part: groups after index `weight`, padded/trimmed to `dscale`
+    if dscale > 0 {
+        out.push('.');
+        let mut frac = String::new();
+        if weight < -1 {
+            let leading_zero_groups = (-weight - 1) as usize;
+            for _ in 0..leading_zero_groups {
+                if frac.len() >= dscale {
+                    break;
+                }
+                frac.push_str("0000");
+            }
+        }
+        let frac_start = if weight < 0 { 0 } else { (weight + 1) as usize };
+        for idx in frac_start..ndigits {
+            if frac.len() >= dscale {
+                break;
+            }
+            frac.push_str(&format!("{:04}", digits[idx]));
+        }
+        while frac.len() < dscale {
+            frac.push('0');
+        }
+        frac.truncate(dscale);
+        out.push_str(&frac);
+    }
+
+    Ok(out)
+}
+
+#[cfg(feature = "postgres")]
+fn pg_try_get_string<'r, I>(r: &'r sqlx::postgres::PgRow, idx: I) -> std::result::Result<String, DbErr>
+where
+    I: sqlx::ColumnIndex<sqlx::postgres::PgRow> + Copy,
+{
+    use sqlx::{TypeInfo, ValueRef};
+    if let Ok(s) = r.try_get::<String, I>(idx) {
+        return Ok(s);
+    }
+    let raw = r.try_get_raw(idx).map_err(DbErr::from)?;
+    if raw.is_null() {
+        return Err(DbErr::from(sqlx::Error::ColumnDecode {
+            index: format!("{:?}", raw.type_info()),
+            source: Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "NULL value cannot be decoded as String",
+            )),
+        }));
+    }
+    let ty = raw.type_info().name().to_ascii_uppercase();
+    match ty.as_str() {
+        "UUID" => match raw.format() {
+            sqlx::postgres::PgValueFormat::Text => raw
+                .as_str()
+                .map(|s| s.to_string())
+                .map_err(|e| DbErr::custom(e.to_string())),
+            sqlx::postgres::PgValueFormat::Binary => {
+                let bytes = raw.as_bytes().map_err(|e| DbErr::custom(e.to_string()))?;
+                decode_pg_uuid_bytes(bytes)
+            }
+        },
+        "NUMERIC" => match raw.format() {
+            sqlx::postgres::PgValueFormat::Text => raw
+                .as_str()
+                .map(|s| s.to_string())
+                .map_err(|e| DbErr::custom(e.to_string())),
+            sqlx::postgres::PgValueFormat::Binary => {
+                let bytes = raw.as_bytes().map_err(|e| DbErr::custom(e.to_string()))?;
+                decode_pg_numeric_bytes(bytes)
+            }
+        },
+        "TIMESTAMPTZ" => r
+            .try_get::<chrono::DateTime<chrono::Utc>, I>(idx)
+            .map(|dt| dt.to_rfc3339())
+            .map_err(DbErr::from),
+        "TIMESTAMP" => r
+            .try_get::<chrono::NaiveDateTime, I>(idx)
+            .map(|dt| dt.to_string())
+            .map_err(DbErr::from),
+        "DATE" => r
+            .try_get::<chrono::NaiveDate, I>(idx)
+            .map(|d| d.to_string())
+            .map_err(DbErr::from),
+        "JSON" | "JSONB" => r
+            .try_get::<serde_json::Value, I>(idx)
+            .map(|v| v.to_string())
+            .map_err(DbErr::from),
+        "INT8" => r.try_get::<i64, I>(idx).map(|n| n.to_string()).map_err(DbErr::from),
+        "INT4" => r.try_get::<i32, I>(idx).map(|n| n.to_string()).map_err(DbErr::from),
+        "INT2" => r.try_get::<i16, I>(idx).map(|n| n.to_string()).map_err(DbErr::from),
+        "BOOL" => r.try_get::<bool, I>(idx).map(|b| b.to_string()).map_err(DbErr::from),
+        _ => match raw.format() {
+            sqlx::postgres::PgValueFormat::Text => raw
+                .as_str()
+                .map(|s| s.to_string())
+                .map_err(|e| DbErr::custom(e.to_string())),
+            sqlx::postgres::PgValueFormat::Binary => r.try_get::<String, I>(idx).map_err(DbErr::from),
+        },
+    }
+}
+
+impl TryGetable for String {
+    fn try_get_by_name(row: &QueryResult, col: &str) -> std::result::Result<Self, DbErr> {
+        match &row.inner {
+            #[cfg(feature = "sqlite")]
+            RowInner::Sqlite(r) => r.try_get::<String, _>(col).map_err(DbErr::from),
+            #[cfg(feature = "postgres")]
+            RowInner::Postgres(r) => pg_try_get_string(r, col),
+            #[cfg(feature = "mysql")]
+            RowInner::MySql(r) => r.try_get::<String, _>(col).map_err(DbErr::from),
+            #[allow(unreachable_patterns)]
+            _ => Err(DbErr::custom("No SQL backend feature enabled")),
+        }
+    }
+
+    fn try_get_by_idx(row: &QueryResult, idx: usize) -> std::result::Result<Self, DbErr> {
+        match &row.inner {
+            #[cfg(feature = "sqlite")]
+            RowInner::Sqlite(r) => r.try_get::<String, _>(idx).map_err(DbErr::from),
+            #[cfg(feature = "postgres")]
+            RowInner::Postgres(r) => pg_try_get_string(r, idx),
+            #[cfg(feature = "mysql")]
+            RowInner::MySql(r) => r.try_get::<String, _>(idx).map_err(DbErr::from),
+            #[allow(unreachable_patterns)]
+            _ => Err(DbErr::custom("No SQL backend feature enabled")),
+        }
+    }
+}
 impl_try_get_direct!(chrono::DateTime<chrono::Utc>);
 
 impl TryGetable for i64 {
@@ -1236,5 +1436,62 @@ impl ConnectionTrait for DatabaseTransaction {
                     .collect())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pg_decode_tests {
+    use super::*;
+
+    fn pg_num(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(digits.len() as u16).to_be_bytes());
+        buf.extend_from_slice(&weight.to_be_bytes());
+        buf.extend_from_slice(&sign.to_be_bytes());
+        buf.extend_from_slice(&dscale.to_be_bytes());
+        for d in digits {
+            buf.extend_from_slice(&d.to_be_bytes());
+        }
+        buf
+    }
+
+    #[test]
+    fn decodes_pg_uuid_binary_correctly() {
+        let raw = [
+            0x20, 0x00, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00,
+            0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2a,
+        ];
+        assert_eq!(
+            decode_pg_uuid_bytes(&raw).unwrap(),
+            "20000001-0000-4000-8000-00000000002a"
+        );
+    }
+
+    #[test]
+    fn decodes_pg_numeric_binary_exact_precision() {
+        // 0.00
+        assert_eq!(decode_pg_numeric_bytes(&pg_num(0, 0x0000, 2, &[])).unwrap(), "0.00");
+        // 12500.00 -> weight=1, digits=[1, 2500], dscale=2
+        assert_eq!(
+            decode_pg_numeric_bytes(&pg_num(1, 0x0000, 2, &[1, 2500])).unwrap(),
+            "12500.00"
+        );
+        // -42.75 -> weight=0, sign=0x4000, digits=[42, 7500], dscale=2
+        assert_eq!(
+            decode_pg_numeric_bytes(&pg_num(0, 0x4000, 2, &[42, 7500])).unwrap(),
+            "-42.75"
+        );
+        // 0.0005 -> weight=-1, digits=[5], dscale=4
+        assert_eq!(
+            decode_pg_numeric_bytes(&pg_num(-1, 0x0000, 4, &[5])).unwrap(),
+            "0.0005"
+        );
+        // 9999999999999999.99 -> weight=3, digits=[9999, 9999, 9999, 9999, 9900], dscale=2
+        assert_eq!(
+            decode_pg_numeric_bytes(&pg_num(3, 0x0000, 2, &[9999, 9999, 9999, 9999, 9900])).unwrap(),
+            "9999999999999999.99"
+        );
+        // NaN
+        assert_eq!(decode_pg_numeric_bytes(&pg_num(0, 0xC000, 0, &[])).unwrap(), "NaN");
     }
 }
