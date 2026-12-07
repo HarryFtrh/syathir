@@ -4,6 +4,21 @@ All notable changes to the **Syathir** framework workspace are documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- **SSRF & DNS Rebinding Protection**: Unified DNS-pinning `syathir_core::proxy::resolve_safe_host` across `HttpClient`, `HttpWebhookChannel`, and `OAuth` with redirect blocking and `%`-encoded host rejection.
+- **Auth & RBAC Hardening**: Added OAuth2 PKCE (`S256`) and strict `email_verified` checks (Google, GitHub, custom providers); enforced `validate_app_key()` in `Auth::from_db`/`from_database`; made `RbacPolicy::allows` fail-closed on empty/malformed specs; redaction on `SocialUser` `Debug`.
+- **ORM & Services Hardening**: Moved soft-delete filters into `global_scopes` (preventing `OR`-precedence bypass), enforced `#[soft_delete]` in `preload_many_to_many`, made `DatabaseDriver::pull` atomic, fixed MySQL `ESCAPE '!'` in `flush_prefix`, added Lua owner-token verification in `RedisScheduleLockDriver::release`, added 64 MiB cap + SHA-256 + atomic `get_or_acquire` in `IdempotencyStore`, fixed `etag_middleware` >8 MiB streaming passthrough & error propagation, and upgraded `rust-s3` to `0.37.2` (`rustls 0.23.48`, `quick-xml 0.38.4`).
+- **Middleware & Rate Limiter**: Fixed `App::boot()` middleware ordering for custom body limits and CORS origins; optimized `MemoryLimiter` eviction above 5k keys (~30x faster) without cross-tier history wipes.
+
+### Added
+- **`api-slim` Feature Preset & Opt-In `http-client`**: Apps that do not perform outbound HTTP requests can now skip `reqwest` + TLS (~60 crates).
+- **DX Shorthands**: Added `define_module!` macro in `syathir::prelude` and concise `RowExt` accessors (`row.s`, `row.i`, `row.f`, `row.b`, `row.f64_or`).
+
+### Changed
+- **Faster Builds & Slimmer Codebase**: Configured `mold` linker on Linux, `debug = 0` for `dev`/`test`, `opt-level = "z"` for `release`, removed `syathir-cli` from `default-members`, deduplicated shared SSRF/auth/ORM helpers, and stripped comments across all crates (~5,000+ lines removed).
+
 ## [2.3.0] - 2026-12-07
 
 ### Added
