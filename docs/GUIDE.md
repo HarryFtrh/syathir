@@ -34,7 +34,14 @@ syathir add module orders
 ```
 This automatically wires `.module(&modules::orders::OrdersModule)` into `src/main.rs`.
 
-Each module implements structured lifecycle hooks:
+Each module implements structured lifecycle hooks (or use `define_module!` for concise stateless modules):
+```rust
+use syathir::prelude::*;
+
+define_module!(OrdersModule, "orders", "/orders", routes::router());
+```
+
+When you need custom `register` / `boot` lifecycle hooks:
 ```rust
 use syathir::module::Module;
 use syathir::prelude::*;
@@ -277,7 +284,7 @@ cargo syathir repl -e "audit 10"
 #### B. RFC 6238 TOTP Two-Factor Authentication
 Zero-dependency, constant-time validation compatible with Google Authenticator and Authy:
 ```rust
-use syathir_auth::totp::Totp;
+use syathir::auth::totp::Totp;
 
 let secret = Totp::generate_secret();
 let totp = Totp::new(secret)?;
@@ -290,7 +297,7 @@ let is_valid = totp.verify("123456");
 #### C. Compliance & Entity Audit Logging
 Trace changes across critical records with `AuditLogger` and `Auditable`:
 ```rust
-use syathir_orm::AuditLogger;
+use syathir::orm::AuditLogger;
 
 let logger = AuditLogger::new();
 logger.ensure_table(&db.conn).await?;
@@ -312,7 +319,7 @@ logger.record(
 Stage asynchronous jobs in the exact same database transaction to guarantee zero message loss:
 ```rust
 use syathir::prelude::*;
-use syathir_queue::DatabaseQueue;
+use syathir::queue::DatabaseQueue;
 
 let queue = DatabaseQueue::from_db(&db);
 let tx = db.begin().await?;
@@ -330,7 +337,7 @@ tx.commit().await?;
 #### E. Modular Health Check Subsystem
 Register independent subsystem checks with concurrent evaluation and 3s timeouts:
 ```rust
-use syathir_http::{HealthCheckRegistry, HealthStatus};
+use syathir::http::{HealthCheckRegistry, HealthStatus};
 
 let registry = HealthCheckRegistry::new();
 registry.register("database", || async { Ok(None) }).await;
@@ -509,7 +516,7 @@ use syathir::{OpenApiBuilder, OpenApiOperation};
 let docs_router = OpenApiBuilder::new("Commerce API", "1.0.0")
     .bearer_auth()
     .post(
-        "/api/orders/:id/checkout",
+        "/api/orders/{id}/checkout",
         OpenApiOperation::new("Checkout an order")
             .tag("Orders")
             .bearer_secured()
@@ -563,6 +570,35 @@ if features.active_for("new_checkout", "user:42").await {
 </ul>
 ```
 
+#### S. Compile-Time Policy Extractor (`Authorized<P>`), Typed Routes (`define_routes!`) & Durable Workflows (`WorkflowRunner`)
+Enforce authorization at compile-time, generate type-safe URLs, and run multi-step resumable workflows:
+```rust
+use syathir::prelude::*;
+
+define_policy!(CanApproveOrder, |u| u.role == "admin");
+
+define_routes! {
+    pub mod app_routes {
+        ORDER_SHOW / order_show => "/api/v1/orders/{id}" (id: i64);
+    }
+}
+
+async fn approve_order(auth: Authorized<CanApproveOrder>) -> ApiResult {
+    ok(json!({ "approved_by": auth.user().email }))
+}
+
+let runner = WorkflowRunner::memory();
+let outcome = runner
+    .run("po-101", "purchase_approval", |ctx| async move {
+        let draft: String = ctx.step("draft", || async { Ok("DRAFT-101".into()) }).await?;
+        let Some(sig) = ctx.wait_for_signal::<serde_json::Value>("approved").await? else {
+            return Ok(ctx.suspended("approved").await);
+        };
+        Ok(WorkflowOutcome::Completed(format!("{draft}:{sig}")))
+    })
+    .await?;
+```
+
 ### 12. Golden Rules
 
 1. **Module Boundary**: Cross-module communication must only go through public module boundaries (`api.rs` / `contract.rs`) — never import internal domain structs across modules.
@@ -570,6 +606,17 @@ if features.active_for("new_checkout", "user:42").await {
 3. **Single Service Instance**: Call `app.provide(service)` once in `register()` — the same `Arc<Service>` is automatically available to HTTP handlers via Axum `Extension`.
 4. **Parameterized Queries Always**: Use Syathir `#[derive(Record)]`, `QueryBuilder`, or parameterized `SqlExt` (`db.exec`/`db.query_all`). Never format SQL strings with user input.
 5. **`HttpResult<T>` for Handlers**: Use the framework's `HttpResult<T>` and `ApiError` — never hand-roll `Result<T, (StatusCode, Json<Value>)>` error shapes.
+
+### 13. Cargo Feature Tiering (`api-slim`, `default`, `full`)
+By default (`syathir = "2.3"`), all core framework features are enabled with local/in-memory drivers and SQLite/PostgreSQL without heavy external cloud SDKs (`rust-s3`, `lettre`, `redis`). For the fastest compile without `reqwest`/TLS, use the `api-slim` preset (`default-features = false, features = ["api-slim"]`). Enable external drivers individually as needed:
+- `features = ["http-client"]` — Outbound HTTP client (`HttpClient`, `HttpMailer`, `HttpWebhookChannel`, `TelegramChannel`, `WhatsAppChannel`)
+- `features = ["s3"]` — Amazon S3 / MinIO / R2 driver (`syathir-services`)
+- `features = ["smtp"]` — SMTP mail transport (`syathir-services`)
+- `features = ["redis"]` — Redis driver for Queue, Cache, and Rate Limiter (`syathir-services`)
+- `features = ["meilisearch"]` — Meilisearch search engine (`syathir-services`)
+- `features = ["oauth"]` — OAuth2 Google, GitHub & Custom PKCE client (`syathir-auth`)
+- `features = ["mysql"]` — MySQL / MariaDB database driver (`syathir-orm`, separate opt-in)
+- `features = ["full"]` — Enables all features and cloud/production drivers (`s3`, `smtp`, `redis`, `meilisearch`, `oauth`, `redis-schedule`). Add `"mysql"` if targeting MySQL/MariaDB.
 
 ---
 
@@ -598,7 +645,14 @@ syathir add module orders
 ```
 Perintah ini secara otomatis mendaftarkan `.module(&modules::orders::OrdersModule)` ke dalam `src/main.rs`.
 
-Setiap modul mengimplementasikan siklus hidup (*lifecycle hooks*):
+Setiap modul mengimplementasikan siklus hidup (*lifecycle hooks*), atau gunakan `define_module!` untuk modul ringkas:
+```rust
+use syathir::prelude::*;
+
+define_module!(OrdersModule, "orders", "/orders", routes::router());
+```
+
+Bila membutuhkan hook `register` / `boot` kustom:
 ```rust
 use syathir::module::Module;
 use syathir::prelude::*;
@@ -731,7 +785,7 @@ cargo syathir repl -e "audit 10"
 #### B. Autentikasi Dua Faktor (2FA) TOTP RFC 6238
 Validasi konstan waktu tanpa dependensi berat, kompatibel penuh dengan Google Authenticator dan Authy:
 ```rust
-use syathir_auth::totp::Totp;
+use syathir::auth::totp::Totp;
 
 let secret = Totp::generate_secret();
 let totp = Totp::new(secret)?;
@@ -744,7 +798,7 @@ let is_valid = totp.verify("123456");
 #### C. Audit Logging & Kepatuhan Regulasi
 Mencatat riwayat modifikasi entitas dengan `AuditLogger` dan trait `Auditable`:
 ```rust
-use syathir_orm::AuditLogger;
+use syathir::orm::AuditLogger;
 
 let logger = AuditLogger::new();
 logger.ensure_table(&db.conn).await?;
@@ -765,7 +819,7 @@ logger.record(
 Memastikan nol kehilangan pesan background queue dengan mencatat job ke dalam transaksi SQL yang sama:
 ```rust
 use syathir::prelude::*;
-use syathir_queue::DatabaseQueue;
+use syathir::queue::DatabaseQueue;
 
 let queue = DatabaseQueue::from_db(&db);
 let tx = db.begin().await?;
@@ -777,7 +831,7 @@ tx.commit().await?;
 #### E. Subkomponen Health Check
 Mendaftarkan health check terpisah dengan evaluasi paralel dan batas waktu 3 detik:
 ```rust
-use syathir_http::{HealthCheckRegistry, HealthStatus};
+use syathir::http::{HealthCheckRegistry, HealthStatus};
 
 let registry = HealthCheckRegistry::new();
 registry.register("database", || async { Ok(None) }).await;
@@ -941,7 +995,7 @@ use syathir::{OpenApiBuilder, OpenApiOperation};
 let docs_router = OpenApiBuilder::new("Commerce API", "1.0.0")
     .bearer_auth()
     .post(
-        "/api/orders/:id/checkout",
+        "/api/orders/{id}/checkout",
         OpenApiOperation::new("Checkout pesanan")
             .tag("Orders")
             .bearer_secured()
@@ -993,6 +1047,35 @@ if features.active_for("checkout_baru", "user:42").await {
     <li>Belum ada pesanan.</li>
   @endforeach
 </ul>
+```
+
+#### S. Policy Extractor Compile-Time (`Authorized<P>`), Typed Routes (`define_routes!`) & Durable Workflows (`WorkflowRunner`)
+Tegakkan otorisasi saat kompilasi, buat URL bertipe aman, dan jalankan workflow multi-langkah yang dapat di-*resume*:
+```rust
+use syathir::prelude::*;
+
+define_policy!(CanApproveOrder, |u| u.role == "admin");
+
+define_routes! {
+    pub mod app_routes {
+        ORDER_SHOW / order_show => "/api/v1/orders/{id}" (id: i64);
+    }
+}
+
+async fn approve_order(auth: Authorized<CanApproveOrder>) -> ApiResult {
+    ok(json!({ "approved_by": auth.user().email }))
+}
+
+let runner = WorkflowRunner::memory();
+let outcome = runner
+    .run("po-101", "purchase_approval", |ctx| async move {
+        let draft: String = ctx.step("draft", || async { Ok("DRAFT-101".into()) }).await?;
+        let Some(sig) = ctx.wait_for_signal::<serde_json::Value>("approved").await? else {
+            return Ok(ctx.suspended("approved").await);
+        };
+        Ok(WorkflowOutcome::Completed(format!("{draft}:{sig}")))
+    })
+    .await?;
 ```
 
 ### 8. Aturan Emas Arsitektur
