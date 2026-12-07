@@ -132,12 +132,19 @@ enum Commands {
         interactive: bool,
     },
 
-    /// Scaffold a project piece (Syathir verb — not `make:`)
+    /// Scaffold a project piece (`syathir add <kind> <name>` / `syathir gen <kind> <name>`)
+    #[command(visible_alias = "gen")]
     Add {
         /// What to scaffold
         kind: AddKind,
         /// Name, e.g. User or users_controller
         name: String,
+        /// Target module under src/modules/<module>/ (modular monolith)
+        #[arg(long, short = 'm')]
+        module: Option<String>,
+        /// SQL dialect for migrations (postgres | sqlite). Auto-detected from .env if omitted.
+        #[arg(long)]
+        dialect: Option<String>,
         /// Target app root (default: .)
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -694,6 +701,275 @@ enum Commands {
         #[arg(long)]
         allow_write: bool,
     },
+
+    /// Database operations (`syathir db migrate | fresh | rollback | status | diff | seed | fixtures | wipe`)
+    Db {
+        #[command(subcommand)]
+        action: Box<DbCmd>,
+    },
+
+    /// Queue operations (`syathir queue work | stats | failed | retry | flush | restart | pause | resume | monitor | prune`)
+    Queue {
+        #[command(subcommand)]
+        action: Box<QueueCmd>,
+    },
+
+    /// Environment & secret key operations (`syathir env key | encrypt | decrypt`)
+    Env {
+        #[command(subcommand)]
+        action: Box<EnvCmd>,
+    },
+
+    /// Cache & bootstrap cleanup (`syathir cache clear | clear-all`)
+    Cache {
+        #[command(subcommand)]
+        action: Box<CacheCmd>,
+    },
+
+    /// Storage operations (`syathir storage link`)
+    Storage {
+        #[command(subcommand)]
+        action: Box<StorageCmd>,
+    },
+
+    /// Search index operations (`syathir search index | flush`)
+    Search {
+        #[command(subcommand)]
+        action: Box<SearchCmd>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DbCmd {
+    /// Run pending database migrations
+    Migrate {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Drop all tables and re-run all migrations from scratch
+    Fresh {
+        /// Run database seeders after migrating
+        #[arg(long)]
+        seed: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Roll back the last migration batch
+    Rollback {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Number of batches to roll back
+        #[arg(long, default_value_t = 1)]
+        steps: u32,
+    },
+    /// View migration status (applied vs pending)
+    Status {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Generate incremental SQL migration by diffing schema against .syathir.lock
+    Diff {
+        /// Optional name for the migration
+        #[arg(short, long)]
+        name: Option<String>,
+        /// Path to schema file (default: schema.syathir)
+        #[arg(long, default_value = "schema.syathir")]
+        schema: PathBuf,
+        /// Project app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Database dialect (sqlite or postgres)
+        #[arg(long, default_value = "postgres")]
+        dialect: String,
+    },
+    /// Run database seeders
+    Seed {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Load static database fixtures from JSON and CSV files
+    Fixtures {
+        /// Fixtures directory relative to project root (default: database/fixtures)
+        #[arg(long, default_value = "database/fixtures")]
+        dir: PathBuf,
+        /// Project app root (default: .)
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Drop all tables, views, and database objects completely
+    Wipe {
+        /// Force wipe in production or without confirmation
+        #[arg(long, short)]
+        force: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum QueueCmd {
+    /// Start a queue worker
+    Work {
+        #[arg(long, default_value = "default")]
+        queue: String,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        #[arg(short, long, default_value_t = 1)]
+        concurrency: usize,
+        #[arg(long)]
+        max_jobs: Option<usize>,
+        #[arg(long)]
+        max_time: Option<u64>,
+        #[arg(long)]
+        memory: Option<usize>,
+        #[arg(long)]
+        timeout: Option<u64>,
+        #[arg(long)]
+        drain_timeout: Option<u64>,
+        #[arg(long)]
+        sleep: Option<u64>,
+    },
+    /// Inspect current queue statistics (pending, in-flight, failed)
+    #[command(alias = "status")]
+    Stats {
+        #[arg(long, default_value = "default")]
+        queue: String,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// List permanently failed jobs in the dead-letter queue
+    Failed {
+        #[arg(long, default_value = "default")]
+        queue: String,
+        #[arg(long, default_value_t = 50)]
+        limit: u64,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Retry a permanently failed job (or "all")
+    Retry {
+        id: String,
+        #[arg(long, default_value = "default")]
+        queue: String,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Flush / clear all permanently failed jobs
+    Flush {
+        #[arg(long, default_value = "default")]
+        queue: String,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Gracefully restart all queue workers after their current job
+    Restart {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Pause all queue workers
+    Pause {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Resume all paused queue workers
+    Resume {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Monitor queue backlogs against alert thresholds
+    Monitor {
+        #[arg(long, default_values_t = vec!["default".to_string()])]
+        queues: Vec<String>,
+        #[arg(long, default_value_t = 100)]
+        max: u64,
+        #[arg(long, default_value_t = 50)]
+        max_failed: u64,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Prune old failed jobs and completed batches
+    Prune {
+        #[arg(long, default_value_t = 7)]
+        days: u64,
+        #[arg(long, default_value = "default")]
+        queue: String,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum EnvCmd {
+    /// Generate a secure 32-byte APP_KEY and write it to .env
+    #[command(alias = "keygen")]
+    Key {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Encrypt an environment file using AES-256-GCM
+    Encrypt {
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long, default_value = ".env")]
+        env_file: PathBuf,
+        #[arg(long, default_value = ".env.encrypted")]
+        output: PathBuf,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Decrypt an encrypted environment file using AES-256-GCM
+    Decrypt {
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long, default_value = ".env.encrypted")]
+        env_file: PathBuf,
+        #[arg(long, default_value = ".env")]
+        output: PathBuf,
+        #[arg(long, short)]
+        force: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum CacheCmd {
+    /// Flush the application cache
+    Clear {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Clear all cached bootstrap and temporary files
+    #[command(name = "clear-all", alias = "optimize-clear")]
+    ClearAll {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum StorageCmd {
+    /// Create a link from public/storage to storage/app/public
+    Link {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum SearchCmd {
+    /// Trigger re-indexing of documents into Search
+    Index {
+        index: String,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Flush all documents from a Search index
+    Flush {
+        index: String,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1011,7 +1287,21 @@ pub fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Add { kind, name, path } => add(kind, &name, &path)?,
+        Commands::Add {
+            kind,
+            name,
+            module,
+            dialect,
+            path,
+        } => match kind {
+            AddKind::Migration if module.is_some() || dialect.is_some() => {
+                add_migration_with_opts(&name, &path, module.as_deref(), dialect.as_deref())?
+            }
+            other => {
+                let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
+                add(other, &scoped, &path)?
+            }
+        },
         Commands::Make { kind, name, path } => add(kind, &name, &path)?,
         Commands::MakeController { name, module, path } => {
             let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
@@ -1207,6 +1497,93 @@ pub fn main() -> Result<()> {
             execute,
             allow_write,
         } => pollster_run(repl::run_repl(&path, execute, allow_write))?,
+        Commands::Db { action } => match *action {
+            DbCmd::Migrate { path } => pollster_run(migrate_cmd(path))?,
+            DbCmd::Fresh { seed, path } => pollster_run(migrate_fresh_cmd(path, seed))?,
+            DbCmd::Rollback { path, steps } => pollster_run(rollback_cmd(path, steps))?,
+            DbCmd::Status { path } => pollster_run(migration_status_cmd(path))?,
+            DbCmd::Diff {
+                name,
+                schema,
+                path,
+                dialect,
+            } => migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?,
+            DbCmd::Seed { path } => seed_cmd(&path)?,
+            DbCmd::Fixtures { dir, path } => pollster_run(fixtures_cmd(path, dir))?,
+            DbCmd::Wipe { force, path } => pollster_run(db_wipe_cmd(path, force))?,
+        },
+        Commands::Queue { action } => match *action {
+            QueueCmd::Work {
+                queue,
+                path,
+                concurrency,
+                max_jobs,
+                max_time,
+                memory,
+                timeout,
+                drain_timeout,
+                sleep,
+            } => work_cmd(
+                &path,
+                &WorkOptions {
+                    queue,
+                    concurrency,
+                    max_jobs,
+                    max_time,
+                    memory,
+                    timeout,
+                    drain_timeout,
+                    sleep,
+                },
+            )?,
+            QueueCmd::Stats { queue, path } => pollster_run(queue_stats_cmd(path, queue))?,
+            QueueCmd::Failed { queue, limit, path } => {
+                pollster_run(queue_failed_cmd(path, queue, limit))?
+            }
+            QueueCmd::Retry { id, queue, path } => {
+                pollster_run(queue_retry_cmd(path, queue, id))?
+            }
+            QueueCmd::Flush { queue, path } => pollster_run(queue_flush_cmd(path, queue))?,
+            QueueCmd::Restart { path } => queue_restart_cmd(&path)?,
+            QueueCmd::Pause { path } => queue_pause_cmd(&path)?,
+            QueueCmd::Resume { path } => queue_resume_cmd(&path)?,
+            QueueCmd::Monitor {
+                queues,
+                max,
+                max_failed,
+                path,
+            } => pollster_run(queue_monitor_cmd(path, queues, max, max_failed))?,
+            QueueCmd::Prune { days, queue, path } => {
+                pollster_run(queue_prune_cmd(path, queue, days))?
+            }
+        },
+        Commands::Env { action } => match *action {
+            EnvCmd::Key { path } => key_generate_cmd(&path)?,
+            EnvCmd::Encrypt {
+                key,
+                env_file,
+                output,
+                path,
+            } => env_encrypt_cmd(&path, &env_file, &output, key)?,
+            EnvCmd::Decrypt {
+                key,
+                env_file,
+                output,
+                force,
+                path,
+            } => env_decrypt_cmd(&path, &env_file, &output, key, force)?,
+        },
+        Commands::Cache { action } => match *action {
+            CacheCmd::Clear { path } => cache_clear_cmd(&path)?,
+            CacheCmd::ClearAll { path } => optimize_clear_cmd(&path)?,
+        },
+        Commands::Storage { action } => match *action {
+            StorageCmd::Link { path } => storage_link_cmd(&path)?,
+        },
+        Commands::Search { action } => match *action {
+            SearchCmd::Index { index, path } => search_index_cmd(&path, &index)?,
+            SearchCmd::Flush { index, path } => pollster_run(search_flush_cmd(path, index))?,
+        },
     }
     Ok(())
 }
@@ -4129,6 +4506,62 @@ mod tests {
         assert!(!app_dir.join("postcss.config.js").exists(), "--api must not create postcss.config.js");
         assert!(!app_dir.join("package.json").exists(), "--api must not create package.json");
         assert!(!app_dir.join("vite.config.js").exists(), "--api must not create vite.config.js");
+    }
+
+    #[test]
+    fn test_space_separated_native_cli_subcommands() {
+        let gen_cli = Cli::try_parse_from([
+            "syathir", "gen", "model", "Product", "-m", "inventory",
+        ])
+        .unwrap();
+        match gen_cli.command {
+            Commands::Add {
+                kind: AddKind::Model,
+                name,
+                module,
+                ..
+            } => {
+                assert_eq!(name, "Product");
+                assert_eq!(module.as_deref(), Some("inventory"));
+            }
+            _ => panic!("expected Commands::Add via `gen` alias"),
+        }
+
+        let db_cli = Cli::try_parse_from(["syathir", "db", "fresh", "--seed"]).unwrap();
+        assert!(matches!(
+            db_cli.command,
+            Commands::Db { action } if matches!(*action, DbCmd::Fresh { seed: true, .. })
+        ));
+
+        let q_cli = Cli::try_parse_from(["syathir", "queue", "stats", "--queue", "emails"]).unwrap();
+        assert!(matches!(
+            q_cli.command,
+            Commands::Queue { action } if matches!(*action, QueueCmd::Stats { ref queue, .. } if queue == "emails")
+        ));
+
+        let env_cli = Cli::try_parse_from(["syathir", "env", "key"]).unwrap();
+        assert!(matches!(
+            env_cli.command,
+            Commands::Env { action } if matches!(*action, EnvCmd::Key { .. })
+        ));
+
+        let cache_cli = Cli::try_parse_from(["syathir", "cache", "clear-all"]).unwrap();
+        assert!(matches!(
+            cache_cli.command,
+            Commands::Cache { action } if matches!(*action, CacheCmd::ClearAll { .. })
+        ));
+
+        let storage_cli = Cli::try_parse_from(["syathir", "storage", "link"]).unwrap();
+        assert!(matches!(
+            storage_cli.command,
+            Commands::Storage { action } if matches!(*action, StorageCmd::Link { .. })
+        ));
+
+        let search_cli = Cli::try_parse_from(["syathir", "search", "index", "products"]).unwrap();
+        assert!(matches!(
+            search_cli.command,
+            Commands::Search { action } if matches!(*action, SearchCmd::Index { ref index, .. } if index == "products")
+        ));
     }
 }
 
