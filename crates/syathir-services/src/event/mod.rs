@@ -8,6 +8,7 @@
 
 pub mod bus;
 pub mod cloudevents;
+#[allow(clippy::module_inception)]
 pub mod event;
 pub mod fake;
 pub mod listener;

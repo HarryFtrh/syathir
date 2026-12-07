@@ -718,6 +718,7 @@ impl RustMigrator {
     }
 
     /// Register a [`Migration`] to be executed in registration order.
+    #[allow(clippy::should_implement_trait)]
     pub fn add<M: Migration + 'static>(mut self, migration: M) -> Self {
         self.migrations.push(Box::new(migration));
         self

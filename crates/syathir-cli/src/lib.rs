@@ -571,6 +571,7 @@ enum Commands {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(clippy::enum_variant_names)]
 enum MakeLegacyCommands {
     #[command(name = "make:controller")]
     MakeController {
@@ -641,6 +642,7 @@ enum MakeLegacyCommands {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(clippy::enum_variant_names)]
 enum QueueLegacyCommands {
     #[command(name = "queue:failed")]
     QueueFailed {

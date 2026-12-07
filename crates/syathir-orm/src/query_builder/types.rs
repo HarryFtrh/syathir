@@ -363,6 +363,7 @@ pub(super) enum WhereClause {
 }
 
 #[derive(Clone, Copy)]
+#[allow(clippy::enum_variant_names)]
 pub(super) enum LockMode {
     ForUpdate,
     ForUpdateSkipLocked,

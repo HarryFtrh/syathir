@@ -407,11 +407,11 @@ fn decode_pg_numeric_bytes(bytes: &[u8]) -> std::result::Result<String, DbErr> {
             }
         }
         let frac_start = if weight < 0 { 0 } else { (weight + 1) as usize };
-        for idx in frac_start..ndigits {
+        for &digit in digits.iter().take(ndigits).skip(frac_start) {
             if frac.len() >= dscale {
                 break;
             }
-            frac.push_str(&format!("{:04}", digits[idx]));
+            frac.push_str(&format!("{digit:04}"));
         }
         while frac.len() < dscale {
             frac.push('0');
@@ -424,7 +424,7 @@ fn decode_pg_numeric_bytes(bytes: &[u8]) -> std::result::Result<String, DbErr> {
 }
 
 #[cfg(feature = "postgres")]
-fn pg_try_get_string<'r, I>(r: &'r sqlx::postgres::PgRow, idx: I) -> std::result::Result<String, DbErr>
+fn pg_try_get_string<I>(r: &sqlx::postgres::PgRow, idx: I) -> std::result::Result<String, DbErr>
 where
     I: sqlx::ColumnIndex<sqlx::postgres::PgRow> + Copy,
 {

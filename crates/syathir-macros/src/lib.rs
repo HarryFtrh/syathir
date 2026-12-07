@@ -429,12 +429,6 @@ fn pluralize_snake(s: &str) -> String {
 /// Derive Syathir's native ActiveRecord [`Record`] trait for a struct.
 ///
 /// Struct attributes:
-/// - `#[table("products")]` — SQL table name (defaults to pluralized snake_case of struct name)
-/// - `#[record(crate_path = "syathir_orm")]` — override path to ORM crate (default `::syathir::orm`)
-///
-/// Field attributes:
-/// - `#[pk]` — primary key column (auto-increment; omitted on `INSERT`). Defaults to field named `id`.
-/// Struct attributes:
 /// - `#[table("products")]` — explicit SQL table name (defaults to pluralized snake_case).
 /// - `#[soft_delete]` or `#[soft_delete("deleted_at")]` — auto-filter `WHERE deleted_at IS NULL` on `query()` and soft-delete on `delete()`.
 /// - `#[timestamps]` or `#[timestamps(created = "created_at", updated = "updated_at")]` — auto-populate timestamps on `create`/`update`/`save`.
