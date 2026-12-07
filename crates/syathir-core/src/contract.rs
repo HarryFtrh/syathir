@@ -94,7 +94,7 @@ impl axum::response::IntoResponse for ContractRejection {
             self.message
         };
         let body = serde_json::json!({
-            "type": "https://syathir.dev/errors/contract-not-bound",
+            "type": "https://syathir.dev/problems/contract-not-bound",
             "title": "Internal Server Error",
             "status": 500,
             "detail": client_message,

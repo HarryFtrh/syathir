@@ -146,15 +146,29 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{} - Syathir Documentation</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/rust.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/dart.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/sql.min.js"></script>
     <style>
-        .markdown-body pre {{ background-color: #0f172a !important; padding: 1rem; border-radius: 0.5rem; border: 1px solid #1e293b; overflow-x: auto; }}
+        *, *::before, *::after {{ box-sizing: border-box; }}
+        html, body {{ height: 100%; margin: 0; background: #020617; color: #f1f5f9; font-family: system-ui, -apple-system, sans-serif; }}
+        body {{ display: flex; flex-direction: column; -webkit-font-smoothing: antialiased; }}
+        header {{ background: #0f172a; border-bottom: 1px solid #1e293b; padding: 0.75rem 1.5rem; display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 20; }}
+        .brand {{ display: flex; align-items: center; gap: 0.75rem; }}
+        .logo {{ width: 2rem; height: 2rem; border-radius: 0.5rem; background: rgba(14,165,233,0.18); border: 1px solid rgba(56,189,248,0.4); display: flex; align-items: center; justify-content: center; font-weight: 700; color: #38bdf8; }}
+        .brand a {{ font-weight: 700; font-size: 1.1rem; color: #fff; text-decoration: none; }}
+        .badge {{ font-size: 0.75rem; padding: 0.15rem 0.5rem; margin-left: 0.5rem; background: #082f49; color: #38bdf8; border: 1px solid #075985; border-radius: 999px; font-family: ui-monospace, monospace; }}
+        .header-actions {{ display: flex; align-items: center; gap: 1rem; }}
+        #docSearch {{ padding: 0.4rem 0.75rem; background: #020617; border: 1px solid #1e293b; border-radius: 0.375rem; font-size: 0.875rem; color: #e2e8f0; outline: none; }}
+        #docSearch:focus {{ border-color: #38bdf8; }}
+        .layout {{ display: flex; flex: 1; overflow: hidden; }}
+        aside {{ width: 18rem; background: rgba(15,23,42,0.5); border-right: 1px solid #1e293b; padding: 1.5rem; overflow-y: auto; flex-shrink: 0; }}
+        aside a {{ display: block; padding: 0.4rem 0.65rem; border-radius: 0.375rem; color: #cbd5e1; text-decoration: none; font-size: 0.875rem; margin-bottom: 0.25rem; }}
+        aside a:hover {{ background: #1e293b; color: #fff; }}
+        main {{ flex: 1; overflow-y: auto; padding: 2rem 2.5rem; background: #020617; }}
+        .doc-container {{ max-width: 56rem; margin: 0 auto; }}
+        .doc-topbar {{ display: flex; align-items: center; justify-content: space-between; padding-bottom: 1rem; margin-bottom: 1.5rem; border-bottom: 1px solid #1e293b; }}
+        .doc-slug {{ font-size: 0.75rem; font-family: ui-monospace, monospace; color: #38bdf8; background: rgba(8,47,73,0.6); border: 1px solid rgba(7,89,133,0.5); padding: 0.25rem 0.6rem; border-radius: 0.25rem; }}
+        .raw-link {{ font-size: 0.75rem; color: #94a3b8; text-decoration: none; }}
+        .raw-link:hover {{ color: #38bdf8; }}
+        .markdown-body pre {{ background-color: #0f172a; padding: 1rem; border-radius: 0.5rem; border: 1px solid #1e293b; overflow-x: auto; }}
         .markdown-body code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.875rem; }}
         .markdown-body h1 {{ font-size: 2rem; font-weight: 700; border-bottom: 1px solid #334155; padding-bottom: 0.5rem; margin-top: 1.5rem; margin-bottom: 1rem; color: #f8fafc; }}
         .markdown-body h2 {{ font-size: 1.5rem; font-weight: 600; border-bottom: 1px solid #1e293b; padding-bottom: 0.4rem; margin-top: 1.5rem; margin-bottom: 0.75rem; color: #f1f5f9; }}
@@ -162,43 +176,41 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
         .markdown-body p {{ margin-bottom: 1rem; line-height: 1.7; color: #cbd5e1; }}
         .markdown-body ul {{ list-style-type: disc; padding-left: 1.5rem; margin-bottom: 1rem; color: #cbd5e1; }}
         .markdown-body ol {{ list-style-type: decimal; padding-left: 1.5rem; margin-bottom: 1rem; color: #cbd5e1; }}
-        .markdown-body blockquote {{ border-left: 4px solid #38bdf8; padding-left: 1rem; color: #94a3b8; margin-bottom: 1rem; background: rgba(56, 189, 248, 0.05); padding: 0.75rem 1rem; border-radius: 0 0.375rem 0.375rem 0; }}
+        .markdown-body blockquote {{ border-left: 4px solid #38bdf8; color: #94a3b8; margin-bottom: 1rem; background: rgba(56, 189, 248, 0.05); padding: 0.75rem 1rem; border-radius: 0 0.375rem 0.375rem 0; }}
         .markdown-body table {{ width: 100%; border-collapse: collapse; margin-bottom: 1.5rem; }}
         .markdown-body th, .markdown-body td {{ border: 1px solid #334155; padding: 0.625rem 0.875rem; text-align: left; }}
         .markdown-body th {{ background: #1e293b; color: #f8fafc; font-weight: 600; }}
         .markdown-body tr:nth-child(even) {{ background: #0b1120; }}
     </style>
 </head>
-<body class="h-full flex flex-col antialiased">
+<body>
     <!-- Header -->
-    <header class="bg-slate-900 border-b border-slate-800 px-6 py-3 flex items-center justify-between sticky top-0 z-20">
-        <div class="flex items-center space-x-3">
-            <div class="w-8 h-8 rounded-lg bg-sky-500/20 border border-sky-500/40 flex items-center justify-center font-bold text-sky-400">
-                S
-            </div>
+    <header>
+        <div class="brand">
+            <div class="logo">S</div>
             <div>
-                <a href="/" class="font-bold text-lg text-white hover:text-sky-400 transition-colors">Syathir</a>
-                <span class="text-xs px-2 py-0.5 ml-2 bg-sky-950 text-sky-400 border border-sky-800 rounded-full font-mono">Documentation</span>
+                <a href="/">Syathir</a>
+                <span class="badge">Offline Docs</span>
             </div>
         </div>
-        <div class="flex items-center space-x-4">
-            <input type="text" id="docSearch" placeholder="Filter in page..." class="px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-md text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500" onkeyup="filterContent()">
-            <a href="https://github.com/HarryFtrh/syathir" target="_blank" class="text-xs text-slate-400 hover:text-white transition-colors">GitHub &rarr;</a>
+        <div class="header-actions">
+            <input type="text" id="docSearch" placeholder="Filter in page..." onkeyup="filterContent()">
+            <a href="https://github.com/HarryFtrh/syathir" target="_blank" class="raw-link">GitHub &rarr;</a>
         </div>
     </header>
 
-    <div class="flex flex-1 overflow-hidden">
+    <div class="layout">
         <!-- Sidebar Navigation -->
-        <aside class="w-72 bg-slate-900/50 border-r border-slate-800 p-6 overflow-y-auto shrink-0">
+        <aside>
             {}
         </aside>
 
         <!-- Main Document Area -->
-        <main class="flex-1 overflow-y-auto px-10 py-8 bg-slate-950">
-            <div class="max-w-4xl mx-auto">
-                <div class="flex items-center justify-between pb-4 mb-6 border-b border-slate-800">
-                    <span class="text-xs font-mono text-sky-400 bg-sky-950/60 border border-sky-800/50 px-2.5 py-1 rounded">{}</span>
-                    <a href="/api/docs/{}" target="_blank" class="text-xs text-slate-400 hover:text-sky-400">View Raw Markdown</a>
+        <main>
+            <div class="doc-container">
+                <div class="doc-topbar">
+                    <span class="doc-slug">{}</span>
+                    <a href="/api/docs/{}" target="_blank" class="raw-link">View Raw Markdown</a>
                 </div>
                 <div id="content" class="markdown-body"></div>
             </div>
@@ -207,8 +219,37 @@ pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
 
     <script>
         const rawMarkdown = {};
-        document.getElementById('content').innerHTML = marked.parse(rawMarkdown);
-        hljs.highlightAll();
+        function escHtml(s) {{ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }}
+        function renderInline(s) {{
+            return escHtml(s)
+                .replace(/`([^`]+)`/g, '<code>$1</code>')
+                .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+                .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+        }}
+        function renderMarkdownOffline(md) {{
+            const lines = md.split(/\r?\n/);
+            let html = '', inCode = false, codeBuf = [], inList = false;
+            const closeList = () => {{ if (inList) {{ html += '</ul>'; inList = false; }} }};
+            for (const line of lines) {{
+                if (line.startsWith('```')) {{
+                    closeList();
+                    if (inCode) {{ html += '<pre><code>' + escHtml(codeBuf.join('\n')) + '</code></pre>'; codeBuf = []; inCode = false; }}
+                    else {{ inCode = true; }}
+                    continue;
+                }}
+                if (inCode) {{ codeBuf.push(line); continue; }}
+                if (/^###\s+/.test(line)) {{ closeList(); html += '<h3>' + renderInline(line.slice(4)) + '</h3>'; }}
+                else if (/^##\s+/.test(line)) {{ closeList(); html += '<h2>' + renderInline(line.slice(3)) + '</h2>'; }}
+                else if (/^#\s+/.test(line)) {{ closeList(); html += '<h1>' + renderInline(line.slice(2)) + '</h1>'; }}
+                else if (/^[-*]\s+/.test(line)) {{ if (!inList) {{ html += '<ul>'; inList = true; }} html += '<li>' + renderInline(line.slice(2)) + '</li>'; }}
+                else if (/^>\s?/.test(line)) {{ closeList(); html += '<blockquote>' + renderInline(line.replace(/^>\s?/, '')) + '</blockquote>'; }}
+                else if (line.trim() === '') {{ closeList(); }}
+                else {{ closeList(); html += '<p>' + renderInline(line) + '</p>'; }}
+            }}
+            closeList();
+            return html;
+        }}
+        document.getElementById('content').innerHTML = renderMarkdownOffline(rawMarkdown);
 
         function filterContent() {{
             const query = document.getElementById('docSearch').value.toLowerCase();
@@ -322,6 +363,8 @@ mod tests {
         assert!(html.contains("Syathir Developer Guide"));
         assert!(html.contains("/docs/guide"));
         assert!(html.contains("/docs/architecture"));
-        assert!(html.contains("marked.parse"));
+        assert!(html.contains("renderMarkdownOffline"));
+        assert!(!html.contains("cdn.tailwindcss.com"));
+        assert!(!html.contains("cdn.jsdelivr.net"));
     }
 }

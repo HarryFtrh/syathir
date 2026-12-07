@@ -142,7 +142,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ValidSignature {
 
         let Some(signer) = signer else {
             let body = json!({
-                "type": "https://syathir.dev/errors/missing-signer",
+                "type": "https://syathir.dev/problems/missing-signer",
                 "title": "URL Signer Not Configured",
                 "status": 500,
                 "detail": "Application key or UrlSigner extension is not available"
@@ -165,7 +165,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ValidSignature {
             Ok(true) => Ok(ValidSignature),
             Ok(false) => {
                 let body = json!({
-                    "type": "https://syathir.dev/errors/invalid-signature",
+                    "type": "https://syathir.dev/problems/invalid-signature",
                     "title": "Invalid or Expired Signature",
                     "status": 403,
                     "detail": "The signed URL signature is invalid or has expired."
@@ -179,7 +179,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ValidSignature {
             }
             Err(e) => {
                 let body = json!({
-                    "type": "https://syathir.dev/errors/malformed-signed-url",
+                    "type": "https://syathir.dev/problems/malformed-signed-url",
                     "title": "Malformed Signed URL",
                     "status": 400,
                     "detail": e.to_string()

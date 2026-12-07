@@ -349,7 +349,7 @@ mod tests {
             req
         });
 
-        let mut mailer = HttpMailer::resend("re_live_secret", "noreply@veloratest.site")
+        let mut mailer = HttpMailer::resend("re_live_secret", "noreply@example.com")
             .unwrap()
             .with_endpoint(format!("http://{addr}/emails"));
         mailer.client = reqwest::Client::builder().no_proxy().build().unwrap();

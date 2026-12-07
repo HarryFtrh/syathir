@@ -192,7 +192,7 @@ impl IntoResponse for ValidationRejection {
         }
 
         let body = json!({
-            "type": "https://syathir.dev/errors/validation",
+            "type": "https://syathir.dev/problems/validation",
             "title": "Unprocessable Content",
             "status": 422,
             "detail": self.message,

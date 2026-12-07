@@ -69,7 +69,7 @@ impl IntoResponse for FormRequestRejection {
         match self {
             Self::Forbidden => {
                 let body = json!({
-                    "type": "https://syathir.dev/errors/forbidden",
+                    "type": "https://syathir.dev/problems/forbidden",
                     "title": "Forbidden",
                     "status": 403,
                     "detail": "This action is unauthorized.",
@@ -86,7 +86,7 @@ impl IntoResponse for FormRequestRejection {
             Self::Validation(v) => v.into_response(),
             Self::Other(message) => {
                 let body = json!({
-                    "type": "https://syathir.dev/errors/validation",
+                    "type": "https://syathir.dev/problems/validation",
                     "title": "Unprocessable Content",
                     "status": 422,
                     "detail": message,

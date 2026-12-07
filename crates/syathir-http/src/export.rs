@@ -469,11 +469,11 @@ mod tests {
     #[test]
     fn print_document_escapes_html_and_sets_page_size() {
         let doc = PrintDocument::new("Invoice #001")
-            .subtitle("PT Butuh Lakban")
+            .subtitle("Acme Corp")
             .page_size(PageSize::Thermal80mm)
             .meta("Customer", "<script>alert(1)</script>")
             .headers(["Item", "Total"])
-            .row(["Lakban 48mm", "Rp 75.000"])
+            .row(["Widget 48mm", "Rp 75.000"])
             .footer("Terima kasih");
         let html = doc.render_html();
         assert!(html.contains("80mm"));

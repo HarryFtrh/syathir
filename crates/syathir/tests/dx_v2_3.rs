@@ -190,15 +190,15 @@ async fn v2_3_safe_search_prefix_fulltext_escape_and_searchable_auto_crud() {
     CatalogItem::insert_many(
         &db,
         &[
-            CatalogItem { id: 0, tenant_id: 1, sku: "LKB_48".into(), name: "Lakban Bening 50% Promo".into() },
-            CatalogItem { id: 0, tenant_id: 1, sku: "LKB-90".into(), name: "Lakban Coklat 500m".into() },
-            CatalogItem { id: 0, tenant_id: 2, sku: "LKB-99".into(), name: "Lakban Bening Tenant Lain".into() },
+            CatalogItem { id: 0, tenant_id: 1, sku: "WDG_48".into(), name: "Widget Clear 50% Promo".into() },
+            CatalogItem { id: 0, tenant_id: 1, sku: "WDG-90".into(), name: "Widget Brown 500m".into() },
+            CatalogItem { id: 0, tenant_id: 2, sku: "WDG-99".into(), name: "Widget Clear Other Tenant".into() },
         ],
     )
     .await
     .unwrap();
 
-    // 2. Wildcard escaping: "50%" must NOT match "500m", and "LKB_48" must NOT match "LKB-90"
+    // 2. Wildcard escaping: "50%" must NOT match "500m", and "WDG_48" must NOT match "WDG-90"
     let promo = CatalogItem::query(&db)
         .where_eq("tenant_id", 1_i64)
         .search(&["sku", "name"], Some("50%"))
@@ -206,12 +206,12 @@ async fn v2_3_safe_search_prefix_fulltext_escape_and_searchable_auto_crud() {
         .await
         .unwrap();
     assert_eq!(promo.len(), 1);
-    assert_eq!(promo[0].sku, "LKB_48");
+    assert_eq!(promo[0].sku, "WDG_48");
 
     // 3. Multi-word tenant-safe search
     let multi = CatalogItem::query(&db)
         .where_eq("tenant_id", 1_i64)
-        .search(&["sku", "name"], Some("lakban bening"))
+        .search(&["sku", "name"], Some("widget clear"))
         .get()
         .await
         .unwrap();
@@ -221,31 +221,31 @@ async fn v2_3_safe_search_prefix_fulltext_escape_and_searchable_auto_crud() {
     // 4. B-Tree indexable prefix autocomplete
     let prefix = CatalogItem::query(&db)
         .where_eq("tenant_id", 1_i64)
-        .where_starts_with("sku", "LKB_")
+        .where_starts_with("sku", "WDG_")
         .get()
         .await
         .unwrap();
     assert_eq!(prefix.len(), 1);
-    assert_eq!(prefix[0].sku, "LKB_48");
+    assert_eq!(prefix[0].sku, "WDG_48");
 
     // 5. where_fulltext (SQLite fallback + tenant isolation)
     let ft = CatalogItem::query(&db)
         .where_eq("tenant_id", 1_i64)
-        .where_fulltext(&["sku", "name"], Some("lakban coklat"))
+        .where_fulltext(&["sku", "name"], Some("widget brown"))
         .get()
         .await
         .unwrap();
     assert_eq!(ft.len(), 1);
-    assert_eq!(ft[0].sku, "LKB-90");
+    assert_eq!(ft[0].sku, "WDG-90");
 
     // 6. auto_crud_searchable HTTP endpoint (?q=...)
     let routes = RouteGroup::prefix("/api/v1")
         .auto_crud_searchable::<CatalogItem>("/catalog", &["sku", "name"]);
     let client = TestClient::new(App::new().with_database(db).routes(routes).into_router());
 
-    let resp = client.get("/api/v1/catalog?q=coklat").await;
+    let resp = client.get("/api/v1/catalog?q=brown").await;
     resp.assert_ok();
     let j = resp.json();
     assert_eq!(j["data"]["total"], 1);
-    assert_eq!(j["data"]["items"][0]["sku"], "LKB-90");
+    assert_eq!(j["data"]["items"][0]["sku"], "WDG-90");
 }

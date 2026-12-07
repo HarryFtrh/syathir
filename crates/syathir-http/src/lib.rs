@@ -1051,7 +1051,21 @@ impl App {
         self.layer(layer)
     }
 
-    /// Preset CORS policy allowing local Kiri container domains (`https://*.kiri.local` and `http://*.kiri.local`)
+    /// Generic local development CORS preset allowing standard `localhost` and `127.0.0.1` ports.
+    pub fn with_cors_local_dev(self) -> Self {
+        self.with_cors_origins(&[
+            "http://localhost:3000",
+            "http://localhost:5173",
+            "http://localhost:5174",
+            "http://localhost:4173",
+            "http://localhost:4174",
+            "http://localhost:8000",
+            "http://127.0.0.1:5173",
+            "http://127.0.0.1:5174",
+        ])
+    }
+
+    /// Opt-in convenience CORS preset for local Kiri container domains (`*.kiri.local`)
     /// alongside standard `localhost` development ports.
     pub fn with_cors_kiri_local(self) -> Self {
         self.with_cors_origins(&[

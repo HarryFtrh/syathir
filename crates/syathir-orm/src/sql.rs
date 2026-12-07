@@ -246,7 +246,7 @@ macro_rules! params {
 /// ```ignore
 /// Product::create(&db, &fields! {
 ///     Product::COL_SKU => "LKB-48",
-///     Product::COL_NAME => "Lakban Bening",
+///     Product::COL_NAME => "Standard Widget",
 ///     "is_active" => true,
 /// }).await?;
 /// ```
@@ -466,7 +466,7 @@ mod tests {
         .unwrap();
 
         let tx = db.begin().await.unwrap();
-        tx.exec("INSERT INTO items (name, active) VALUES (?, ?)", ("Lakban", true))
+        tx.exec("INSERT INTO items (name, active) VALUES (?, ?)", ("Widget", true))
             .await
             .unwrap();
         tx.exec("INSERT INTO items (name, active) VALUES (?, ?)", params!["PE Foam", false])
@@ -476,13 +476,13 @@ mod tests {
 
         let items: Vec<Item> = db.fetch_all("SELECT id, name, active FROM items ORDER BY id", ()).await.unwrap();
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].name, "Lakban");
+        assert_eq!(items[0].name, "Widget");
         assert!(items[0].active);
 
         let one: Item = db.fetch_one("SELECT id, name, active FROM items WHERE id = ?", (1_i64,)).await.unwrap();
-        assert_eq!(one.name, "Lakban");
+        assert_eq!(one.name, "Widget");
 
-        let affected = db.exec("UPDATE items SET name = ? WHERE id = ?", ("Lakban Bening", 1_i64)).await.unwrap();
+        let affected = db.exec("UPDATE items SET name = ? WHERE id = ?", ("Widget Pro", 1_i64)).await.unwrap();
         assert_eq!(affected, 1);
 
         let missing = db.fetch_one::<Item, _>("SELECT id, name, active FROM items WHERE id = ?", (999_i64,)).await;

@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn test_rfc9457_serialization_and_structure() {
         let problem = ProblemDetails::unprocessable_entity("Validation failed for input payload")
-            .r#type("https://syathir.dev/errors/validation-failed")
+            .r#type("https://syathir.dev/problems/validation-failed")
             .instance("/api/v1/users")
             .invalid_param("email", "Must be a valid email format")
             .invalid_param("age", "Must be greater than 18")
@@ -176,7 +176,7 @@ mod tests {
         let json_str = serde_json::to_string(&problem).unwrap();
         let val: serde_json::Value = serde_json::from_str(&json_str).unwrap();
 
-        assert_eq!(val["type"], "https://syathir.dev/errors/validation-failed");
+        assert_eq!(val["type"], "https://syathir.dev/problems/validation-failed");
         assert_eq!(val["title"], "Unprocessable Entity");
         assert_eq!(val["status"], 422);
         assert_eq!(val["detail"], "Validation failed for input payload");

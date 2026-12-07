@@ -202,13 +202,13 @@ impl HttpFake {
 
     /// Register a URL pattern stub. Pattern supports simple wildcard `*`.
     pub fn stub(&self, url_pattern: impl Into<String>, response: HttpResponse) {
-        let mut guard = self.stubs.write().unwrap();
+        let mut guard = self.stubs.write().unwrap_or_else(|e| e.into_inner());
         guard.push((url_pattern.into(), response));
     }
 
     /// Record a sent request and find matching response.
     fn handle(&self, req: RecordedRequest) -> Result<HttpResponse, HttpClientError> {
-        let stubs_guard = self.stubs.read().unwrap();
+        let stubs_guard = self.stubs.read().unwrap_or_else(|e| e.into_inner());
         let mut matched: Option<HttpResponse> = None;
 
         for (pattern, resp) in stubs_guard.iter().rev() {
@@ -219,7 +219,7 @@ impl HttpFake {
         }
 
         // Record request
-        let mut rec_guard = self.recorded.write().unwrap();
+        let mut rec_guard = self.recorded.write().unwrap_or_else(|e| e.into_inner());
         rec_guard.push(req.clone());
 
         match matched {

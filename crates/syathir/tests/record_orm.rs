@@ -64,7 +64,7 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
     let p1 = Product {
         id: 0,
         sku: "LKB-48".into(),
-        name: "Lakban Bening 48mm".into(),
+        name: "Widget Clear 48mm".into(),
         price: 7000,
         notes: Some("Best seller".into()),
         active: true,
@@ -195,7 +195,7 @@ async fn record_transactions_relations_and_batch_preload_without_sea_orm() {
     let tx = db.begin().await.unwrap();
     let cust_id = Customer {
         id: 0,
-        name: "PT Lakban Jaya".into(),
+        name: "Acme Trading Co".into(),
     }
     .insert(&tx)
     .await
@@ -279,7 +279,7 @@ async fn record_transactions_relations_and_batch_preload_without_sea_orm() {
         .belongs_to(&db, order1.customer_id)
         .await
         .unwrap();
-    assert_eq!(parent_cust.unwrap().name, "PT Lakban Jaya");
+    assert_eq!(parent_cust.unwrap().name, "Acme Trading Co");
 
     // 4. N+1-free batch preloaders (single IN (...) query)
     let orders = Order::all(&db).await.unwrap();
@@ -302,7 +302,7 @@ async fn record_transactions_relations_and_batch_preload_without_sea_orm() {
     .await
     .unwrap();
     assert_eq!(cust_by_id.len(), 1);
-    assert_eq!(cust_by_id.get(&cust_id).unwrap().name, "PT Lakban Jaya");
+    assert_eq!(cust_by_id.get(&cust_id).unwrap().name, "Acme Trading Co");
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Record)]
@@ -365,7 +365,7 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
             id: 0,
             tenant_id: 1,
             sku: "LKB-48".into(),
-            name: "Lakban Bening".into(),
+            name: "Widget Clear".into(),
             price: 7000,
             stock: 20,
             received_on: today,
@@ -387,7 +387,7 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
             id: 0,
             tenant_id: 2,
             sku: "LKB-99".into(),
-            name: "Lakban Tenant Lain".into(),
+            name: "Widget Other Tenant".into(),
             price: 9000,
             stock: 50,
             received_on: today,
@@ -441,7 +441,7 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
             &[
                 ("tenant_id", 1_i64.into_param()),
                 ("sku", "LKB-48".into_param()),
-                ("name", "Lakban Bening Premium".into_param()),
+                ("name", "Widget Clear Premium".into_param()),
                 ("price", 8000_i64.into_param()),
                 ("stock", 40_i64.into_param()),
                 ("received_on", today.into_param()),
@@ -511,7 +511,7 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
 
     let uid = AppUser {
         id: 0,
-        email: "boss@lakban.id".into(),
+        email: "boss@example.com".into(),
     }
     .insert(&db)
     .await
@@ -633,7 +633,7 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
         &db,
         &[
             (UuidCustomer::COL_ID, "cust-001".into_param()),
-            (UuidCustomer::COL_NAME, "PT Lakban Jaya".into_param()),
+            (UuidCustomer::COL_NAME, "Acme Trading Co".into_param()),
             (UuidCustomer::COL_TIER, "VIP".into_param()),
         ],
     )
@@ -694,11 +694,11 @@ async fn complete_orm_v2_4_all_tiers_crud_from_row_soft_delete_timestamps_chunk_
     // 4. ModelQuery::update & update_returning
     let updated_rows = UuidCustomer::query(&db)
         .where_eq(UuidCustomer::COL_ID, "cust-001")
-        .update_returning(&[(UuidCustomer::COL_NAME, "PT Lakban Jaya Utama".into_param())])
+        .update_returning(&[(UuidCustomer::COL_NAME, "Acme Trading Group".into_param())])
         .await
         .unwrap();
     assert_eq!(updated_rows.len(), 1);
-    assert_eq!(updated_rows[0].name, "PT Lakban Jaya Utama");
+    assert_eq!(updated_rows[0].name, "Acme Trading Group");
 
     // 5. Auto #[soft_delete]: delete() hides from query(), visible in query_with_trashed/only_trashed, restore() brings back
     c3_updated.delete(&db).await.unwrap();

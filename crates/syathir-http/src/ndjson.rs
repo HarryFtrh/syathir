@@ -115,7 +115,7 @@ where
             .await
             .map_err(|e| {
                 let body = json!({
-                    "type": "https://syathir.dev/errors/payload-too-large",
+                    "type": "https://syathir.dev/problems/payload-too-large",
                     "title": "Payload Read Error",
                     "status": 400,
                     "detail": format!("Failed to read request body: {e}")
@@ -130,7 +130,7 @@ where
 
         let text = std::str::from_utf8(&bytes).map_err(|e| {
             let body = json!({
-                "type": "https://syathir.dev/errors/bad-request",
+                "type": "https://syathir.dev/problems/bad-request",
                 "title": "Invalid UTF-8",
                 "status": 400,
                 "detail": format!("Request body is not valid UTF-8: {e}")
@@ -153,7 +153,7 @@ where
                 Ok(item) => items.push(item),
                 Err(e) => {
                     let body = json!({
-                        "type": "https://syathir.dev/errors/validation",
+                        "type": "https://syathir.dev/problems/validation",
                         "title": "Invalid NDJSON Line",
                         "status": 422,
                         "detail": format!("Failed to parse line {}: {e}", line_num + 1),

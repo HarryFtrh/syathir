@@ -5,6 +5,9 @@
 /// Current Syathir framework SemVer version string (from `Cargo.toml`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Canonical RFC 9457 Problem Details base URI across all Syathir crates.
+pub const PROBLEM_BASE_URI: &str = "https://syathir.dev/problems";
+
 pub mod config;
 pub mod container;
 pub mod contract;
