@@ -6,6 +6,7 @@ pub mod audit;
 pub mod clickhouse;
 pub mod cursor;
 mod db;
+pub mod dirty;
 pub mod driver;
 mod migrate;
 pub mod profiler;
@@ -21,6 +22,7 @@ pub mod sql;
 
 pub use audit::{AuditLog, AuditLogger, Auditable};
 pub use cursor::{CursorPage, CursorPoint, CursorQuery};
+pub use dirty::{DirtyTracker, FieldChange};
 pub use driver::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, ExecResult,
     FromQueryResult, QueryResult, Statement, TransactionTrait, TryGetable, Value,

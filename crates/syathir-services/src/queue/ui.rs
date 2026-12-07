@@ -12,12 +12,21 @@ use axum::Router;
 use serde_json::json;
 use crate::queue::{FailedJob, PoolSnapshot, Queue, QueueStats, SupervisorRegistry};
 
+/// Single time-bucket throughput sample for the Queue Monitor sparkline chart.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ThroughputPoint {
+    pub label: String,
+    pub processed: u64,
+    pub failed: u64,
+}
+
 /// Shared state for the queue dashboard routes.
 #[derive(Clone)]
 pub struct QueueDashboardState {
     pub queue: Arc<dyn Queue>,
     pub app_name: String,
     pub supervisor: Option<SupervisorRegistry>,
+    pub history: Arc<std::sync::RwLock<Vec<ThroughputPoint>>>,
 }
 
 impl QueueDashboardState {
@@ -26,6 +35,7 @@ impl QueueDashboardState {
             queue,
             app_name: app_name.into(),
             supervisor: None,
+            history: Arc::new(std::sync::RwLock::new(Vec::new())),
         }
     }
 
@@ -33,6 +43,21 @@ impl QueueDashboardState {
     pub fn with_supervisor(mut self, registry: SupervisorRegistry) -> Self {
         self.supervisor = Some(registry);
         self
+    }
+
+    /// Seed initial historical throughput points for the inline SVG sparkline.
+    pub fn with_history(self, points: Vec<ThroughputPoint>) -> Self {
+        *self.history.write().unwrap_or_else(|e| e.into_inner()) = points;
+        self
+    }
+
+    /// Append a new throughput sample (retaining the latest 48 buckets).
+    pub fn record_throughput(&self, point: ThroughputPoint) {
+        let mut h = self.history.write().unwrap_or_else(|e| e.into_inner());
+        if h.len() >= 48 {
+            h.remove(0);
+        }
+        h.push(point);
     }
 }
 
@@ -64,7 +89,12 @@ async fn dashboard_html_handler(State(state): State<QueueDashboardState>) -> imp
         .as_ref()
         .map(SupervisorRegistry::snapshot)
         .unwrap_or_default();
-    let html = render_queue_dashboard_html_with_pools(&state.app_name, &stats, &failed, &pools);
+    let history = state
+        .history
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let html = render_queue_dashboard_html_full(&state.app_name, &stats, &failed, &pools, &history);
     Html(html)
 }
 
@@ -74,6 +104,11 @@ async fn api_stats_handler(State(state): State<QueueDashboardState>) -> Response
         .as_ref()
         .map(SupervisorRegistry::snapshot)
         .unwrap_or_default();
+    let history = state
+        .history
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     match state.queue.stats().await {
         Ok(stats) => Json(json!({
             "status": "ok",
@@ -81,6 +116,7 @@ async fn api_stats_handler(State(state): State<QueueDashboardState>) -> Response
             "in_flight": stats.in_flight,
             "failed": stats.failed,
             "pools": pools,
+            "history": history,
         }))
         .into_response(),
         Err(e) => (
@@ -147,6 +183,48 @@ pub fn render_queue_dashboard_html(
     render_queue_dashboard_html_with_pools(app_name, stats, failed_jobs, &[])
 }
 
+/// Render a zero-dependency inline SVG sparkline of processed vs failed job throughput.
+pub fn render_throughput_sparkline_svg(points: &[ThroughputPoint]) -> String {
+    if points.is_empty() {
+        return String::new();
+    }
+    let width = 600.0_f64;
+    let height = 96.0_f64;
+    let max_val = points
+        .iter()
+        .map(|p| p.processed.max(p.failed))
+        .max()
+        .unwrap_or(1)
+        .max(1) as f64;
+    let step = if points.len() > 1 {
+        width / (points.len() - 1) as f64
+    } else {
+        width
+    };
+    let mut proc_pts = Vec::with_capacity(points.len());
+    let mut fail_pts = Vec::with_capacity(points.len());
+    for (i, p) in points.iter().enumerate() {
+        let x = i as f64 * step;
+        let y_proc = height - ((p.processed as f64 / max_val) * (height - 12.0)) - 6.0;
+        let y_fail = height - ((p.failed as f64 / max_val) * (height - 12.0)) - 6.0;
+        proc_pts.push(format!("{x:.1},{y_proc:.1}"));
+        fail_pts.push(format!("{x:.1},{y_fail:.1}"));
+    }
+    format!(
+        "<div class=\"bg-slate-900 border border-slate-800 rounded-xl p-6 mb-8\">\
+         <div class=\"flex items-center justify-between mb-3\">\
+         <h2 class=\"text-sm font-semibold text-white\">Throughput History</h2>\
+         <span class=\"text-xs text-slate-400\">Processed (indigo) · Failed (rose)</span>\
+         </div>\
+         <svg viewBox=\"0 0 600 96\" class=\"w-full h-24\" preserveAspectRatio=\"none\">\
+         <polyline fill=\"none\" stroke=\"#818cf8\" stroke-width=\"2.5\" points=\"{}\"/>\
+         <polyline fill=\"none\" stroke=\"#fb7185\" stroke-width=\"2\" points=\"{}\"/>\
+         </svg></div>",
+        proc_pts.join(" "),
+        fail_pts.join(" ")
+    )
+}
+
 /// Render Queue Monitor HTML including live per-pool [`WorkerSupervisor`] statuses.
 pub fn render_queue_dashboard_html_with_pools(
     app_name: &str,
@@ -154,6 +232,18 @@ pub fn render_queue_dashboard_html_with_pools(
     failed_jobs: &[FailedJob],
     pools: &[PoolSnapshot],
 ) -> String {
+    render_queue_dashboard_html_full(app_name, stats, failed_jobs, pools, &[])
+}
+
+/// Render Queue Monitor HTML with pools and historical throughput sparkline.
+pub fn render_queue_dashboard_html_full(
+    app_name: &str,
+    stats: &QueueStats,
+    failed_jobs: &[FailedJob],
+    pools: &[PoolSnapshot],
+    history: &[ThroughputPoint],
+) -> String {
+    let sparkline_section = render_throughput_sparkline_svg(history);
     let pool_section = if pools.is_empty() {
         String::new()
     } else {
@@ -296,6 +386,7 @@ pub fn render_queue_dashboard_html_with_pools(
       </div>
     </div>
     {pool_section}
+    {sparkline_section}
   </main>
 
   <script>
@@ -333,7 +424,8 @@ pub fn render_queue_dashboard_html_with_pools(
         in_flight = stats.in_flight,
         failed = stats.failed,
         table_rows = table_rows,
-        pool_section = pool_section
+        pool_section = pool_section,
+        sparkline_section = sparkline_section
     )
 }
 

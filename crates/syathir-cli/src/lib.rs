@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod backup;
 mod check;
 mod deploy;
 mod docker;
@@ -574,6 +575,46 @@ enum Commands {
     Deploy {
         #[command(subcommand)]
         action: Box<DeployCmd>,
+    },
+
+    /// Encrypted database backup & restore with retention (`syathir backup run | restore`)
+    Backup {
+        #[command(subcommand)]
+        action: Box<BackupCmd>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum BackupCmd {
+    /// Dump database, encrypt with AES-256-GCM, and prune old backups
+    Run {
+        /// Output directory for encrypted backups (default: storage/backups)
+        #[arg(long, default_value = "storage/backups")]
+        output_dir: PathBuf,
+        /// Number of newest encrypted backups to retain (default: 7)
+        #[arg(long, default_value_t = 7)]
+        keep: usize,
+        /// Encryption secret key (defaults to APP_KEY from env or .env)
+        #[arg(long)]
+        key: Option<String>,
+        /// Database URL override (defaults to DATABASE_URL from env or .env)
+        #[arg(long)]
+        database_url: Option<String>,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Decrypt a `.enc` backup file back to a SQL or SQLite file
+    Restore {
+        /// Path to the encrypted `.enc` backup file
+        file: PathBuf,
+        /// Output destination path for the decrypted file
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Decryption secret key (defaults to APP_KEY from env or .env)
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
     },
 }
 
@@ -1627,6 +1668,25 @@ pub fn run() -> Result<()> {
                 dry_run,
                 path,
             } => deploy::run_rollback(&path, &config, dry_run)?,
+        },
+        Commands::Backup { action } => match *action {
+            BackupCmd::Run {
+                output_dir,
+                keep,
+                key,
+                database_url,
+                path,
+            } => {
+                backup::run_backup(&path, &output_dir, keep, key.as_deref(), database_url.as_deref())?;
+            }
+            BackupCmd::Restore {
+                file,
+                output,
+                key,
+                path,
+            } => {
+                backup::run_restore(&path, &file, &output, key.as_deref())?;
+            }
         },
     }
     Ok(())
@@ -4633,6 +4693,13 @@ mod tests {
         assert!(matches!(
             deploy_cli.command,
             Commands::Deploy { action } if matches!(*action, DeployCmd::Run { dry_run: true, skip_build: true, .. })
+        ));
+
+        let backup_cli =
+            Cli::try_parse_from(["syathir", "backup", "run", "--keep", "14"]).unwrap();
+        assert!(matches!(
+            backup_cli.command,
+            Commands::Backup { action } if matches!(*action, BackupCmd::Run { keep: 14, .. })
         ));
     }
 }
