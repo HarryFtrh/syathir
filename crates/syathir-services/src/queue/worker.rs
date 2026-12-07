@@ -134,6 +134,7 @@ async fn wait_for_stop(restart_file: Option<std::path::PathBuf>, started_at_ms: 
 }
 
 /// Background worker daemon executing queued jobs with exponential backoff and graceful shutdown.
+#[derive(Clone)]
 pub struct Worker {
     queue: Arc<dyn Queue>,
     sleep_interval: std::time::Duration,
@@ -492,9 +493,285 @@ impl Worker {
 }
 
 
+/// Configuration for a single named worker pool managed by [`WorkerSupervisor`].
+#[derive(Clone)]
+pub struct WorkerPoolConfig {
+    pub name: String,
+    pub worker: Worker,
+    pub concurrency: usize,
+    pub max_restarts: usize,
+    pub restart_backoff: std::time::Duration,
+}
+
+impl WorkerPoolConfig {
+    pub fn new(name: impl Into<String>, worker: Worker, concurrency: usize) -> Self {
+        Self {
+            name: name.into(),
+            worker,
+            concurrency: concurrency.max(1),
+            max_restarts: 5,
+            restart_backoff: std::time::Duration::from_millis(100),
+        }
+    }
+
+    pub fn with_max_restarts(mut self, max_restarts: usize) -> Self {
+        self.max_restarts = max_restarts;
+        self
+    }
+
+    pub fn with_restart_backoff(mut self, backoff: std::time::Duration) -> Self {
+        self.restart_backoff = backoff;
+        self
+    }
+}
+
+/// Live status snapshot of a supervised worker pool (exposed to Queue Monitor UI/API).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PoolSnapshot {
+    pub name: String,
+    pub concurrency: usize,
+    pub state: String,
+    pub restarts: usize,
+}
+
+/// Thread-safe registry of supervised worker pool statuses.
+#[derive(Clone, Default)]
+pub struct SupervisorRegistry {
+    pools: Arc<std::sync::RwLock<Vec<PoolSnapshot>>>,
+}
+
+impl SupervisorRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn snapshot(&self) -> Vec<PoolSnapshot> {
+        self.pools
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn upsert(&self, snap: PoolSnapshot) {
+        let mut pools = self.pools.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = pools.iter_mut().find(|p| p.name == snap.name) {
+            *existing = snap;
+        } else {
+            pools.push(snap);
+        }
+    }
+}
+
+/// Multi-pool background worker supervisor.
+///
+/// Runs multiple named queue pools (e.g. `high`, `default`, `exports`) in a single process,
+/// tracks live pool status in [`SupervisorRegistry`], and automatically respawns pools on panic.
+pub struct WorkerSupervisor {
+    pools: Vec<WorkerPoolConfig>,
+    registry: SupervisorRegistry,
+}
+
+impl Default for WorkerSupervisor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorkerSupervisor {
+    pub fn new() -> Self {
+        Self {
+            pools: Vec::new(),
+            registry: SupervisorRegistry::new(),
+        }
+    }
+
+    /// Add a named worker pool with default restart policy (`max_restarts = 5`).
+    pub fn add_pool(
+        mut self,
+        name: impl Into<String>,
+        worker: Worker,
+        concurrency: usize,
+    ) -> Self {
+        self.pools.push(WorkerPoolConfig::new(name, worker, concurrency));
+        self
+    }
+
+    /// Add a fully customized [`WorkerPoolConfig`].
+    pub fn add_pool_config(mut self, config: WorkerPoolConfig) -> Self {
+        self.pools.push(config);
+        self
+    }
+
+    /// Returns a cloneable [`SupervisorRegistry`] for attaching to Queue Monitor UI.
+    pub fn registry(&self) -> SupervisorRegistry {
+        self.registry.clone()
+    }
+
+    /// Run all configured pools concurrently until `shutdown` resolves or all pools exit.
+    /// If any pool task panics, it is automatically respawned up to `max_restarts`.
+    pub async fn run_until<F>(self, shutdown: F) -> Result<()>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
+        let stop_tx_shutdown = stop_tx.clone();
+        tokio::spawn(async move {
+            shutdown.await;
+            let _ = stop_tx_shutdown.send(());
+        });
+
+        let mut handles = Vec::with_capacity(self.pools.len());
+        for pool in self.pools {
+            let reg = self.registry.clone();
+            let mut rx = stop_tx.subscribe();
+            reg.upsert(PoolSnapshot {
+                name: pool.name.clone(),
+                concurrency: pool.concurrency,
+                state: "running".to_string(),
+                restarts: 0,
+            });
+
+            let handle = tokio::spawn(async move {
+                let mut restarts = 0usize;
+                loop {
+                    let worker_clone = pool.worker.clone();
+                    let concurrency = pool.concurrency;
+                    let mut child = tokio::spawn(async move {
+                        worker_clone.run_pool(concurrency).await
+                    });
+
+                    tokio::select! {
+                        _ = rx.recv() => {
+                            child.abort();
+                            reg.upsert(PoolSnapshot {
+                                name: pool.name.clone(),
+                                concurrency: pool.concurrency,
+                                state: "stopped".to_string(),
+                                restarts,
+                            });
+                            break;
+                        }
+                        res = &mut child => {
+                            match res {
+                                Ok(Ok(())) => {
+                                    reg.upsert(PoolSnapshot {
+                                        name: pool.name.clone(),
+                                        concurrency: pool.concurrency,
+                                        state: "stopped".to_string(),
+                                        restarts,
+                                    });
+                                    break;
+                                }
+                                Ok(Err(e)) => {
+                                    tracing::error!(pool = %pool.name, error = %e, "Worker pool exited with error");
+                                    if restarts >= pool.max_restarts {
+                                        reg.upsert(PoolSnapshot {
+                                            name: pool.name.clone(),
+                                            concurrency: pool.concurrency,
+                                            state: "failed".to_string(),
+                                            restarts,
+                                        });
+                                        break;
+                                    }
+                                    restarts += 1;
+                                    reg.upsert(PoolSnapshot {
+                                        name: pool.name.clone(),
+                                        concurrency: pool.concurrency,
+                                        state: "restarting".to_string(),
+                                        restarts,
+                                    });
+                                    tokio::time::sleep(pool.restart_backoff).await;
+                                }
+                                Err(join_err) => {
+                                    tracing::error!(pool = %pool.name, error = %join_err, "Worker pool panicked — respawning");
+                                    if restarts >= pool.max_restarts {
+                                        reg.upsert(PoolSnapshot {
+                                            name: pool.name.clone(),
+                                            concurrency: pool.concurrency,
+                                            state: "failed".to_string(),
+                                            restarts,
+                                        });
+                                        break;
+                                    }
+                                    restarts += 1;
+                                    reg.upsert(PoolSnapshot {
+                                        name: pool.name.clone(),
+                                        concurrency: pool.concurrency,
+                                        state: "restarting".to_string(),
+                                        restarts,
+                                    });
+                                    tokio::time::sleep(pool.restart_backoff).await;
+                                    reg.upsert(PoolSnapshot {
+                                        name: pool.name.clone(),
+                                        concurrency: pool.concurrency,
+                                        state: "running".to_string(),
+                                        restarts,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            handles.push(handle);
+        }
+
+        for h in handles {
+            let _ = h.await;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod restart_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn supervisor_runs_multiple_pools_and_tracks_status() {
+        let high_q = Arc::new(crate::queue::drivers::memory::MemoryQueue::new());
+        let default_q = Arc::new(crate::queue::drivers::memory::MemoryQueue::new());
+
+        high_q.push(Box::new(DummyJob(1))).await.unwrap();
+        default_q.push(Box::new(DummyJob(2))).await.unwrap();
+
+        let high_worker = Worker::new(high_q.clone())
+            .with_sleep_interval(std::time::Duration::from_millis(5))
+            .without_restart_signal()
+            .with_max_jobs(1);
+        let default_worker = Worker::new(default_q.clone())
+            .with_sleep_interval(std::time::Duration::from_millis(5))
+            .without_restart_signal()
+            .with_max_jobs(1);
+
+        let supervisor = WorkerSupervisor::new()
+            .add_pool("high", high_worker, 1)
+            .add_pool("default", default_worker, 1);
+        let registry = supervisor.registry();
+
+        let high_q_check = high_q.clone();
+        let default_q_check = default_q.clone();
+        supervisor
+            .run_until(async move {
+                loop {
+                    if high_q_check.len().await == 0 && default_q_check.len().await == 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(high_q.len().await, 0);
+        assert_eq!(default_q.len().await, 0);
+
+        let snaps = registry.snapshot();
+        assert_eq!(snaps.len(), 2);
+        assert!(snaps.iter().any(|s| s.name == "high" && s.state == "stopped" && s.restarts == 0));
+        assert!(snaps.iter().any(|s| s.name == "default" && s.state == "stopped" && s.restarts == 0));
+    }
 
     #[test]
     fn restart_marker_only_triggers_for_newer_timestamps() {

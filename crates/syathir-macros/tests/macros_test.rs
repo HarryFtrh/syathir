@@ -158,3 +158,42 @@ fn test_job_macro_defaults_and_custom_name_unique_for() {
     assert_eq!(j.delay_ms(), 0);
     assert_eq!(j.unique_for_secs(), 600);
 }
+
+#[derive(Debug, Clone, ApiResource)]
+#[resource(crate_path = "syathir_http::resource")]
+struct BorrowedView<'a> {
+    pub id: i64,
+    #[resource(rename = "displayName")]
+    pub label: &'a str,
+    #[resource(skip_if_none)]
+    pub note: Option<&'a str>,
+}
+
+#[test]
+fn test_derive_api_resource_with_lifetime_borrow() {
+    let v = BorrowedView {
+        id: 11,
+        label: "Widget",
+        note: None,
+    };
+    let val = BorrowedView::one(&v);
+    assert_eq!(val["id"], 11);
+    assert_eq!(val["displayName"], "Widget");
+    assert!(val.get("note").is_none());
+
+    let v2 = BorrowedView {
+        note: Some("fragile"),
+        ..v
+    };
+    assert_eq!(BorrowedView::one(&v2)["note"], "fragile");
+}
+
+#[derive(Debug, Clone, ApiResource)]
+#[resource(crate_path = "syathir_http::resource")]
+struct EmptyResource {}
+
+#[test]
+fn test_derive_api_resource_empty_struct() {
+    let val = EmptyResource::one(&EmptyResource {});
+    assert_eq!(val, serde_json::json!({}));
+}

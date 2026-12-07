@@ -10,13 +10,14 @@ use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::json;
-use crate::queue::{FailedJob, Queue, QueueStats};
+use crate::queue::{FailedJob, PoolSnapshot, Queue, QueueStats, SupervisorRegistry};
 
 /// Shared state for the queue dashboard routes.
 #[derive(Clone)]
 pub struct QueueDashboardState {
     pub queue: Arc<dyn Queue>,
     pub app_name: String,
+    pub supervisor: Option<SupervisorRegistry>,
 }
 
 impl QueueDashboardState {
@@ -24,7 +25,14 @@ impl QueueDashboardState {
         Self {
             queue,
             app_name: app_name.into(),
+            supervisor: None,
         }
+    }
+
+    /// Attach a [`SupervisorRegistry`] so the dashboard & `/api/stats` display per-pool status.
+    pub fn with_supervisor(mut self, registry: SupervisorRegistry) -> Self {
+        self.supervisor = Some(registry);
+        self
     }
 }
 
@@ -33,25 +41,46 @@ pub fn queue_dashboard_routes(state: QueueDashboardState) -> Router {
     Router::new()
         .route("/dashboard", get(dashboard_html_handler))
         .route("/api/stats", get(api_stats_handler))
+        .route("/api/pools", get(api_pools_handler))
         .route("/api/failed", get(api_failed_list_handler).delete(api_failed_flush_handler))
         .route("/api/retry/{id}", post(api_retry_handler))
         .with_state(state)
 }
 
+async fn api_pools_handler(State(state): State<QueueDashboardState>) -> Response {
+    let pools = state
+        .supervisor
+        .as_ref()
+        .map(SupervisorRegistry::snapshot)
+        .unwrap_or_default();
+    Json(json!({ "status": "ok", "pools": pools })).into_response()
+}
+
 async fn dashboard_html_handler(State(state): State<QueueDashboardState>) -> impl IntoResponse {
     let stats = state.queue.stats().await.unwrap_or_default();
     let failed = state.queue.list_failed().await.unwrap_or_default();
-    let html = render_queue_dashboard_html(&state.app_name, &stats, &failed);
+    let pools = state
+        .supervisor
+        .as_ref()
+        .map(SupervisorRegistry::snapshot)
+        .unwrap_or_default();
+    let html = render_queue_dashboard_html_with_pools(&state.app_name, &stats, &failed, &pools);
     Html(html)
 }
 
 async fn api_stats_handler(State(state): State<QueueDashboardState>) -> Response {
+    let pools = state
+        .supervisor
+        .as_ref()
+        .map(SupervisorRegistry::snapshot)
+        .unwrap_or_default();
     match state.queue.stats().await {
         Ok(stats) => Json(json!({
             "status": "ok",
             "pending": stats.pending,
             "in_flight": stats.in_flight,
             "failed": stats.failed,
+            "pools": pools,
         }))
         .into_response(),
         Err(e) => (
@@ -115,6 +144,34 @@ pub fn render_queue_dashboard_html(
     stats: &QueueStats,
     failed_jobs: &[FailedJob],
 ) -> String {
+    render_queue_dashboard_html_with_pools(app_name, stats, failed_jobs, &[])
+}
+
+/// Render Queue Monitor HTML including live per-pool [`WorkerSupervisor`] statuses.
+pub fn render_queue_dashboard_html_with_pools(
+    app_name: &str,
+    stats: &QueueStats,
+    failed_jobs: &[FailedJob],
+    pools: &[PoolSnapshot],
+) -> String {
+    let pool_section = if pools.is_empty() {
+        String::new()
+    } else {
+        let mut rows = String::new();
+        for p in pools {
+            rows.push_str(&format!(
+                "<tr class=\"border-b border-slate-800\"><td class=\"px-6 py-3 font-mono text-indigo-300\">{}</td><td class=\"px-6 py-3\">{}</td><td class=\"px-6 py-3\">{}</td><td class=\"px-6 py-3\">{}</td></tr>",
+                html_escape(&p.name),
+                p.concurrency,
+                html_escape(&p.state),
+                p.restarts
+            ));
+        }
+        format!(
+            "<div class=\"bg-slate-900 border border-slate-800 rounded-xl overflow-hidden mb-8\"><div class=\"px-6 py-4 border-b border-slate-800\"><h2 class=\"text-sm font-semibold text-white\">Worker Pools</h2></div><table class=\"w-full text-left text-xs text-slate-300\"><thead class=\"bg-slate-950/60 text-slate-400 uppercase\"><tr><th class=\"px-6 py-3\">Pool</th><th class=\"px-6 py-3\">Concurrency</th><th class=\"px-6 py-3\">State</th><th class=\"px-6 py-3\">Restarts</th></tr></thead><tbody>{}</tbody></table></div>",
+            rows
+        )
+    };
     let mut table_rows = String::new();
     if failed_jobs.is_empty() {
         table_rows.push_str(
@@ -238,6 +295,7 @@ pub fn render_queue_dashboard_html(
         </table>
       </div>
     </div>
+    {pool_section}
   </main>
 
   <script>
@@ -274,7 +332,8 @@ pub fn render_queue_dashboard_html(
         pending = stats.pending,
         in_flight = stats.in_flight,
         failed = stats.failed,
-        table_rows = table_rows
+        table_rows = table_rows,
+        pool_section = pool_section
     )
 }
 

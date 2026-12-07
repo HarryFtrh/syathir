@@ -5,6 +5,44 @@
 //! - `#[syathir::job(...)]` — boilerplate-free background `Job` trait implementation
 //! - `#[derive(ApiResource)]` — declarative `Resource` & `ResourceObject` derivation
 //! - `#[derive(Record)]` — ActiveRecord-style native ORM model derivation
+//!
+//! # Compile-Fail Safety Contracts
+//!
+//! `#[derive(Record)]` rejects enums:
+//! ```compile_fail
+//! #[derive(syathir_macros::Record)]
+//! enum BadEnum { A, B }
+//! ```
+//!
+//! `#[derive(Record)]` rejects tuple structs:
+//! ```compile_fail
+//! #[derive(syathir_macros::Record)]
+//! struct BadTuple(i64, String);
+//! ```
+//!
+//! `#[derive(ApiResource)]` rejects enums:
+//! ```compile_fail
+//! #[derive(syathir_macros::ApiResource)]
+//! enum BadResource { One }
+//! ```
+//!
+//! `#[syathir_macros::main]` rejects non-async functions:
+//! ```compile_fail
+//! #[syathir_macros::main]
+//! fn not_async() {}
+//! ```
+//!
+//! `#[syathir_macros::job]` rejects structs instead of `impl` blocks:
+//! ```compile_fail
+//! #[syathir_macros::job]
+//! struct NotAnImpl;
+//! ```
+//!
+//! `#[syathir_macros::controller]` rejects non-`impl` items:
+//! ```compile_fail
+//! #[syathir_macros::controller("/bad")]
+//! struct NotAControllerImpl;
+//! ```
 
 #![forbid(unsafe_code)]
 

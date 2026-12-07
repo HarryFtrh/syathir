@@ -631,8 +631,8 @@ pub mod prelude {
     #[cfg(feature = "queue")]
     pub use syathir_services::queue::{
         decrypt_payload_or_plain, encrypt_payload, is_encrypted_payload, FailedJob, Job, JobBatch,
-        JobChain, JobDispatchExt, JobMetadata, JobPayload, JobRegistry, MemoryQueue, Queue,
-        QueueStats, Worker,
+        JobChain, JobDispatchExt, JobMetadata, JobPayload, JobRegistry, MemoryQueue, PoolSnapshot,
+        Queue, QueueStats, SupervisorRegistry, Worker, WorkerPoolConfig, WorkerSupervisor,
     };
 
     #[cfg(feature = "resource")]
