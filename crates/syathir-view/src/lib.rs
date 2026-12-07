@@ -31,6 +31,7 @@ pub struct View {
     name: String,
     data: Map<String, Value>,
     status: StatusCode,
+    headers: Vec<(header::HeaderName, HeaderValue)>,
 }
 
 impl View {
@@ -40,6 +41,7 @@ impl View {
             name: name.into(),
             data: Map::new(),
             status: StatusCode::OK,
+            headers: Vec::new(),
         }
     }
 
@@ -64,6 +66,16 @@ impl View {
         self.status = status;
         self
     }
+
+    /// Attach a custom HTTP response header (e.g. `Cache-Control`).
+    pub fn with_header(
+        mut self,
+        name: header::HeaderName,
+        value: HeaderValue,
+    ) -> Self {
+        self.headers.push((name, value));
+        self
+    }
 }
 
 impl IntoResponse for View {
@@ -76,6 +88,9 @@ impl IntoResponse for View {
                     header::CONTENT_TYPE,
                     HeaderValue::from_static("text/html; charset=utf-8"),
                 );
+                for (k, v) in self.headers {
+                    res.headers_mut().insert(k, v);
+                }
                 res
             }
             Err(e) => {
@@ -98,16 +113,50 @@ impl IntoResponse for View {
 mod tests {
     use super::*;
 
+    #[derive(Serialize)]
+    struct PageMeta {
+        title: &'static str,
+        version: u32,
+    }
+
     #[test]
     fn test_view_fluent_builder_and_data_binding() {
         let view = View::make("welcome")
             .with("name", "Alice")
             .with("count", 42)
-            .status(StatusCode::OK);
+            .with_data(&PageMeta {
+                title: "Home",
+                version: 2,
+            })
+            .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
+            .status(StatusCode::CREATED);
 
         assert_eq!(view.name, "welcome");
-        assert_eq!(view.status, StatusCode::OK);
+        assert_eq!(view.status, StatusCode::CREATED);
         assert_eq!(view.data.get("name").unwrap(), "Alice");
         assert_eq!(view.data.get("count").unwrap(), 42);
+        assert_eq!(view.data.get("title").unwrap(), "Home");
+        assert_eq!(view.data.get("version").unwrap(), 2);
+        assert_eq!(view.headers.len(), 1);
+    }
+
+    #[test]
+    fn test_view_missing_template_returns_500_plain_text() {
+        let res = View::make("__nonexistent_template_xyz__").into_response();
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            res.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
+    }
+
+    #[test]
+    fn test_render_template_and_html_escaping() {
+        let rendered = render_template(
+            "<h1>{{ title }}</h1>",
+            &serde_json::json!({ "title": "<script>alert(1)</script>" }),
+        );
+        assert!(!rendered.contains("<script>"));
+        assert!(rendered.contains("&lt;script&gt;"));
     }
 }

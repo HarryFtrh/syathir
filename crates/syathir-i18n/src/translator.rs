@@ -142,21 +142,13 @@ impl Translator {
         self.trans(locale, key, params).await
     }
 
-    /// Translate a key for a given locale, with parameter replacements (`:param`).
+    /// Translate a key for a given locale, with parameter replacements (`:param`, `{param}`,
+    /// `:Param` titlecase, and `:PARAM` uppercase).
     pub async fn trans(&self, locale: &str, key: &str, params: &[(&str, &str)]) -> String {
-        let Some(mut result) = self.get_raw(locale, key).await else {
+        let Some(raw) = self.get_raw(locale, key).await else {
             return key.to_string();
         };
-
-        let mut sorted_params: Vec<(&str, &str)> = params.to_vec();
-        sorted_params.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-
-        for (k, v) in sorted_params {
-            let placeholder = format!(":{k}");
-            result = result.replace(&placeholder, v);
-        }
-
-        result
+        interpolate(&raw, params)
     }
 
     /// Pluralized translation.
@@ -214,20 +206,56 @@ impl Translator {
         });
 
         let count_str = count.to_string();
-        let mut sorted_params: Vec<(&str, &str)> = Vec::with_capacity(params.len() + 1);
-        sorted_params.extend_from_slice(params);
-        if !sorted_params.iter().any(|(k, _)| *k == "count") {
-            sorted_params.push(("count", count_str.as_str()));
+        let mut all_params: Vec<(&str, &str)> = Vec::with_capacity(params.len() + 1);
+        all_params.extend_from_slice(params);
+        if !all_params.iter().any(|(k, _)| *k == "count") {
+            all_params.push(("count", count_str.as_str()));
         }
-        sorted_params.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-
-        let mut out = selected.to_string();
-        for (k, v) in sorted_params {
-            let placeholder = format!(":{k}");
-            out = out.replace(&placeholder, v);
-        }
-        out
+        interpolate(selected, &all_params)
     }
+
+    /// Format a number using the locale's conventions.
+    pub fn format_number(&self, locale: &str, value: f64, decimals: usize) -> String {
+        crate::format::format_number(locale, value, decimals)
+    }
+
+    /// Format a monetary amount using the locale's conventions.
+    pub fn format_currency(&self, locale: &str, amount: f64, currency: &str) -> String {
+        crate::format::format_currency(locale, amount, currency)
+    }
+}
+
+fn interpolate(template: &str, params: &[(&str, &str)]) -> String {
+    let mut sorted_params: Vec<(&str, &str)> = params.to_vec();
+    sorted_params.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+    let mut result = template.to_string();
+    for (k, v) in sorted_params {
+        // Exact `:key` and `{key}`
+        result = result.replace(&format!(":{k}"), v);
+        result = result.replace(&format!("{{{k}}}"), v);
+
+        // Uppercase `:KEY`
+        let upper_k = k.to_ascii_uppercase();
+        if upper_k != k {
+            result = result.replace(&format!(":{upper_k}"), &v.to_uppercase());
+        }
+
+        // Titlecase `:Key`
+        let mut chars = k.chars();
+        if let Some(first) = chars.next() {
+            let title_k = format!("{}{}", first.to_ascii_uppercase(), chars.as_str());
+            if title_k != k && title_k != upper_k {
+                let mut vchars = v.chars();
+                let title_v = match vchars.next() {
+                    Some(f) => format!("{}{}", f.to_uppercase(), vchars.as_str()),
+                    None => String::new(),
+                };
+                result = result.replace(&format!(":{title_k}"), &title_v);
+            }
+        }
+    }
+    result
 }
 
 fn flatten_json(prefix: &str, value: &Value, out: &mut HashMap<String, String>) {

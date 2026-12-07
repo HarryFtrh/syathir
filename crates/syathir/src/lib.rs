@@ -28,6 +28,8 @@ pub use syathir_feature as feature;
 pub use syathir_feature::{Feature, FeatureDriver, FeatureFake, FeatureManager, MemoryFeatureDriver};
 #[cfg(all(feature = "feature", feature = "database-feature"))]
 pub use syathir_feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
+#[cfg(all(feature = "feature", feature = "redis-feature"))]
+pub use syathir_feature::{RedisFeatureDriver, DEFAULT_REDIS_FEATURE_PREFIX};
 #[cfg(feature = "http")]
 pub use syathir_http as http;
 #[cfg(feature = "http")]
@@ -233,7 +235,10 @@ pub use syathir_orm::seeder::{
 #[cfg(feature = "i18n")]
 pub use syathir_i18n as i18n;
 #[cfg(feature = "i18n")]
-pub use syathir_i18n::{locale_middleware, parse_accept_language, Locale, Translator};
+pub use syathir_i18n::{
+    format_currency, format_int, format_number, locale_middleware, parse_accept_language, Locale,
+    Translator,
+};
 
 /// Prelude for application crates — import everything common in one go.
 pub mod prelude {
@@ -298,6 +303,8 @@ pub mod prelude {
     pub use syathir_auth::{DatabaseTokenStore, DatabaseUserProvider, DEFAULT_USER_TABLE};
     #[cfg(all(feature = "feature", feature = "database-feature"))]
     pub use syathir_feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
+    #[cfg(all(feature = "feature", feature = "redis-feature"))]
+    pub use syathir_feature::{RedisFeatureDriver, DEFAULT_REDIS_FEATURE_PREFIX};
     #[cfg(all(feature = "cache", feature = "http"))]
     pub use syathir_cache::swr_cache_control_middleware;
     #[cfg(all(feature = "cache", feature = "redis-cache"))]
@@ -491,7 +498,10 @@ pub mod prelude {
         ApiVersionStrategy,
     };
     #[cfg(feature = "i18n")]
-    pub use syathir_i18n::{locale_middleware, parse_accept_language, Locale, Translator};
+    pub use syathir_i18n::{
+        format_currency, format_int, format_number, locale_middleware, parse_accept_language,
+        Locale, Translator,
+    };
     #[cfg(feature = "inertia")]
     pub use syathir_inertia::{
         Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse, InertiaSharedProps,
@@ -508,7 +518,9 @@ pub mod prelude {
     #[cfg(all(feature = "mail", feature = "smtp"))]
     pub use syathir_mail::SmtpMailer;
     #[cfg(feature = "mail")]
-    pub use syathir_mail::{Mail, Mailable, Message, PendingMail, SmtpConfig};
+    pub use syathir_mail::{
+        HttpMailProvider, HttpMailer, Mail, Mailable, Message, PendingMail, SmtpConfig,
+    };
     #[cfg(all(feature = "mail", feature = "queue"))]
     pub use syathir_mail::{register_mail_jobs, SendQueuedMailJob};
     #[cfg(all(feature = "notify", feature = "database-notification"))]

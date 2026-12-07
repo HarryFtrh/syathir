@@ -90,6 +90,98 @@ impl FeatureDriver for MemoryFeatureDriver {
     }
 }
 
+#[cfg(feature = "redis-feature")]
+/// Default Redis key prefix for [`RedisFeatureDriver`].
+pub const DEFAULT_REDIS_FEATURE_PREFIX: &str = "syathir:features";
+
+#[cfg(feature = "redis-feature")]
+/// Distributed Redis driver for feature flags using a Redis Hash per feature
+/// (`HGET`/`HSET` for O(1) scoped lookups and `DEL` for O(1) atomic purge without `KEYS *`).
+#[derive(Clone)]
+pub struct RedisFeatureDriver {
+    client: redis::Client,
+    prefix: String,
+}
+
+#[cfg(feature = "redis-feature")]
+impl RedisFeatureDriver {
+    /// Connect to Redis from a URL (e.g. `redis://127.0.0.1:6379`).
+    pub fn connect(redis_url: &str) -> Result<Self, String> {
+        let client = redis::Client::open(redis_url).map_err(|e| e.to_string())?;
+        Ok(Self {
+            client,
+            prefix: DEFAULT_REDIS_FEATURE_PREFIX.to_string(),
+        })
+    }
+
+    /// Wrap an existing [`redis::Client`].
+    pub fn new(client: redis::Client) -> Self {
+        Self {
+            client,
+            prefix: DEFAULT_REDIS_FEATURE_PREFIX.to_string(),
+        }
+    }
+
+    /// Customize the Redis key prefix (default: `"syathir:features"`).
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
+    /// Compute the Redis Hash key for a feature name.
+    pub fn hash_key(&self, feature: &str) -> String {
+        format!("{}:{feature}", self.prefix)
+    }
+
+    fn scope_field(scope: Option<&str>) -> &str {
+        scope.unwrap_or("global")
+    }
+}
+
+#[cfg(feature = "redis-feature")]
+#[async_trait]
+impl FeatureDriver for RedisFeatureDriver {
+    async fn get(&self, feature: &str, scope: Option<&str>) -> Option<Value> {
+        let mut conn = self.client.get_multiplexed_async_connection().await.ok()?;
+        let raw: Option<String> = redis::cmd("HGET")
+            .arg(self.hash_key(feature))
+            .arg(Self::scope_field(scope))
+            .query_async(&mut conn)
+            .await
+            .ok()?;
+        raw.and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    async fn set(&self, feature: &str, scope: Option<&str>, value: Value) -> Result<(), String> {
+        let mut conn = self
+            .client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| e.to_string())?;
+        let serialized = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+        redis::cmd("HSET")
+            .arg(self.hash_key(feature))
+            .arg(Self::scope_field(scope))
+            .arg(serialized)
+            .query_async::<()>(&mut conn)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn purge(&self, feature: &str) -> Result<(), String> {
+        let mut conn = self
+            .client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| e.to_string())?;
+        redis::cmd("DEL")
+            .arg(self.hash_key(feature))
+            .query_async::<()>(&mut conn)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(feature = "database")]
 pub const DEFAULT_FEATURE_TABLE: &str = "features";
 
@@ -564,6 +656,35 @@ mod tests {
         // Purge
         mgr.purge("beta_editor").await;
         assert!(!mgr.active("beta_editor").await);
+    }
+
+    #[tokio::test]
+    async fn test_deactivate_and_purge_scoped_flags() {
+        let mgr = FeatureManager::new();
+        mgr.activate("promo_banner").await;
+        assert!(mgr.active("promo_banner").await);
+
+        mgr.deactivate("promo_banner").await;
+        assert!(!mgr.active("promo_banner").await);
+
+        mgr.activate_for("beta_api", "tenant_a").await;
+        mgr.activate_for("beta_api", "tenant_b").await;
+        assert!(mgr.active_for("beta_api", "tenant_a").await);
+        assert!(mgr.active_for("beta_api", "tenant_b").await);
+
+        mgr.purge("beta_api").await;
+        assert!(!mgr.active_for("beta_api", "tenant_a").await);
+        assert!(!mgr.active_for("beta_api", "tenant_b").await);
+    }
+
+    #[cfg(feature = "redis-feature")]
+    #[test]
+    fn test_redis_feature_driver_key_format_and_validation() {
+        let drv = RedisFeatureDriver::connect("redis://127.0.0.1:6379")
+            .unwrap()
+            .with_prefix("erp:flags");
+        assert_eq!(drv.hash_key("new_pos"), "erp:flags:new_pos");
+        assert!(RedisFeatureDriver::connect("not-a-valid-url").is_err());
     }
 }
 

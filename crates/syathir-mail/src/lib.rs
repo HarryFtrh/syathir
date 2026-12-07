@@ -4,6 +4,11 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "http-mail")]
+pub mod http_driver;
+#[cfg(feature = "http-mail")]
+pub use http_driver::{HttpMailProvider, HttpMailer};
+
 use std::sync::Arc;
 
 use async_trait::async_trait;

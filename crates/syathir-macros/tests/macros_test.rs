@@ -105,3 +105,56 @@ fn test_syathir_main_attribute_executes_async_body() {
 
     assert_eq!(sample_entry().unwrap(), 42);
 }
+
+#[derive(Debug, Clone, ApiResource)]
+#[resource(crate_path = "syathir_http::resource")]
+struct GenericEnvelope<T: Serialize> {
+    pub code: i32,
+    pub payload: T,
+    #[resource(skip_if_none)]
+    pub trace_id: Option<String>,
+}
+
+#[test]
+fn test_derive_api_resource_generic_struct_and_collection() {
+    let items = vec![
+        GenericEnvelope {
+            code: 200,
+            payload: "ok",
+            trace_id: None,
+        },
+        GenericEnvelope {
+            code: 201,
+            payload: "created",
+            trace_id: Some("tr-1".into()),
+        },
+    ];
+    let first = GenericEnvelope::one(&items[0]);
+    assert_eq!(first["code"], 200);
+    assert_eq!(first["payload"], "ok");
+    assert!(first.get("trace_id").is_none());
+
+    let second = GenericEnvelope::one(&items[1]);
+    assert_eq!(second["trace_id"], "tr-1");
+}
+
+struct DefaultJob;
+
+#[job(crate_path = "syathir_queue", name = "custom.sync.job", unique_for = 600)]
+impl DefaultJob {
+    async fn handle(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn test_job_macro_defaults_and_custom_name_unique_for() {
+    let j = DefaultJob;
+    assert_eq!(j.job_name(), "custom.sync.job");
+    assert_eq!(j.queue_name(), "default");
+    assert_eq!(j.max_retries(), 1);
+    assert_eq!(j.base_backoff_ms(), 100);
+    assert_eq!(j.timeout_secs(), None);
+    assert_eq!(j.delay_ms(), 0);
+    assert_eq!(j.unique_for_secs(), 600);
+}
