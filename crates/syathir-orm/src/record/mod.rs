@@ -605,6 +605,52 @@ where
     Ok(map)
 }
 
+/// N+1-free batch preloader for many-to-many (`belongs_to_many`) pivot relations.
+///
+/// Executes a single `JOIN` query selecting `<Target::TABLE>.*` plus the pivot owner key,
+/// returning `HashMap<K, Vec<T>>`. Executes 0 queries if `owner_ids` is empty.
+pub async fn preload_many_to_many<T, K, E>(
+    exec: &E,
+    owner_ids: impl IntoIterator<Item = K>,
+    pivot_table: &str,
+    self_fk_col: &str,
+    target_fk_col: &str,
+) -> Result<HashMap<K, Vec<T>>>
+where
+    T: Record,
+    K: Eq + Hash + Clone + IntoParam + FromRowValue + Send,
+    E: DbExec,
+{
+    let unique: Vec<K> = owner_ids
+        .into_iter()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let target_star = format!("{}.*", T::TABLE);
+    let owner_alias = format!("{pivot_table}.{self_fk_col} AS __syathir_pivot_owner_id");
+    let target_pk = format!("{}.{}", T::TABLE, T::PK);
+    let pivot_target = format!("{pivot_table}.{target_fk_col}");
+    let pivot_self = format!("{pivot_table}.{self_fk_col}");
+
+    let rows = QueryBuilder::new_conn(exec.as_query_conn(), T::TABLE)
+        .select(&[&target_star, &owner_alias])
+        .join(pivot_table, &target_pk, &pivot_target)
+        .where_in(&pivot_self, unique)
+        .rows()
+        .await?;
+
+    let mut map: HashMap<K, Vec<T>> = HashMap::new();
+    for row in &rows {
+        let owner_key = K::from_row_col(row, "__syathir_pivot_owner_id")?;
+        let item = T::from_row(row)?;
+        map.entry(owner_key).or_default().push(item);
+    }
+    Ok(map)
+}
+
 
 mod model_query;
 pub use model_query::ModelQuery;

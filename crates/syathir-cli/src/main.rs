@@ -341,7 +341,7 @@ enum Commands {
         path: PathBuf,
     },
 
-    /// Watch `src/` and `Cargo.toml`, auto-rebuilding and restarting the server on changes
+    /// Watch `src/` and `Cargo.toml`, auto-rebuilding backend + Vite frontend + optional queue worker
     #[command(alias = "watch")]
     Dev {
         #[arg(long, default_value = ".")]
@@ -349,6 +349,12 @@ enum Commands {
         /// Extra arguments passed to the app binary (default: serve)
         #[arg(long, default_value = "serve")]
         args: String,
+        /// Also spawn the background queue worker (`cargo run -- work`) alongside the server
+        #[arg(long, default_value_t = false)]
+        with_worker: bool,
+        /// Disable automatic Vite frontend (`npm run dev`) startup
+        #[arg(long, default_value_t = false)]
+        no_frontend: bool,
     },
 
     /// Generate migrations, models, requests, resources, and Inertia frontend pages from schema.syathir
@@ -1068,7 +1074,12 @@ pub fn main() -> Result<()> {
         Commands::CacheClear { path } => cache_clear_cmd(&path)?,
         Commands::OptimizeClear { path } => optimize_clear_cmd(&path)?,
         Commands::Serve { path } => serve_cmd(&path)?,
-        Commands::Dev { path, args } => dev_watch_cmd(&path, &args)?,
+        Commands::Dev {
+            path,
+            args,
+            with_worker,
+            no_frontend,
+        } => dev_watch_cmd(&path, &args, with_worker, !no_frontend)?,
         Commands::Generate {
             schema,
             path,
@@ -3083,21 +3094,65 @@ fn dir_fingerprint(dir: &Path) -> u64 {
     hasher.finish()
 }
 
-fn dev_watch_cmd(path: &Path, args: &str) -> Result<()> {
-    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    if !root.join("Cargo.toml").exists() {
-        bail!("no Cargo.toml in {}", root.display());
-    }
+fn dev_watch_cmd(
+    path: &Path,
+    args: &str,
+    with_worker: bool,
+    with_frontend: bool,
+) -> Result<()> {
+    let base = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    // Support both single-root apps (`Cargo.toml`) and monorepo apps (`backend/Cargo.toml` + `frontend/package.json`)
+    let root = if base.join("Cargo.toml").exists() {
+        base.clone()
+    } else if base.join("backend/Cargo.toml").exists() {
+        base.join("backend")
+    } else {
+        bail!("no Cargo.toml in {} or {}/backend", base.display(), base.display());
+    };
     let _ = dotenvy::from_path(root.join(".env"));
     let extra_args: Vec<&str> = args.split_whitespace().collect();
-    println!("syathir dev — watching src/ & Cargo.toml @ {}", root.display());
+    println!(
+        "syathir dev — watching src/ & Cargo.toml @ {} (worker={}, frontend={})",
+        root.display(),
+        with_worker,
+        with_frontend
+    );
+
+    // Optionally spawn Vite frontend dev server if package.json is present
+    let _frontend_child: Option<std::process::Child> = if with_frontend {
+        let fe_dir = if base.join("frontend/package.json").exists() {
+            Some(base.join("frontend"))
+        } else if base.join("package.json").exists() {
+            Some(base.clone())
+        } else {
+            None
+        };
+        if let Some(dir) = fe_dir {
+            println!("[syathir dev] starting Vite frontend @ {}...", dir.display());
+            std::process::Command::new("npm")
+                .args(["run", "dev"])
+                .current_dir(&dir)
+                .spawn()
+                .map_err(|e| eprintln!("[syathir dev] failed to start frontend (`npm run dev`): {e}"))
+                .ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let mut child: Option<std::process::Child> = None;
+    let mut worker_child: Option<std::process::Child> = None;
     let mut last_fp: u64 = 0;
 
     loop {
         let fp = dir_fingerprint(&root);
         if fp != last_fp {
+            if let Some(mut w) = worker_child.take() {
+                let _ = w.kill();
+                let _ = w.wait();
+            }
             if let Some(mut c) = child.take() {
                 println!("\n[syathir dev] change detected — restarting server...");
                 let _ = c.kill();
@@ -3123,6 +3178,18 @@ fn dev_watch_cmd(path: &Path, args: &str) -> Result<()> {
                 match cmd.spawn() {
                     Ok(c) => child = Some(c),
                     Err(e) => eprintln!("[syathir dev] failed to spawn server: {e}"),
+                }
+
+                if with_worker {
+                    println!("[syathir dev] starting queue worker...");
+                    match std::process::Command::new("cargo")
+                        .args(["run", "--", "work"])
+                        .current_dir(&root)
+                        .spawn()
+                    {
+                        Ok(w) => worker_child = Some(w),
+                        Err(e) => eprintln!("[syathir dev] failed to spawn worker: {e}"),
+                    }
                 }
             } else {
                 eprintln!("[syathir dev] build failed — waiting for next file change...");

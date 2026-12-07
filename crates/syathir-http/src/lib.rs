@@ -13,6 +13,7 @@ pub mod csv;
 pub mod drain;
 pub mod early_data;
 pub mod etag;
+pub mod export;
 pub mod client_cert;
 pub mod health;
 pub mod http_signatures;
@@ -68,6 +69,7 @@ pub use client_hints::{
     HEADER_SEC_CH_VIEWPORT_WIDTH,
 };
 pub use csv::{csv_response, CsvBuilder};
+pub use export::{xlsx_response, PageSize, PrintDocument, XlsxBuilder, XlsxCell};
 pub use drain::{connection_drain_middleware, ConnectionDrainState};
 pub use early_data::{early_data_middleware, EarlyData, HEADER_EARLY_DATA};
 pub use http_signatures::{

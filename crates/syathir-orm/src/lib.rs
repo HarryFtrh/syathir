@@ -25,7 +25,10 @@ pub use driver::{
     FromQueryResult, QueryResult, Statement, TransactionTrait, TryGetable, Value,
 };
 pub use query_builder::{DbExec, KeysetPage, Page, QueryBuilder, SimplePage, WhereGroup, MAX_PER_PAGE};
-pub use record::{preload_belongs_to, preload_has_many, FromRow, FromRowValue, ModelQuery, Record, Row};
+pub use record::{
+    preload_belongs_to, preload_has_many, preload_many_to_many, FromRow, FromRowValue, ModelQuery,
+    Record, Row,
+};
 pub use row_ext::RowExt;
 pub use rules::DbRule;
 pub use schema::{Blueprint, ColumnDef, Migration, RustMigrator, Schema, SchemaStatement};

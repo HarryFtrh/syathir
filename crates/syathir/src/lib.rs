@@ -38,8 +38,9 @@ pub use syathir_http as http;
 pub use syathir_http::security;
 #[cfg(feature = "http")]
 pub use syathir_http::{
-    csv_response, CsvBuilder, Http, HttpClient, HttpFake, OpenApiBuilder, OpenApiOperation,
-    OpenApiParam, OpenApiParamIn, OpenApiResponse,
+    csv_response, xlsx_response, CsvBuilder, Http, HttpClient, HttpFake, OpenApiBuilder,
+    OpenApiOperation, OpenApiParam, OpenApiParamIn, OpenApiResponse, PageSize, PrintDocument,
+    XlsxBuilder, XlsxCell,
 };
 #[cfg(feature = "inertia")]
 pub use syathir_http::inertia as inertia;
@@ -53,7 +54,7 @@ pub use syathir_services::notify as notify;
 pub use syathir_orm as orm;
 #[cfg(feature = "orm")]
 pub use syathir_orm::{
-    fields, params, preload_belongs_to, preload_has_many, Blueprint, ColumnDef, CursorPage,
+    fields, params, preload_belongs_to, preload_has_many, preload_many_to_many, Blueprint, ColumnDef, CursorPage,
     CursorPoint, CursorQuery, DbExec, FromRow as FromRowTrait, FromRowValue, IntoParam, IntoParams,
     KeysetPage, Migration, ModelQuery, Page, QueryBuilder, Record as RecordTrait, Row, RowExt,
     RustMigrator, Schema, SchemaStatement, SimplePage, SqlExt, Tx, WhereGroup, MAX_PER_PAGE,
@@ -415,6 +416,13 @@ pub mod prelude {
         CsrfConfig,
         CsrfProtection,
         CsrfToken,
+        CsvBuilder,
+        PageSize,
+        PrintDocument,
+        XlsxBuilder,
+        XlsxCell,
+        csv_response,
+        xlsx_response,
         ACCEPT_RANGES_BYTES,
         ByteRange,
         ContentDisposition,
@@ -526,7 +534,8 @@ pub mod prelude {
     pub use syathir_services::notify::SqlDatabaseChannel;
     #[cfg(feature = "notify")]
     pub use syathir_services::notify::{
-        channels::HttpWebhookChannel, Channel, CustomChannel, DatabaseChannel, DatabaseNotification,
+        channels::{HttpWebhookChannel, TelegramChannel, WhatsAppChannel},
+        Channel, CustomChannel, DatabaseChannel, DatabaseNotification,
         LogDatabase, LogWebhookChannel, MemoryDatabase, MemoryWebhookChannel, Notifiable,
         Notification, Notifier, WebhookChannel,
     };
@@ -543,6 +552,7 @@ pub mod prelude {
         params,
         preload_belongs_to,
         preload_has_many,
+        preload_many_to_many,
         AuditLog,
         AuditLogger,
         Auditable,

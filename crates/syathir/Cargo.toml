@@ -50,6 +50,37 @@ default = [
 ]
 full = ["default", "production-drivers", "oauth", "redis-schedule", "redis-feature", "testing"]
 
+# Ergonomic one-word application presets
+minimal = ["http", "orm", "sqlite", "postgres", "macros", "validation", "module", "resource"]
+api-full = [
+    "minimal",
+    "auth",
+    "database-auth",
+    "storage",
+    "cache",
+    "database-cache",
+    "redis-cache",
+    "limiter",
+    "database-limiter",
+    "queue",
+    "database-queue",
+    "schedule",
+    "database-schedule",
+    "event",
+    "mail",
+    "notify",
+    "database-notification",
+    "search",
+    "feature",
+    "database-feature",
+    "i18n",
+    "telemetry",
+    "sign",
+    "pipeline",
+    "seeder",
+]
+fullstack = ["api-full", "view", "inertia"]
+
 http = ["dep:syathir-http", "dep:axum", "syathir-core/http", "syathir-services?/http"]
 module = ["http", "syathir-http/module"]
 view = ["http", "syathir-http/view"]

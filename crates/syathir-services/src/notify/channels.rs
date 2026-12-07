@@ -502,3 +502,307 @@ impl WebhookChannel for HttpWebhookChannel {
         Ok(())
     }
 }
+
+/// Telegram Bot API notification channel (`sendMessage` over HTTPS).
+///
+/// Supports direct `.send_message(chat_id, text)` calls and integration via [`CustomChannel`]
+/// (expects `payload["chat_id"]` and `payload["text"]`, or falls back to `default_chat_id`).
+#[cfg(feature = "http-client")]
+#[derive(Clone)]
+pub struct TelegramChannel {
+    bot_token: String,
+    default_chat_id: Option<String>,
+    api_base: String,
+    parse_mode: Option<String>,
+    client: reqwest::Client,
+}
+
+#[cfg(feature = "http-client")]
+impl TelegramChannel {
+    /// Create a new Telegram Bot channel from a BotFather token.
+    pub fn new(bot_token: impl Into<String>) -> Result<Self> {
+        let token = bot_token.into();
+        if token.trim().is_empty() {
+            return Err(SyathirError::Config(
+                "TelegramChannel bot_token cannot be empty".into(),
+            ));
+        }
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Ok(Self {
+            bot_token: token,
+            default_chat_id: None,
+            api_base: "https://api.telegram.org".to_string(),
+            parse_mode: Some("HTML".to_string()),
+            client,
+        })
+    }
+
+    /// Set a default chat/group ID used when `payload["chat_id"]` is omitted.
+    pub fn with_default_chat_id(mut self, chat_id: impl Into<String>) -> Self {
+        self.default_chat_id = Some(chat_id.into());
+        self
+    }
+
+    /// Set parse mode (`"HTML"`, `"MarkdownV2"`, or `None` for plain text).
+    pub fn with_parse_mode(mut self, mode: Option<&str>) -> Self {
+        self.parse_mode = mode.map(str::to_string);
+        self
+    }
+
+    /// Override the Telegram API base URL (for testing or local Bot API servers).
+    pub fn with_api_base(mut self, base: impl Into<String>) -> Self {
+        self.api_base = base.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Build the Telegram `sendMessage` JSON payload.
+    pub fn build_payload(&self, chat_id: &str, text: &str) -> Value {
+        let mut body = serde_json::json!({
+            "chat_id": chat_id,
+            "text": text,
+        });
+        if let Some(ref mode) = self.parse_mode {
+            body["parse_mode"] = serde_json::json!(mode);
+        }
+        body
+    }
+
+    /// Send a message directly to a Telegram `chat_id`.
+    pub async fn send_message(&self, chat_id: &str, text: &str) -> Result<()> {
+        let url = format!("{}/bot{}/sendMessage", self.api_base, self.bot_token);
+        let resp = self
+            .client
+            .post(&url)
+            .json(&self.build_payload(chat_id, text))
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Telegram request failed: {e}")))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(SyathirError::Internal(format!(
+                "Telegram API returned HTTP {status}: {err_body}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "http-client")]
+#[async_trait]
+impl CustomChannel for TelegramChannel {
+    async fn send(&self, notifiable: &dyn Notifiable, payload: Value) -> Result<()> {
+        let chat_id = payload
+            .get("chat_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| self.default_chat_id.clone())
+            .unwrap_or_else(|| notifiable.key());
+        let text = payload
+            .get("text")
+            .and_then(|v| v.as_str())
+            .or_else(|| payload.get("message").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        self.send_message(&chat_id, text).await
+    }
+}
+
+/// Meta WhatsApp Business Cloud API (WABA) notification channel.
+///
+/// Supports direct `.send_text(phone, body)` and `.send_template(phone, name, lang, params)`
+/// as well as [`CustomChannel`] dispatch.
+#[cfg(feature = "http-client")]
+#[derive(Clone)]
+pub struct WhatsAppChannel {
+    phone_number_id: String,
+    access_token: String,
+    api_base: String,
+    client: reqwest::Client,
+}
+
+#[cfg(feature = "http-client")]
+impl WhatsAppChannel {
+    /// Create a new WhatsApp Cloud API channel from your Meta `phone_number_id` and bearer token.
+    pub fn new(
+        phone_number_id: impl Into<String>,
+        access_token: impl Into<String>,
+    ) -> Result<Self> {
+        let pid = phone_number_id.into();
+        let tok = access_token.into();
+        if pid.trim().is_empty() || tok.trim().is_empty() {
+            return Err(SyathirError::Config(
+                "WhatsAppChannel requires non-empty phone_number_id and access_token".into(),
+            ));
+        }
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Ok(Self {
+            phone_number_id: pid,
+            access_token: tok,
+            api_base: "https://graph.facebook.com/v21.0".to_string(),
+            client,
+        })
+    }
+
+    /// Override the Graph API base URL (for testing or version pinning).
+    pub fn with_api_base(mut self, base: impl Into<String>) -> Self {
+        self.api_base = base.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Build a WhatsApp Cloud API text message payload.
+    pub fn build_text_payload(to_phone: &str, body: &str) -> Value {
+        serde_json::json!({
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_phone,
+            "type": "text",
+            "text": {
+                "preview_url": false,
+                "body": body,
+            }
+        })
+    }
+
+    /// Build a WhatsApp Cloud API approved template message payload.
+    pub fn build_template_payload(
+        to_phone: &str,
+        template_name: &str,
+        language_code: &str,
+        body_params: &[&str],
+    ) -> Value {
+        let mut tpl = serde_json::json!({
+            "name": template_name,
+            "language": { "code": language_code },
+        });
+        if !body_params.is_empty() {
+            let params: Vec<Value> = body_params
+                .iter()
+                .map(|p| serde_json::json!({ "type": "text", "text": p }))
+                .collect();
+            tpl["components"] = serde_json::json!([{
+                "type": "body",
+                "parameters": params,
+            }]);
+        }
+        serde_json::json!({
+            "messaging_product": "whatsapp",
+            "to": to_phone,
+            "type": "template",
+            "template": tpl,
+        })
+    }
+
+    async fn post_payload(&self, payload: Value) -> Result<()> {
+        let url = format!("{}/{}/messages", self.api_base, self.phone_number_id);
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(&self.access_token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("WhatsApp API request failed: {e}")))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(SyathirError::Internal(format!(
+                "WhatsApp API returned HTTP {status}: {err_body}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Send a plain WhatsApp text message (within the 24-hour customer service window).
+    pub async fn send_text(&self, to_phone: &str, body: &str) -> Result<()> {
+        self.post_payload(Self::build_text_payload(to_phone, body))
+            .await
+    }
+
+    /// Send a Meta-approved WhatsApp template message (e.g. OTP, invoice reminder, shipping update).
+    pub async fn send_template(
+        &self,
+        to_phone: &str,
+        template_name: &str,
+        language_code: &str,
+        body_params: &[&str],
+    ) -> Result<()> {
+        self.post_payload(Self::build_template_payload(
+            to_phone,
+            template_name,
+            language_code,
+            body_params,
+        ))
+        .await
+    }
+}
+
+#[cfg(feature = "http-client")]
+#[async_trait]
+impl CustomChannel for WhatsAppChannel {
+    async fn send(&self, notifiable: &dyn Notifiable, payload: Value) -> Result<()> {
+        let to = payload
+            .get("to")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| notifiable.key());
+        if let Some(tpl) = payload.get("template").and_then(|v| v.as_str()) {
+            let lang = payload
+                .get("language")
+                .and_then(|v| v.as_str())
+                .unwrap_or("id");
+            let params_owned: Vec<String> = payload
+                .get("params")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let refs: Vec<&str> = params_owned.iter().map(String::as_str).collect();
+            self.send_template(&to, tpl, lang, &refs).await
+        } else {
+            let text = payload
+                .get("text")
+                .and_then(|v| v.as_str())
+                .or_else(|| payload.get("body").and_then(|v| v.as_str()))
+                .unwrap_or("");
+            self.send_text(&to, text).await
+        }
+    }
+}
+
+#[cfg(all(test, feature = "http-client"))]
+mod messaging_channel_tests {
+    use super::*;
+
+    #[test]
+    fn telegram_and_whatsapp_payload_builders_work() {
+        assert!(TelegramChannel::new("").is_err());
+        let tg = TelegramChannel::new("123456:ABC").unwrap();
+        let tp = tg.build_payload("-100999", "<b>Invoice #1</b> paid");
+        assert_eq!(tp["chat_id"], "-100999");
+        assert_eq!(tp["parse_mode"], "HTML");
+
+        assert!(WhatsAppChannel::new("", "tok").is_err());
+        let wa_txt = WhatsAppChannel::build_text_payload("6281234567890", "Halo ERP!");
+        assert_eq!(wa_txt["messaging_product"], "whatsapp");
+        assert_eq!(wa_txt["to"], "6281234567890");
+        assert_eq!(wa_txt["text"]["body"], "Halo ERP!");
+
+        let wa_tpl = WhatsAppChannel::build_template_payload(
+            "6281234567890",
+            "invoice_reminder",
+            "id",
+            &["INV-2026-001", "Rp 1.500.000"],
+        );
+        assert_eq!(wa_tpl["template"]["name"], "invoice_reminder");
+        assert_eq!(wa_tpl["template"]["components"][0]["parameters"][1]["text"], "Rp 1.500.000");
+    }
+}

@@ -547,6 +547,12 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
         .await
         .unwrap();
     assert_eq!(roles.len(), 2);
+
+    // N+1-free batch preload_many_to_many
+    let preloaded = preload_many_to_many::<AppRole, i64, _>(&db, [uid], "user_roles", "user_id", "role_id")
+        .await
+        .unwrap();
+    assert_eq!(preloaded.get(&uid).map(Vec::len), Some(2));
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Record)]
