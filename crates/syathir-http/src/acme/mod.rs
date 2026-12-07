@@ -167,6 +167,9 @@ impl AcmeChallengeStore {
     }
 
     pub fn resolve(&self, token: &str) -> Option<String> {
+        if token.is_empty() || token.contains('/') || token.contains('\\') || token.contains("..") {
+            return None;
+        }
         // First check in-memory tokens
         if let Ok(lock) = self.tokens.read() {
             if let Some(val) = lock.get(token) {
@@ -182,6 +185,25 @@ impl AcmeChallengeStore {
         }
         None
     }
+
+    /// Non-blocking async variant for HTTP handlers (uses `tokio::fs`).
+    pub async fn resolve_async(&self, token: &str) -> Option<String> {
+        if token.is_empty() || token.contains('/') || token.contains('\\') || token.contains("..") {
+            return None;
+        }
+        if let Ok(lock) = self.tokens.read() {
+            if let Some(val) = lock.get(token) {
+                return Some(val.clone());
+            }
+        }
+        if let Some(ref webroot) = self.webroot_dir {
+            let challenge_file = webroot.join(".well-known/acme-challenge").join(token);
+            if let Ok(content) = tokio::fs::read_to_string(challenge_file).await {
+                return Some(content.trim().to_string());
+            }
+        }
+        None
+    }
 }
 
 /// Create an Axum router for RFC 8555 HTTP-01 challenge responder.
@@ -191,7 +213,7 @@ pub fn acme_challenge_router(store: AcmeChallengeStore) -> Router {
         get(move |Path(token): Path<String>| {
             let store = store.clone();
             async move {
-                match store.resolve(&token) {
+                match store.resolve_async(&token).await {
                     Some(key_auth) => (
                         StatusCode::OK,
                         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],

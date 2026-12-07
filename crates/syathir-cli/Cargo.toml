@@ -27,6 +27,7 @@ base64 = { workspace = true }
 clap = { workspace = true }
 chrono = { workspace = true }
 dotenvy = { workspace = true }
+getrandom = { workspace = true }
 sha2 = { workspace = true }
 syathir-orm = { workspace = true }
 syathir-queue = { workspace = true }

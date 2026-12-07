@@ -40,9 +40,10 @@ pub fn encrypt_string(plaintext: &str, key: &str) -> Result<String> {
     let cipher = Aes256Gcm::new_from_slice(&cipher_key)
         .map_err(|e| anyhow::anyhow!("Cipher init failed: {e}"))?;
 
-    // Generate 12-byte nonce
-    let u1 = uuid::Uuid::new_v4();
-    let nonce_bytes: [u8; 12] = u1.as_bytes()[..12].try_into().unwrap();
+    // Generate cryptographically random 12-byte nonce via OS CSPRNG
+    let mut nonce_bytes = [0u8; 12];
+    getrandom::fill(&mut nonce_bytes)
+        .map_err(|e| anyhow::anyhow!("CSPRNG failure generating nonce: {e}"))?;
     let nonce = Nonce::from_slice(&nonce_bytes);
 
     let ciphertext = cipher

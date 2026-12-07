@@ -1,7 +1,7 @@
 use anyhow::Result;
 use axum::{
     extract::Path as AxumPath,
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{Html, IntoResponse, Redirect},
     routing::get,
     Json, Router,
 };
@@ -275,17 +275,14 @@ pub async fn start_docs_server(host: &str, port: u16, project_root: &Path) -> Re
                 let state = state_api_raw.clone();
                 async move {
                     if let Some(doc) = state.iter().find(|d| d.slug == slug) {
-                        Response::builder()
-                            .header("content-type", "text/markdown; charset=utf-8")
-                            .body(doc.content.clone())
-                            .unwrap()
+                        (
+                            axum::http::StatusCode::OK,
+                            [("content-type", "text/markdown; charset=utf-8")],
+                            doc.content.clone(),
+                        )
                             .into_response()
                     } else {
-                        Response::builder()
-                            .status(404)
-                            .body("Document not found".to_string())
-                            .unwrap()
-                            .into_response()
+                        (axum::http::StatusCode::NOT_FOUND, "Document not found").into_response()
                     }
                 }
             }),

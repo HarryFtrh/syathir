@@ -78,18 +78,26 @@ impl Translator {
     /// Returns the number of loaded translation files.
     pub async fn load_directory(&self, dir_path: impl AsRef<std::path::Path>) -> Result<usize> {
         let dir = dir_path.as_ref();
-        if !dir.exists() || !dir.is_dir() {
-            return Ok(0);
-        }
-        let entries = std::fs::read_dir(dir).map_err(SyathirError::from)?;
+        let meta = match tokio::fs::metadata(dir).await {
+            Ok(m) if m.is_dir() => m,
+            _ => return Ok(0),
+        };
+        let _ = meta;
+        let mut entries = tokio::fs::read_dir(dir).await.map_err(SyathirError::from)?;
         let mut loaded = 0;
-        for entry in entries.flatten() {
+        while let Some(entry) = entries.next_entry().await.map_err(SyathirError::from)? {
             let path = entry.path();
-            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
-                if let Some(locale) = path.file_stem().and_then(|s| s.to_str()) {
-                    let content = std::fs::read_to_string(&path).map_err(SyathirError::from)?;
-                    self.load_json(locale, &content).await?;
-                    loaded += 1;
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Ok(ft) = entry.file_type().await {
+                    if ft.is_file() {
+                        if let Some(locale) = path.file_stem().and_then(|s| s.to_str()) {
+                            let content = tokio::fs::read_to_string(&path)
+                                .await
+                                .map_err(SyathirError::from)?;
+                            self.load_json(locale, &content).await?;
+                            loaded += 1;
+                        }
+                    }
                 }
             }
         }

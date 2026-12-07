@@ -405,7 +405,7 @@ pub async fn boot_sqlite(app_root: impl AsRef<Path>) -> Result<crate::Db> {
     if std::env::var("DATABASE_URL").is_err() {
         let db_file = root.join("database").join("app.sqlite");
         if let Some(parent) = db_file.parent() {
-            std::fs::create_dir_all(parent)?;
+            tokio::fs::create_dir_all(parent).await?;
         }
         std::env::set_var("DATABASE_URL", build_sqlite_url(&db_file));
     }

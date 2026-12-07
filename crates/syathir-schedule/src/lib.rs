@@ -785,7 +785,11 @@ fn get_or_parse_cron_schedule(expr: &str) -> Result<CronSchedule> {
         .parse()
         .map_err(|e| SyathirError::Config(format!("invalid cron `{expr}`: {e}")))?;
 
+    const MAX_CRON_CACHE_ENTRIES: usize = 1_024;
     if let Ok(mut write_guard) = cache.write() {
+        if write_guard.len() >= MAX_CRON_CACHE_ENTRIES && !write_guard.contains_key(expr) {
+            write_guard.clear();
+        }
         write_guard.insert(expr.to_string(), schedule.clone());
     }
 

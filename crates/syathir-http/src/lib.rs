@@ -911,42 +911,64 @@ impl App {
             .filter_map(|m| axum::http::Method::from_bytes(m.as_bytes()).ok())
             .collect();
 
-        let is_prod = self.state.config.env.is_production();
+        let is_prod = self.state.config.env.is_production() || syathir_core::is_production();
         let allow_credentials = self.state.app_config.cors.allow_credentials;
 
         let cors = if is_prod {
             let allowed = &self.state.app_config.cors.allowed_origins;
             if allowed.is_empty() {
+                tracing::warn!(
+                    "CORS: production mode with empty allowed_origins — failing closed (cross-origin requests denied)"
+                );
                 CorsLayer::new()
             } else {
-                let patterns: Arc<Vec<String>> = Arc::new(allowed.clone());
-                let mut layer = CorsLayer::new()
-                    .allow_origin(tower_http::cors::AllowOrigin::predicate(
-                        move |origin: &HeaderValue, _req_parts| {
-                            origin
-                                .to_str()
-                                .map(|o| patterns.iter().any(|pat| origin_matches_pattern(o, pat)))
-                                .unwrap_or(false)
-                        },
-                    ))
-                    .allow_methods(methods);
-                if self.state.app_config.cors.allowed_headers.is_empty() {
-                    layer = layer.allow_headers(tower_http::cors::AllowHeaders::mirror_request());
-                } else {
-                    let hdrs: Vec<HeaderName> = self
-                        .state
-                        .app_config
-                        .cors
-                        .allowed_headers
+                let patterns: Arc<Vec<String>> = Arc::new(
+                    allowed
                         .iter()
-                        .filter_map(|h| HeaderName::from_bytes(h.as_bytes()).ok())
-                        .collect();
-                    layer = layer.allow_headers(hdrs);
+                        .filter(|p| {
+                            if allow_credentials && p.trim() == "*" {
+                                tracing::error!(
+                                    "SECURITY: ignoring wildcard `*` CORS origin in production because allow_credentials=true"
+                                );
+                                false
+                            } else {
+                                true
+                            }
+                        })
+                        .cloned()
+                        .collect(),
+                );
+                if patterns.is_empty() {
+                    CorsLayer::new()
+                } else {
+                    let mut layer = CorsLayer::new()
+                        .allow_origin(tower_http::cors::AllowOrigin::predicate(
+                            move |origin: &HeaderValue, _req_parts| {
+                                origin
+                                    .to_str()
+                                    .map(|o| patterns.iter().any(|pat| origin_matches_pattern(o, pat)))
+                                    .unwrap_or(false)
+                            },
+                        ))
+                        .allow_methods(methods);
+                    if self.state.app_config.cors.allowed_headers.is_empty() {
+                        layer = layer.allow_headers(tower_http::cors::AllowHeaders::mirror_request());
+                    } else {
+                        let hdrs: Vec<HeaderName> = self
+                            .state
+                            .app_config
+                            .cors
+                            .allowed_headers
+                            .iter()
+                            .filter_map(|h| HeaderName::from_bytes(h.as_bytes()).ok())
+                            .collect();
+                        layer = layer.allow_headers(hdrs);
+                    }
+                    if allow_credentials {
+                        layer = layer.allow_credentials(true);
+                    }
+                    layer
                 }
-                if allow_credentials {
-                    layer = layer.allow_credentials(true);
-                }
-                layer
             }
         } else {
             let mut layer = CorsLayer::new()
@@ -1093,7 +1115,7 @@ impl App {
             },
             Some("down") => {
                 let dir = std::path::Path::new("storage");
-                std::fs::create_dir_all(dir)?;
+                tokio::fs::create_dir_all(dir).await?;
                 let payload = serde_json::json!({
                     "time": std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -1105,14 +1127,14 @@ impl App {
                 });
                 let serialized = serde_json::to_string_pretty(&payload)
                     .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
-                std::fs::write(dir.join("down.json"), serialized)?;
+                tokio::fs::write(dir.join("down.json"), serialized).await?;
                 println!("Application is now in maintenance mode (HTTP 503).");
                 Ok(())
             }
             Some("up") => {
                 let path = std::path::Path::new("storage/down.json");
-                if path.exists() {
-                    std::fs::remove_file(path)?;
+                if tokio::fs::try_exists(path).await.unwrap_or(false) {
+                    tokio::fs::remove_file(path).await?;
                     println!("Application is now live.");
                 } else {
                     println!("Application was not in maintenance mode.");

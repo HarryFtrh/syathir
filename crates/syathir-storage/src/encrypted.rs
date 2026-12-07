@@ -115,8 +115,13 @@ impl<D: Driver> Driver for EncryptedDisk<D> {
     }
 
     async fn size(&self, path: &str) -> Result<u64> {
-        let plaintext = self.get(path).await?;
-        Ok(plaintext.len() as u64)
+        const ENVELOPE_OVERHEAD: u64 = (ENC_MAGIC.len() + NONCE_LEN + 16) as u64;
+        let raw_size = self.inner.size(path).await?;
+        raw_size.checked_sub(ENVELOPE_OVERHEAD).ok_or_else(|| {
+            SyathirError::Internal(
+                "Stored object is smaller than Syathir encrypted envelope header".into(),
+            )
+        })
     }
 
     fn url(&self, path: &str) -> Result<String> {
@@ -156,7 +161,8 @@ mod tests {
         assert_ne!(raw1, raw2);
         assert_eq!(&raw1[..6], b"SYENC1");
 
-        // Transparent decrypt returns exact plaintext
+        // Transparent decrypt returns exact plaintext & O(1) size matches plaintext length
+        assert_eq!(disk.size("invoices/inv-01.pdf").await.unwrap(), plaintext.len() as u64);
         let dec = disk.get("invoices/inv-01.pdf").await.unwrap();
         assert_eq!(dec, plaintext);
 
