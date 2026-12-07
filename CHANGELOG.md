@@ -17,7 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **`api-slim` Feature Preset & Opt-In `http-client`**: Apps that do not perform outbound HTTP requests can now skip `reqwest` + TLS (~60 crates).
-- **DX Shorthands**: Added `define_module!` macro in `syathir::prelude` and concise `RowExt` accessors (`row.s`, `row.i`, `row.f`, `row.b`, `row.f64_or`).
+- **DX & Safety Primitives**: Added `define_module!`, compile-time URL builder `define_routes!`, compile-time policy extractor `Authorized<P>` + `define_policy!`, durable resumable `WorkflowRunner` (`step()` / `wait_for_signal()`), provider-agnostic `WebhookVerifier::verify_sha512_parts`, and concise `RowExt` accessors (`row.s`, `row.i`, `row.f`, `row.b`, `row.f64_or`).
+
+### Removed
+- Removed hardcoded vendor-specific `WebhookVerifier::verify_midtrans` in favor of generic constant-time `WebhookVerifier::verify_sha512_parts`.
 
 ### Changed
 - **Faster Builds & Slimmer Codebase**: Configured `mold` linker on Linux, `debug = 0` for `dev`/`test`, `opt-level = "z"` for `release`, removed `syathir-cli` from `default-members`, deduplicated shared SSRF/auth/ORM helpers, and stripped comments across all crates (~5,000+ lines removed).
