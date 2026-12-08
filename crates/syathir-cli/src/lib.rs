@@ -48,6 +48,7 @@ pub fn run() -> Result<()> {
             force,
             replica,
             clickhouse,
+            elasticsearch,
         } => {
             let app_name = name.unwrap_or_else(|| {
                 path.canonicalize()
@@ -55,7 +56,7 @@ pub fn run() -> Result<()> {
                     .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
                     .unwrap_or_else(|| "app".to_string())
             });
-            docker::init_docker(&path, &app_name, force, replica, clickhouse)?;
+            docker::init_docker(&path, &app_name, force, replica, clickhouse, elasticsearch)?;
         }
         Commands::Kiri { action, path } => match action.unwrap_or(KiriAction::Status) {
             KiriAction::Init {
@@ -63,6 +64,7 @@ pub fn run() -> Result<()> {
                 force,
                 replica,
                 clickhouse,
+                elasticsearch,
             } => {
                 let app_name = name.unwrap_or_else(|| {
                     path.canonicalize()
@@ -70,7 +72,7 @@ pub fn run() -> Result<()> {
                         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
                         .unwrap_or_else(|| "app".to_string())
                 });
-                docker::init_docker(&path, &app_name, force, replica, clickhouse)?;
+                docker::init_docker(&path, &app_name, force, replica, clickhouse, elasticsearch)?;
             }
             KiriAction::Up {
                 foreground,

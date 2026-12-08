@@ -201,6 +201,8 @@ pub use syathir_http::module::{AppContracts, AppModules, ContractRejection, Modu
 pub use syathir_services::search as search;
 #[cfg(all(feature = "search", feature = "meilisearch"))]
 pub use syathir_services::search::MeilisearchEngine;
+#[cfg(all(feature = "search", feature = "elasticsearch"))]
+pub use syathir_services::search::{ElasticsearchAuth, ElasticsearchEngine};
 #[cfg(feature = "search")]
 pub use syathir_services::search::{
     DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob,

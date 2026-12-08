@@ -129,7 +129,7 @@ database-schedule = ["schedule", "orm", "syathir-services/database-schedule"]
 database-queue = ["queue", "orm", "syathir-services/database-queue"]
 database-notification = ["notify", "orm", "syathir-services/database-notification"]
 
-production-drivers = ["smtp", "s3", "redis", "meilisearch", "database-queue", "database-notification"]
+production-drivers = ["smtp", "s3", "redis", "meilisearch", "elasticsearch", "database-queue", "database-notification"]
 smtp = ["mail", "syathir-services/smtp"]
 s3 = ["storage", "syathir-services/s3"]
 redis = ["redis-queue", "redis-cache", "redis-limiter"]
@@ -139,6 +139,7 @@ redis-limiter = ["limiter", "syathir-services/redis-limiter"]
 redis-schedule = ["schedule", "syathir-services/redis-schedule"]
 redis-feature = ["feature", "syathir-services/redis-feature"]
 meilisearch = ["search", "syathir-services/meilisearch"]
+elasticsearch = ["search", "syathir-services/elasticsearch"]
 
 [dependencies]
 syathir-core = { workspace = true, features = ["http"] }

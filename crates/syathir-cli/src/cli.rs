@@ -47,6 +47,9 @@ pub(crate) enum Commands {
 
         #[arg(long)]
         clickhouse: bool,
+
+        #[arg(long)]
+        elasticsearch: bool,
     },
 
     #[command(name = "kiri", visible_alias = "container")]
@@ -1107,6 +1110,9 @@ pub(crate) enum KiriAction {
 
         #[arg(long)]
         clickhouse: bool,
+
+        #[arg(long)]
+        elasticsearch: bool,
     },
 
     Up {

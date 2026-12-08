@@ -10,6 +10,8 @@ pub use document::{SearchDocument, Searchable};
 pub use engine::SearchEngine;
 #[cfg(feature = "database-search")]
 pub use engines::DatabaseEngine;
+#[cfg(feature = "elasticsearch")]
+pub use engines::{ElasticsearchAuth, ElasticsearchEngine};
 #[cfg(feature = "meilisearch")]
 pub use engines::MeilisearchEngine;
 pub use engines::MemoryEngine;

@@ -147,6 +147,8 @@ pub const DEFAULT_SEARCH_DRIVER: &str = "memory";
 
 pub const DEFAULT_MEILISEARCH_HOST: &str = "http://localhost:7700";
 
+pub const DEFAULT_ELASTICSEARCH_URL: &str = "http://localhost:9200";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub app_name: String,
@@ -601,6 +603,10 @@ pub struct SearchConfig {
     pub driver: String,
     pub meilisearch_host: String,
     pub meilisearch_api_key: Option<String>,
+    pub elasticsearch_url: String,
+    pub elasticsearch_api_key: Option<String>,
+    pub elasticsearch_user: Option<String>,
+    pub elasticsearch_password: Option<String>,
 }
 
 impl Default for SearchConfig {
@@ -612,10 +618,30 @@ impl Default for SearchConfig {
             .or_else(|_| env::var("MEILISEARCH_API_KEY"))
             .ok()
             .filter(|s| !s.trim().is_empty());
+        let elasticsearch_url = env::var("ELASTICSEARCH_URL")
+            .or_else(|_| env::var("ELASTICSEARCH_HOST"))
+            .or_else(|_| env::var("OPENSEARCH_URL"))
+            .unwrap_or_else(|_| DEFAULT_ELASTICSEARCH_URL.to_string());
+        let elasticsearch_api_key = env::var("ELASTICSEARCH_API_KEY")
+            .or_else(|_| env::var("OPENSEARCH_API_KEY"))
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let elasticsearch_user = env::var("ELASTICSEARCH_USER")
+            .or_else(|_| env::var("OPENSEARCH_USER"))
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let elasticsearch_password = env::var("ELASTICSEARCH_PASSWORD")
+            .or_else(|_| env::var("OPENSEARCH_PASSWORD"))
+            .ok()
+            .filter(|s| !s.trim().is_empty());
         Self {
             driver: env_or("SEARCH_DRIVER", DEFAULT_SEARCH_DRIVER),
             meilisearch_host,
             meilisearch_api_key,
+            elasticsearch_url,
+            elasticsearch_api_key,
+            elasticsearch_user,
+            elasticsearch_password,
         }
     }
 }

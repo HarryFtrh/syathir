@@ -5,6 +5,8 @@ use crate::search::document::{SearchDocument, Searchable};
 use crate::search::engine::SearchEngine;
 #[cfg(feature = "database-search")]
 use crate::search::engines::DatabaseEngine;
+#[cfg(feature = "elasticsearch")]
+use crate::search::engines::{ElasticsearchAuth, ElasticsearchEngine};
 #[cfg(feature = "meilisearch")]
 use crate::search::engines::MeilisearchEngine;
 use crate::search::engines::MemoryEngine;
@@ -46,6 +48,11 @@ impl Search {
         Self::new(Arc::new(MeilisearchEngine::new(host, api_key)))
     }
 
+    #[cfg(feature = "elasticsearch")]
+    pub fn elasticsearch(host: impl Into<String>, auth: ElasticsearchAuth) -> Self {
+        Self::new(Arc::new(ElasticsearchEngine::new(host, auth)))
+    }
+
     pub fn from_config(config: &syathir_core::config::SearchConfig) -> Self {
         #[cfg(feature = "meilisearch")]
         if config.driver.eq_ignore_ascii_case("meilisearch") {
@@ -56,6 +63,20 @@ impl Search {
         if config.driver.eq_ignore_ascii_case("meilisearch") {
             tracing::warn!(
                 "SEARCH_DRIVER is configured as 'meilisearch' but the 'meilisearch' Cargo feature is disabled. Falling back to in-memory search."
+            );
+        }
+
+        let is_es = config.driver.eq_ignore_ascii_case("elasticsearch")
+            || config.driver.eq_ignore_ascii_case("opensearch");
+        #[cfg(feature = "elasticsearch")]
+        if is_es {
+            return Self::new(Arc::new(ElasticsearchEngine::from_config(config)));
+        }
+
+        #[cfg(not(feature = "elasticsearch"))]
+        if is_es {
+            tracing::warn!(
+                "SEARCH_DRIVER is configured as 'elasticsearch' but the 'elasticsearch' Cargo feature is disabled. Falling back to in-memory search."
             );
         }
 

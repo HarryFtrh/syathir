@@ -1,0 +1,580 @@
+#[cfg(feature = "elasticsearch")]
+use async_trait::async_trait;
+#[cfg(feature = "elasticsearch")]
+use serde_json::{json, Map, Value};
+#[cfg(feature = "elasticsearch")]
+use std::collections::HashMap;
+#[cfg(feature = "elasticsearch")]
+use std::time::Duration;
+#[cfg(feature = "elasticsearch")]
+use syathir_core::{Result, SyathirError};
+
+#[cfg(feature = "elasticsearch")]
+use crate::search::document::SearchDocument;
+#[cfg(feature = "elasticsearch")]
+use crate::search::engine::SearchEngine;
+#[cfg(feature = "elasticsearch")]
+use crate::search::query::{RawSearchResult, SearchQuery};
+
+#[cfg(feature = "elasticsearch")]
+#[derive(Clone, Debug, Default)]
+pub enum ElasticsearchAuth {
+    #[default]
+    None,
+    ApiKey(String),
+    Bearer(String),
+    Basic {
+        user: String,
+        password: String,
+    },
+}
+
+#[cfg(feature = "elasticsearch")]
+#[derive(Clone)]
+pub struct ElasticsearchEngine {
+    client: reqwest::Client,
+    host: String,
+    auth: ElasticsearchAuth,
+}
+
+#[cfg(feature = "elasticsearch")]
+fn validate_es_index(index: &str) -> Result<String> {
+    let trimmed = index.trim().to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.starts_with('-')
+        || trimmed.starts_with('_')
+        || trimmed.starts_with('+')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        return Err(SyathirError::Validation(format!(
+            "Invalid Elasticsearch index name '{index}'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[cfg(feature = "elasticsearch")]
+fn validate_es_field(field: &str) -> Result<&str> {
+    let trimmed = field.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    {
+        return Err(SyathirError::Validation(format!(
+            "Invalid Elasticsearch field name '{field}'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[cfg(feature = "elasticsearch")]
+impl ElasticsearchEngine {
+    pub fn new(host: impl Into<String>, auth: ElasticsearchAuth) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .pool_max_idle_per_host(16)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            client,
+            host: host.into().trim().trim_end_matches('/').to_string(),
+            auth,
+        }
+    }
+
+    pub fn with_api_key(host: impl Into<String>, api_key: impl Into<String>) -> Self {
+        Self::new(host, ElasticsearchAuth::ApiKey(api_key.into()))
+    }
+
+    pub fn with_basic_auth(
+        host: impl Into<String>,
+        user: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            host,
+            ElasticsearchAuth::Basic {
+                user: user.into(),
+                password: password.into(),
+            },
+        )
+    }
+
+    pub fn from_config(config: &syathir_core::config::SearchConfig) -> Self {
+        let auth = if let Some(ref key) = config.elasticsearch_api_key {
+            if key.starts_with("Bearer ") {
+                ElasticsearchAuth::Bearer(key.trim_start_matches("Bearer ").to_string())
+            } else {
+                ElasticsearchAuth::ApiKey(key.clone())
+            }
+        } else if let (Some(ref user), Some(ref pass)) =
+            (&config.elasticsearch_user, &config.elasticsearch_password)
+        {
+            ElasticsearchAuth::Basic {
+                user: user.clone(),
+                password: pass.clone(),
+            }
+        } else {
+            ElasticsearchAuth::None
+        };
+        Self::new(&config.elasticsearch_url, auth)
+    }
+
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let url = format!("{}{}", self.host, path);
+        let req = self.client.request(method, url);
+        match &self.auth {
+            ElasticsearchAuth::None => req,
+            ElasticsearchAuth::ApiKey(key) => {
+                let header = if key.starts_with("ApiKey ") {
+                    key.clone()
+                } else {
+                    format!("ApiKey {key}")
+                };
+                req.header("Authorization", header)
+            }
+            ElasticsearchAuth::Bearer(token) => req.header("Authorization", format!("Bearer {token}")),
+            ElasticsearchAuth::Basic { user, password } => req.basic_auth(user, Some(password)),
+        }
+    }
+
+    pub async fn ping(&self) -> Result<()> {
+        let resp = self
+            .request(reqwest::Method::GET, "/")
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch ping failed: {e}")))?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(SyathirError::Internal(format!(
+                "Elasticsearch ping returned HTTP {}",
+                resp.status().as_u16()
+            )))
+        }
+    }
+
+    pub async fn create_index(&self, index: &str, body: Value) -> Result<()> {
+        let idx = validate_es_index(index)?;
+        let resp = self
+            .request(reqwest::Method::PUT, &format!("/{idx}"))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch create_index failed: {e}")))?;
+        if resp.status().is_success() || resp.status().as_u16() == 400 {
+            let text = resp.text().await.unwrap_or_default();
+            if text.contains("resource_already_exists_exception") || !text.contains("\"error\"") {
+                return Ok(());
+            }
+            return Err(SyathirError::Internal(format!(
+                "Elasticsearch create_index rejected: {text}"
+            )));
+        }
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        Err(SyathirError::Internal(format!(
+            "Elasticsearch create_index HTTP {status}: {text}"
+        )))
+    }
+
+    pub async fn delete_index(&self, index: &str) -> Result<()> {
+        let idx = validate_es_index(index)?;
+        let resp = self
+            .request(reqwest::Method::DELETE, &format!("/{idx}"))
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch delete_index failed: {e}")))?;
+        if resp.status().is_success() || resp.status().as_u16() == 404 {
+            Ok(())
+        } else {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            Err(SyathirError::Internal(format!(
+                "Elasticsearch delete_index HTTP {status}: {text}"
+            )))
+        }
+    }
+
+    pub async fn search_raw(&self, index: &str, dsl: Value) -> Result<Value> {
+        let idx = validate_es_index(index)?;
+        let resp = self
+            .request(reqwest::Method::POST, &format!("/{idx}/_search"))
+            .json(&dsl)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch search_raw failed: {e}")))?;
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch JSON decode error: {e}")))?;
+        if !status.is_success() {
+            return Err(SyathirError::Internal(format!(
+                "Elasticsearch search_raw HTTP {}: {}",
+                status.as_u16(),
+                body
+            )));
+        }
+        Ok(body)
+    }
+}
+
+#[cfg(feature = "elasticsearch")]
+#[async_trait]
+impl SearchEngine for ElasticsearchEngine {
+    fn name(&self) -> &'static str {
+        "elasticsearch"
+    }
+
+    async fn search(&self, query: &SearchQuery) -> Result<RawSearchResult> {
+        let idx = validate_es_index(&query.index)?;
+
+        let mut must = Vec::new();
+        let term = query.term.trim();
+        if !term.is_empty() {
+            must.push(json!({
+                "query_string": {
+                    "query": term,
+                    "default_operator": "AND"
+                }
+            }));
+        }
+
+        let mut filter = Vec::new();
+        for (scope_k, scope_v) in &query.scopes {
+            let safe_k = validate_es_field(scope_k)?;
+            filter.push(json!({
+                "term": { format!("_scopes.{safe_k}.keyword"): scope_v }
+            }));
+        }
+        for (k, v) in &query.filters {
+            let safe_k = validate_es_field(k)?;
+            let field_key = if v.is_string() {
+                format!("{safe_k}.keyword")
+            } else {
+                safe_k.to_string()
+            };
+            filter.push(json!({
+                "term": { field_key: v }
+            }));
+        }
+
+        let es_query = if must.is_empty() && filter.is_empty() {
+            json!({ "match_all": {} })
+        } else {
+            json!({
+                "bool": {
+                    "must": must,
+                    "filter": filter
+                }
+            })
+        };
+
+        let mut body = Map::new();
+        body.insert("query".into(), es_query);
+        body.insert("from".into(), json!(query.offset()));
+        body.insert("size".into(), json!(query.per_page));
+        body.insert("track_total_hits".into(), json!(true));
+
+        if let Some(ref sort_field) = query.sort_field {
+            let safe_sort = validate_es_field(sort_field)?;
+            let order = if query.sort_ascending { "asc" } else { "desc" };
+            body.insert("sort".into(), json!([{ safe_sort: { "order": order } }]));
+        }
+
+        let resp = self
+            .request(reqwest::Method::POST, &format!("/{idx}/_search"))
+            .json(&Value::Object(body))
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch search failed: {e}")))?;
+
+        if resp.status().as_u16() == 404 {
+            return Ok(RawSearchResult::new(Vec::new(), 0, query.page, query.per_page));
+        }
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(SyathirError::Internal(format!(
+                "Elasticsearch search HTTP {status}: {text}"
+            )));
+        }
+
+        let payload: Value = resp
+            .json()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch response parse error: {e}")))?;
+
+        let total = payload
+            .pointer("/hits/total/value")
+            .and_then(|v| v.as_u64())
+            .or_else(|| payload.pointer("/hits/total").and_then(|v| v.as_u64()))
+            .unwrap_or(0);
+
+        let mut docs = Vec::new();
+        if let Some(hits) = payload.pointer("/hits/hits").and_then(|v| v.as_array()) {
+            for hit in hits {
+                let id = hit
+                    .get("_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let mut fields = hit
+                    .get("_source")
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut scopes = HashMap::new();
+                if let Some(Value::Object(raw_scopes)) = fields.remove("_scopes") {
+                    for (sk, sv) in raw_scopes {
+                        if let Some(s) = sv.as_str() {
+                            scopes.insert(sk, s.to_string());
+                        }
+                    }
+                }
+                docs.push(SearchDocument { id, scopes, fields });
+            }
+        }
+
+        Ok(RawSearchResult::new(docs, total, query.page, query.per_page))
+    }
+
+    async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
+        let idx = validate_es_index(index)?;
+        if docs.is_empty() {
+            return Ok(());
+        }
+
+        let mut ndjson = String::with_capacity(docs.len() * 256);
+        for doc in docs {
+            let meta = json!({
+                "index": {
+                    "_index": idx,
+                    "_id": doc.id
+                }
+            });
+            let mut source = doc.fields.clone();
+            if !doc.scopes.is_empty() {
+                let mut scope_map = Map::new();
+                for (k, v) in &doc.scopes {
+                    scope_map.insert(k.clone(), Value::String(v.clone()));
+                }
+                source.insert("_scopes".into(), Value::Object(scope_map));
+            }
+            ndjson.push_str(&serde_json::to_string(&meta).map_err(|e| {
+                SyathirError::Internal(format!("Bulk metadata serialize failed: {e}"))
+            })?);
+            ndjson.push('\n');
+            ndjson.push_str(&serde_json::to_string(&Value::Object(source)).map_err(|e| {
+                SyathirError::Internal(format!("Bulk document serialize failed: {e}"))
+            })?);
+            ndjson.push('\n');
+        }
+
+        let resp = self
+            .request(reqwest::Method::POST, "/_bulk?refresh=wait_for")
+            .header("Content-Type", "application/x-ndjson")
+            .body(ndjson)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch _bulk failed: {e}")))?;
+
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch _bulk parse error: {e}")))?;
+        if !status.is_success() {
+            return Err(SyathirError::Internal(format!(
+                "Elasticsearch _bulk HTTP {}: {}",
+                status.as_u16(),
+                body
+            )));
+        }
+        if body.get("errors").and_then(|v| v.as_bool()) == Some(true) {
+            return Err(SyathirError::Internal(format!(
+                "Elasticsearch _bulk reported item errors: {body}"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn delete_documents(&self, index: &str, ids: &[String]) -> Result<()> {
+        let idx = validate_es_index(index)?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+
+        let mut ndjson = String::with_capacity(ids.len() * 64);
+        for id in ids {
+            let meta = json!({
+                "delete": {
+                    "_index": idx,
+                    "_id": id
+                }
+            });
+            ndjson.push_str(&serde_json::to_string(&meta).map_err(|e| {
+                SyathirError::Internal(format!("Bulk delete serialize failed: {e}"))
+            })?);
+            ndjson.push('\n');
+        }
+
+        let resp = self
+            .request(reqwest::Method::POST, "/_bulk?refresh=wait_for")
+            .header("Content-Type", "application/x-ndjson")
+            .body(ndjson)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch bulk delete failed: {e}")))?;
+
+        if !resp.status().is_success() && resp.status().as_u16() != 404 {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(SyathirError::Internal(format!(
+                "Elasticsearch bulk delete HTTP {status}: {text}"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn delete_documents_scoped(
+        &self,
+        index: &str,
+        ids: &[String],
+        tenant_id: Option<&str>,
+    ) -> Result<()> {
+        let Some(tid) = tenant_id else {
+            return self.delete_documents(index, ids).await;
+        };
+        let idx = validate_es_index(index)?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+
+        let body = json!({
+            "query": {
+                "bool": {
+                    "filter": [
+                        { "ids": { "values": ids } },
+                        { "term": { "_scopes.tenant.keyword": tid } }
+                    ]
+                }
+            }
+        });
+
+        let resp = self
+            .request(
+                reqwest::Method::POST,
+                &format!("/{idx}/_delete_by_query?refresh=true"),
+            )
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| {
+                SyathirError::Internal(format!("Elasticsearch scoped delete failed: {e}"))
+            })?;
+
+        if !resp.status().is_success() && resp.status().as_u16() != 404 {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(SyathirError::Internal(format!(
+                "Elasticsearch scoped delete HTTP {status}: {text}"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn flush_index(&self, index: &str) -> Result<()> {
+        let idx = validate_es_index(index)?;
+        let resp = self
+            .request(
+                reqwest::Method::POST,
+                &format!("/{idx}/_delete_by_query?refresh=true"),
+            )
+            .json(&json!({ "query": { "match_all": {} } }))
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch flush_index failed: {e}")))?;
+
+        if resp.status().is_success() || resp.status().as_u16() == 404 {
+            Ok(())
+        } else {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            Err(SyathirError::Internal(format!(
+                "Elasticsearch flush_index HTTP {status}: {text}"
+            )))
+        }
+    }
+}
+
+#[cfg(all(test, feature = "elasticsearch"))]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn test_validate_es_index_rejects_traversal_and_system_indices() {
+        assert!(validate_es_index("products-v1").is_ok());
+        assert!(validate_es_index("../etc").is_err());
+        assert!(validate_es_index("_security").is_err());
+        assert!(validate_es_index("").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_elasticsearch_bulk_and_search_e2e() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock1, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock1.read(&mut buf).await.unwrap();
+            let req1 = String::from_utf8_lossy(&buf[..n]).to_string();
+            let bulk_resp = r#"{"took":2,"errors":false,"items":[]}"#;
+            let http1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                bulk_resp.len(),
+                bulk_resp
+            );
+            sock1.write_all(http1.as_bytes()).await.unwrap();
+
+            let (mut sock2, _) = listener.accept().await.unwrap();
+            let n2 = sock2.read(&mut buf).await.unwrap();
+            let req2 = String::from_utf8_lossy(&buf[..n2]).to_string();
+            let search_resp = r#"{"hits":{"total":{"value":1},"hits":[{"_id":"42","_source":{"title":"Lakban Bening","_scopes":{"tenant":"t1"}}}]}}"#;
+            let http2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                search_resp.len(),
+                search_resp
+            );
+            sock2.write_all(http2.as_bytes()).await.unwrap();
+            (req1, req2)
+        });
+
+        let engine = ElasticsearchEngine::with_api_key(format!("http://{addr}"), "my-secret-key");
+        let mut fields = Map::new();
+        fields.insert("title".into(), json!("Lakban Bening"));
+        let doc = SearchDocument::new("42", fields).with_scope("tenant", "t1");
+        engine.index_documents("products", &[doc]).await.unwrap();
+
+        let q = SearchQuery::new("products", "lakban").with_scope("tenant", "t1");
+        let res = engine.search(&q).await.unwrap();
+        assert_eq!(res.total, 1);
+        assert_eq!(res.ids, vec!["42".to_string()]);
+        assert_eq!(res.documents[0].scopes.get("tenant").map(String::as_str), Some("t1"));
+
+        let (req1, req2) = server.await.unwrap();
+        assert!(req1.contains("POST /_bulk?refresh=wait_for"));
+        assert!(req1
+            .to_ascii_lowercase()
+            .contains("authorization: apikey my-secret-key"));
+        assert!(req2.contains("POST /products/_search"));
+    }
+}

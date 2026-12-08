@@ -211,7 +211,11 @@ pub(crate) fn generate_secret_hex(num_bytes: usize) -> Result<String> {
     Ok(hex)
 }
 
-fn ensure_compose_env_secrets(root: &Path, with_clickhouse: bool) -> Result<bool> {
+fn ensure_compose_env_secrets(
+    root: &Path,
+    with_clickhouse: bool,
+    with_elasticsearch: bool,
+) -> Result<bool> {
     let env_path = root.join(".env");
     let existing = if env_path.exists() {
         fs::read_to_string(&env_path).with_context(|| format!("Failed to read {:?}", env_path))?
@@ -229,8 +233,12 @@ fn ensure_compose_env_secrets(root: &Path, with_clickhouse: bool) -> Result<bool
         || existing
             .lines()
             .any(|l| l.trim_start().starts_with("CLICKHOUSE_PASSWORD="));
+    let has_es_pass = !with_elasticsearch
+        || existing
+            .lines()
+            .any(|l| l.trim_start().starts_with("ELASTICSEARCH_PASSWORD="));
 
-    if has_pg_pass && has_redis_pass && has_ch_pass {
+    if has_pg_pass && has_redis_pass && has_ch_pass && has_es_pass {
         return Ok(false);
     }
 
@@ -250,6 +258,10 @@ fn ensure_compose_env_secrets(root: &Path, with_clickhouse: bool) -> Result<bool
         let pass = generate_secret_hex(16)?;
         out.push_str(&format!("CLICKHOUSE_PASSWORD={pass}\n"));
     }
+    if !has_es_pass {
+        let pass = generate_secret_hex(16)?;
+        out.push_str(&format!("ELASTICSEARCH_PASSWORD={pass}\n"));
+    }
     fs::write(&env_path, out).with_context(|| format!("Failed to write {:?}", env_path))?;
     Ok(true)
 }
@@ -260,6 +272,7 @@ pub fn init_docker(
     force: bool,
     with_replica: bool,
     with_clickhouse: bool,
+    with_elasticsearch: bool,
 ) -> Result<()> {
     let clean_app = app_name.replace('-', "_");
 
@@ -417,6 +430,44 @@ ENTRYPOINT ["/usr/local/bin/app"]
             String::new()
         };
         let ch_vol = if with_clickhouse { "\n  chdata:" } else { "" };
+        let es_env = if with_elasticsearch {
+            "\n      SEARCH_DRIVER: elasticsearch\n      ELASTICSEARCH_URL: http://elasticsearch:9200\n      ELASTICSEARCH_USER: elastic\n      ELASTICSEARCH_PASSWORD: ${ELASTICSEARCH_PASSWORD:?Set ELASTICSEARCH_PASSWORD in .env}"
+        } else {
+            ""
+        };
+        let es_depends = if with_elasticsearch {
+            "\n      elasticsearch:\n        condition: service_healthy"
+        } else {
+            ""
+        };
+        let es_service = if with_elasticsearch {
+            format!(
+                r#"
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    container_name: {clean_app}_es
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9200:9200"
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      ELASTIC_PASSWORD: ${{ELASTICSEARCH_PASSWORD:?Set ELASTICSEARCH_PASSWORD in .env}}
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -u elastic:\"$$ELASTIC_PASSWORD\" http://127.0.0.1:9200/_cluster/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+"#
+            )
+        } else {
+            String::new()
+        };
+        let es_vol = if with_elasticsearch { "\n  esdata:" } else { "" };
 
         let compose_content = format!(
             r#"# Compatible with Kiri (`kiri compose up -d` -> https://{clean_app}_web.kiri.local) & Docker Compose
@@ -435,13 +486,13 @@ services:
       APP_PORT: 8000
       CORS_ALLOWED_ORIGINS: https://{clean_app}_web.kiri.local,https://*.kiri.local,http://localhost:8000
       DATABASE_URL: postgres://${{POSTGRES_USER:-postgres}}:${{POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@postgres:5432/${{POSTGRES_DB:-{clean_app}}}{replica_env}
-      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}
+      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}{es_env}
       RUST_LOG: info
     depends_on:
       postgres:
         condition: service_healthy{replica_depends}
       redis:
-        condition: service_healthy{ch_depends}
+        condition: service_healthy{ch_depends}{es_depends}
 
   worker:
     build:
@@ -453,13 +504,13 @@ services:
     environment:
       APP_ENV: production
       DATABASE_URL: postgres://${{POSTGRES_USER:-postgres}}:${{POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@postgres:5432/${{POSTGRES_DB:-{clean_app}}}
-      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}
+      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}{es_env}
       RUST_LOG: info
     depends_on:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_healthy{ch_depends}
+        condition: service_healthy{ch_depends}{es_depends}
 
   postgres:
     image: postgres:16-alpine
@@ -495,20 +546,21 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-{ch_service}
+{ch_service}{es_service}
 volumes:
   pgdata:{replica_vol}
-  redisdata:{ch_vol}
+  redisdata:{ch_vol}{es_vol}
 "#
         );
         fs::write(&compose_path, compose_content)
             .with_context(|| format!("Failed to write {:?}", compose_path))?;
-        if ensure_compose_env_secrets(root, with_clickhouse)? {
+        if ensure_compose_env_secrets(root, with_clickhouse, with_elasticsearch)? {
             println!("\x1b[1;32m✓ Generated strong random secrets in .env\x1b[0m");
         }
-        println!("\x1b[1;32m✓ Created compose.yml (App, Worker, PostgreSQL{}, Redis{})\x1b[0m",
+        println!("\x1b[1;32m✓ Created compose.yml (App, Worker, PostgreSQL{}, Redis{}{})\x1b[0m",
             if with_replica { " Primary + Replica" } else { "" },
             if with_clickhouse { ", ClickHouse" } else { "" },
+            if with_elasticsearch { ", Elasticsearch" } else { "" },
         );
     }
 
@@ -600,7 +652,7 @@ mod tests {
     #[test]
     fn test_init_docker_generates_all_files() {
         let dir = tempdir().unwrap();
-        init_docker(dir.path(), "my_app", false, false, false).unwrap();
+        init_docker(dir.path(), "my_app", false, false, false, false).unwrap();
 
         assert!(dir.path().join("Dockerfile").exists());
         assert!(dir.path().join("compose.yml").exists());
