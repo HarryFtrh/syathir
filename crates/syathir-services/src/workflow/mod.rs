@@ -91,6 +91,107 @@ impl WorkflowStore for MemoryWorkflowStore {
     }
 }
 
+#[cfg(feature = "database-queue")]
+pub const DEFAULT_WORKFLOW_TABLE: &str = "syathir_workflows";
+
+#[cfg(feature = "database-queue")]
+#[derive(Clone)]
+pub struct DatabaseWorkflowStore {
+    db: syathir_orm::Db,
+    table: String,
+}
+
+#[cfg(feature = "database-queue")]
+impl DatabaseWorkflowStore {
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self {
+            db: db.clone(),
+            table: DEFAULT_WORKFLOW_TABLE.to_string(),
+        }
+    }
+
+    pub fn with_table(mut self, table: impl Into<String>) -> Result<Self> {
+        let t = table.into();
+        syathir_orm::validate_sql_ident(&t)
+            .map_err(|e| SyathirError::Validation(format!("Invalid workflow table: {e}")))?;
+        self.table = t;
+        Ok(self)
+    }
+
+    pub async fn ensure_table(&self) -> Result<()> {
+        use syathir_orm::SqlExt;
+        let sql = format!(
+            "CREATE TABLE IF NOT EXISTS {} (\
+                id VARCHAR(191) PRIMARY KEY, \
+                name VARCHAR(191) NOT NULL, \
+                state_json TEXT NOT NULL, \
+                updated_at BIGINT NOT NULL\
+            )",
+            self.table
+        );
+        self.db
+            .exec(&sql, syathir_orm::params![])
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "database-queue")]
+#[async_trait]
+impl WorkflowStore for DatabaseWorkflowStore {
+    async fn load(&self, id: &str) -> Result<Option<WorkflowState>> {
+        use syathir_orm::SqlExt;
+        let sql = format!("SELECT state_json FROM {} WHERE id = $1", self.table);
+        let raw = self
+            .db
+            .query_str(&sql, "state_json", syathir_orm::params![id.to_string()])
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        match raw {
+            Some(json_str) => {
+                let st: WorkflowState = serde_json::from_str(&json_str).map_err(|e| {
+                    SyathirError::Internal(format!("Workflow state decode failed: {e}"))
+                })?;
+                Ok(Some(st))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn save(&self, state: &WorkflowState) -> Result<()> {
+        use syathir_orm::SqlExt;
+        let encoded = serde_json::to_string(state)
+            .map_err(|e| SyathirError::Internal(format!("Workflow state encode failed: {e}")))?;
+        let now_ms = syathir_core::current_timestamp_ms() as i64;
+        let sql = format!(
+            "INSERT INTO {} (id, name, state_json, updated_at) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, state_json = EXCLUDED.state_json, updated_at = EXCLUDED.updated_at",
+            self.table
+        );
+        self.db
+            .exec(
+                &sql,
+                syathir_orm::params![state.id.clone(), state.name.clone(), encoded, now_ms],
+            )
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn deliver_signal(&self, id: &str, signal: &str, payload: Value) -> Result<bool> {
+        let Some(mut state) = self.load(id).await? else {
+            return Ok(false);
+        };
+        state.signals.insert(signal.to_string(), payload);
+        if matches!(&state.status, WorkflowStatus::WaitingSignal(s) if s == signal) {
+            state.status = WorkflowStatus::Running;
+        }
+        self.save(&state).await?;
+        Ok(true)
+    }
+}
+
 #[derive(Clone)]
 pub struct WorkflowContext {
     store: Arc<dyn WorkflowStore>,
@@ -175,6 +276,11 @@ impl WorkflowRunner {
 
     pub fn memory() -> Self {
         Self::new(Arc::new(MemoryWorkflowStore::new()))
+    }
+
+    #[cfg(feature = "database-queue")]
+    pub fn database(db: &syathir_orm::Db) -> Self {
+        Self::new(Arc::new(DatabaseWorkflowStore::from_db(db)))
     }
 
     pub async fn state(&self, id: &str) -> Result<Option<WorkflowState>> {
@@ -337,5 +443,60 @@ mod tests {
         );
         assert_eq!(step1_runs.load(Ordering::SeqCst), 1);
         assert_eq!(step2_runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(feature = "database-queue")]
+    #[tokio::test]
+    async fn database_workflow_store_persists_across_runner_restarts() {
+        let db = syathir_orm::Db::sqlite("sqlite::memory:").await.unwrap();
+        let store = DatabaseWorkflowStore::from_db(&db);
+        store.ensure_table().await.unwrap();
+
+        let runner1 = WorkflowRunner::database(&db);
+        let s1 = Arc::new(AtomicUsize::new(0));
+        let s1_a = s1.clone();
+        let first: WorkflowOutcome<String> = runner1
+            .run("wf-db-1", "invoice_approval", |ctx| async move {
+                let code: String = ctx
+                    .step("prepare", || async move {
+                        s1_a.fetch_add(1, Ordering::SeqCst);
+                        Ok("INV-99".to_string())
+                    })
+                    .await?;
+                let Some(sig) = ctx.wait_for_signal::<Value>("approved").await? else {
+                    return Ok(ctx.suspended("approved").await);
+                };
+                Ok(WorkflowOutcome::Completed(format!("{code}:{}", sig["by"].as_str().unwrap_or(""))))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            first,
+            WorkflowOutcome::Suspended {
+                workflow_id: "wf-db-1".into(),
+                signal: "approved".into(),
+            }
+        );
+
+        let runner2 = WorkflowRunner::database(&db);
+        assert!(runner2.signal("wf-db-1", "approved", json!({ "by": "DIRECTOR" })).await.unwrap());
+        let s1_b = s1.clone();
+        let second: WorkflowOutcome<String> = runner2
+            .run("wf-db-1", "invoice_approval", |ctx| async move {
+                let code: String = ctx
+                    .step("prepare", || async move {
+                        s1_b.fetch_add(1, Ordering::SeqCst);
+                        Ok("INV-99".to_string())
+                    })
+                    .await?;
+                let Some(sig) = ctx.wait_for_signal::<Value>("approved").await? else {
+                    return Ok(ctx.suspended("approved").await);
+                };
+                Ok(WorkflowOutcome::Completed(format!("{code}:{}", sig["by"].as_str().unwrap_or(""))))
+            })
+            .await
+            .unwrap();
+        assert_eq!(second, WorkflowOutcome::Completed("INV-99:DIRECTOR".into()));
+        assert_eq!(s1.load(Ordering::SeqCst), 1);
     }
 }

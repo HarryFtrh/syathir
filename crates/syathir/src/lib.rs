@@ -663,6 +663,8 @@ pub mod prelude {
         Queue, QueueStats, SupervisorRegistry, ThrottlesExceptions, WithoutOverlapping, Worker,
         WorkerPoolConfig, WorkerSupervisor,
     };
+    #[cfg(all(feature = "queue", feature = "database-queue"))]
+    pub use syathir_services::workflow::{DatabaseWorkflowStore, DEFAULT_WORKFLOW_TABLE};
     #[cfg(feature = "queue")]
     pub use syathir_services::workflow::{
         MemoryWorkflowStore, WorkflowContext, WorkflowOutcome, WorkflowRunner, WorkflowState,

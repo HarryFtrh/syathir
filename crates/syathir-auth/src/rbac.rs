@@ -113,6 +113,43 @@ impl DatabaseRbacStore {
         Self { db: db.clone() }
     }
 
+    pub async fn ensure_tables(&self) -> syathir_core::Result<()> {
+        let id_col = match self.db.backend() {
+            syathir_orm::Backend::Postgres => "BIGSERIAL PRIMARY KEY",
+            syathir_orm::Backend::MySql => "BIGINT AUTO_INCREMENT PRIMARY KEY",
+            syathir_orm::Backend::Sqlite => "INTEGER PRIMARY KEY AUTOINCREMENT",
+        };
+        let roles_sql = format!(
+            "CREATE TABLE IF NOT EXISTS roles (\
+                id {id_col}, \
+                code VARCHAR(64) NOT NULL UNIQUE, \
+                name VARCHAR(120) NOT NULL, \
+                description TEXT, \
+                is_system BOOLEAN NOT NULL DEFAULT FALSE\
+            )"
+        );
+        let perms_sql = format!(
+            "CREATE TABLE IF NOT EXISTS permissions (\
+                id {id_col}, \
+                code VARCHAR(120) NOT NULL UNIQUE, \
+                module VARCHAR(80) NOT NULL DEFAULT 'general', \
+                description TEXT\
+            )"
+        );
+        let rp_sql = "CREATE TABLE IF NOT EXISTS role_permissions (\
+                role_id BIGINT NOT NULL, \
+                permission_id BIGINT NOT NULL, \
+                PRIMARY KEY (role_id, permission_id)\
+            )";
+        for sql in [roles_sql.as_str(), perms_sql.as_str(), rp_sql] {
+            self.db
+                .exec(sql, syathir_orm::params![])
+                .await
+                .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        }
+        Ok(())
+    }
+
     pub async fn role_code_by_id(&self, role_id: i64) -> syathir_core::Result<Option<String>> {
         self.db
             .query_str("SELECT code FROM roles WHERE id = $1", "code", syathir_orm::params![role_id])
@@ -188,12 +225,12 @@ impl DatabaseRbacStore {
     }
 
     pub async fn seed_permissions(&self, defs: &[(&str, &str, &str)]) -> syathir_core::Result<()> {
-        for (code, group_name, description) in defs {
+        for (code, module, description) in defs {
             let _ = self
                 .db
                 .exec(
-                    "INSERT INTO permissions (code, group_name, description) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING",
-                    syathir_orm::params![(*code).to_string(), (*group_name).to_string(), (*description).to_string()],
+                    "INSERT INTO permissions (code, module, description) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING",
+                    syathir_orm::params![(*code).to_string(), (*module).to_string(), (*description).to_string()],
                 )
                 .await;
         }
