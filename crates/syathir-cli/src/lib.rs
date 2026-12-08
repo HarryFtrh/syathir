@@ -25,6 +25,7 @@ use cli::*;
 use commands::generators::*;
 use commands::queue_ops::*;
 use commands::runtime::*;
+use commands::schema_ops::*;
 pub(crate) use scaffold::new_app;
 
 pub fn run() -> Result<()> {
