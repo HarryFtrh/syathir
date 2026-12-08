@@ -230,6 +230,15 @@ fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
                 report.errors.push(format!(
                     "Module `{mod_name}` is missing an entrypoint `mod.rs`"
                 ));
+            } else if let Ok(mod_src) = fs::read_to_string(&mod_file) {
+                for line in mod_src.lines() {
+                    let trimmed = line.trim();
+                    if trimmed == "pub mod model;" || trimmed == "pub mod handlers;" {
+                        report.warnings.push(format!(
+                            "Module `{mod_name}` exposes `{trimmed}` publicly — keep internals private and re-export only through `pub mod api;`"
+                        ));
+                    }
+                }
             }
             graph.entry(mod_name.clone()).or_default();
 

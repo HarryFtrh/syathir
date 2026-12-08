@@ -574,8 +574,14 @@ import '../css/app.css';
 
 createInertiaApp({
   resolve: name => {
-    const pages = import.meta.glob('./Pages/**/*.svelte', { eager: true });
-    return pages[`./Pages/${name}.svelte`];
+    const modulePages = import.meta.glob('../../src/modules/*/pages/**/*.svelte', { eager: true });
+    const globalPages = import.meta.glob('./Pages/**/*.svelte', { eager: true });
+    const [mod, ...rest] = name.split('/');
+    if (rest.length > 0) {
+      const modKey = `../../src/modules/${mod.toLowerCase()}/pages/${rest.join('/')}.svelte`;
+      if (modulePages[modKey]) return modulePages[modKey];
+    }
+    return globalPages[`./Pages/${name}.svelte`];
   },
   setup({ el, App, props }) {
     mount(App, { target: el, props });
@@ -805,8 +811,14 @@ import '../css/app.css';
 
 createInertiaApp({
   resolve: (name) => {
-    const pages = import.meta.glob('./Pages/**/*.tsx', { eager: true });
-    return pages[`./Pages/${name}.tsx`];
+    const modulePages = import.meta.glob('../../src/modules/*/pages/**/*.tsx', { eager: true });
+    const globalPages = import.meta.glob('./Pages/**/*.tsx', { eager: true });
+    const [mod, ...rest] = name.split('/');
+    if (rest.length > 0) {
+      const modKey = `../../src/modules/${mod.toLowerCase()}/pages/${rest.join('/')}.tsx`;
+      if (modulePages[modKey]) return modulePages[modKey];
+    }
+    return globalPages[`./Pages/${name}.tsx`];
   },
   setup({ el, App, props }) {
     createRoot(el).render(<App {...props} />);
@@ -953,8 +965,14 @@ import '../css/app.css';
 
 createInertiaApp({
   resolve: name => {
-    const pages = import.meta.glob('./Pages/**/*.vue', { eager: true });
-    return pages[`./Pages/${name}.vue`];
+    const modulePages = import.meta.glob('../../src/modules/*/pages/**/*.vue', { eager: true });
+    const globalPages = import.meta.glob('./Pages/**/*.vue', { eager: true });
+    const [mod, ...rest] = name.split('/');
+    if (rest.length > 0) {
+      const modKey = `../../src/modules/${mod.toLowerCase()}/pages/${rest.join('/')}.vue`;
+      if (modulePages[modKey]) return modulePages[modKey];
+    }
+    return globalPages[`./Pages/${name}.vue`];
   },
   setup({ el, App, props, plugin }) {
     createApp({ render: () => h(App, props) })

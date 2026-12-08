@@ -1083,9 +1083,23 @@ impl Seeder for {type_name} {{
     Ok(())
 }
 
+fn detect_inertia_frontend(root: &Path) -> Option<&'static str> {
+    let pkg = fs::read_to_string(root.join("package.json")).ok()?;
+    if pkg.contains("@inertiajs/vue3") {
+        Some("vue")
+    } else if pkg.contains("@inertiajs/svelte") {
+        Some("svelte")
+    } else if pkg.contains("@inertiajs/react") {
+        Some("react")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn add_module(name: &str, root: &Path) -> Result<()> {
     let slug = to_snake(name);
-    let type_name = format!("{}Module", to_pascal(&slug));
+    let pascal = to_pascal(&slug);
+    let type_name = format!("{pascal}Module");
     let mod_dir = root.join("src/modules").join(&slug);
     if mod_dir.exists() {
         bail!("already exists: {}", mod_dir.display());
@@ -1095,31 +1109,18 @@ pub(crate) fn add_module(name: &str, root: &Path) -> Result<()> {
     fs::write(
         mod_dir.join("mod.rs"),
         format!(
-            r#"//! `{slug}` bounded context — modular monolith boundary.
-
-mod domain;
-mod routes;
-
-pub mod api;
+            r#"pub mod api;
+mod handlers;
+mod model;
 
 use syathir::prelude::*;
 
-pub struct {type_name};
-
-impl Module for {type_name} {{
-    fn name(&self) -> &'static str {{
-        "{slug}"
-    }}
-
-    fn prefix(&self) -> &'static str {{
-        "/{slug}"
-    }}
-
-    fn routes(&self) -> Router {{
-        routes::router()
-    }}
-
-}}
+define_module!(
+    {type_name},
+    "{slug}",
+    "/{slug}",
+    Router::new().route("/", get(handlers::index))
+);
 "#
         ),
     )?;
@@ -1127,50 +1128,115 @@ impl Module for {type_name} {{
     fs::write(
         mod_dir.join("api.rs"),
         format!(
-            r#"//! Public API of `{slug}`.
-
-use super::domain;
+            r#"use super::model::{pascal}Summary;
 use syathir::core::Result;
 
-pub async fn ping() -> Result<&'static str> {{
-    Ok(domain::ping_message())
+pub async fn status() -> Result<{pascal}Summary> {{
+    Ok({pascal}Summary {{
+        module: "{slug}".to_string(),
+        status: "ok".to_string(),
+    }})
 }}
 "#
         ),
     )?;
 
     fs::write(
-        mod_dir.join("domain.rs"),
+        mod_dir.join("model.rs"),
         format!(
-            r#"//! `{slug}` domain — `pub(crate)` only. Do not import from other modules.
+            r#"use serde::Serialize;
 
-pub(crate) fn ping_message() -> &'static str {{
-    "{slug} ok"
+#[derive(Debug, Clone, Serialize)]
+pub struct {pascal}Summary {{
+    pub module: String,
+    pub status: String,
 }}
 "#
         ),
     )?;
 
     fs::write(
-        mod_dir.join("routes.rs"),
+        mod_dir.join("handlers.rs"),
         format!(
-            r#"//! HTTP routes owned by `{slug}`.
+            r#"use syathir::prelude::*;
 
-use syathir::prelude::*;
+use super::model::{pascal}Summary;
 
-pub(crate) fn router() -> Router {{
-    Router::new().route("/", get(index))
-}}
-
-pub(crate) async fn index() -> Json<serde_json::Value> {{
-    Json(serde_json::json!({{
-        "module": "{slug}",
-        "message": "mounted in modular monolith"
-    }}))
+pub(super) async fn index() -> ApiResult<{pascal}Summary> {{
+    ok({pascal}Summary {{
+        module: "{slug}".to_string(),
+        status: "ok".to_string(),
+    }})
 }}
 "#
         ),
     )?;
+
+    if let Some(frontend) = detect_inertia_frontend(root) {
+        let pages_dir = mod_dir.join("pages");
+        fs::create_dir_all(&pages_dir)?;
+        match frontend {
+            "vue" => {
+                fs::write(
+                    pages_dir.join("Index.vue"),
+                    format!(
+                        r#"<script setup>
+import {{ Head }} from '@inertiajs/vue3';
+
+defineProps({{
+  module: {{ type: String, default: '{slug}' }},
+}});
+</script>
+
+<template>
+  <Head title="{pascal}" />
+  <main class="p-6">
+    <h1 class="text-2xl font-semibold">{pascal}</h1>
+  </main>
+</template>
+"#
+                    ),
+                )?;
+            }
+            "svelte" => {
+                fs::write(
+                    pages_dir.join("Index.svelte"),
+                    format!(
+                        r#"<script>
+  let {{ module = '{slug}' }} = $props();
+</script>
+
+<main class="p-6">
+  <h1 class="text-2xl font-semibold">{pascal} ({{module}})</h1>
+</main>
+"#
+                    ),
+                )?;
+            }
+            "react" => {
+                fs::write(
+                    pages_dir.join("Index.tsx"),
+                    format!(
+                        r#"import React from 'react';
+import {{ Head }} from '@inertiajs/react';
+
+export default function Index() {{
+  return (
+    <>
+      <Head title="{pascal}" />
+      <main className="p-6">
+        <h1 className="text-2xl font-semibold">{pascal}</h1>
+      </main>
+    </>
+  );
+}}
+"#
+                    ),
+                )?;
+            }
+            _ => {}
+        }
+    }
 
     let modules_mod = root.join("src/modules/mod.rs");
     if !modules_mod.exists() {

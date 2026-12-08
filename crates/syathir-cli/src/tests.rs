@@ -492,3 +492,31 @@ fn test_space_separated_native_cli_subcommands() {
         Commands::Backup { action } if matches!(*action, BackupCmd::Run { keep: 14, .. })
     ));
 }
+
+#[test]
+fn test_add_module_vertical_slice_standard_api_and_inertia() {
+    let dir = tempfile::tempdir().unwrap();
+
+    scaffold::new_app("api_mod_app", dir.path(), "api", "none").unwrap();
+    let api_root = dir.path().join("api_mod_app");
+    add_module("Sales", &api_root).unwrap();
+    assert!(api_root.join("src/modules/sales/mod.rs").exists());
+    assert!(api_root.join("src/modules/sales/api.rs").exists());
+    assert!(api_root.join("src/modules/sales/model.rs").exists());
+    assert!(api_root.join("src/modules/sales/handlers.rs").exists());
+    assert!(!api_root.join("src/modules/sales/pages").exists());
+    let api_mod_rs = fs::read_to_string(api_root.join("src/modules/sales/mod.rs")).unwrap();
+    assert!(api_mod_rs.contains("define_module!"));
+    assert!(api_mod_rs.contains("pub mod api;"));
+
+    scaffold::new_app("vue_mod_app", dir.path(), "vue", "none").unwrap();
+    let vue_root = dir.path().join("vue_mod_app");
+    add_module("Billing", &vue_root).unwrap();
+    assert!(vue_root.join("src/modules/billing/mod.rs").exists());
+    assert!(vue_root.join("src/modules/billing/api.rs").exists());
+    assert!(vue_root.join("src/modules/billing/model.rs").exists());
+    assert!(vue_root.join("src/modules/billing/handlers.rs").exists());
+    assert!(vue_root.join("src/modules/billing/pages/Index.vue").exists());
+    let vue_entry = fs::read_to_string(vue_root.join("resources/js/app.js")).unwrap();
+    assert!(vue_entry.contains("../../src/modules/*/pages/**/*.vue"));
+}

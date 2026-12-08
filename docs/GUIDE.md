@@ -1078,10 +1078,26 @@ let outcome = runner
     .await?;
 ```
 
-### 8. Aturan Emas Arsitektur
-1. **Batasan Modul**: Komunikasi antar modul hanya boleh melalui batas publik modul (`api.rs` / `contract.rs`) — jangan pernah mengimpor struct domain internal lintas modul.
-2. **Modul Tanpa Field State**: Jangan menyimpan `db`/`cache`/`event_bus` di dalam struct Module — gunakan `app.require::<T>()` di dalam `register()`.
-3. **Aplikasi Referensi**: Pelajari `examples/sample_app` untuk contoh implementasi produksi berskala penuh.
+### 8. Standar Struktur Modular Monolith (Vertical Slice)
+Syathir menerapkan standar resmi **vertical-slice modular monolith** untuk semua modul di `src/modules/<modul>/` (otomatis dibuat oleh `syathir add module <Nama>` dan diverifikasi oleh `syathir check`):
+
+```text
+src/modules/
+  mod.rs              # Daftar bounded context (`pub mod <modul>;`)
+  <modul>/
+    mod.rs            # Tipis: `pub mod api;`, private `mod model;` / `mod handlers;`, + `define_module!`
+    api.rs            # Satu-satunya pintu publik lintas modul (`crate::modules::<lain>::api::*`)
+    model.rs          # Struct Row (`FromQueryResult`), Payload (`Validate`), & DTO internal (private)
+    handlers.rs       # HTTP handlers & logika domain (boleh dipecah per sub-fitur: `orders.rs`, `invoices.rs`, dll.)
+    pages/            # Khusus app Inertia (Vue/Svelte/React): view co-located, otomatis di-resolve Vite sebelum `resources/js/Pages/`
+```
+
+**Aturan Emas Arsitektur (`syathir check`):**
+1. **Batasan Modul (`::api::`)**: Komunikasi antar modul wajib melalui `crate::modules::<target>::api::*` — import langsung ke internal modul ditolak otomatis oleh `syathir check`.
+2. **Enkapsulasi Internal**: `model.rs` dan file handler harus tetap private (`mod model;`, bukan `pub mod model;`).
+3. **0 Circular Dependency**: Dependency graph antar modul wajib asiklik (DAG), dicek otomatis oleh `syathir check`.
+4. **Modul Tanpa Field State**: Jangan menyimpan `db`/`cache`/`event_bus` di dalam struct Module — gunakan `app.require::<T>()` di dalam `register()`.
+5. **Aplikasi Referensi**: Pelajari `examples/sample_app` untuk contoh implementasi produksi berskala penuh.
 
 ### 9. Tiering Cargo Features (`api-slim`, `default`, `full`)
 Secara default (`syathir = "2.3"`), seluruh fitur inti framework sudah aktif dengan driver lokal/in-memory dan SQLite/PostgreSQL tanpa menarik SDK cloud eksternal yang berat (`rust-s3`, `lettre`, `redis`). Untuk compile paling ringan dan bebas `reqwest`/TLS, gunakan preset `api-slim` (`default-features = false, features = ["api-slim"]`). Anda dapat mengaktifkan driver eksternal sesuai kebutuhan:
