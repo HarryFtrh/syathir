@@ -200,7 +200,12 @@ pub fn run_kiri_k8s(root: &Path, action: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn init_docker(root: &Path, app_name: &str, force: bool) -> Result<()> {
+pub fn init_docker(
+    root: &Path,
+    app_name: &str,
+    force: bool,
+    with_replica: bool,
+) -> Result<()> {
     let clean_app = app_name.replace('-', "_");
 
     let dockerfile_path = root.join("Dockerfile");
@@ -262,6 +267,62 @@ ENTRYPOINT ["/usr/local/bin/app"]
     if compose_path.exists() && !force {
         println!("\x1b[33m! compose.yml already exists. Use --force to overwrite.\x1b[0m");
     } else {
+        let replica_env = if with_replica {
+            format!(
+                "\n      DATABASE_REPLICA_URL: postgres://postgres:postgres@postgres_replica:5432/{clean_app}"
+            )
+        } else {
+            String::new()
+        };
+        let replica_depends = if with_replica {
+            "\n      postgres_replica:\n        condition: service_healthy"
+        } else {
+            ""
+        };
+        let primary_cmd = if with_replica {
+            "\n    command: [\"postgres\", \"-c\", \"wal_level=replica\", \"-c\", \"max_wal_senders=10\", \"-c\", \"hot_standby=on\"]"
+        } else {
+            ""
+        };
+        let replica_service = if with_replica {
+            format!(
+                r#"
+  postgres_replica:
+    image: postgres:16-alpine
+    container_name: {clean_app}_db_replica
+    restart: unless-stopped
+    ports:
+      - "5433:5432"
+    environment:
+      PGPASSWORD: postgres
+    entrypoint:
+      - sh
+      - -c
+      - |
+        if [ ! -s /var/lib/postgresql/data/PG_VERSION ]; then
+          rm -rf /var/lib/postgresql/data/*
+          until pg_isready -h postgres -U postgres; do sleep 1; done
+          pg_basebackup -h postgres -U postgres -D /var/lib/postgresql/data -Fp -Xs -R
+          chmod 700 /var/lib/postgresql/data
+        fi
+        exec docker-entrypoint.sh postgres -c hot_standby=on
+    volumes:
+      - pgreplica:/var/lib/postgresql/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+"#
+            )
+        } else {
+            String::new()
+        };
+        let replica_vol = if with_replica { "\n  pgreplica:" } else { "" };
+
         let compose_content = format!(
             r#"# Compatible with Kiri (`kiri compose up -d` -> https://{clean_app}_web.kiri.local) & Docker Compose
 services:
@@ -277,12 +338,12 @@ services:
       APP_ENV: production
       APP_PORT: 8000
       CORS_ALLOWED_ORIGINS: https://{clean_app}_web.kiri.local,https://*.kiri.local,http://localhost:8000
-      DATABASE_URL: postgres://postgres:postgres@postgres:5432/{clean_app}
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/{clean_app}{replica_env}
       REDIS_URL: redis://redis:6379/0
       RUST_LOG: info
     depends_on:
       postgres:
-        condition: service_healthy
+        condition: service_healthy{replica_depends}
       redis:
         condition: service_healthy
 
@@ -307,7 +368,7 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: {clean_app}_db
-    restart: unless-stopped
+    restart: unless-stopped{primary_cmd}
     ports:
       - "5432:5432"
     environment:
@@ -321,7 +382,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-
+{replica_service}
   redis:
     image: redis:7-alpine
     container_name: {clean_app}_redis
@@ -337,13 +398,17 @@ services:
       retries: 5
 
 volumes:
-  pgdata:
+  pgdata:{replica_vol}
   redisdata:
 "#
         );
         fs::write(&compose_path, compose_content)
             .with_context(|| format!("Failed to write {:?}", compose_path))?;
-        println!("\x1b[1;32m✓ Created compose.yml (App, Worker, PostgreSQL, Redis)\x1b[0m");
+        if with_replica {
+            println!("\x1b[1;32m✓ Created compose.yml (App, Worker, PostgreSQL Primary + Read Replica, Redis)\x1b[0m");
+        } else {
+            println!("\x1b[1;32m✓ Created compose.yml (App, Worker, PostgreSQL, Redis)\x1b[0m");
+        }
     }
 
     let dockerignore_path = root.join(".dockerignore");
@@ -434,7 +499,7 @@ mod tests {
     #[test]
     fn test_init_docker_generates_all_files() {
         let dir = tempdir().unwrap();
-        init_docker(dir.path(), "my_app", false).unwrap();
+        init_docker(dir.path(), "my_app", false, false).unwrap();
 
         assert!(dir.path().join("Dockerfile").exists());
         assert!(dir.path().join("compose.yml").exists());

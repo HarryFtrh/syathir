@@ -7,7 +7,7 @@ use syathir_http::App;
 use syathir_auth::{auth_router, bearer_auth, Auth};
 
 #[cfg(feature = "orm")]
-use syathir_orm::Db;
+use syathir_orm::{Db, ReplicatedDb};
 
 #[cfg(feature = "inertia")]
 use syathir_http::inertia::InertiaConfig;
@@ -181,9 +181,15 @@ impl AppBootExt for App {
                         sqlx_logging: config.database.sqlx_logging,
                         ..Default::default()
                     };
-                    let db = syathir_orm::Db::connect_with_options(db_url, db_opts).await?;
-                    app = app.with_database(db.clone());
-                    Some(db)
+                    let replicated = syathir_orm::ReplicatedDb::connect_with(
+                        db_url,
+                        config.database.read_replica_url.as_deref(),
+                        db_opts,
+                    )
+                    .await?;
+                    let primary = replicated.write().clone();
+                    app = app.with_replicated_database(replicated);
+                    Some(primary)
                 } else {
                     None
                 }

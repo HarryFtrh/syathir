@@ -488,6 +488,7 @@ macro_rules! impl_sql_ext {
 }
 
 impl_sql_ext!(Db, s => &s.conn);
+impl_sql_ext!(crate::replicated::ReplicatedDb, s => s);
 impl_sql_ext!(Tx, s => &s.0);
 impl_sql_ext!(DatabaseConnection, s => s);
 impl_sql_ext!(DatabaseTransaction, s => s);

@@ -48,14 +48,22 @@ impl AppAuthExt for App {
 pub trait AppDatabaseExt {
 
     fn with_database(self, db: Db) -> Self;
+
+    fn with_replicated_database(self, db: ReplicatedDb) -> Self;
 }
 
 #[cfg(feature = "orm")]
 impl AppDatabaseExt for App {
     fn with_database(self, db: Db) -> Self {
+        self.with_replicated_database(ReplicatedDb::new(db, None))
+    }
+
+    fn with_replicated_database(self, db: ReplicatedDb) -> Self {
+        let primary = db.write().clone();
         let db_for_probe = db.clone();
         let config_is_prod = self.app_config().server.env.is_production();
-        self.set_service(db.clone())
+        self.set_service(primary.clone())
+            .with_extension(primary)
             .with_extension(db)
             .with_readiness_probe(move || {
                 let db = db_for_probe.clone();

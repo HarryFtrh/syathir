@@ -329,15 +329,20 @@ pub struct DatabaseConfig {
     pub sqlx_logging: bool,
 }
 
+fn resolve_replica_url_from_env() -> Option<String> {
+    env::var("DATABASE_REPLICA_URL")
+        .or_else(|_| env::var("DATABASE_READ_URL"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
             url: env::var("DATABASE_URL")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
-            read_replica_url: env::var("DATABASE_READ_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty()),
+            read_replica_url: resolve_replica_url_from_env(),
             max_connections: env_parse("DB_MAX_CONNECTIONS", DEFAULT_DB_MAX_CONNECTIONS)
                 .unwrap_or(DEFAULT_DB_MAX_CONNECTIONS),
             min_connections: env_parse("DB_MIN_CONNECTIONS", DEFAULT_DB_MIN_CONNECTIONS)
@@ -707,9 +712,7 @@ impl AppConfig {
             url: env::var("DATABASE_URL")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
-            read_replica_url: env::var("DATABASE_READ_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty()),
+            read_replica_url: resolve_replica_url_from_env(),
             max_connections: env_parse("DB_MAX_CONNECTIONS", DEFAULT_DB_MAX_CONNECTIONS)?,
             min_connections: env_parse("DB_MIN_CONNECTIONS", DEFAULT_DB_MIN_CONNECTIONS)?,
             connect_timeout_secs: env_parse("DB_CONNECT_TIMEOUT", DEFAULT_DB_CONNECT_TIMEOUT_SECS)?,

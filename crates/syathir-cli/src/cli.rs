@@ -41,6 +41,9 @@ pub(crate) enum Commands {
 
         #[arg(long, short)]
         force: bool,
+
+        #[arg(long)]
+        replica: bool,
     },
 
     #[command(name = "kiri", visible_alias = "container")]
@@ -1095,6 +1098,9 @@ pub(crate) enum KiriAction {
 
         #[arg(long, short)]
         force: bool,
+
+        #[arg(long)]
+        replica: bool,
     },
 
     Up {

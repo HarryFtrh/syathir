@@ -13,6 +13,27 @@ pub struct ReplicatedDb {
     pub(crate) sticky_primary: Arc<AtomicBool>,
 }
 
+#[cfg(feature = "http")]
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ReplicatedDb {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        if let Some(replicated) = parts.extensions.get::<ReplicatedDb>() {
+            return Ok(replicated.scoped());
+        }
+        if let Some(db) = parts.extensions.get::<Db>() {
+            return Ok(ReplicatedDb::new(db.clone(), None));
+        }
+        Err((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "ReplicatedDb extension missing — call app.with_replicated_database(db) or App::boot()",
+        ))
+    }
+}
+
 impl ReplicatedDb {
 
     pub fn new(primary: Db, replica: Option<Db>) -> Self {
@@ -25,6 +46,18 @@ impl ReplicatedDb {
 
     pub async fn connect(primary_url: &str, replica_url: Option<&str>) -> Result<Self> {
         Self::connect_with(primary_url, replica_url, DbOptions::default()).await
+    }
+
+    pub async fn from_env() -> Result<Self> {
+        let primary_url = std::env::var("DATABASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| syathir_core::SyathirError::Config("DATABASE_URL is not set".into()))?;
+        let replica_url = std::env::var("DATABASE_REPLICA_URL")
+            .or_else(|_| std::env::var("DATABASE_READ_URL"))
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        Self::connect(&primary_url, replica_url.as_deref()).await
     }
 
     pub async fn connect_with(
@@ -124,6 +157,48 @@ impl ReplicatedDb {
     {
         self.mark_written();
         self.primary.with_tenant_transaction(tenant_id, f).await
+    }
+
+    pub async fn begin(&self) -> Result<crate::Tx> {
+        self.mark_written();
+        self.primary.begin().await
+    }
+
+    pub async fn fetch_all_as<T: crate::driver::FromQueryResult + Send>(
+        &self,
+        sql: &str,
+        params: Vec<crate::Value>,
+    ) -> Result<Vec<T>> {
+        crate::SqlExt::fetch_all(self, sql, params).await
+    }
+
+    pub async fn fetch_one_as<T: crate::driver::FromQueryResult + Send>(
+        &self,
+        sql: &str,
+        params: Vec<crate::Value>,
+    ) -> Result<T> {
+        crate::SqlExt::fetch_one(self, sql, params).await
+    }
+
+    pub async fn fetch_opt_as<T: crate::driver::FromQueryResult + Send>(
+        &self,
+        sql: &str,
+        params: Vec<crate::Value>,
+    ) -> Result<Option<T>> {
+        crate::SqlExt::fetch_optional(self, sql, params).await
+    }
+
+    pub async fn run_tx<T, E, F>(&self, f: F) -> std::result::Result<T, E>
+    where
+        E: From<syathir_core::SyathirError>,
+        F: for<'c> FnOnce(
+            &'c crate::Tx,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = std::result::Result<T, E>> + Send + 'c>,
+        >,
+    {
+        self.mark_written();
+        self.primary.run_tx(f).await
     }
 
     pub async fn with_scope_transaction<F, T>(

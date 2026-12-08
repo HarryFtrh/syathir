@@ -42,24 +42,33 @@ pub fn run() -> Result<()> {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(docs_server::start_docs_server(&host, port, &path))?;
         }
-        Commands::Docker { name, path, force } => {
+        Commands::Docker {
+            name,
+            path,
+            force,
+            replica,
+        } => {
             let app_name = name.unwrap_or_else(|| {
                 path.canonicalize()
                     .ok()
                     .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
                     .unwrap_or_else(|| "app".to_string())
             });
-            docker::init_docker(&path, &app_name, force)?;
+            docker::init_docker(&path, &app_name, force, replica)?;
         }
         Commands::Kiri { action, path } => match action.unwrap_or(KiriAction::Status) {
-            KiriAction::Init { name, force } => {
+            KiriAction::Init {
+                name,
+                force,
+                replica,
+            } => {
                 let app_name = name.unwrap_or_else(|| {
                     path.canonicalize()
                         .ok()
                         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
                         .unwrap_or_else(|| "app".to_string())
                 });
-                docker::init_docker(&path, &app_name, force)?;
+                docker::init_docker(&path, &app_name, force, replica)?;
             }
             KiriAction::Up {
                 foreground,
