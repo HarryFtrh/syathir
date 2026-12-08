@@ -98,6 +98,109 @@ impl RbacPolicy {
     }
 }
 
+#[cfg(feature = "database")]
+use syathir_orm::{RowExt, SqlExt};
+
+#[cfg(feature = "database")]
+#[derive(Clone)]
+pub struct DatabaseRbacStore {
+    db: syathir_orm::Db,
+}
+
+#[cfg(feature = "database")]
+impl DatabaseRbacStore {
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self { db: db.clone() }
+    }
+
+    pub async fn role_code_by_id(&self, role_id: i64) -> syathir_core::Result<Option<String>> {
+        self.db
+            .query_str("SELECT code FROM roles WHERE id = $1", "code", syathir_orm::params![role_id])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))
+    }
+
+    pub async fn role_code_by_user_id(&self, user_id: i64) -> syathir_core::Result<Option<String>> {
+        self.db
+            .query_str(
+                "SELECT r.code FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = $1",
+                "code",
+                syathir_orm::params![user_id],
+            )
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))
+    }
+
+    pub async fn load_role_permissions(&self, role_code: &str) -> syathir_core::Result<Vec<String>> {
+        let rows = self
+            .db
+            .query_all(
+                "SELECT p.code FROM role_permissions rp \
+                 JOIN roles r ON r.id = rp.role_id \
+                 JOIN permissions p ON p.id = rp.permission_id \
+                 WHERE r.code = $1 ORDER BY p.id ASC",
+                syathir_orm::params![role_code.to_string()],
+            )
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        Ok(rows.iter().filter_map(|r| r.str("code")).collect())
+    }
+
+    pub async fn get_role_permissions_by_id(&self, role_id: i64) -> syathir_core::Result<Vec<String>> {
+        let rows = self
+            .db
+            .query_all(
+                "SELECT p.code FROM role_permissions rp \
+                 JOIN permissions p ON p.id = rp.permission_id \
+                 WHERE rp.role_id = $1 ORDER BY p.id ASC",
+                syathir_orm::params![role_id],
+            )
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        Ok(rows.iter().filter_map(|r| r.str("code")).collect())
+    }
+
+    pub async fn set_role_permissions(&self, role_id: i64, codes: &[String]) -> syathir_core::Result<()> {
+        self.db
+            .exec("DELETE FROM role_permissions WHERE role_id = $1", syathir_orm::params![role_id])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+
+        for code in codes {
+            let _ = self
+                .db
+                .exec(
+                    "INSERT INTO role_permissions (role_id, permission_id) \
+                     SELECT $1, id FROM permissions WHERE code = $2 ON CONFLICT DO NOTHING",
+                    syathir_orm::params![role_id, code.clone()],
+                )
+                .await;
+        }
+        Ok(())
+    }
+
+    pub async fn delete_role_permissions(&self, role_id: i64) -> syathir_core::Result<()> {
+        self.db
+            .exec("DELETE FROM role_permissions WHERE role_id = $1", syathir_orm::params![role_id])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub async fn seed_permissions(&self, defs: &[(&str, &str, &str)]) -> syathir_core::Result<()> {
+        for (code, group_name, description) in defs {
+            let _ = self
+                .db
+                .exec(
+                    "INSERT INTO permissions (code, group_name, description) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING",
+                    syathir_orm::params![(*code).to_string(), (*group_name).to_string(), (*description).to_string()],
+                )
+                .await;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

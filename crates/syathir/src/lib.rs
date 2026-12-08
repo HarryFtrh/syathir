@@ -309,7 +309,7 @@ pub mod prelude {
         SESSION_COOKIE_NAME,
     };
     #[cfg(all(feature = "auth", feature = "database-auth"))]
-    pub use syathir_auth::{DatabaseTokenStore, DatabaseUserProvider, DEFAULT_USER_TABLE};
+    pub use syathir_auth::{DatabaseRbacStore, DatabaseTokenStore, DatabaseUserProvider, DEFAULT_USER_TABLE};
     #[cfg(all(feature = "feature", feature = "database-feature"))]
     pub use syathir_services::feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
     #[cfg(all(feature = "feature", feature = "redis-feature"))]
@@ -457,6 +457,7 @@ pub mod prelude {
         Method,
         MethodFilter,
         MethodRouter,
+        Multipart,
         ndjson,
         Ndjson,
         NdjsonStream,

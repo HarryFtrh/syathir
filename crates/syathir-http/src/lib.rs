@@ -150,8 +150,8 @@ pub use axum;
 pub use futures_util;
 pub use axum::body::{Body, Bytes};
 pub use axum::extract::{
-    ConnectInfo, Extension, Form, FromRequest, FromRequestParts, MatchedPath, OriginalUri, Path,
-    Query, RawQuery, Request, State,
+    ConnectInfo, Extension, Form, FromRequest, FromRequestParts, MatchedPath, Multipart,
+    OriginalUri, Path, Query, RawQuery, Request, State,
 };
 pub use axum::http;
 pub use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};

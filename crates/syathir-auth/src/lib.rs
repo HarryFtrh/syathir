@@ -39,6 +39,8 @@ pub use passkey::{
 pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
 pub use rbac::RbacPolicy;
 #[cfg(feature = "database")]
+pub use rbac::DatabaseRbacStore;
+#[cfg(feature = "database")]
 pub use provider::{DatabaseUserProvider, DEFAULT_USER_TABLE};
 pub use reset::{
     extract_token_email, generate_reset_token, generate_reset_token_bound, verify_reset_token,
