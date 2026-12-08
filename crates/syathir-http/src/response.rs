@@ -311,9 +311,77 @@ where
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ClientIp(pub Option<std::net::IpAddr>);
+
+impl ClientIp {
+    pub fn as_string(&self) -> Option<String> {
+        self.0.map(|ip| ip.to_string())
+    }
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClientIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let peer_ip = parts
+            .extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|ci| ci.0.ip());
+        let trusted = parts
+            .extensions
+            .get::<std::sync::Arc<syathir_core::AppState>>()
+            .map(|s| s.app_config.server.trusted_proxies.clone())
+            .or_else(|| {
+                parts
+                    .extensions
+                    .get::<syathir_core::AppConfig>()
+                    .map(|c| c.server.trusted_proxies.clone())
+            })
+            .unwrap_or_else(syathir_core::default_trusted_proxies);
+        let forwarded_vals: Vec<&str> = parts
+            .headers
+            .get_all("forwarded")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        let forwarded = if forwarded_vals.is_empty() {
+            None
+        } else {
+            Some(forwarded_vals.join(", "))
+        };
+        let xff_vals: Vec<&str> = parts
+            .headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        let xff = if xff_vals.is_empty() {
+            None
+        } else {
+            Some(xff_vals.join(", "))
+        };
+        let x_real = parts.headers.get("x-real-ip").and_then(|v| v.to_str().ok());
+        let raw = syathir_core::extract_client_ip_from_headers(
+            peer_ip,
+            forwarded.as_deref(),
+            xff.as_deref(),
+            x_real,
+            &trusted,
+            "",
+        );
+        Ok(Self(raw.parse().ok()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::FromRequestParts;
+    use axum::http::{HeaderValue, Request};
 
     #[test]
     fn result_and_option_api_ext_map_status_codes() {
@@ -325,5 +393,27 @@ mod tests {
 
         let unauth: HttpResult<i64> = None.or_unauthorized();
         assert_eq!(unauth.unwrap_err().status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn client_ip_joins_multiple_x_forwarded_for_headers_and_uses_configured_trusted_proxies() {
+        let mut req = Request::builder().uri("/").body(()).unwrap();
+        req.headers_mut()
+            .append("x-forwarded-for", HeaderValue::from_static("198.51.100.10"));
+        req.headers_mut()
+            .append("x-forwarded-for", HeaderValue::from_static("203.0.113.5, 10.0.0.2"));
+
+        let mut app_config = syathir_core::AppConfig::default();
+        app_config.server.trusted_proxies = vec!["127.0.0.1".to_string(), "10.0.0.2".to_string()];
+        req.extensions_mut().insert(app_config);
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                12345,
+            ))));
+
+        let (mut parts, _body) = req.into_parts();
+        let client_ip = ClientIp::from_request_parts(&mut parts, &()).await.unwrap();
+        assert_eq!(client_ip.as_string().as_deref(), Some("203.0.113.5"));
     }
 }

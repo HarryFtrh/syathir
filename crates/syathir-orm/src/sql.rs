@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use crate::driver::{
-    ConnectionTrait, DatabaseConnection, DatabaseTransaction, FromQueryResult, QueryResult,
-    Statement, Value,
+    ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, FromQueryResult,
+    QueryResult, Statement, Value,
 };
 use syathir_core::{Result, SyathirError};
 
@@ -236,6 +236,67 @@ macro_rules! fields {
     };
 }
 
+#[derive(Debug, Clone)]
+pub struct SqlBuilder {
+    sql: String,
+    params: Vec<Value>,
+    backend: DatabaseBackend,
+}
+
+impl Default for SqlBuilder {
+    fn default() -> Self {
+        Self {
+            sql: String::new(),
+            params: Vec::new(),
+            backend: DatabaseBackend::Postgres,
+        }
+    }
+}
+
+impl SqlBuilder {
+    pub fn new(base: impl Into<String>) -> Self {
+        Self::for_backend(DatabaseBackend::Postgres, base)
+    }
+
+    pub fn for_backend(backend: DatabaseBackend, base: impl Into<String>) -> Self {
+        Self {
+            sql: base.into(),
+            params: Vec::new(),
+            backend,
+        }
+    }
+
+    pub fn push(&mut self, fragment: &str) -> &mut Self {
+        self.sql.push_str(fragment);
+        self
+    }
+
+    pub fn push_bind<T: IntoParam>(&mut self, val: T) -> &mut Self {
+        self.params.push(val.into_param());
+        match self.backend {
+            DatabaseBackend::Postgres => {
+                let idx = self.params.len();
+                self.sql.push_str(&format!("${idx}"));
+            }
+            DatabaseBackend::Sqlite | DatabaseBackend::MySql => {
+                self.sql.push('?');
+            }
+        }
+        self
+    }
+
+    pub fn push_clause<T: IntoParam>(&mut self, prefix: &str, val: T, suffix: &str) -> &mut Self {
+        self.sql.push_str(prefix);
+        self.push_bind(val);
+        self.sql.push_str(suffix);
+        self
+    }
+
+    pub fn build(self) -> (String, Vec<Value>) {
+        (self.sql, self.params)
+    }
+}
+
 pub struct Tx(pub DatabaseTransaction);
 
 impl Tx {
@@ -430,6 +491,27 @@ impl_sql_ext!(Db, s => &s.conn);
 impl_sql_ext!(Tx, s => &s.0);
 impl_sql_ext!(DatabaseConnection, s => s);
 impl_sql_ext!(DatabaseTransaction, s => s);
+
+#[cfg(test)]
+mod sql_builder_tests {
+    use super::*;
+
+    #[test]
+    fn sql_builder_emits_backend_specific_placeholders() {
+        let mut pg = SqlBuilder::new("SELECT * FROM users WHERE name = ");
+        pg.push_bind("alice").push(" AND age > ").push_bind(30_i32);
+        let (pg_sql, pg_params) = pg.build();
+        assert_eq!(pg_sql, "SELECT * FROM users WHERE name = $1 AND age > $2");
+        assert_eq!(pg_params.len(), 2);
+
+        let mut sqlite =
+            SqlBuilder::for_backend(DatabaseBackend::Sqlite, "SELECT * FROM users WHERE name = ");
+        sqlite.push_bind("alice").push(" AND age > ").push_bind(30_i32);
+        let (sqlite_sql, sqlite_params) = sqlite.build();
+        assert_eq!(sqlite_sql, "SELECT * FROM users WHERE name = ? AND age > ?");
+        assert_eq!(sqlite_params.len(), 2);
+    }
+}
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {

@@ -49,7 +49,7 @@ pub use syathir_core::Result as OrmResult;
 pub use syathir_macros::{FromQueryResult, FromRow as FromRowDerive};
 pub use seeder::{DatabaseSeeder, Faker, FixtureLoader, FixtureReport, FixtureTable, Seeder};
 pub use soft_delete::{SoftDeletable, SoftDeleteQuery};
-pub use sql::{IntoParam, IntoParams, SqlExt, Tx};
+pub use sql::{IntoParam, IntoParams, SqlBuilder, SqlExt, Tx};
 
 pub use chrono;
 pub use uuid::Uuid;

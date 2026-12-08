@@ -356,12 +356,37 @@ pub trait AppFramework: AppCoreExt + Sized {}
 
 impl AppFramework for App {}
 
+#[derive(Clone, Debug)]
+pub struct BootOptions {
+    pub mount_auth_routes: bool,
+}
+
+impl Default for BootOptions {
+    fn default() -> Self {
+        Self {
+            mount_auth_routes: true,
+        }
+    }
+}
+
+impl BootOptions {
+    pub fn without_auth_routes(mut self) -> Self {
+        self.mount_auth_routes = false;
+        self
+    }
+}
+
 pub trait AppBootExt {
 
     fn boot() -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>;
 
     fn boot_with_config(
         config: syathir_core::config::AppConfig,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>;
+
+    fn boot_with_options(
+        config: syathir_core::config::AppConfig,
+        options: BootOptions,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>>;
 }
 
@@ -376,7 +401,15 @@ impl AppBootExt for App {
     fn boot_with_config(
         config: syathir_core::config::AppConfig,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>> {
+        Self::boot_with_options(config, BootOptions::default())
+    }
+
+    fn boot_with_options(
+        config: syathir_core::config::AppConfig,
+        options: BootOptions,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>> {
         Box::pin(async move {
+            let _mount_auth_routes = options.mount_auth_routes;
             let mut app = App::with_app_config(config.clone()).with_health_checks();
 
             #[cfg(feature = "storage")]
@@ -647,8 +680,12 @@ impl AppBootExt for App {
 
                 let mut auth_wired = false;
 
+                if !_mount_auth_routes || auth_driver == "none" || auth_driver == "custom" {
+                    auth_wired = true;
+                }
+
                 #[cfg(all(feature = "database-auth", feature = "orm"))]
-                if auth_driver != "memory" {
+                if !auth_wired && auth_driver != "memory" {
                     if let Some(ref db) = maybe_db {
                         let auth = syathir_auth::Auth::from_database_ready(
                             std::sync::Arc::new(db.conn.clone()),

@@ -125,7 +125,7 @@ pub use boot::AppScheduleExt;
 #[cfg(all(feature = "http", feature = "feature"))]
 pub use boot::AppFeatureExt;
 #[cfg(feature = "http")]
-pub use boot::{AppBootExt, AppCoreExt, AppFramework};
+pub use boot::{AppBootExt, AppCoreExt, AppFramework, BootOptions};
 
 #[cfg(feature = "http")]
 pub async fn boot() -> core::Result<syathir_http::App> {
@@ -135,6 +135,14 @@ pub async fn boot() -> core::Result<syathir_http::App> {
 #[cfg(feature = "http")]
 pub async fn boot_with_config(config: core::AppConfig) -> core::Result<syathir_http::App> {
     <syathir_http::App as AppBootExt>::boot_with_config(config).await
+}
+
+#[cfg(feature = "http")]
+pub async fn boot_with_options(
+    config: core::AppConfig,
+    options: BootOptions,
+) -> core::Result<syathir_http::App> {
+    <syathir_http::App as AppBootExt>::boot_with_options(config, options).await
 }
 
 #[cfg(feature = "http")]
@@ -368,6 +376,7 @@ pub mod prelude {
         ApiResponse,
         ApiResult,
         App,
+        ClientIp,
         CreatedResult,
         Inject,
         OptionApiExt,

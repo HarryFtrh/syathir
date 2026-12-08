@@ -167,8 +167,8 @@ pub use idempotency::{
 pub use limiter::bucket::{rate_limit_middleware, RateLimitDecision, RateLimiter, RateLimiterConfig};
 pub use response::{
     bad_request, conflict, created, forbidden, internal_error, no_content, not_found, ok,
-    unauthorized, unprocessable, ApiError, ApiResponse, ApiResult, CreatedResult, HttpResult,
-    Inject, OptionApiExt, ResultApiExt,
+    unauthorized, unprocessable, ApiError, ApiResponse, ApiResult, ClientIp, CreatedResult,
+    HttpResult, Inject, OptionApiExt, ResultApiExt,
 };
 pub use routing::{
     any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,
