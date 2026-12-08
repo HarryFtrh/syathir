@@ -118,14 +118,22 @@ codegen-units = 1
     )?;
 
     let welcome_env = if is_api { "false" } else { "true" };
+    let pg_pass = crate::docker::generate_secret_hex(16)?;
+    let redis_pass = crate::docker::generate_secret_hex(16)?;
+    let mut app_key_bytes = [0u8; 32];
+    getrandom::fill(&mut app_key_bytes)
+        .map_err(|e| anyhow::anyhow!("CSPRNG failed: {e}"))?;
+    let app_key = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        app_key_bytes,
+    );
     let env_content = format!(
         r#"# Application & Runtime
 APP_NAME={slug}
 APP_ENV=local
 APP_DEBUG=true
 APP_WELCOME_PAGE={welcome_env}
-# REQUIRED: Generate with `openssl rand -base64 32` and set before deploying.
-APP_KEY=
+APP_KEY=base64:{app_key}
 APP_HOST=127.0.0.1
 APP_PORT=8000
 LOG_LEVEL=info,syathir=debug
@@ -141,8 +149,11 @@ RATE_LIMIT_MAX=60
 RATE_LIMIT_WINDOW_SECS=60
 
 # Database
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/{crate_name}
-# DATABASE_READ_URL=
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD={pg_pass}
+POSTGRES_DB={crate_name}
+DATABASE_URL=postgres://postgres:{pg_pass}@localhost:5432/{crate_name}
+# DATABASE_REPLICA_URL=postgres://postgres:{pg_pass}@localhost:5433/{crate_name}
 DB_MAX_CONNECTIONS=10
 DB_MIN_CONNECTIONS=1
 DB_CONNECT_TIMEOUT=8
@@ -167,7 +178,8 @@ QUEUE_MAX_RETRIES=3
 QUEUE_BACKOFF_MS=100
 CACHE_DRIVER=memory
 CACHE_PREFIX={slug}_cache
-# REDIS_URL=redis://127.0.0.1:6379
+REDIS_PASSWORD={redis_pass}
+# REDIS_URL=redis://:{redis_pass}@127.0.0.1:6379/0
 
 # Storage
 STORAGE_DISK=local
@@ -185,8 +197,13 @@ MAIL_FROM_NAME="{slug}"
 "#
     );
 
+    let env_example = env_content
+        .replace(&format!("base64:{app_key}"), "")
+        .replace(&pg_pass, "CHANGE_ME")
+        .replace(&redis_pass, "CHANGE_ME");
+
     fs::write(root.join(".env"), &env_content)?;
-    fs::write(root.join(".env.example"), &env_content)?;
+    fs::write(root.join(".env.example"), &env_example)?;
 
     fs::write(
         src.join("config.rs"),
