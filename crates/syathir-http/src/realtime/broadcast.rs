@@ -310,8 +310,9 @@ pub async fn sse_channel_handler(
     State(hub): State<Arc<BroadcastHub>>,
     Path(channel): Path<String>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    use futures_util::StreamExt;
     let rx = hub.subscribe(&channel).await;
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+    let updates = futures_util::stream::unfold(rx, |mut rx| async move {
         loop {
             match rx.recv().await {
                 Ok(msg) => {
@@ -324,6 +325,8 @@ pub async fn sse_channel_handler(
             }
         }
     });
+    let initial = futures_util::stream::once(async { Ok(Event::default().comment("connected")) });
+    let stream = initial.chain(updates);
 
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
@@ -374,7 +377,16 @@ pub async fn authorized_sse_channel_handler(
         return StatusCode::FORBIDDEN.into_response();
     }
 
-    sse_channel_handler(State(hub), Path(channel)).await.into_response()
+    let mut resp = sse_channel_handler(State(hub), Path(channel)).await.into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-cache, no-transform"),
+    );
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        header::HeaderValue::from_static("no"),
+    );
+    resp
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

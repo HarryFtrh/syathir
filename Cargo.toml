@@ -111,5 +111,5 @@ debug = false
 [profile.release]
 opt-level = 3
 strip = "symbols"
-lto = "thin"
-codegen-units = 1
+lto = false
+codegen-units = 16
