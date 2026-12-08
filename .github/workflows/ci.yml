@@ -94,8 +94,61 @@ jobs:
           TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: cargo test -p syathir --test postgres_redis_integration --features full -- --nocapture
 
+  integration-clickhouse-elasticsearch:
+    name: Live ClickHouse 24 & Elasticsearch 8 Integration Tests
+    runs-on: ubuntu-latest
+
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:24-alpine
+        env:
+          CLICKHOUSE_DB: default
+          CLICKHOUSE_USER: default
+          CLICKHOUSE_PASSWORD: syathir_ci_ch_password
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+        ports:
+          - 8123:8123
+        options: >-
+          --health-cmd "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+      elasticsearch:
+        image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: "false"
+          ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+        ports:
+          - 9200:9200
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:9200/_cluster/health"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Fast Linker (mold)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Live ClickHouse & Elasticsearch Integration Suite
+        env:
+          TEST_CLICKHOUSE_URL: http://127.0.0.1:8123
+          TEST_CLICKHOUSE_PASSWORD: syathir_ci_ch_password
+          TEST_ELASTICSEARCH_URL: http://127.0.0.1:9200
+        run: cargo test -p syathir --test clickhouse_elasticsearch_integration --features full -- --nocapture
+
   security-audit:
-    name: RustSec Advisory Audit
+    name: RustSec Advisory & Cargo Deny Audit
     runs-on: ubuntu-latest
 
     steps:
@@ -106,3 +159,6 @@ jobs:
         uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cargo Deny (Advisories, Licenses, Sources)
+        uses: EmbarkStudios/cargo-deny-action@v2

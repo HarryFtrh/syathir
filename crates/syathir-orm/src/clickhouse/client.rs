@@ -181,9 +181,20 @@ impl ClickHouseClient {
     }
 
     pub async fn execute(&self, sql: &str, params: &[(&str, &str)]) -> syathir_core::Result<()> {
+        let started = std::time::Instant::now();
         let url = self.build_query_url(sql, params, "");
-        self.send_with_retry(reqwest::Method::POST, &url, None, None)
-            .await?;
+        let res = self
+            .send_with_retry(reqwest::Method::POST, &url, None, None)
+            .await;
+        tracing::debug!(
+            engine = "clickhouse",
+            op = "execute",
+            db = %self.config.database,
+            duration_ms = started.elapsed().as_millis() as u64,
+            ok = res.is_ok(),
+            "clickhouse execute"
+        );
+        res?;
         Ok(())
     }
 
@@ -192,6 +203,7 @@ impl ClickHouseClient {
         sql: &str,
         params: &[(&str, &str)],
     ) -> syathir_core::Result<Vec<T>> {
+        let started = std::time::Instant::now();
         let trimmed = sql.trim().trim_end_matches(';');
         let final_sql = if trimmed.to_ascii_uppercase().contains(" FORMAT ") {
             trimmed.to_string()
@@ -216,6 +228,14 @@ impl ClickHouseClient {
             })?;
             rows.push(item);
         }
+        tracing::debug!(
+            engine = "clickhouse",
+            op = "query",
+            db = %self.config.database,
+            rows = rows.len(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "clickhouse query"
+        );
         Ok(rows)
     }
 

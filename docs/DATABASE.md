@@ -167,3 +167,42 @@ Syathir mendukung 3 cara migrasi yang fleksibel (semua tercatat atomik di `_syat
 1. **Rust `Schema` Blueprint (`Schema::create` / `Schema::table` + `RustMigrator`)** — pendek & otomatis adaptasi PostgreSQL, SQLite, dan MySQL.
 2. **Deklaratif `.syathir` Schema DSL** — jalankan `syathir schema diff` untuk generate SQL migrasi otomatis.
 3. **File SQL deterministik** (`-- migrate:up` dan `-- migrate:down`) di direktori `database/migrations/`, dijalankan dengan `syathir migrate`.
+
+
+---
+
+## PostgreSQL Native, Read Replica, ClickHouse & Elasticsearch (v2.5.0)
+
+### 1. Fitur Native PostgreSQL
+- **Exact Money / Finance (`Decimal`)**: `Decimal::from_str_exact("150000.50")`, `row.decimal("total")`, `row.dec("price")` — presisi penuh tanpa float drift.
+- **Advisory Locks**: `pg_lock_key("payroll:2026-12")`, `pg_advisory_lock`, `pg_try_advisory_lock`, `pg_advisory_xact_lock`, `pg_try_advisory_xact_lock`, `pg_advisory_unlock`.
+- **Bulk Export CSV**: `pg_copy_csv_out(&db, "invoices", &["id", "total"])` via `COPY ... TO STDOUT (FORMAT CSV, HEADER)`.
+- **QueryBuilder PG**: `where_ilike`, `where_fulltext_lang`, `where_jsonb_contains`, `where_jsonb_has_key`, `where_jsonb_path_eq` (semua fail-closed `1 = 0` jika identifier tidak valid).
+- **Schema DDL PG**: `Blueprint::check`, `gin_index`, `partial_index`, `unique_partial_index`.
+
+### 2. Zero-Boilerplate Read/Write Replication (`ReplicatedDb`)
+Cukup isi `DATABASE_URL` (primary) dan opsional `DATABASE_REPLICA_URL` (atau `DATABASE_READ_URL`) di `.env`. `App::boot()` otomatis menyambungkan keduanya dan menyediakan extractor `ReplicatedDb` yang auto-scoped per-request:
+```rust
+async fn handler(db: ReplicatedDb) -> ApiResult<Invoice> {
+    let list = db.fetch_all_as::<Invoice>("SELECT * FROM invoices", vec![]).await?; // -> Replica
+    db.exec("UPDATE invoices SET viewed = true WHERE id = $1", (1i64,)).await?;     // -> Primary + sticky
+    let fresh = db.fetch_one_as::<Invoice>("SELECT * FROM invoices WHERE id = $1", (1i64,)).await?; // -> Primary (anti lag)
+    Ok(Api::ok(fresh))
+}
+```
+
+### 3. ClickHouse OLAP Suite
+Set `CLICKHOUSE_URL`, `CLICKHOUSE_DB`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` di `.env`. `App::boot()` otomatis register `ClickHouseClient` (HTTPS/TLS pooled, parameterized query `param_*`, auto-flush saat graceful shutdown):
+- Query & Exec: `ch.query::<T>(sql, params)`, `ch.query_one`, `ch.query_scalar`, `ch.execute`, `ch.ping`.
+- Insert: `ch.insert_rows("events", &rows)`, `ch.enqueue_typed`, `ch.flush`, `async_insert`.
+- DDL & Migrator: `ClickHouseDdl::table(...)` (`MergeTree`, `ReplacingMergeTree`, `SummingMergeTree`, `AggregatingMergeTree`, `CollapsingMergeTree`, `ReplicatedMergeTree`, `TTL`, skip index), `ClickHouseDdl::create_materialized_view(...)`, `ClickHouseMigrator`.
+
+### 4. Elasticsearch / OpenSearch
+Aktifkan feature `elasticsearch` (atau `production-drivers`/`full`) dan set `SEARCH_DRIVER=elasticsearch` (atau `opensearch`) di `.env`. Mendukung `_bulk`, `_search`, `ApiKey`/`Basic`/`Bearer` auth, HTTPS/TLS, tenant-scoped delete, dan raw DSL `search_raw`.
+
+### 5. Infra 1-Command (Password CSPRNG Otomatis)
+```bash
+syathir docker --replica --clickhouse --elasticsearch
+docker compose up -d
+```
+Semua password (`POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `CLICKHOUSE_PASSWORD`, `ELASTICSEARCH_PASSWORD`) otomatis di-generate acak ke `.env` dan port database/service hanya dibind ke `127.0.0.1`.

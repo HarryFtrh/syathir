@@ -2732,7 +2732,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syathir"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2753,7 +2753,7 @@ dependencies = [
 
 [[package]]
 name = "syathir-auth"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -2781,7 +2781,7 @@ dependencies = [
 
 [[package]]
 name = "syathir-cli"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2803,7 +2803,7 @@ dependencies = [
 
 [[package]]
 name = "syathir-core"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2822,7 +2822,7 @@ dependencies = [
 
 [[package]]
 name = "syathir-http"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "syathir-macros"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "async-trait",
  "proc-macro2",
@@ -2868,7 +2868,7 @@ dependencies = [
 
 [[package]]
 name = "syathir-orm"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -2895,7 +2895,7 @@ dependencies = [
 
 [[package]]
 name = "syathir-services"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "aes-gcm",
  "async-trait",

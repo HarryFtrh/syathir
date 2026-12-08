@@ -233,6 +233,7 @@ impl SearchEngine for ElasticsearchEngine {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<RawSearchResult> {
+        let started = std::time::Instant::now();
         let idx = validate_es_index(&query.index)?;
 
         let mut must = Vec::new();
@@ -342,10 +343,20 @@ impl SearchEngine for ElasticsearchEngine {
             }
         }
 
+        tracing::debug!(
+            engine = "elasticsearch",
+            op = "search",
+            index = %idx,
+            total = total,
+            returned = docs.len(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "elasticsearch search"
+        );
         Ok(RawSearchResult::new(docs, total, query.page, query.per_page))
     }
 
     async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
+        let started = std::time::Instant::now();
         let idx = validate_es_index(index)?;
         if docs.is_empty() {
             return Ok(());
@@ -402,6 +413,14 @@ impl SearchEngine for ElasticsearchEngine {
                 "Elasticsearch _bulk reported item errors: {body}"
             )));
         }
+        tracing::debug!(
+            engine = "elasticsearch",
+            op = "bulk_index",
+            index = %idx,
+            docs = docs.len(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "elasticsearch bulk index"
+        );
         Ok(())
     }
 

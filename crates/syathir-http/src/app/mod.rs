@@ -8,10 +8,15 @@ use tower::Service;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
+type ShutdownHook = Box<
+    dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send,
+>;
+
 pub struct App {
     state: Arc<AppState>,
     router: Router,
     middleware_stack: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
+    shutdown_hooks: Vec<ShutdownHook>,
     defaults_applied: bool,
     body_limit_bytes: Option<usize>,
     cors_layer: Option<CorsLayer>,
@@ -43,6 +48,7 @@ impl App {
             state,
             router: Router::new(),
             middleware_stack: Vec::new(),
+            shutdown_hooks: Vec::new(),
             defaults_applied: false,
             body_limit_bytes: None,
             cors_layer: None,
@@ -56,6 +62,7 @@ impl App {
             state,
             router: Router::new(),
             middleware_stack: Vec::new(),
+            shutdown_hooks: Vec::new(),
             defaults_applied: false,
             body_limit_bytes: None,
             cors_layer: None,
@@ -843,11 +850,25 @@ impl App {
             .layer(Extension(self.state))
     }
 
-    pub async fn serve(self) -> Result<()> {
+    pub fn on_shutdown<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.shutdown_hooks.push(Box::new(move || Box::pin(hook())));
+        self
+    }
+
+    pub async fn serve(mut self) -> Result<()> {
         let addr = self.state.config.try_listen_addr()?;
         let name = self.state.config.app_name.clone();
+        let hooks = std::mem::take(&mut self.shutdown_hooks);
         let router = self.with_defaults().into_router();
-        serve_router(name, addr, router).await
+        let res = serve_router(name, addr, router).await;
+        for hook in hooks {
+            hook().await;
+        }
+        res
     }
 
     pub async fn run_cli(self) -> Result<()> {
@@ -931,13 +952,18 @@ impl App {
         }
     }
 
-    pub async fn serve_on<A>(self, addr: A) -> Result<()>
+    pub async fn serve_on<A>(mut self, addr: A) -> Result<()>
     where
         A: tokio::net::ToSocketAddrs + std::fmt::Display,
     {
         let name = self.state.config.app_name.clone();
+        let hooks = std::mem::take(&mut self.shutdown_hooks);
         let router = self.with_defaults().into_router();
-        serve_router_on(name, addr, router).await
+        let res = serve_router_on(name, addr, router).await;
+        for hook in hooks {
+            hook().await;
+        }
+        res
     }
 }
 

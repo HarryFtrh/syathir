@@ -84,9 +84,19 @@ impl AppDatabaseExt for App {
 
     fn with_clickhouse(self, ch: syathir_orm::ClickHouseClient) -> Self {
         let ch_for_probe = ch.clone();
+        let ch_for_shutdown = ch.clone();
         let config_is_prod = self.app_config().server.env.is_production();
         self.set_service(ch.clone())
             .with_extension(ch)
+            .on_shutdown(move || async move {
+                if ch_for_shutdown.pending_count().await > 0 {
+                    if let Err(err) = ch_for_shutdown.flush().await {
+                        tracing::error!(error = %err, "ClickHouse graceful shutdown flush failed");
+                    } else {
+                        tracing::info!("ClickHouse buffer flushed on shutdown");
+                    }
+                }
+            })
             .with_readiness_probe(move || {
                 let ch = ch_for_probe.clone();
                 async move {
