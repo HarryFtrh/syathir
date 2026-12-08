@@ -50,6 +50,8 @@ pub trait AppDatabaseExt {
     fn with_database(self, db: Db) -> Self;
 
     fn with_replicated_database(self, db: ReplicatedDb) -> Self;
+
+    fn with_clickhouse(self, ch: syathir_orm::ClickHouseClient) -> Self;
 }
 
 #[cfg(feature = "orm")]
@@ -72,6 +74,26 @@ impl AppDatabaseExt for App {
                         if config_is_prod || syathir_core::is_production() {
                             tracing::error!(error = %e, "Database readiness probe failed");
                             "database unavailable".to_string()
+                        } else {
+                            e.to_string()
+                        }
+                    })
+                }
+            })
+    }
+
+    fn with_clickhouse(self, ch: syathir_orm::ClickHouseClient) -> Self {
+        let ch_for_probe = ch.clone();
+        let config_is_prod = self.app_config().server.env.is_production();
+        self.set_service(ch.clone())
+            .with_extension(ch)
+            .with_readiness_probe(move || {
+                let ch = ch_for_probe.clone();
+                async move {
+                    ch.ping().await.map_err(|e| {
+                        if config_is_prod || syathir_core::is_production() {
+                            tracing::error!(error = %e, "ClickHouse readiness probe failed");
+                            "clickhouse unavailable".to_string()
                         } else {
                             e.to_string()
                         }

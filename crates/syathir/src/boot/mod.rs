@@ -197,6 +197,12 @@ impl AppBootExt for App {
                 None
             };
 
+            #[cfg(feature = "orm")]
+            if let Some(ch_cfg) = syathir_orm::ClickHouseConfig::optional_from_env() {
+                let ch = syathir_orm::ClickHouseClient::new(ch_cfg);
+                app = app.with_clickhouse(ch);
+            }
+
             #[cfg(feature = "cache")]
             {
                 let cache_driver = config.cache.driver.trim().to_ascii_lowercase();

@@ -1,6 +1,9 @@
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 use crate::clickhouse::config::ClickHouseConfig;
@@ -8,7 +11,27 @@ use crate::clickhouse::config::ClickHouseConfig;
 #[derive(Clone)]
 pub struct ClickHouseClient {
     pub config: ClickHouseConfig,
+    http: reqwest::Client,
     buffer: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+#[cfg(feature = "http")]
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClickHouseClient {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts
+            .extensions
+            .get::<ClickHouseClient>()
+            .cloned()
+            .ok_or((
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "ClickHouseClient extension missing — set CLICKHOUSE_URL or call app.with_clickhouse(ch)",
+            ))
+    }
 }
 
 pub const MAX_CLICKHOUSE_BUFFER_CAPACITY: usize = 50_000;
@@ -19,13 +42,262 @@ pub fn is_valid_sql_ident(ident: &str) -> bool {
         && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-impl ClickHouseClient {
+fn sanitize_header_val(s: &str) -> String {
+    s.chars().filter(|&c| c != '\r' && c != '\n' && c != '\0').collect()
+}
 
+fn is_retryable_status(status: reqwest::StatusCode) -> bool {
+    status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+}
+
+impl ClickHouseClient {
     pub fn new(config: ClickHouseConfig) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(config.timeout)
+            .pool_max_idle_per_host(16)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             config,
+            http,
             buffer: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    pub fn from_env() -> syathir_core::Result<Self> {
+        Ok(Self::new(ClickHouseConfig::try_from_env()?))
+    }
+
+    fn base_url(&self) -> String {
+        let raw = self.config.url.trim().trim_end_matches('/');
+        if raw.is_empty() {
+            "http://localhost:8123".to_string()
+        } else if raw.starts_with("http://") || raw.starts_with("https://") {
+            raw.to_string()
+        } else {
+            format!("http://{raw}")
+        }
+    }
+
+    fn apply_auth(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if let Some(ref user) = self.config.user {
+            let clean = sanitize_header_val(user);
+            if !clean.is_empty() {
+                req = req.header("X-ClickHouse-User", clean);
+            }
+        }
+        if let Some(ref pass) = self.config.password {
+            let clean = sanitize_header_val(pass);
+            if !clean.is_empty() {
+                req = req.header("X-ClickHouse-Key", clean);
+            }
+        }
+        req
+    }
+
+    fn build_query_url(&self, sql: &str, params: &[(&str, &str)], extra_query: &str) -> String {
+        let clean_db = sanitize_header_val(&self.config.database);
+        let mut url = format!(
+            "{}/?database={}&query={}",
+            self.base_url(),
+            urlencoding::encode(&clean_db),
+            urlencoding::encode(sql),
+        );
+        for (k, v) in params {
+            if is_valid_sql_ident(k) {
+                url.push_str(&format!(
+                    "&param_{}={}",
+                    k,
+                    urlencoding::encode(v),
+                ));
+            }
+        }
+        if !extra_query.is_empty() {
+            url.push('&');
+            url.push_str(extra_query);
+        }
+        url
+    }
+
+    async fn send_with_retry(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        body: Option<String>,
+        content_type: Option<&str>,
+    ) -> syathir_core::Result<String> {
+        let max_attempts = self.config.max_retries.max(1);
+        let mut last_err = String::new();
+
+        for attempt in 0..max_attempts {
+            let mut req = self.http.request(method.clone(), url);
+            req = self.apply_auth(req);
+            if let Some(ct) = content_type {
+                req = req.header("Content-Type", ct);
+            }
+            if let Some(ref b) = body {
+                req = req.body(b.clone());
+            }
+
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    if status.is_success() {
+                        return Ok(text);
+                    }
+                    last_err = format!("ClickHouse HTTP {}: {}", status.as_u16(), text.trim());
+                    if !is_retryable_status(status) {
+                        return Err(syathir_core::SyathirError::Database(last_err));
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("ClickHouse request error: {e}");
+                }
+            }
+
+            if attempt + 1 < max_attempts {
+                let backoff_ms = (50u64.saturating_mul(1u64 << attempt.min(5))).min(2000);
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+            }
+        }
+
+        Err(syathir_core::SyathirError::Database(last_err))
+    }
+
+    pub async fn ping(&self) -> syathir_core::Result<()> {
+        let url = format!("{}/ping", self.base_url());
+        let resp = self
+            .send_with_retry(reqwest::Method::GET, &url, None, None)
+            .await?;
+        if resp.trim().is_empty() || resp.to_ascii_lowercase().contains("ok") {
+            Ok(())
+        } else {
+            Err(syathir_core::SyathirError::Database(format!(
+                "Unexpected ClickHouse ping response: {}",
+                resp.trim()
+            )))
+        }
+    }
+
+    pub async fn execute(&self, sql: &str, params: &[(&str, &str)]) -> syathir_core::Result<()> {
+        let url = self.build_query_url(sql, params, "");
+        self.send_with_retry(reqwest::Method::POST, &url, None, None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn query<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+    ) -> syathir_core::Result<Vec<T>> {
+        let trimmed = sql.trim().trim_end_matches(';');
+        let final_sql = if trimmed.to_ascii_uppercase().contains(" FORMAT ") {
+            trimmed.to_string()
+        } else {
+            format!("{trimmed} FORMAT JSONEachRow")
+        };
+        let url = self.build_query_url(&final_sql, params, "");
+        let text = self
+            .send_with_retry(reqwest::Method::POST, &url, None, None)
+            .await?;
+
+        let mut rows = Vec::new();
+        for line in text.lines() {
+            let l = line.trim();
+            if l.is_empty() {
+                continue;
+            }
+            let item: T = serde_json::from_str(l).map_err(|e| {
+                syathir_core::SyathirError::Database(format!(
+                    "ClickHouse JSONEachRow decode error: {e}"
+                ))
+            })?;
+            rows.push(item);
+        }
+        Ok(rows)
+    }
+
+    pub async fn query_one<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+    ) -> syathir_core::Result<Option<T>> {
+        let rows = self.query::<T>(sql, params).await?;
+        Ok(rows.into_iter().next())
+    }
+
+    pub async fn query_scalar<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+    ) -> syathir_core::Result<Option<T>> {
+        let Some(row) = self.query_one::<serde_json::Map<String, Value>>(sql, params).await? else {
+            return Ok(None);
+        };
+        let Some((_, val)) = row.into_iter().next() else {
+            return Ok(None);
+        };
+        let parsed: T = serde_json::from_value(val).map_err(|e| {
+            syathir_core::SyathirError::Database(format!("ClickHouse scalar decode error: {e}"))
+        })?;
+        Ok(Some(parsed))
+    }
+
+    pub async fn insert_rows<T: Serialize>(
+        &self,
+        table: &str,
+        rows: &[T],
+    ) -> syathir_core::Result<usize> {
+        if !is_valid_sql_ident(table) {
+            return Err(syathir_core::SyathirError::Validation(format!(
+                "Invalid ClickHouse table identifier: {table}"
+            )));
+        }
+        if rows.is_empty() {
+            return Ok(0);
+        }
+
+        let mut values = Vec::with_capacity(rows.len());
+        for row in rows {
+            values.push(serde_json::to_value(row).map_err(|e| {
+                syathir_core::SyathirError::Validation(format!(
+                    "ClickHouse row serialization failed: {e}"
+                ))
+            })?);
+        }
+
+        let body = Self::format_json_each_row(&values);
+        let extra = if self.config.async_insert {
+            let wait = if self.config.wait_for_async_insert { 1 } else { 0 };
+            format!("async_insert=1&wait_for_async_insert={wait}")
+        } else {
+            String::new()
+        };
+        let sql = format!("INSERT INTO {table} FORMAT JSONEachRow");
+        let url = self.build_query_url(&sql, &[], &extra);
+        self.send_with_retry(
+            reqwest::Method::POST,
+            &url,
+            Some(body),
+            Some("application/x-ndjson"),
+        )
+        .await?;
+        Ok(rows.len())
+    }
+
+    pub async fn enqueue_typed<T: Serialize>(
+        &self,
+        table: impl Into<String>,
+        row: &T,
+    ) -> syathir_core::Result<usize> {
+        let val = serde_json::to_value(row).map_err(|e| {
+            syathir_core::SyathirError::Validation(format!(
+                "ClickHouse row serialization failed: {e}"
+            ))
+        })?;
+        Ok(self.enqueue(table, val).await)
     }
 
     pub async fn enqueue(&self, table: impl Into<String>, row: Value) -> usize {
@@ -79,18 +351,17 @@ impl ClickHouseClient {
         } else {
             "unnamed_table"
         };
-        let clean_db: String = self
-            .config
-            .database
-            .chars()
-            .filter(|&c| c != '\r' && c != '\n')
-            .collect();
+        let clean_db = sanitize_header_val(&self.config.database);
         let body = Self::format_json_each_row(rows);
-        let path = format!(
+        let mut path = format!(
             "/?database={}&query={}",
             urlencoding::encode(&clean_db),
             urlencoding::encode(&format!("INSERT INTO {clean_table} FORMAT JSONEachRow"))
         );
+        if self.config.async_insert {
+            let wait = if self.config.wait_for_async_insert { 1 } else { 0 };
+            path.push_str(&format!("&async_insert=1&wait_for_async_insert={wait}"));
+        }
         (path, body)
     }
 
@@ -99,35 +370,10 @@ impl ClickHouseClient {
     }
 
     pub async fn flush(&self) -> syathir_core::Result<usize> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let is_https = self.config.url.trim().to_ascii_lowercase().starts_with("https://");
-        if is_https {
-            return Err(syathir_core::SyathirError::Config(
-                "ClickHouse raw TCP client does not implement TLS for https:// URLs (would send X-ClickHouse-Key in plaintext). Use an internal http:// endpoint or a local TLS-terminating proxy.".into(),
-            ));
-        }
-
         let batches = self.drain_batches().await;
         if batches.is_empty() {
             return Ok(0);
         }
-        let raw_host_port = self
-            .config
-            .url
-            .trim_start_matches("http://")
-            .split('/')
-            .next()
-            .unwrap_or("localhost:8123")
-            .trim()
-            .trim_matches(|c| c == '\r' || c == '\n');
-        let host_port = if raw_host_port.is_empty() {
-            "localhost:8123".to_string()
-        } else if raw_host_port.contains(':') {
-            raw_host_port.to_string()
-        } else {
-            format!("{raw_host_port}:8123")
-        };
 
         let chunk_size = self.config.batch_size.max(1);
         let mut work_chunks: Vec<(String, Vec<Value>)> = Vec::new();
@@ -139,77 +385,18 @@ impl ClickHouseClient {
             }
         }
 
-        const CLICKHOUSE_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-        const MAX_CLICKHOUSE_RESPONSE_BYTES: u64 = 1024 * 1024;
-
         let mut total_rows = 0;
         for (idx, (table, rows)) in work_chunks.iter().enumerate() {
-            let send_res: syathir_core::Result<()> = tokio::time::timeout(
-                CLICKHOUSE_IO_TIMEOUT,
-                async {
-                    let (path, body) = self.build_http_request(table, rows);
-                    let mut headers = format!(
-                        "POST {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n",
-                        body.len()
-                    );
-                    if let Some(ref user) = self.config.user {
-                        let clean_user: String =
-                            user.chars().filter(|&c| c != '\r' && c != '\n').collect();
-                        headers.push_str(&format!("X-ClickHouse-User: {clean_user}\r\n"));
-                    }
-                    if let Some(ref pass) = self.config.password {
-                        let clean_pass: String =
-                            pass.chars().filter(|&c| c != '\r' && c != '\n').collect();
-                        headers.push_str(&format!("X-ClickHouse-Key: {clean_pass}\r\n"));
-                    }
-                    headers.push_str("\r\n");
-
-                    let mut stream =
-                        tokio::net::TcpStream::connect(&host_port).await.map_err(|e| {
-                            syathir_core::SyathirError::Database(format!(
-                                "ClickHouse connection failed ({host_port}): {e}"
-                            ))
-                        })?;
-
-                    stream.write_all(headers.as_bytes()).await.map_err(|e| {
-                        syathir_core::SyathirError::Database(format!(
-                            "ClickHouse write header error: {e}"
-                        ))
-                    })?;
-                    stream.write_all(body.as_bytes()).await.map_err(|e| {
-                        syathir_core::SyathirError::Database(format!(
-                            "ClickHouse write body error: {e}"
-                        ))
-                    })?;
-
-                    let mut resp_buf = Vec::with_capacity(512);
-                    stream
-                        .take(MAX_CLICKHOUSE_RESPONSE_BYTES)
-                        .read_to_end(&mut resp_buf)
-                        .await
-                        .map_err(|e| {
-                            syathir_core::SyathirError::Database(format!(
-                                "ClickHouse read response error: {e}"
-                            ))
-                        })?;
-
-                    let resp_str = String::from_utf8_lossy(&resp_buf);
-                    if !resp_str.starts_with("HTTP/1.1 200") && !resp_str.starts_with("HTTP/1.0 200") {
-                        return Err(syathir_core::SyathirError::Database(format!(
-                            "ClickHouse ingestion rejected for table '{table}': {}",
-                            resp_str.lines().next().unwrap_or("unknown status")
-                        )));
-                    }
-                    Ok(())
-                },
-            )
-            .await
-            .unwrap_or_else(|_| {
-                Err(syathir_core::SyathirError::Database(format!(
-                    "ClickHouse flush timed out after {}s ({host_port})",
-                    CLICKHOUSE_IO_TIMEOUT.as_secs()
-                )))
-            });
+            let (path, body) = self.build_http_request(table, rows);
+            let url = format!("{}{}", self.base_url(), path);
+            let send_res = self
+                .send_with_retry(
+                    reqwest::Method::POST,
+                    &url,
+                    Some(body),
+                    Some("application/x-ndjson"),
+                )
+                .await;
 
             if let Err(err) = send_res {
                 let mut buf = self.buffer.lock().await;
@@ -234,18 +421,39 @@ impl ClickHouseClient {
     }
 
     pub fn spawn_worker(&self) -> tokio::task::JoinHandle<()> {
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        self.spawn_worker_with_shutdown(rx)
+    }
+
+    pub fn spawn_worker_with_shutdown(
+        &self,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<()> {
         let client = self.clone();
         let interval = client
             .config
             .flush_interval
-            .max(std::time::Duration::from_millis(100));
+            .max(Duration::from_millis(100));
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             loop {
-                ticker.tick().await;
-                if client.pending_count().await > 0 {
-                    if let Err(err) = client.flush().await {
-                        tracing::error!(error = %err, "ClickHouse background batch flush failed");
+                tokio::select! {
+                    _ = ticker.tick() => {
+                        if client.pending_count().await > 0 {
+                            if let Err(err) = client.flush().await {
+                                tracing::error!(error = %err, "ClickHouse background batch flush failed");
+                            }
+                        }
+                    }
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            if client.pending_count().await > 0 {
+                                if let Err(err) = client.flush().await {
+                                    tracing::error!(error = %err, "ClickHouse shutdown flush failed");
+                                }
+                            }
+                            break;
+                        }
                     }
                 }
             }
@@ -274,6 +482,7 @@ mod urlencoding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::{Deserialize, Serialize};
     use serde_json::json;
 
     #[tokio::test]
@@ -327,7 +536,7 @@ mod tests {
             let n = socket.read(&mut buf).await.unwrap();
             let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
             socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await
                 .unwrap();
             req_text
@@ -336,6 +545,7 @@ mod tests {
         let cfg = ClickHouseConfig {
             url: format!("http://{addr}"),
             database: "analytics".into(),
+            max_retries: 1,
             ..Default::default()
         };
 
@@ -354,11 +564,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_clickhouse_query_scalar_and_typed_insert_e2e() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        #[derive(Debug, Serialize, Deserialize, PartialEq)]
+        struct MetricRow {
+            tenant: String,
+            total: i64,
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = "{\"tenant\":\"acme\",\"total\":42}\n{\"tenant\":\"beta\",\"total\":99}\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+            req_text
+        });
+
+        let cfg = ClickHouseConfig::new(format!("http://{addr}"), "analytics").max_retries(1);
+        let client = ClickHouseClient::new(cfg);
+        let rows: Vec<MetricRow> = client
+            .query(
+                "SELECT tenant, total FROM metrics WHERE tenant = {t:String}",
+                &[("t", "acme")],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0],
+            MetricRow {
+                tenant: "acme".into(),
+                total: 42
+            }
+        );
+
+        let req = server_task.await.unwrap();
+        assert!(req.contains("param_t=acme"));
+        assert!(req.contains("FORMAT%20JSONEachRow"));
+    }
+
+    #[tokio::test]
     async fn test_clickhouse_flush_failure_preserves_unsent_rows() {
         let cfg = ClickHouseConfig {
             url: "http://127.0.0.1:1".into(),
             database: "analytics\r\nInjected: bad".into(),
             batch_size: 2,
+            max_retries: 1,
+            timeout: Duration::from_millis(500),
             ..Default::default()
         };
 

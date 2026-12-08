@@ -155,9 +155,188 @@ fn escape_sql_literal(s: &str) -> String {
         .replace('\r', "\\r")
 }
 
+fn validate_ch_expr(expr: &str) -> String {
+    expr.chars()
+        .filter(|&c| c != ';' && c != '\0' && c != '\r' && c != '\n')
+        .collect::<String>()
+        .replace("--", "")
+        .replace("/*", "")
+        .replace("*/", "")
+        .trim()
+        .to_string()
+}
+
+#[derive(Debug, Clone)]
+pub enum ClickHouseEngine {
+    MergeTree,
+    ReplacingMergeTree(Option<String>),
+    SummingMergeTree(Vec<String>),
+    AggregatingMergeTree,
+    CollapsingMergeTree(String),
+    ReplicatedMergeTree {
+        zk_path: String,
+        replica_name: String,
+    },
+}
+
+impl ClickHouseEngine {
+    pub fn to_sql(&self) -> String {
+        match self {
+            Self::MergeTree => "MergeTree()".to_string(),
+            Self::ReplacingMergeTree(None) => "ReplacingMergeTree()".to_string(),
+            Self::ReplacingMergeTree(Some(ver)) => {
+                format!("ReplacingMergeTree({})", sanitize_identifier(ver))
+            }
+            Self::SummingMergeTree(cols) if cols.is_empty() => "SummingMergeTree()".to_string(),
+            Self::SummingMergeTree(cols) => {
+                let safe: Vec<String> = cols.iter().map(|c| sanitize_identifier(c)).collect();
+                format!("SummingMergeTree(({}))", safe.join(", "))
+            }
+            Self::AggregatingMergeTree => "AggregatingMergeTree()".to_string(),
+            Self::CollapsingMergeTree(sign_col) => {
+                format!("CollapsingMergeTree({})", sanitize_identifier(sign_col))
+            }
+            Self::ReplicatedMergeTree {
+                zk_path,
+                replica_name,
+            } => format!(
+                "ReplicatedMergeTree('{}', '{}')",
+                escape_sql_literal(zk_path),
+                escape_sql_literal(replica_name)
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ClickHouseTableBuilder {
+    table: String,
+    columns: Vec<(String, String)>,
+    indexes: Vec<(String, String, String, u32)>,
+    engine: ClickHouseEngine,
+    partition_by: Option<String>,
+    order_by: Vec<String>,
+    ttl: Option<String>,
+}
+
+impl ClickHouseTableBuilder {
+    pub fn new(table: impl Into<String>) -> Self {
+        Self {
+            table: sanitize_identifier(&table.into()),
+            columns: Vec::new(),
+            indexes: Vec::new(),
+            engine: ClickHouseEngine::MergeTree,
+            partition_by: None,
+            order_by: Vec::new(),
+            ttl: None,
+        }
+    }
+
+    pub fn column(mut self, name: impl Into<String>, col_type: impl Into<String>) -> Self {
+        self.columns.push((
+            sanitize_identifier(&name.into()),
+            sanitize_column_type(&col_type.into()),
+        ));
+        self
+    }
+
+    pub fn engine(mut self, engine: ClickHouseEngine) -> Self {
+        self.engine = engine;
+        self
+    }
+
+    pub fn partition_by(mut self, expr: impl Into<String>) -> Self {
+        self.partition_by = Some(sanitize_partition_expr(&expr.into()));
+        self
+    }
+
+    pub fn order_by(mut self, cols: &[&str]) -> Self {
+        self.order_by = cols.iter().map(|c| sanitize_identifier(c)).collect();
+        self
+    }
+
+    pub fn ttl(mut self, expr: impl Into<String>) -> Self {
+        let clean = validate_ch_expr(&expr.into());
+        if !clean.is_empty() {
+            self.ttl = Some(clean);
+        }
+        self
+    }
+
+    pub fn skip_index(
+        mut self,
+        name: impl Into<String>,
+        expr: impl Into<String>,
+        index_type: impl Into<String>,
+        granularity: u32,
+    ) -> Self {
+        let safe_name = sanitize_identifier(&name.into());
+        let safe_expr = validate_ch_expr(&expr.into());
+        let raw_type = validate_ch_expr(&index_type.into());
+        let allowed_type = matches!(
+            raw_type.split('(').next().unwrap_or("").trim(),
+            "minmax" | "set" | "bloom_filter" | "ngrambf_v1" | "tokenbf_v1"
+        );
+        if !safe_expr.is_empty() && allowed_type {
+            self.indexes
+                .push((safe_name, safe_expr, raw_type, granularity.max(1)));
+        }
+        self
+    }
+
+    pub fn build(&self) -> String {
+        let mut lines: Vec<String> = self
+            .columns
+            .iter()
+            .map(|(n, t)| format!("    {n} {t}"))
+            .collect();
+        for (name, expr, ty, gran) in &self.indexes {
+            lines.push(format!(
+                "    INDEX {name} {expr} TYPE {ty} GRANULARITY {gran}"
+            ));
+        }
+
+        let mut ddl = format!(
+            "CREATE TABLE IF NOT EXISTS {} (\n{}\n) ENGINE = {}\n",
+            self.table,
+            lines.join(",\n"),
+            self.engine.to_sql()
+        );
+        if let Some(ref part) = self.partition_by {
+            ddl.push_str(&format!("PARTITION BY {part}\n"));
+        }
+        if self.order_by.is_empty() {
+            ddl.push_str("ORDER BY tuple()");
+        } else {
+            ddl.push_str(&format!("ORDER BY ({})", self.order_by.join(", ")));
+        }
+        if let Some(ref ttl) = self.ttl {
+            ddl.push_str(&format!("\nTTL {ttl}"));
+        }
+        ddl.push(';');
+        ddl
+    }
+}
+
 pub struct ClickHouseDdl;
 
 impl ClickHouseDdl {
+    pub fn table(name: impl Into<String>) -> ClickHouseTableBuilder {
+        ClickHouseTableBuilder::new(name)
+    }
+
+    pub fn create_materialized_view(
+        view_name: &str,
+        target_table: &str,
+        select_sql: &str,
+    ) -> String {
+        let safe_view = sanitize_identifier(view_name);
+        let safe_target = sanitize_identifier(target_table);
+        let safe_select = validate_ch_expr(select_sql);
+        format!(
+            "CREATE MATERIALIZED VIEW IF NOT EXISTS {safe_view} TO {safe_target} AS\n{safe_select};"
+        )
+    }
 
     pub fn create_materialized_postgres_db(
         ch_db_name: &str,

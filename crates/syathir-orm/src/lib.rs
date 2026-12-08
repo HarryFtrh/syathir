@@ -54,7 +54,10 @@ pub use sql::{IntoParam, IntoParams, SqlBuilder, SqlExt, Tx};
 
 pub use chrono;
 pub use uuid::Uuid;
-pub use clickhouse::{ClickHouseClient, ClickHouseConfig, ClickHouseDdl};
+pub use clickhouse::{
+    ClickHouseClient, ClickHouseConfig, ClickHouseDdl, ClickHouseEngine, ClickHouseMigration,
+    ClickHouseMigrator, ClickHouseTableBuilder,
+};
 pub use db::{is_retryable_tx_error, Backend, Db, DbOptions};
 pub use decimal::Decimal;
 #[cfg(feature = "postgres")]

@@ -211,7 +211,7 @@ pub(crate) fn generate_secret_hex(num_bytes: usize) -> Result<String> {
     Ok(hex)
 }
 
-fn ensure_compose_env_secrets(root: &Path) -> Result<bool> {
+fn ensure_compose_env_secrets(root: &Path, with_clickhouse: bool) -> Result<bool> {
     let env_path = root.join(".env");
     let existing = if env_path.exists() {
         fs::read_to_string(&env_path).with_context(|| format!("Failed to read {:?}", env_path))?
@@ -225,8 +225,12 @@ fn ensure_compose_env_secrets(root: &Path) -> Result<bool> {
     let has_redis_pass = existing
         .lines()
         .any(|l| l.trim_start().starts_with("REDIS_PASSWORD="));
+    let has_ch_pass = !with_clickhouse
+        || existing
+            .lines()
+            .any(|l| l.trim_start().starts_with("CLICKHOUSE_PASSWORD="));
 
-    if has_pg_pass && has_redis_pass {
+    if has_pg_pass && has_redis_pass && has_ch_pass {
         return Ok(false);
     }
 
@@ -242,6 +246,10 @@ fn ensure_compose_env_secrets(root: &Path) -> Result<bool> {
         let pass = generate_secret_hex(16)?;
         out.push_str(&format!("REDIS_PASSWORD={pass}\n"));
     }
+    if !has_ch_pass {
+        let pass = generate_secret_hex(16)?;
+        out.push_str(&format!("CLICKHOUSE_PASSWORD={pass}\n"));
+    }
     fs::write(&env_path, out).with_context(|| format!("Failed to write {:?}", env_path))?;
     Ok(true)
 }
@@ -251,6 +259,7 @@ pub fn init_docker(
     app_name: &str,
     force: bool,
     with_replica: bool,
+    with_clickhouse: bool,
 ) -> Result<()> {
     let clean_app = app_name.replace('-', "_");
 
@@ -368,6 +377,46 @@ ENTRYPOINT ["/usr/local/bin/app"]
             String::new()
         };
         let replica_vol = if with_replica { "\n  pgreplica:" } else { "" };
+        let ch_env = if with_clickhouse {
+            format!(
+                "\n      CLICKHOUSE_URL: http://clickhouse:8123\n      CLICKHOUSE_DB: ${{CLICKHOUSE_DB:-{clean_app}_analytics}}\n      CLICKHOUSE_USER: ${{CLICKHOUSE_USER:-default}}\n      CLICKHOUSE_PASSWORD: ${{CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in .env}}"
+            )
+        } else {
+            String::new()
+        };
+        let ch_depends = if with_clickhouse {
+            "\n      clickhouse:\n        condition: service_healthy"
+        } else {
+            ""
+        };
+        let ch_service = if with_clickhouse {
+            format!(
+                r#"
+  clickhouse:
+    image: clickhouse/clickhouse-server:24-alpine
+    container_name: {clean_app}_clickhouse
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
+    environment:
+      CLICKHOUSE_DB: ${{CLICKHOUSE_DB:-{clean_app}_analytics}}
+      CLICKHOUSE_USER: ${{CLICKHOUSE_USER:-default}}
+      CLICKHOUSE_PASSWORD: ${{CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in .env}}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - chdata:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+"#
+            )
+        } else {
+            String::new()
+        };
+        let ch_vol = if with_clickhouse { "\n  chdata:" } else { "" };
 
         let compose_content = format!(
             r#"# Compatible with Kiri (`kiri compose up -d` -> https://{clean_app}_web.kiri.local) & Docker Compose
@@ -386,13 +435,13 @@ services:
       APP_PORT: 8000
       CORS_ALLOWED_ORIGINS: https://{clean_app}_web.kiri.local,https://*.kiri.local,http://localhost:8000
       DATABASE_URL: postgres://${{POSTGRES_USER:-postgres}}:${{POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@postgres:5432/${{POSTGRES_DB:-{clean_app}}}{replica_env}
-      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0
+      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}
       RUST_LOG: info
     depends_on:
       postgres:
         condition: service_healthy{replica_depends}
       redis:
-        condition: service_healthy
+        condition: service_healthy{ch_depends}
 
   worker:
     build:
@@ -404,13 +453,13 @@ services:
     environment:
       APP_ENV: production
       DATABASE_URL: postgres://${{POSTGRES_USER:-postgres}}:${{POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@postgres:5432/${{POSTGRES_DB:-{clean_app}}}
-      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0
+      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}
       RUST_LOG: info
     depends_on:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_healthy
+        condition: service_healthy{ch_depends}
 
   postgres:
     image: postgres:16-alpine
@@ -446,22 +495,21 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-
+{ch_service}
 volumes:
   pgdata:{replica_vol}
-  redisdata:
+  redisdata:{ch_vol}
 "#
         );
         fs::write(&compose_path, compose_content)
             .with_context(|| format!("Failed to write {:?}", compose_path))?;
-        if ensure_compose_env_secrets(root)? {
-            println!("\x1b[1;32m✓ Generated strong random POSTGRES_PASSWORD & REDIS_PASSWORD in .env\x1b[0m");
+        if ensure_compose_env_secrets(root, with_clickhouse)? {
+            println!("\x1b[1;32m✓ Generated strong random secrets in .env\x1b[0m");
         }
-        if with_replica {
-            println!("\x1b[1;32m✓ Created compose.yml (App, Worker, PostgreSQL Primary + Read Replica, Redis)\x1b[0m");
-        } else {
-            println!("\x1b[1;32m✓ Created compose.yml (App, Worker, PostgreSQL, Redis)\x1b[0m");
-        }
+        println!("\x1b[1;32m✓ Created compose.yml (App, Worker, PostgreSQL{}, Redis{})\x1b[0m",
+            if with_replica { " Primary + Replica" } else { "" },
+            if with_clickhouse { ", ClickHouse" } else { "" },
+        );
     }
 
     let dockerignore_path = root.join(".dockerignore");
@@ -552,7 +600,7 @@ mod tests {
     #[test]
     fn test_init_docker_generates_all_files() {
         let dir = tempdir().unwrap();
-        init_docker(dir.path(), "my_app", false, false).unwrap();
+        init_docker(dir.path(), "my_app", false, false, false).unwrap();
 
         assert!(dir.path().join("Dockerfile").exists());
         assert!(dir.path().join("compose.yml").exists());

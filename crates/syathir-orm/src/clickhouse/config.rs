@@ -3,18 +3,16 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClickHouseConfig {
-
     pub url: String,
-
     pub database: String,
-
     pub user: Option<String>,
-
     pub password: Option<String>,
-
     pub batch_size: usize,
-
     pub flush_interval: Duration,
+    pub timeout: Duration,
+    pub max_retries: u32,
+    pub async_insert: bool,
+    pub wait_for_async_insert: bool,
 }
 
 pub const DEFAULT_CLICKHOUSE_URL: &str = "http://localhost:8123";
@@ -22,6 +20,8 @@ pub const DEFAULT_CLICKHOUSE_DB: &str = "default";
 pub const DEFAULT_CLICKHOUSE_USER: &str = "default";
 pub const DEFAULT_CLICKHOUSE_BATCH_SIZE: usize = 1000;
 pub const DEFAULT_CLICKHOUSE_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
+pub const DEFAULT_CLICKHOUSE_TIMEOUT: Duration = Duration::from_secs(15);
+pub const DEFAULT_CLICKHOUSE_MAX_RETRIES: u32 = 3;
 
 impl Default for ClickHouseConfig {
     fn default() -> Self {
@@ -40,6 +40,10 @@ impl Default for ClickHouseConfig {
             password,
             batch_size: DEFAULT_CLICKHOUSE_BATCH_SIZE,
             flush_interval: DEFAULT_CLICKHOUSE_FLUSH_INTERVAL,
+            timeout: DEFAULT_CLICKHOUSE_TIMEOUT,
+            max_retries: DEFAULT_CLICKHOUSE_MAX_RETRIES,
+            async_insert: false,
+            wait_for_async_insert: true,
         }
     }
 }
@@ -67,6 +71,13 @@ impl ClickHouseConfig {
             syathir_core::env_parse("CLICKHOUSE_BATCH_SIZE", DEFAULT_CLICKHOUSE_BATCH_SIZE)
                 .unwrap_or(DEFAULT_CLICKHOUSE_BATCH_SIZE);
         let flush_secs = syathir_core::env_parse("CLICKHOUSE_FLUSH_SECS", 2).unwrap_or(2);
+        let timeout_secs = syathir_core::env_parse("CLICKHOUSE_TIMEOUT_SECS", 15).unwrap_or(15);
+        let max_retries =
+            syathir_core::env_parse("CLICKHOUSE_MAX_RETRIES", DEFAULT_CLICKHOUSE_MAX_RETRIES)
+                .unwrap_or(DEFAULT_CLICKHOUSE_MAX_RETRIES);
+        let async_insert = syathir_core::env_bool("CLICKHOUSE_ASYNC_INSERT", false);
+        let wait_for_async_insert =
+            syathir_core::env_bool("CLICKHOUSE_WAIT_FOR_ASYNC_INSERT", true);
 
         Ok(Self {
             url,
@@ -75,7 +86,15 @@ impl ClickHouseConfig {
             password,
             batch_size,
             flush_interval: Duration::from_secs(flush_secs),
+            timeout: Duration::from_secs(timeout_secs),
+            max_retries,
+            async_insert,
+            wait_for_async_insert,
         })
+    }
+
+    pub fn optional_from_env() -> Option<Self> {
+        Self::try_from_env().ok()
     }
 
     pub fn from_env() -> syathir_core::Result<Self> {
@@ -98,6 +117,22 @@ impl ClickHouseConfig {
 
     pub fn batch_size(mut self, size: usize) -> Self {
         self.batch_size = size;
+        self
+    }
+
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn max_retries(mut self, retries: u32) -> Self {
+        self.max_retries = retries;
+        self
+    }
+
+    pub fn async_insert(mut self, enabled: bool, wait: bool) -> Self {
+        self.async_insert = enabled;
+        self.wait_for_async_insert = wait;
         self
     }
 

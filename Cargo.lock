@@ -2880,6 +2880,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hmac",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
