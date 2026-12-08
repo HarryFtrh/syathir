@@ -154,6 +154,7 @@ pub use axum::extract::{
     OriginalUri, Path, Query, RawQuery, Request, State,
 };
 pub use axum::http;
+pub use axum::http::request::Parts as RequestParts;
 pub use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 pub use axum::middleware::{from_fn, from_fn_with_state, Next};
 pub use axum::response::{AppendHeaders, Html, IntoResponse, Redirect, Response};

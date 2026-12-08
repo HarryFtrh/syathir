@@ -175,7 +175,7 @@ pub use syathir_http::{
     FromRequest, FromRequestParts, HeaderMap, HeaderName, HeaderValue, Html, HttpMessageSigner,
     HttpResult, IntoResponse, Json, MatchedPath, MaybeClientCert, Method, MethodFilter,
     MethodRouter, Next, OriginalUri, PaginationParams, Path, Query, RateLimiter,
-    RateLimiterConfig, RawQuery, Redirect, Request, RequireClientCert, Response, Route, RouteGroup, Router,
+    RateLimiterConfig, RawQuery, Redirect, Request, RequestParts, RequireClientCert, Response, Route, RouteGroup, Router,
     SecurityTxtConfig, SfDictionary, SfItem, SfList, SfParser, SfValue, SortDirection, State,
     StatusCode, Uri, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
     HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, JSONLINES_MIME, NDJSON_MIME, ndjson, Ndjson,
@@ -368,6 +368,7 @@ pub mod prelude {
         ApiResult,
         App,
         CreatedResult,
+        RequestParts,
 
         AppendHeaders,
 
