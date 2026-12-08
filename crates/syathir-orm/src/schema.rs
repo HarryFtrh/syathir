@@ -222,11 +222,14 @@ impl ColumnDef {
 struct IndexDef {
     cols: Vec<String>,
     unique: bool,
+    using: Option<&'static str>,
+    where_clause: Option<String>,
 }
 
 #[derive(Debug, Default)]
 pub struct Blueprint {
     columns: Vec<ColumnDef>,
+    checks: Vec<(String, String)>,
     indexes: Vec<IndexDef>,
     fulltext_indexes: Vec<Vec<String>>,
     drop_columns: Vec<String>,
@@ -324,10 +327,16 @@ impl Blueprint {
         self.timestamp("deleted_at").nullable();
     }
 
+    pub fn check(&mut self, name: &str, expr: &str) {
+        self.checks.push((name.to_string(), expr.to_string()));
+    }
+
     pub fn index(&mut self, cols: &[&str]) {
         self.indexes.push(IndexDef {
             cols: cols.iter().map(|c| (*c).to_string()).collect(),
             unique: false,
+            using: None,
+            where_clause: None,
         });
     }
 
@@ -335,6 +344,35 @@ impl Blueprint {
         self.indexes.push(IndexDef {
             cols: cols.iter().map(|c| (*c).to_string()).collect(),
             unique: true,
+            using: None,
+            where_clause: None,
+        });
+    }
+
+    pub fn gin_index(&mut self, col: &str) {
+        self.indexes.push(IndexDef {
+            cols: vec![col.to_string()],
+            unique: false,
+            using: Some("GIN"),
+            where_clause: None,
+        });
+    }
+
+    pub fn partial_index(&mut self, cols: &[&str], where_clause: &str) {
+        self.indexes.push(IndexDef {
+            cols: cols.iter().map(|c| (*c).to_string()).collect(),
+            unique: false,
+            using: None,
+            where_clause: Some(where_clause.to_string()),
+        });
+    }
+
+    pub fn unique_partial_index(&mut self, cols: &[&str], where_clause: &str) {
+        self.indexes.push(IndexDef {
+            cols: cols.iter().map(|c| (*c).to_string()).collect(),
+            unique: true,
+            using: None,
+            where_clause: Some(where_clause.to_string()),
         });
     }
 
@@ -404,6 +442,10 @@ impl SchemaStatement {
                 for col in &blueprint.columns {
                     col_defs.push(col.render(backend)?);
                 }
+                for (cname, expr) in &blueprint.checks {
+                    let cn = validate_sql_ident(cname)?;
+                    col_defs.push(format!("CONSTRAINT {cn} CHECK ({expr})"));
+                }
                 let partition_suffix = match (&blueprint.partition_by, backend) {
                     (Some((strategy, col)), DatabaseBackend::Postgres) => {
                         let c = validate_sql_ident(col)?;
@@ -433,14 +475,27 @@ impl SchemaStatement {
                         validated.push(validate_sql_ident(c)?);
                     }
                     let prefix = if idx.unique { "uq" } else { "idx" };
-                    let idx_name = format!("{prefix}_{tbl}_{}", validated.join("_"));
-                    stmts.push(Self::create_index_sql(
-                        backend,
-                        idx.unique,
-                        &idx_name,
-                        tbl,
-                        &validated,
-                    ));
+                    let suffix = match idx.using {
+                        Some("GIN") => "_gin",
+                        _ => "",
+                    };
+                    let idx_name = format!("{prefix}_{tbl}_{}{suffix}", validated.join("_"));
+                    let mut idx_sql = if matches!(idx.using, Some("GIN"))
+                        && backend == DatabaseBackend::Postgres
+                    {
+                        format!(
+                            "CREATE INDEX IF NOT EXISTS {idx_name} ON {tbl} USING GIN ({})",
+                            validated.join(", ")
+                        )
+                    } else {
+                        Self::create_index_sql(backend, idx.unique, &idx_name, tbl, &validated)
+                    };
+                    if let Some(ref wh) = idx.where_clause {
+                        if matches!(backend, DatabaseBackend::Postgres | DatabaseBackend::Sqlite) {
+                            idx_sql.push_str(&format!(" WHERE ({wh})"));
+                        }
+                    }
+                    stmts.push(idx_sql);
                 }
                 for ft_cols in &blueprint.fulltext_indexes {
                     if let Some(s) = Self::create_fulltext_index_sql(backend, tbl, ft_cols)? {
@@ -479,14 +534,27 @@ impl SchemaStatement {
                         validated.push(validate_sql_ident(c)?);
                     }
                     let prefix = if idx.unique { "uq" } else { "idx" };
-                    let idx_name = format!("{prefix}_{tbl}_{}", validated.join("_"));
-                    stmts.push(Self::create_index_sql(
-                        backend,
-                        idx.unique,
-                        &idx_name,
-                        tbl,
-                        &validated,
-                    ));
+                    let suffix = match idx.using {
+                        Some("GIN") => "_gin",
+                        _ => "",
+                    };
+                    let idx_name = format!("{prefix}_{tbl}_{}{suffix}", validated.join("_"));
+                    let mut idx_sql = if matches!(idx.using, Some("GIN"))
+                        && backend == DatabaseBackend::Postgres
+                    {
+                        format!(
+                            "CREATE INDEX IF NOT EXISTS {idx_name} ON {tbl} USING GIN ({})",
+                            validated.join(", ")
+                        )
+                    } else {
+                        Self::create_index_sql(backend, idx.unique, &idx_name, tbl, &validated)
+                    };
+                    if let Some(ref wh) = idx.where_clause {
+                        if matches!(backend, DatabaseBackend::Postgres | DatabaseBackend::Sqlite) {
+                            idx_sql.push_str(&format!(" WHERE ({wh})"));
+                        }
+                    }
+                    stmts.push(idx_sql);
                 }
                 for ft_cols in &blueprint.fulltext_indexes {
                     if let Some(s) = Self::create_fulltext_index_sql(backend, tbl, ft_cols)? {

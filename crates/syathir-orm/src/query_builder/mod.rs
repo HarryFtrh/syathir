@@ -749,6 +749,64 @@ impl<'a> QueryBuilder<'a> {
         self
     }
 
+    pub fn where_ilike(self, col: &str, pattern: impl Into<String>) -> Self {
+        let Ok(c) = validate_ident(col) else {
+            return self;
+        };
+        self.where_raw(&format!("{c} ILIKE ?"), vec![Value::from(pattern.into())])
+    }
+
+    pub fn where_fulltext_lang(self, col: &str, config: &str, query: impl Into<String>) -> Self {
+        let Ok(c) = validate_ident(col) else {
+            return self;
+        };
+        let cfg = match config.trim().to_ascii_lowercase().as_str() {
+            "english" => "english",
+            "indonesian" => "indonesian",
+            _ => "simple",
+        };
+        self.where_raw(
+            &format!("to_tsvector('{cfg}', {c}) @@ plainto_tsquery('{cfg}', ?)"),
+            vec![Value::from(query.into())],
+        )
+    }
+
+    pub fn where_jsonb_contains(self, col: &str, json_val: &serde_json::Value) -> Self {
+        let Ok(c) = validate_ident(col) else {
+            return self;
+        };
+        self.where_raw(
+            &format!("{c} @> ?::jsonb"),
+            vec![Value::from(json_val.to_string())],
+        )
+    }
+
+    pub fn where_jsonb_has_key(self, col: &str, key: impl Into<String>) -> Self {
+        let Ok(c) = validate_ident(col) else {
+            return self;
+        };
+        self.where_raw(
+            &format!("jsonb_exists({c}, ?)"),
+            vec![Value::from(key.into())],
+        )
+    }
+
+    pub fn where_jsonb_path_eq(
+        self,
+        col: &str,
+        key: &str,
+        val: impl Into<String>,
+    ) -> Self {
+        let (Ok(c), Ok(k)) = (validate_ident(col), validate_ident(key)) else {
+            return self;
+        };
+        let k_clean = k.trim_matches('"');
+        self.where_raw(
+            &format!("{c} ->> '{k_clean}' = ?"),
+            vec![Value::from(val.into())],
+        )
+    }
+
     pub fn or_where_raw(mut self, sql: &str, params: Vec<Value>) -> Self {
         self.wheres.push(WhereClause::Raw {
             or: true,

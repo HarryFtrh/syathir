@@ -139,6 +139,122 @@ impl PgEventListener {
     }
 }
 
+#[cfg(feature = "postgres")]
+pub fn build_copy_to_stdout_sql(table: &str, columns: &[&str], has_header: bool) -> Result<String> {
+    let tbl = validate_pg_ident(table)?;
+    if columns.is_empty() {
+        return Err(SyathirError::Validation(
+            "COPY TO STDOUT requires at least one column".into(),
+        ));
+    }
+    let cols: Vec<&str> = columns
+        .iter()
+        .map(|c| validate_pg_ident(c))
+        .collect::<Result<Vec<_>>>()?;
+    let header_opt = if has_header { ", HEADER true" } else { "" };
+    Ok(format!(
+        "COPY {tbl} ({}) TO STDOUT WITH (FORMAT csv{header_opt})",
+        cols.join(", ")
+    ))
+}
+
+#[cfg(feature = "postgres")]
+pub async fn pg_copy_csv_out(
+    db: &Db,
+    table: &str,
+    columns: &[&str],
+    has_header: bool,
+) -> Result<Vec<u8>> {
+    use futures_util::TryStreamExt;
+    let pool = db.conn.as_pg_pool().ok_or_else(|| {
+        SyathirError::Config("pg_copy_csv_out requires a PostgreSQL database connection".into())
+    })?;
+    let sql = build_copy_to_stdout_sql(table, columns, has_header)?;
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| SyathirError::Database(e.to_string()))?;
+    let mut stream = conn
+        .copy_out_raw(&sql)
+        .await
+        .map_err(|e| SyathirError::Database(e.to_string()))?;
+    let mut out = Vec::new();
+    while let Some(chunk) = stream
+        .try_next()
+        .await
+        .map_err(|e| SyathirError::Database(e.to_string()))?
+    {
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "postgres")]
+pub fn pg_lock_key(name: &str) -> i64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in name.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash as i64
+}
+
+#[cfg(feature = "postgres")]
+pub async fn pg_advisory_lock(db: &Db, key: i64) -> Result<()> {
+    let pool = db.conn.as_pg_pool().ok_or_else(|| {
+        SyathirError::Config("pg_advisory_lock requires a PostgreSQL connection".into())
+    })?;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(key)
+        .execute(pool)
+        .await
+        .map_err(|e| SyathirError::Database(e.to_string()))?;
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+pub async fn pg_try_advisory_lock(db: &Db, key: i64) -> Result<bool> {
+    let pool = db.conn.as_pg_pool().ok_or_else(|| {
+        SyathirError::Config("pg_try_advisory_lock requires a PostgreSQL connection".into())
+    })?;
+    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| SyathirError::Database(e.to_string()))?;
+    Ok(acquired)
+}
+
+#[cfg(feature = "postgres")]
+pub async fn pg_advisory_unlock(db: &Db, key: i64) -> Result<bool> {
+    let pool = db.conn.as_pg_pool().ok_or_else(|| {
+        SyathirError::Config("pg_advisory_unlock requires a PostgreSQL connection".into())
+    })?;
+    let released: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| SyathirError::Database(e.to_string()))?;
+    Ok(released)
+}
+
+#[cfg(feature = "postgres")]
+pub async fn pg_advisory_xact_lock(tx: &crate::Tx, key: i64) -> Result<()> {
+    crate::SqlExt::exec(tx, "SELECT pg_advisory_xact_lock($1)", crate::params![key]).await?;
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+pub async fn pg_try_advisory_xact_lock(tx: &crate::Tx, key: i64) -> Result<bool> {
+    let row = crate::SqlExt::query_one(
+        tx,
+        "SELECT pg_try_advisory_xact_lock($1) AS locked",
+        crate::params![key],
+    )
+    .await?;
+    Ok(row.and_then(|r| crate::RowExt::bool(&r, "locked")).unwrap_or(false))
+}
+
 #[cfg(all(test, feature = "postgres"))]
 mod tests {
     use super::*;
@@ -150,7 +266,14 @@ mod tests {
             sql,
             "COPY products (sku, name, price) FROM STDIN WITH (FORMAT csv, HEADER true)"
         );
+        let out_sql = build_copy_to_stdout_sql("products", &["sku", "name"], true).unwrap();
+        assert_eq!(
+            out_sql,
+            "COPY products (sku, name) TO STDOUT WITH (FORMAT csv, HEADER true)"
+        );
         assert!(build_copy_from_stdin_sql("products; DROP TABLE users", &["sku"], false).is_err());
         assert!(build_copy_from_stdin_sql("products", &[], false).is_err());
+        assert_eq!(pg_lock_key("payroll:2026-12"), pg_lock_key("payroll:2026-12"));
+        assert_ne!(pg_lock_key("payroll:2026-12"), pg_lock_key("payroll:2026-11"));
     }
 }

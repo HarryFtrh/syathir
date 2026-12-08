@@ -57,6 +57,11 @@ pub use uuid::Uuid;
 pub use clickhouse::{ClickHouseClient, ClickHouseConfig, ClickHouseDdl};
 pub use db::{is_retryable_tx_error, Backend, Db, DbOptions};
 pub use decimal::Decimal;
+#[cfg(feature = "postgres")]
+pub use pg_ext::{
+    build_copy_to_stdout_sql, pg_advisory_lock, pg_advisory_unlock, pg_advisory_xact_lock,
+    pg_copy_csv_out, pg_lock_key, pg_try_advisory_lock, pg_try_advisory_xact_lock,
+};
 pub use migrate::{
     boot_database, boot_database_url, boot_sqlite, default_migrator, resolve_database_url,
     MigrationFile, MigrationStatus, Migrator,

@@ -2876,6 +2876,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "dotenvy",
+ "futures-util",
  "getrandom 0.4.4",
  "hex",
  "hmac",
