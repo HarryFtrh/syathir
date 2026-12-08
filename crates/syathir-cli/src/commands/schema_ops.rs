@@ -106,11 +106,31 @@ pub(crate) fn build_migrator(root: &Path) -> syathir_orm::Migrator {
     syathir_orm::default_migrator(root)
 }
 
+pub(crate) fn redact_database_url(url: &str) -> String {
+    if let Some(scheme_idx) = url.find("://") {
+        let after_scheme = &url[scheme_idx + 3..];
+        let authority_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if let Some(at_idx) = authority.rfind('@') {
+            return format!(
+                "{}://***@{}",
+                &url[..scheme_idx],
+                &after_scheme[at_idx + 1..]
+            );
+        }
+    } else if url.contains('@') {
+        return "***".to_string();
+    }
+    url.to_string()
+}
+
 pub(crate) async fn migrate_cmd(path: PathBuf) -> Result<()> {
     use syathir_orm::{resolve_database_url, Db};
     let root = path.canonicalize().unwrap_or(path);
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    println!("Database: {url}");
+    println!("Database: {}", redact_database_url(&url));
     let db = Db::connect(&url)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -131,7 +151,7 @@ pub(crate) async fn rollback_cmd(path: PathBuf, steps: u32) -> Result<()> {
     use syathir_orm::{resolve_database_url, Db};
     let root = path.canonicalize().unwrap_or(path);
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    println!("Database: {url}");
+    println!("Database: {}", redact_database_url(&url));
     let db = Db::connect(&url)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -393,5 +413,30 @@ pub(crate) fn migrate_diff_cmd(
     println!("\nGenerated migration: {}", display.display());
     println!("Updated lockfile: .syathir.lock");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_database_url;
+
+    #[test]
+    fn test_redact_database_url() {
+        assert_eq!(
+            redact_database_url("postgres://admin:s3cr3t@localhost:5432/mydb"),
+            "postgres://***@localhost:5432/mydb"
+        );
+        assert_eq!(
+            redact_database_url("postgres://admin:p@ss@localhost:5432/mydb"),
+            "postgres://***@localhost:5432/mydb"
+        );
+        assert_eq!(
+            redact_database_url("postgres://localhost:5432/mydb?user=a@b.com"),
+            "postgres://localhost:5432/mydb?user=a@b.com"
+        );
+        assert_eq!(
+            redact_database_url("sqlite://./app.db"),
+            "sqlite://./app.db"
+        );
+    }
 }
 

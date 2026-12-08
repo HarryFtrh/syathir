@@ -5,6 +5,7 @@ pub mod clickhouse;
 pub mod crypto;
 pub mod cursor;
 mod db;
+pub mod decimal;
 pub mod dirty;
 pub mod driver;
 mod migrate;
@@ -55,6 +56,7 @@ pub use chrono;
 pub use uuid::Uuid;
 pub use clickhouse::{ClickHouseClient, ClickHouseConfig, ClickHouseDdl};
 pub use db::{is_retryable_tx_error, Backend, Db, DbOptions};
+pub use decimal::Decimal;
 pub use migrate::{
     boot_database, boot_database_url, boot_sqlite, default_migrator, resolve_database_url,
     MigrationFile, MigrationStatus, Migrator,

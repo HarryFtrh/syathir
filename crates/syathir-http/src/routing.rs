@@ -213,6 +213,42 @@ impl RouteGroup {
         self
     }
 
+    pub fn require_permission(mut self, permission: &'static str) -> Self {
+        self.deferred_layers.push(Box::new(move |r: Router| {
+            r.layer(middleware::from_fn(move |req: Request, next: Next| async move {
+                let allowed = req
+                    .extensions()
+                    .get::<GrantedPermissions>()
+                    .is_some_and(|p| p.allows(permission));
+                if !allowed {
+                    return axum::response::IntoResponse::into_response(
+                        crate::response::ApiError::forbidden(),
+                    );
+                }
+                next.run(req).await
+            }))
+        }));
+        self
+    }
+
+    pub fn require_any_permission(mut self, permissions: &'static [&'static str]) -> Self {
+        self.deferred_layers.push(Box::new(move |r: Router| {
+            r.layer(middleware::from_fn(move |req: Request, next: Next| async move {
+                let allowed = req
+                    .extensions()
+                    .get::<GrantedPermissions>()
+                    .is_some_and(|p| permissions.iter().any(|req_p| p.allows(req_p)));
+                if !allowed {
+                    return axum::response::IntoResponse::into_response(
+                        crate::response::ApiError::forbidden(),
+                    );
+                }
+                next.run(req).await
+            }))
+        }));
+        self
+    }
+
     pub fn into_router(mut self) -> Router {
         let mut r = self.router;
         for apply in self.deferred_layers.drain(..) {
@@ -223,6 +259,29 @@ impl RouteGroup {
         } else {
             Router::new().nest(&self.prefix, r)
         }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GrantedPermissions(pub std::collections::HashSet<String>);
+
+impl GrantedPermissions {
+    pub fn all() -> Self {
+        let mut set = std::collections::HashSet::new();
+        set.insert("*".to_string());
+        Self(set)
+    }
+
+    pub fn from_perms<I, S>(perms: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self(perms.into_iter().map(Into::into).collect())
+    }
+
+    pub fn allows(&self, required: &str) -> bool {
+        self.0.contains("*") || self.0.contains(required)
     }
 }
 
@@ -271,5 +330,29 @@ mod tests {
             .unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
         assert_eq!(resp2.headers().get("x-group-mw").unwrap(), "ok");
+    }
+
+    #[tokio::test]
+    async fn route_group_require_permission_is_fail_closed() {
+        let router = RouteGroup::prefix("/api/v1")
+            .group("/hris", |g| g.require_permission("hris:read").get("/payslip", ping))
+            .into_router();
+
+        let unauth = router
+            .clone()
+            .oneshot(Request::builder().uri("/api/v1/hris/payslip").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::FORBIDDEN);
+
+        let mut req_ok = Request::builder()
+            .uri("/api/v1/hris/payslip")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req_ok
+            .extensions_mut()
+            .insert(GrantedPermissions::from_perms(["hris:read"]));
+        let ok_resp = router.oneshot(req_ok).await.unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
     }
 }

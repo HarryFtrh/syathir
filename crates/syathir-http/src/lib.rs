@@ -171,8 +171,8 @@ pub use response::{
     HttpResult, Inject, OptionApiExt, ResultApiExt,
 };
 pub use routing::{
-    any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,
-    RouteGroup,
+    any, delete, get, head, options, patch, post, put, trace, GrantedPermissions, MethodFilter,
+    MethodRouter, Route, RouteGroup,
 };
 pub use scope::{
     query_scope_middleware, subdomain_scope_middleware, trusted_headers_scope_middleware,

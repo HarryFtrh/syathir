@@ -127,7 +127,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_dir() {
+            if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
                 collect_rs_files(&p, out);
             } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
                 out.push(p);
@@ -136,26 +136,156 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-fn scan_cross_module_refs(content: &str, self_mod: &str) -> Vec<(String, String)> {
-    let mut refs = Vec::new();
-    let needle = "crate::modules::";
-    for line in content.lines() {
-        let mut rest = line;
-        while let Some(idx) = rest.find(needle) {
-            let after = &rest[idx + needle.len()..];
-            let target: String = after
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if !target.is_empty() && target != self_mod {
-                let tail = &after[target.len()..];
-                let sym = tail.strip_prefix("::").unwrap_or("");
-                refs.push((target, sym.to_string()));
+fn is_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn strip_line_comments(content: &str) -> String {
+    content
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn extract_braced_content(s: &str) -> Option<(&str, &str)> {
+    if !s.starts_with('{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((&s[1..i], &s[i + 1..]));
+                }
             }
-            rest = after;
+            _ => {}
         }
     }
+    None
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+fn extract_sym_token(s: &str) -> String {
+    s.trim_start()
+        .chars()
+        .take_while(|c| is_ident_char(*c) || *c == ':' || *c == '*')
+        .collect()
+}
+
+fn push_target_refs(target: &str, tail: &str, out: &mut Vec<(String, String)>) {
+    let tail_trimmed = tail.trim_start();
+    if let Some(after_colons) = tail_trimmed.strip_prefix("::") {
+        let after_colons = after_colons.trim_start();
+        if let Some((inside, _)) = extract_braced_content(after_colons) {
+            for item in split_top_level_commas(inside) {
+                let item = item.trim();
+                if item.is_empty() {
+                    continue;
+                }
+                let sym = extract_sym_token(item);
+                out.push((target.to_string(), sym));
+            }
+        } else {
+            let sym = extract_sym_token(after_colons);
+            out.push((target.to_string(), sym));
+        }
+    } else {
+        out.push((target.to_string(), String::new()));
+    }
+}
+
+fn scan_prefix_refs(
+    src: &str,
+    prefix: &str,
+    self_mod: &str,
+    known_modules: Option<&std::collections::BTreeSet<String>>,
+    refs: &mut Vec<(String, String)>,
+) {
+    let mut offset = 0;
+    while let Some(rel_idx) = src[offset..].find(prefix) {
+        let abs_idx = offset + rel_idx;
+        let prev_is_ident = src[..abs_idx]
+            .chars()
+            .next_back()
+            .map(is_ident_char)
+            .unwrap_or(false);
+        let after_start = abs_idx + prefix.len();
+        offset = after_start;
+        if prev_is_ident {
+            continue;
+        }
+        let after = src[after_start..].trim_start();
+        if let Some((inside, _)) = extract_braced_content(after) {
+            for item in split_top_level_commas(inside) {
+                let item = item.trim();
+                let target: String = item.chars().take_while(|c| is_ident_char(*c)).collect();
+                if target.is_empty() || target == self_mod {
+                    continue;
+                }
+                if let Some(known) = known_modules {
+                    if !known.contains(&target) {
+                        continue;
+                    }
+                }
+                push_target_refs(&target, &item[target.len()..], refs);
+            }
+        } else {
+            let target: String = after.chars().take_while(|c| is_ident_char(*c)).collect();
+            if target.is_empty() || target == self_mod {
+                continue;
+            }
+            if let Some(known) = known_modules {
+                if !known.contains(&target) {
+                    continue;
+                }
+            }
+            push_target_refs(&target, &after[target.len()..], refs);
+        }
+    }
+}
+
+fn scan_cross_module_refs(
+    content: &str,
+    self_mod: &str,
+    known_modules: &std::collections::BTreeSet<String>,
+) -> Vec<(String, String)> {
+    let stripped = strip_line_comments(content);
+    let mut refs = Vec::new();
+    scan_prefix_refs(&stripped, "crate::modules::", self_mod, None, &mut refs);
+    scan_prefix_refs(
+        &stripped,
+        "super::",
+        self_mod,
+        Some(known_modules),
+        &mut refs,
+    );
     refs
+}
+
+fn is_valid_api_sym(sym: &str) -> bool {
+    sym == "api" || sym.starts_with("api::")
 }
 
 fn detect_module_cycles(
@@ -211,54 +341,65 @@ fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
         Err(_) => return,
     };
 
-    let mut module_count = 0;
-    let mut graph: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
-        std::collections::BTreeMap::new();
-    let mut boundary_violations = 0usize;
-
+    let mut module_dirs: Vec<(String, std::path::PathBuf)> = Vec::new();
     for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            module_count += 1;
+        if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+            let path = entry.path();
             let mod_name = path
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string();
-            let mod_file = path.join("mod.rs");
-            if !mod_file.exists() {
-                report.errors.push(format!(
-                    "Module `{mod_name}` is missing an entrypoint `mod.rs`"
-                ));
-            } else if let Ok(mod_src) = fs::read_to_string(&mod_file) {
-                for line in mod_src.lines() {
-                    let trimmed = line.trim();
-                    if trimmed == "pub mod model;" || trimmed == "pub mod handlers;" {
-                        report.warnings.push(format!(
-                            "Module `{mod_name}` exposes `{trimmed}` publicly — keep internals private and re-export only through `pub mod api;`"
-                        ));
-                    }
+            module_dirs.push((mod_name, path));
+        }
+    }
+
+    let known_modules: std::collections::BTreeSet<String> =
+        module_dirs.iter().map(|(name, _)| name.clone()).collect();
+
+    let module_count = module_dirs.len();
+    let mut graph: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    let mut missing_mod_rs = 0usize;
+    let mut boundary_violations = 0usize;
+
+    for (mod_name, path) in &module_dirs {
+        let mod_file = path.join("mod.rs");
+        if !mod_file.exists() {
+            missing_mod_rs += 1;
+            report.errors.push(format!(
+                "Module `{mod_name}` is missing an entrypoint `mod.rs`"
+            ));
+        } else if let Ok(mod_src) = fs::read_to_string(&mod_file) {
+            for line in mod_src.lines() {
+                let trimmed = line.trim();
+                if trimmed == "pub mod model;" || trimmed == "pub mod handlers;" {
+                    report.warnings.push(format!(
+                        "Module `{mod_name}` exposes `{trimmed}` publicly — keep internals private and re-export only through `pub mod api;`"
+                    ));
                 }
             }
-            graph.entry(mod_name.clone()).or_default();
+        }
+        graph.entry(mod_name.clone()).or_default();
 
-            let mut rs_files = Vec::new();
-            collect_rs_files(&path, &mut rs_files);
-            for file in rs_files {
-                let Ok(content) = fs::read_to_string(&file) else {
-                    continue;
-                };
-                for (target, sym) in scan_cross_module_refs(&content, &mod_name) {
-                    graph.entry(mod_name.clone()).or_default().insert(target.clone());
-                    let via_api = sym == "api" || sym.starts_with("api::");
-                    if !via_api {
-                        boundary_violations += 1;
-                        let rel = file.strip_prefix(app_root).unwrap_or(&file);
-                        report.errors.push(format!(
-                            "Module boundary violation in `{}`: `{mod_name}` imports `crate::modules::{target}::{sym}` directly instead of `crate::modules::{target}::api::*`",
-                            rel.display()
-                        ));
-                    }
+        let mut rs_files = Vec::new();
+        collect_rs_files(path, &mut rs_files);
+        for file in rs_files {
+            let Ok(content) = fs::read_to_string(&file) else {
+                continue;
+            };
+            for (target, sym) in scan_cross_module_refs(&content, mod_name, &known_modules) {
+                graph
+                    .entry(mod_name.clone())
+                    .or_default()
+                    .insert(target.clone());
+                if !is_valid_api_sym(&sym) {
+                    boundary_violations += 1;
+                    let rel = file.strip_prefix(app_root).unwrap_or(&file);
+                    report.errors.push(format!(
+                        "Module boundary violation in `{}`: `{mod_name}` imports `crate::modules::{target}::{sym}` directly instead of `crate::modules::{target}::api::*`",
+                        rel.display()
+                    ));
                 }
             }
         }
@@ -271,7 +412,7 @@ fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
         ));
     }
 
-    if module_count > 0 && boundary_violations == 0 && cycles.is_empty() {
+    if module_count > 0 && missing_mod_rs == 0 && boundary_violations == 0 && cycles.is_empty() {
         report.passed_checks.push(format!(
             "Verified {module_count} bounded context module(s) in src/modules/ (0 boundary violations, 0 cycles)"
         ));
@@ -339,5 +480,90 @@ mod tests {
         validate_module_boundaries(dir.path(), &mut report);
         assert!(!report.is_clean());
         assert!(report.errors.iter().any(|e| e.contains("Circular dependency")));
+    }
+
+    #[test]
+    fn test_module_boundary_api_variants_comments_grouped_and_super() {
+        let dir = tempfile::tempdir().unwrap();
+        let sales = dir.path().join("src/modules/sales");
+        let inv = dir.path().join("src/modules/inventory");
+        fs::create_dir_all(&sales).unwrap();
+        fs::create_dir_all(&inv).unwrap();
+        fs::write(inv.join("mod.rs"), "pub mod api;\n").unwrap();
+        fs::write(
+            sales.join("mod.rs"),
+            r#"
+// use crate::modules::inventory::internal_secret;
+use crate::modules::inventory::api;
+use crate::modules::inventory::api as inv_api;
+use crate::modules::inventory::api::reserve;
+use crate::modules::inventory::{api};
+use super::inventory::api as rel_api;
+use super::local_helper::foo;
+"#,
+        )
+        .unwrap();
+
+        let mut ok_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut ok_report);
+        assert!(
+            ok_report.is_clean(),
+            "expected clean report for valid api forms & comments, got: {:?}",
+            ok_report.errors
+        );
+
+        // Grouped import violation
+        fs::write(
+            sales.join("mod.rs"),
+            "use crate::modules::{inventory::internal_fn};\n",
+        )
+        .unwrap();
+        let mut grouped_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut grouped_report);
+        assert!(!grouped_report.is_clean());
+        assert!(grouped_report
+            .errors
+            .iter()
+            .any(|e| e.contains("Module boundary violation")));
+
+        // Sibling relative super:: violation
+        fs::write(sales.join("mod.rs"), "use super::inventory::internal_fn;\n").unwrap();
+        let mut super_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut super_report);
+        assert!(!super_report.is_clean());
+        assert!(super_report
+            .errors
+            .iter()
+            .any(|e| e.contains("Module boundary violation")));
+    }
+
+    #[test]
+    fn test_missing_mod_rs_suppresses_ok_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("src/modules/broken");
+        fs::create_dir_all(&broken).unwrap();
+
+        let mut report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut report);
+        assert!(!report.is_clean());
+        assert!(
+            report.passed_checks.is_empty(),
+            "expected no [OK] summary when mod.rs is missing, got: {:?}",
+            report.passed_checks
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_collect_rs_files_skips_symlink_loops() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("a.rs"), "// ok\n").unwrap();
+        std::os::unix::fs::symlink(dir.path(), sub.join("loop")).unwrap();
+
+        let mut out = Vec::new();
+        collect_rs_files(dir.path(), &mut out);
+        assert_eq!(out.len(), 1);
     }
 }

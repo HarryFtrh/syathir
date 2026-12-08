@@ -1,0 +1,620 @@
+mod frontend;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use anyhow::{bail, Context, Result};
+fn to_snake(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if c.is_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else if c == '-' {
+            out.push('_');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub fn new_app(name: &str, parent: &Path, frontend: &str, _proxy: &str) -> Result<()> {
+    let slug = to_snake(name);
+    let root = parent.join(&slug);
+    if root.exists() {
+        bail!("path already exists: {}", root.display());
+    }
+
+    let src = root.join("src");
+    fs::create_dir_all(&src).with_context(|| format!("create {}", src.display()))?;
+
+    let is_api = frontend.eq_ignore_ascii_case("api") || frontend.eq_ignore_ascii_case("none");
+
+    let syathir_dep = {
+        let mut cur = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut found = None;
+        for _ in 0..5 {
+            let candidate = cur.join("crates/syathir");
+            if candidate.join("Cargo.toml").exists() {
+                found = Some(candidate);
+                break;
+            }
+            if !cur.pop() {
+                break;
+            }
+        }
+        if let Some(path) = found {
+            let abs = path.canonicalize().unwrap_or(path);
+            let s = abs.to_string_lossy();
+            let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
+            if is_api {
+                format!(
+                    r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
+syathir = {{ path = "{clean}", default-features = false, features = ["http", "auth", "database-auth", "orm", "validation", "module", "resource", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
+# Switch to full web stack when needed:
+# syathir = {{ path = "{clean}" }}"#
+                )
+            } else {
+                format!(
+                    r#"syathir = {{ path = "{clean}" }}
+# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, OAuth) when needed:
+# syathir = {{ path = "{clean}", features = ["full"] }}"#
+                )
+            }
+        } else if is_api {
+            r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
+syathir = { version = "0.1", default-features = false, features = ["http", "auth", "database-auth", "orm", "validation", "module", "resource", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }
+# Switch to full web stack when needed:
+# syathir = "0.1""#
+                .to_string()
+        } else {
+            r#"syathir = "0.1"
+# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, OAuth) when needed:
+# syathir = { version = "0.1", features = ["full"] }"#
+                .to_string()
+        }
+    };
+
+    let crate_name = slug.replace('-', "_");
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "{crate_name}"
+version = "0.1.0"
+edition = "2021"
+default-run = "{crate_name}"
+
+[dependencies]
+{syathir_dep}
+async-trait = "0.1"
+chrono = {{ version = "0.4", features = ["serde"] }}
+serde = {{ version = "1", features = ["derive"] }}
+serde_json = "1"
+tokio = {{ version = "1", features = ["full"] }}
+validator = {{ version = "0.19", features = ["derive"] }}
+
+# Keep target/ directory small and link times fast
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = false
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+"#
+        ),
+    )?;
+
+    let welcome_env = if is_api { "false" } else { "true" };
+    let env_content = format!(
+        r#"# Application & Runtime
+APP_NAME={slug}
+APP_ENV=local
+APP_DEBUG=true
+APP_WELCOME_PAGE={welcome_env}
+# REQUIRED: Generate with `openssl rand -base64 32` and set before deploying.
+APP_KEY=
+APP_HOST=127.0.0.1
+APP_PORT=8000
+LOG_LEVEL=info,syathir=debug
+
+# Security & CORS (includes automatic Kiri `*.kiri.local` HTTPS domains)
+# TODO: Replace with your actual frontend origins before deploying to production.
+CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173,https://*.kiri.local,http://*.kiri.local
+CSRF_COOKIE_NAME=_syathir_csrf
+CSRF_HEADER_NAME=X-CSRF-Token
+TRUST_PROXY_HEADERS=false
+LIMITER_DRIVER=memory
+RATE_LIMIT_MAX=60
+RATE_LIMIT_WINDOW_SECS=60
+
+# Database
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/{crate_name}
+# DATABASE_READ_URL=
+DB_MAX_CONNECTIONS=10
+DB_MIN_CONNECTIONS=1
+DB_CONNECT_TIMEOUT=8
+DB_LOGGING=false
+
+# ClickHouse Analytics (optional — only needed if using syathir-orm ClickHouse driver)
+# TODO: Replace with your actual ClickHouse URL before enabling.
+# CLICKHOUSE_URL=http://localhost:8123
+# CLICKHOUSE_DB=default
+# CLICKHOUSE_USER=default
+# CLICKHOUSE_PASSWORD=
+
+# Authentication & Throttle
+AUTH_TOKEN_TTL_SECS=2592000
+AUTH_THROTTLE_MAX_ATTEMPTS=5
+AUTH_THROTTLE_WINDOW_SECS=60
+AUTH_THROTTLE_LOCKOUT_SECS=900
+
+# Queue & Cache
+QUEUE_NAME=default
+QUEUE_MAX_RETRIES=3
+QUEUE_BACKOFF_MS=100
+CACHE_DRIVER=memory
+CACHE_PREFIX={slug}_cache
+# REDIS_URL=redis://127.0.0.1:6379
+
+# Storage
+STORAGE_DISK=local
+STORAGE_ROOT=storage/app
+# AWS_ACCESS_KEY_ID=
+# AWS_SECRET_ACCESS_KEY=
+# AWS_REGION=us-east-1
+# AWS_BUCKET=
+
+# Mail
+MAIL_DRIVER=log
+# TODO: Set to a real address from your domain before enabling SMTP.
+MAIL_FROM_ADDRESS=no-reply@example.localhost
+MAIL_FROM_NAME="{slug}"
+"#
+    );
+
+    fs::write(root.join(".env"), &env_content)?;
+    fs::write(root.join(".env.example"), &env_content)?;
+
+    fs::write(
+        src.join("config.rs"),
+        r#"//! Schema-validated application configuration.
+
+use serde::{Deserialize, Serialize};
+use syathir::prelude::*;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(flatten)]
+    pub app: AppConfig,
+
+}
+
+impl Config {
+    pub fn load() -> Result<Self> {
+        let app = AppConfig::from_env()?;
+
+        Ok(Self {
+            app,
+        })
+    }
+}
+"#,
+    )?;
+
+    let routes_dir = src.join("routes");
+    fs::create_dir_all(&routes_dir)?;
+    fs::write(routes_dir.join("mod.rs"), "pub mod api;\n")?;
+    fs::write(
+        routes_dir.join("api.rs"),
+        r#"//! Application API routes mounted under `/api/v1`.
+
+use syathir::prelude::*;
+
+pub fn routes() -> RouteGroup {
+    RouteGroup::prefix("/api/v1")
+        .get("/status", status)
+}
+
+async fn status() -> ApiResult {
+    ok(json!({
+        "framework": "Syathir",
+        "version": syathir::VERSION,
+        "status": "ok"
+    }))
+}
+"#,
+    )?;
+
+    if is_api {
+        fs::write(
+            src.join("main.rs"),
+            r#"mod config;
+mod modules;
+mod routes;
+
+use syathir::prelude::*;
+
+#[syathir::main]
+async fn main() -> Result<()> {
+    let cfg = config::Config::load()?;
+    let app = syathir::boot_with_config(cfg.app).await?;
+
+    let app = app
+        .get("/", || async {
+            ok(json!({
+                "framework": "Syathir",
+                "mode": "api",
+                "status": "ok"
+            }))
+        })
+        .routes(routes::api::routes());
+
+    app.run_cli().await
+}
+"#,
+        )?;
+    } else {
+        fs::write(
+            src.join("main.rs"),
+            r#"mod config;
+mod modules;
+mod routes;
+
+use syathir::prelude::*;
+
+#[syathir::main]
+async fn main() -> Result<()> {
+    let cfg = config::Config::load()?;
+    let app = syathir::boot_with_config(cfg.app).await?;
+
+    let app = app
+        .get("/login", |inertia: Inertia| async move {
+            inertia.render("Auth/Login", json!({ "canResetPassword": true }))
+        })
+        .get("/dashboard", |AuthUser(user): AuthUser, inertia: Inertia| async move {
+            inertia.render(
+                "Dashboard",
+                json!({
+                    "user": {
+                        "id": user.id,
+                        "name": user.name,
+                        "email": user.email,
+                        "role": user.role,
+                    }
+                }),
+            )
+        })
+        .routes(routes::api::routes());
+
+    app.run_cli().await
+}
+"#,
+        )?;
+    }
+
+    if !is_api {
+
+        let views_dir = root.join("views");
+        fs::create_dir_all(&views_dir)?;
+        fs::write(
+            views_dir.join("welcome.html"),
+            include_str!("../../../syathir-http/src/inertia/templates/welcome.html"),
+        )?;
+
+        let public_dir = root.join("public");
+        fs::create_dir_all(&public_dir)?;
+        fs::write(
+            public_dir.join("favicon.svg"),
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <defs>
+    <linearGradient id="syathir-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#818cf8" />
+    </linearGradient>
+  </defs>
+  <rect width="32" height="32" rx="8" fill="#090d16"/>
+  <path d="M8 22L16 6L24 22L16 18L8 22Z" fill="url(#syathir-grad)"/>
+  <circle cx="16" cy="14" r="2.5" fill="#ffffff" />
+</svg>
+"##,
+        )?;
+        fs::write(
+            public_dir.join("robots.txt"),
+            "User-agent: *\nAllow: /\n",
+        )?;
+    }
+
+    let is_svelte = !is_api && frontend.eq_ignore_ascii_case("svelte");
+    let is_react = !is_api && frontend.eq_ignore_ascii_case("react");
+
+    if is_api {
+
+    } else if is_svelte {
+        fs::write(
+            root.join("package.json"),
+            format!(
+                r#"{{
+  "name": "{name}",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "vite build"
+  }},
+  "devDependencies": {{
+    "@inertiajs/svelte": "^2.0.0",
+    "@sveltejs/vite-plugin-svelte": "^4.0.0",
+    "autoprefixer": "^10.4.19",
+    "svelte": "^5.0.0",
+    "tailwindcss": "^3.4.4",
+    "vite": "^5.3.0"
+  }}
+}}
+"#
+            ),
+        )?;
+
+        fs::write(
+            root.join("vite.config.js"),
+            r#"import { defineConfig } from 'vite';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [svelte()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './resources/js'),
+    },
+  },
+  publicDir: false,
+  build: {
+    outDir: 'public/build',
+    manifest: true,
+    rollupOptions: {
+      input: 'resources/js/app.js',
+    },
+  },
+});
+"#,
+        )?;
+
+        fs::write(
+            root.join("tailwind.config.js"),
+            r#"/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    './views/**/*.html',
+    './resources/**/*.{svelte,js,ts}',
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"#,
+        )?;
+    } else if is_react {
+        fs::write(
+            root.join("package.json"),
+            format!(
+                r#"{{
+  "name": "{name}",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "vite build"
+  }},
+  "devDependencies": {{
+    "@inertiajs/react": "^2.0.0",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "autoprefixer": "^10.4.19",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tailwindcss": "^3.4.4",
+    "typescript": "^5.5.0",
+    "vite": "^5.3.0"
+  }}
+}}
+"#
+            ),
+        )?;
+
+        fs::write(
+            root.join("vite.config.js"),
+            r#"import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './resources/js'),
+    },
+  },
+  publicDir: false,
+  build: {
+    outDir: 'public/build',
+    manifest: true,
+    rollupOptions: {
+      input: 'resources/js/app.tsx',
+    },
+  },
+});
+"#,
+        )?;
+
+        fs::write(
+            root.join("tailwind.config.js"),
+            r#"/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    './views/**/*.html',
+    './resources/**/*.{js,ts,jsx,tsx}',
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"#,
+        )?;
+    } else {
+        fs::write(
+            root.join("package.json"),
+            format!(
+                r#"{{
+  "name": "{name}",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "vite build"
+  }},
+  "devDependencies": {{
+    "@inertiajs/vue3": "^2.0.0",
+    "@vitejs/plugin-vue": "^5.0.0",
+    "autoprefixer": "^10.4.19",
+    "tailwindcss": "^3.4.4",
+    "vite": "^5.3.0",
+    "vue": "^3.4.30"
+  }}
+}}
+"#
+            ),
+        )?;
+
+        fs::write(
+            root.join("vite.config.js"),
+            r#"import { defineConfig } from 'vite';
+import vue from '@vitejs/plugin-vue';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [vue()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './resources/js'),
+    },
+  },
+  publicDir: false,
+  build: {
+    outDir: 'public/build',
+    manifest: true,
+    rollupOptions: {
+      input: 'resources/js/app.js',
+    },
+  },
+});
+"#,
+        )?;
+
+        fs::write(
+            root.join("tailwind.config.js"),
+            r#"/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    './views/**/*.html',
+    './resources/**/*.{vue,js,ts,jsx,tsx}',
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"#,
+        )?;
+    }
+
+    if !is_api {
+        frontend::scaffold_frontend_pages(&root, is_svelte, is_react)?;
+    }
+
+    fs::create_dir_all(src.join("modules"))?;
+    fs::write(
+        src.join("modules/mod.rs"),
+        "// Bounded contexts — `syathir schema generate` or `syathir add module <name>`\n// Cross-module imports: only `crate::modules::<name>::api`.\n",
+    )?;
+
+    fs::create_dir_all(root.join("database/migrations"))?;
+    fs::write(root.join("database/migrations/.gitkeep"), "")?;
+    fs::create_dir_all(root.join("database/seeders"))?;
+    fs::write(root.join("database/seeders/.gitkeep"), "")?;
+    if !is_api {
+        fs::create_dir_all(root.join("public"))?;
+        fs::write(root.join("public/.gitkeep"), "")?;
+    }
+
+
+    fs::write(
+        root.join("schema.syathir"),
+        r#"// Syathir Schema DSL — Single Source of Truth
+
+enum Role {
+    Admin,
+    User,
+    Auditor
+}
+
+model User {
+    id
+    @tenant
+    email     string @unique @email
+    name      string(100)
+    password  string
+    role      Role   @default("User")
+    is_active bool   @default(true)
+
+    @timestamps
+    @soft_deletes
+}
+"#,
+    )?;
+
+    println!(
+        r#"
+  ███████╗██╗   ██╗ █████╗ ████████╗██╗  ██╗██╗██████╗
+  ██╔════╝╚██╗ ██╔╝██╔══██╗╚══██╔══╝██║  ██║██║██╔══██╗
+  ███████╗ ╚████╔╝ ███████║   ██║   ███████║██║██████╔╝
+  ╚════██║  ╚██╔╝  ██╔══██║   ██║   ██╔══██║██║██╔══██╗
+  ███████║   ██║   ██║  ██║   ██║   ██║  ██║██║██║  ██║
+  ╚══════╝   ╚═╝   ╚═╝  ╚═╝   ╚═╝   ╚═╝  ╚═╝╚═╝╚═╝  ╚═╝
+  Precision in Motion — Modular Web Framework for Rust
+"#
+    );
+    println!(
+        " [✓] Created Syathir modular monolith `{}` at {}",
+        slug,
+        root.display()
+    );
+    println!(" [✓] Initialized `src/config.rs`, `src/modules/`, and `schema.syathir`\n");
+    println!("Next steps:");
+    println!("  1. cd {}", slug);
+    println!("  2. syathir schema generate            # Compile schema into wired modules in src/modules/ & migrations");
+    println!("  3. syathir migrate                    # Apply SQL migrations to DATABASE_URL");
+    if !is_api {
+        println!("  4. npm install && npm run build       # Build frontend assets into public/build/");
+        println!("  5. cargo run                          # Launch HTTP server");
+    } else {
+        println!("  4. cargo run                          # Launch HTTP server");
+    }
+    println!("  * Optional: `syathir docker` to generate Dockerfile, Compose & reverse proxy configs.\n");
+    Ok(())
+}

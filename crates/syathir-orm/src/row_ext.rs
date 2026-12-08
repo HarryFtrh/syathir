@@ -1,3 +1,4 @@
+use crate::decimal::Decimal;
 use crate::driver::QueryResult;
 
 pub trait RowExt {
@@ -23,6 +24,10 @@ pub trait RowExt {
     }
     fn f(&self, col: &str) -> f64 {
         self.f64(col).unwrap_or(0.0)
+    }
+    fn decimal(&self, col: &str) -> Option<Decimal>;
+    fn dec(&self, col: &str) -> Decimal {
+        self.decimal(col).unwrap_or_default()
     }
 }
 
@@ -61,5 +66,9 @@ impl RowExt for QueryResult {
 
     fn f64(&self, col: &str) -> Option<f64> {
         self.try_get::<Option<f64>>("", col).ok().flatten()
+    }
+
+    fn decimal(&self, col: &str) -> Option<Decimal> {
+        self.try_get::<Option<Decimal>>("", col).ok().flatten()
     }
 }
