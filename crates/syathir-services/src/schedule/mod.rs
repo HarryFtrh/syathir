@@ -775,9 +775,7 @@ fn cron_matches_current_minute(expr: &str, offset_secs: Option<i32>) -> Result<b
 
     let schedule = get_or_parse_cron_schedule(expr)?;
 
-    if let Some(offset) = offset_secs {
-        let tz = chrono::FixedOffset::east_opt(offset)
-            .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
+    if let Some(tz) = offset_secs.and_then(chrono::FixedOffset::east_opt) {
         let now = chrono::Utc::now().with_timezone(&tz);
         let start_of_minute = now
             .with_second(0)

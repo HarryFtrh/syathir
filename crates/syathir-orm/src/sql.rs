@@ -247,6 +247,30 @@ impl Tx {
         )
     }
 
+    pub async fn fetch_all_as<T: FromQueryResult + Send>(
+        &self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> Result<Vec<T>> {
+        self.fetch_all(sql, params).await
+    }
+
+    pub async fn fetch_one_as<T: FromQueryResult + Send>(
+        &self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> Result<T> {
+        self.fetch_one(sql, params).await
+    }
+
+    pub async fn fetch_opt_as<T: FromQueryResult + Send>(
+        &self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> Result<Option<T>> {
+        self.fetch_optional(sql, params).await
+    }
+
     pub async fn commit(self) -> Result<()> {
         self.0
             .commit()

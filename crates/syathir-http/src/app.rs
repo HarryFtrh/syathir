@@ -503,6 +503,16 @@ impl App {
         self
     }
 
+    pub fn with_spa_fallback(mut self, public_dir: impl Into<std::path::PathBuf>) -> Self {
+        let dir = std::sync::Arc::new(public_dir.into());
+        let dir_for_fallback = dir.clone();
+        self.router = self.router.fallback(move |uri: axum::http::Uri| {
+            let root = dir_for_fallback.clone();
+            async move { serve_spa_fallback(&root, uri).await }
+        });
+        self
+    }
+
     pub fn with_openapi_ui(self, route_path: &str, spec_url_or_json: impl Into<String>) -> Self {
         let spec = spec_url_or_json.into();
         let title = self.state.config.app_name.clone();
@@ -1037,6 +1047,57 @@ pub fn origin_matches_pattern(origin: &str, pattern: &str) -> bool {
     }
 
     false
+}
+
+pub fn static_mime_for_ext(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "json" => "application/json",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn serve_spa_fallback(public_dir: &std::path::Path, uri: axum::http::Uri) -> axum::response::Response {
+    use axum::http::{header, StatusCode};
+    use axum::response::{Html, IntoResponse};
+
+    let raw_path = uri.path().trim_start_matches('/');
+    if raw_path.starts_with("api/") || raw_path == "api" {
+        return crate::response::ApiError::not_found("API endpoint not found").into_response();
+    }
+    if raw_path.contains("..") || raw_path.contains('\\') {
+        return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
+    }
+    if !raw_path.is_empty() {
+        let candidate = public_dir.join(raw_path);
+        if candidate.is_file() {
+            if let Ok(bytes) = tokio::fs::read(&candidate).await {
+                let ext = candidate
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("");
+                let mime = static_mime_for_ext(ext);
+                return ([(header::CONTENT_TYPE, mime)], bytes).into_response();
+            }
+        }
+    }
+    match tokio::fs::read_to_string(public_dir.join("index.html")).await {
+        Ok(html) => Html(html).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "Not Found").into_response(),
+    }
 }
 
 #[cfg(test)]

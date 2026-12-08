@@ -121,7 +121,9 @@ pub(super) fn rewrite_raw_placeholders(raw: &str, backend: DatabaseBackend, idx:
         if c == '\'' {
             out.push(c);
             if in_single_quote && chars.peek() == Some(&'\'') {
-                out.push(chars.next().unwrap());
+                if let Some(next_c) = chars.next() {
+                    out.push(next_c);
+                }
             } else {
                 in_single_quote = !in_single_quote;
             }

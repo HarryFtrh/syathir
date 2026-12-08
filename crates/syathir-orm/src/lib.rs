@@ -21,7 +21,7 @@ pub mod seeder;
 pub mod soft_delete;
 pub mod sql;
 
-pub use audit::{AuditLog, AuditLogger, Auditable};
+pub use audit::{AuditLog, AuditLogger, Auditable, DatabaseAuditStore};
 pub use crypto::{blind_index, decrypt_field, encrypt_field, is_encrypted_field};
 pub use cursor::{CursorPage, CursorPoint, CursorQuery};
 pub use dirty::{DirtyTracker, FieldChange};

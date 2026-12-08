@@ -181,6 +181,52 @@ impl Db {
         crate::QueryBuilder::new(&self.conn, table)
     }
 
+    pub async fn fetch_all_as<T: crate::driver::FromQueryResult + Send>(
+        &self,
+        sql: &str,
+        params: Vec<crate::Value>,
+    ) -> Result<Vec<T>> {
+        crate::SqlExt::fetch_all(self, sql, params).await
+    }
+
+    pub async fn fetch_one_as<T: crate::driver::FromQueryResult + Send>(
+        &self,
+        sql: &str,
+        params: Vec<crate::Value>,
+    ) -> Result<T> {
+        crate::SqlExt::fetch_one(self, sql, params).await
+    }
+
+    pub async fn fetch_opt_as<T: crate::driver::FromQueryResult + Send>(
+        &self,
+        sql: &str,
+        params: Vec<crate::Value>,
+    ) -> Result<Option<T>> {
+        crate::SqlExt::fetch_optional(self, sql, params).await
+    }
+
+    pub async fn run_tx<T, E, F>(&self, f: F) -> std::result::Result<T, E>
+    where
+        E: From<SyathirError>,
+        F: for<'c> FnOnce(
+            &'c crate::Tx,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = std::result::Result<T, E>> + Send + 'c>,
+        >,
+    {
+        let tx = self.begin().await.map_err(E::from)?;
+        match f(&tx).await {
+            Ok(val) => {
+                tx.commit().await.map_err(E::from)?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = tx.rollback().await;
+                Err(err)
+            }
+        }
+    }
+
     pub async fn transaction<F, T>(&self, f: F) -> Result<T>
     where
         F: for<'c> FnOnce(

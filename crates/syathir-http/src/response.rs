@@ -218,3 +218,112 @@ impl std::fmt::Display for ApiError {
 }
 
 impl std::error::Error for ApiError {}
+
+pub trait ResultApiExt<T, E> {
+    fn or_bad_request(self, ctx: &str) -> HttpResult<T>;
+    fn or_internal(self, ctx: &str) -> HttpResult<T>;
+    fn or_conflict(self, ctx: &str) -> HttpResult<T>;
+    fn or_not_found(self, ctx: &str) -> HttpResult<T>;
+}
+
+impl<T, E: std::fmt::Display> ResultApiExt<T, E> for std::result::Result<T, E> {
+    fn or_bad_request(self, ctx: &str) -> HttpResult<T> {
+        self.map_err(|e| ApiError::bad_request(format!("{ctx}: {e}")))
+    }
+
+    fn or_internal(self, ctx: &str) -> HttpResult<T> {
+        self.map_err(|e| ApiError::internal(format!("{ctx}: {e}")))
+    }
+
+    fn or_conflict(self, ctx: &str) -> HttpResult<T> {
+        self.map_err(|e| ApiError::conflict(format!("{ctx}: {e}")))
+    }
+
+    fn or_not_found(self, ctx: &str) -> HttpResult<T> {
+        self.map_err(|e| ApiError::not_found(format!("{ctx}: {e}")))
+    }
+}
+
+pub trait OptionApiExt<T> {
+    fn or_not_found(self, msg: &str) -> HttpResult<T>;
+    fn or_bad_request(self, msg: &str) -> HttpResult<T>;
+    fn or_internal(self, msg: &str) -> HttpResult<T>;
+    fn or_unauthorized(self) -> HttpResult<T>;
+}
+
+impl<T> OptionApiExt<T> for Option<T> {
+    fn or_not_found(self, msg: &str) -> HttpResult<T> {
+        self.ok_or_else(|| ApiError::not_found(msg))
+    }
+
+    fn or_bad_request(self, msg: &str) -> HttpResult<T> {
+        self.ok_or_else(|| ApiError::bad_request(msg))
+    }
+
+    fn or_internal(self, msg: &str) -> HttpResult<T> {
+        self.ok_or_else(|| ApiError::internal(msg))
+    }
+
+    fn or_unauthorized(self) -> HttpResult<T> {
+        self.ok_or_else(ApiError::unauthorized)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Inject<T>(pub T);
+
+impl<T> std::ops::Deref for Inject<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Inject<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<T, S> axum::extract::FromRequestParts<S> for Inject<T>
+where
+    T: Clone + Send + Sync + 'static,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts
+            .extensions
+            .get::<T>()
+            .cloned()
+            .map(Inject)
+            .ok_or_else(|| {
+                ApiError::internal(format!(
+                    "Missing injected service `{}` — register it via `.with_extension(...)`",
+                    std::any::type_name::<T>()
+                ))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn result_and_option_api_ext_map_status_codes() {
+        let err: HttpResult<()> = Err::<(), _>("boom").or_bad_request("Create failed");
+        assert_eq!(err.unwrap_err().status, StatusCode::BAD_REQUEST);
+
+        let nf: HttpResult<i64> = None.or_not_found("Missing item");
+        assert_eq!(nf.unwrap_err().status, StatusCode::NOT_FOUND);
+
+        let unauth: HttpResult<i64> = None.or_unauthorized();
+        assert_eq!(unauth.unwrap_err().status, StatusCode::UNAUTHORIZED);
+    }
+}

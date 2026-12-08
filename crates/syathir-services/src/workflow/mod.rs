@@ -163,7 +163,7 @@ impl WorkflowStore for DatabaseWorkflowStore {
         use syathir_orm::SqlExt;
         let encoded = serde_json::to_string(state)
             .map_err(|e| SyathirError::Internal(format!("Workflow state encode failed: {e}")))?;
-        let now_ms = syathir_core::current_timestamp_ms() as i64;
+        let now_ms = syathir_core::current_timestamp_ms();
         let sql = format!(
             "INSERT INTO {} (id, name, state_json, updated_at) VALUES ($1, $2, $3, $4) \
              ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, state_json = EXCLUDED.state_json, updated_at = EXCLUDED.updated_at",

@@ -192,14 +192,14 @@ impl HttpFake {
     }
 
     pub fn recorded(&self) -> Vec<RecordedRequest> {
-        self.recorded.read().unwrap().clone()
+        self.recorded.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn assert_sent<F>(&self, predicate: F)
     where
         F: Fn(&RecordedRequest) -> bool,
     {
-        let rec = self.recorded.read().unwrap();
+        let rec = self.recorded.read().unwrap_or_else(|e| e.into_inner());
         let found = rec.iter().any(&predicate);
         assert!(
             found,
@@ -209,7 +209,7 @@ impl HttpFake {
     }
 
     pub fn assert_sent_times(&self, url_pattern: &str, count: usize) {
-        let rec = self.recorded.read().unwrap();
+        let rec = self.recorded.read().unwrap_or_else(|e| e.into_inner());
         let matched = rec
             .iter()
             .filter(|r| Self::matches_pattern(url_pattern, &r.url))
@@ -225,7 +225,7 @@ impl HttpFake {
     }
 
     pub fn assert_nothing_sent(&self) {
-        let rec = self.recorded.read().unwrap();
+        let rec = self.recorded.read().unwrap_or_else(|e| e.into_inner());
         assert!(
             rec.is_empty(),
             "Expected nothing to be sent, but {} request(s) were recorded.",

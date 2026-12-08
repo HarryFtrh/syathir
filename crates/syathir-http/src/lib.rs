@@ -54,7 +54,7 @@ pub mod inertia;
 pub use inertia::view;
 
 pub use acme::{acme_challenge_router, AcmeChallengeStore, AcmeConfig};
-pub use app::{serve_router, serve_router_on, App};
+pub use app::{serve_router, serve_router_on, static_mime_for_ext, App};
 #[cfg(feature = "redis")]
 pub use realtime::broadcast::RedisBroadcastClusterDriver;
 pub use realtime::broadcast::{
@@ -168,6 +168,7 @@ pub use limiter::bucket::{rate_limit_middleware, RateLimitDecision, RateLimiter,
 pub use response::{
     bad_request, conflict, created, forbidden, internal_error, no_content, not_found, ok,
     unauthorized, unprocessable, ApiError, ApiResponse, ApiResult, CreatedResult, HttpResult,
+    Inject, OptionApiExt, ResultApiExt,
 };
 pub use routing::{
     any, delete, get, head, options, patch, post, put, trace, MethodFilter, MethodRouter, Route,

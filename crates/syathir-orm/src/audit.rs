@@ -185,6 +185,60 @@ impl AuditLogger {
     }
 }
 
+#[derive(Clone)]
+pub struct DatabaseAuditStore {
+    db: crate::Db,
+    logger: AuditLogger,
+}
+
+impl DatabaseAuditStore {
+    pub fn from_db(db: &crate::Db) -> Self {
+        Self {
+            db: db.clone(),
+            logger: AuditLogger::new(),
+        }
+    }
+
+    pub async fn ensure_table(&self) -> Result<()> {
+        self.logger.ensure_table(&self.db.conn).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record(
+        &self,
+        actor_id: Option<&str>,
+        actor_ip: Option<&str>,
+        action: &str,
+        auditable_type: &str,
+        auditable_id: &str,
+        old_values: Option<&Value>,
+        new_values: Option<&Value>,
+    ) -> Result<()> {
+        self.logger
+            .record(
+                &self.db.conn,
+                actor_id,
+                actor_ip,
+                action,
+                auditable_type,
+                auditable_id,
+                old_values,
+                new_values,
+            )
+            .await
+    }
+
+    pub async fn for_entity(
+        &self,
+        auditable_type: &str,
+        auditable_id: &str,
+    ) -> Result<Vec<AuditLog>> {
+        self.logger
+            .for_entity(&self.db.conn, auditable_type, auditable_id)
+            .await
+    }
+}
+
 fn redact_sensitive_json(val: &Value) -> Value {
     match val {
         Value::Object(map) => {
