@@ -614,4 +614,56 @@ impl<'a, M: Record> ModelQuery<'a, M> {
     pub async fn force_delete(self) -> Result<u64> {
         self.inner.delete().await
     }
+
+    pub async fn get_with_has_many<C, K, E, FP, FC>(
+        self,
+        exec: &E,
+        parent_pk: FP,
+        fk_col: &str,
+        child_fk: FC,
+    ) -> Result<Vec<(M, Vec<C>)>>
+    where
+        C: Record,
+        K: Eq + std::hash::Hash + Clone + IntoParam + Send,
+        E: super::DbExec,
+        FP: Fn(&M) -> K,
+        FC: Fn(&C) -> K,
+    {
+        let parents = self.get().await?;
+        let ids: Vec<K> = parents.iter().map(&parent_pk).collect();
+        let mut grouped = super::preload_has_many(exec, ids, fk_col, child_fk).await?;
+        Ok(parents
+            .into_iter()
+            .map(|p| {
+                let k = parent_pk(&p);
+                let children = grouped.remove(&k).unwrap_or_default();
+                (p, children)
+            })
+            .collect())
+    }
+
+    pub async fn get_with_belongs_to<P, K, E, FC, FP>(
+        self,
+        exec: &E,
+        child_fk: FC,
+        parent_pk: FP,
+    ) -> Result<Vec<(M, Option<P>)>>
+    where
+        P: Record + Clone,
+        K: Eq + std::hash::Hash + Clone + IntoParam + Send,
+        E: super::DbExec,
+        FC: Fn(&M) -> Option<K>,
+        FP: Fn(&P) -> K,
+    {
+        let items = self.get().await?;
+        let ids: Vec<K> = items.iter().filter_map(&child_fk).collect();
+        let map = super::preload_belongs_to(exec, ids, parent_pk).await?;
+        Ok(items
+            .into_iter()
+            .map(|item| {
+                let parent = child_fk(&item).and_then(|k| map.get(&k).cloned());
+                (item, parent)
+            })
+            .collect())
+    }
 }

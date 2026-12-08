@@ -1,0 +1,494 @@
+use super::*;
+
+#[test]
+fn test_new_app_creates_all_bins() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp_dir = std::env::temp_dir().join(format!("syathir_test_{nanos}"));
+    let res = new_app("sample-app", &temp_dir, "svelte", "pingora");
+
+    assert!(res.is_ok(), "new_app failed: {:?}", res.err());
+
+    let app_dir = temp_dir.join("sample_app");
+    assert!(app_dir.join("Cargo.toml").exists());
+    assert!(app_dir.join("src/main.rs").exists());
+    assert!(app_dir.join("src/config.rs").exists());
+    assert!(app_dir.join("src/modules/mod.rs").exists());
+    assert!(app_dir.join("database/migrations/.gitkeep").exists());
+    assert!(app_dir.join("database/seeders/.gitkeep").exists());
+    assert!(app_dir.join("public/.gitkeep").exists());
+    assert!(app_dir.join("schema.syathir").exists());
+    assert!(app_dir.join("package.json").exists());
+    assert!(app_dir.join("vite.config.js").exists());
+    assert!(app_dir.join("tailwind.config.js").exists());
+    assert!(app_dir.join("postcss.config.js").exists());
+    assert!(app_dir.join("resources/js/app.js").exists());
+    assert!(app_dir.join("resources/js/Pages/Welcome.svelte").exists());
+    assert!(app_dir.join("resources/js/Pages/Dashboard.svelte").exists());
+    assert!(app_dir.join("resources/js/Pages/Auth/Login.svelte").exists());
+    assert!(app_dir.join("resources/css/app.css").exists());
+
+    assert!(!app_dir.join("src/bin").exists());
+    assert!(!app_dir.join("deploy").exists());
+    assert!(!app_dir.join("Dockerfile").exists());
+
+    let api_res = new_app("api-app", &temp_dir, "api", "pingora");
+    assert!(api_res.is_ok(), "new_app api failed: {:?}", api_res.err());
+    let api_dir = temp_dir.join("api_app");
+    assert!(api_dir.join("src/main.rs").exists());
+    assert!(api_dir.join("src/modules/mod.rs").exists());
+    assert!(!api_dir.join("package.json").exists());
+    assert!(!api_dir.join("public").exists());
+
+    let vue_res = new_app("vue-app", &temp_dir, "vue", "caddy");
+    assert!(vue_res.is_ok(), "new_app vue failed: {:?}", vue_res.err());
+    let vue_dir = temp_dir.join("vue_app");
+    assert!(vue_dir.join("resources/js/Pages/Welcome.vue").exists());
+    assert!(vue_dir.join("resources/js/Pages/Dashboard.vue").exists());
+    assert!(vue_dir.join("resources/js/Pages/Auth/Login.vue").exists());
+
+    generate_cmd(
+        &vue_dir.join("schema.syathir"),
+        &vue_dir,
+        "sqlite",
+        false,
+        false,
+        true,
+        false,
+        None,
+    )
+    .expect("modular schema generate should succeed");
+    assert!(vue_dir.join("src/modules/enums.rs").exists());
+    assert!(vue_dir.join("src/modules/user/mod.rs").exists());
+    assert!(vue_dir.join("src/modules/user/models.rs").exists());
+    assert!(vue_dir.join("src/modules/user/controllers.rs").exists());
+    assert!(!vue_dir.join("src/models").exists());
+    assert!(!vue_dir.join("src/http").exists());
+    assert!(!vue_dir.join("src/resources").exists());
+    assert!(!vue_dir.join("src/factories").exists());
+
+    let react_res = new_app("react-app", &temp_dir, "react", "pingora");
+    assert!(
+        react_res.is_ok(),
+        "new_app react failed: {:?}",
+        react_res.err()
+    );
+    let react_dir = temp_dir.join("react_app");
+    assert!(react_dir.join("resources/js/app.tsx").exists());
+    assert!(react_dir.join("resources/js/Pages/Welcome.tsx").exists());
+    assert!(react_dir.join("resources/js/Pages/Dashboard.tsx").exists());
+    assert!(react_dir.join("resources/js/Pages/Auth/Login.tsx").exists());
+
+    key_generate_cmd(&react_dir).unwrap();
+    let env_after = fs::read_to_string(react_dir.join(".env")).unwrap();
+    let key_line = env_after
+        .lines()
+        .find(|l| l.starts_with("APP_KEY=base64:"))
+        .expect("APP_KEY should have base64: prefix");
+    let b64_part = key_line.trim_start_matches("APP_KEY=base64:");
+    assert_eq!(b64_part.len(), 44);
+    assert!(b64_part.ends_with('='));
+
+    add_event("Billing/InvoicePaid", &react_dir).unwrap();
+    assert!(react_dir.join("src/modules/billing/invoice_paid.rs").exists());
+    let event_code =
+        fs::read_to_string(react_dir.join("src/modules/billing/invoice_paid.rs")).unwrap();
+    assert!(event_code.contains("pub struct InvoicePaid"));
+
+    add_policy("Billing/Invoice", &react_dir).unwrap();
+    assert!(react_dir
+        .join("src/modules/billing/invoice_policy.rs")
+        .exists());
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_queue_cli_commands_parsing() {
+    use clap::Parser;
+
+    let cli = Cli::try_parse_from(["syathir", "queue:stats", "--queue", "emails"]).unwrap();
+    match cli.command {
+        Commands::QueueLegacy(cmd) => match *cmd {
+            QueueLegacyCommands::QueueStats { queue, .. } => assert_eq!(queue, "emails"),
+            _ => panic!("Expected QueueStats command"),
+        },
+        _ => panic!("Expected QueueStats command"),
+    }
+
+    let cli = Cli::try_parse_from(["syathir", "queue:failed", "--limit", "25"]).unwrap();
+    match cli.command {
+        Commands::QueueLegacy(cmd) => match *cmd {
+            QueueLegacyCommands::QueueFailed { limit, queue, .. } => {
+                assert_eq!(limit, 25);
+                assert_eq!(queue, "default");
+            }
+            _ => panic!("Expected QueueFailed command"),
+        },
+        _ => panic!("Expected QueueFailed command"),
+    }
+
+    let cli = Cli::try_parse_from(["syathir", "queue:retry", "job-999"]).unwrap();
+    match cli.command {
+        Commands::QueueLegacy(cmd) => match *cmd {
+            QueueLegacyCommands::QueueRetry { id, queue, .. } => {
+                assert_eq!(id, "job-999");
+                assert_eq!(queue, "default");
+            }
+            _ => panic!("Expected QueueRetry command"),
+        },
+        _ => panic!("Expected QueueRetry command"),
+    }
+
+    let cli = Cli::try_parse_from(["syathir", "queue:retry", "all", "--queue", "orders"]).unwrap();
+    match cli.command {
+        Commands::QueueLegacy(cmd) => match *cmd {
+            QueueLegacyCommands::QueueRetry { id, queue, .. } => {
+                assert_eq!(id, "all");
+                assert_eq!(queue, "orders");
+            }
+            _ => panic!("Expected QueueRetry command"),
+        },
+        _ => panic!("Expected QueueRetry command"),
+    }
+
+    let cli = Cli::try_parse_from(["syathir", "queue:flush", "--queue", "notifications"]).unwrap();
+    match cli.command {
+        Commands::QueueLegacy(cmd) => match *cmd {
+            QueueLegacyCommands::QueueFlush { queue, .. } => assert_eq!(queue, "notifications"),
+            _ => panic!("Expected QueueFlush command"),
+        },
+        _ => panic!("Expected QueueFlush command"),
+    }
+
+    let cli = Cli::try_parse_from(["syathir", "db:wipe", "--force"]).unwrap();
+    match cli.command {
+        Commands::DbWipe { force, .. } => assert!(force),
+        _ => panic!("Expected DbWipe command"),
+    }
+
+    let cli = Cli::try_parse_from(["syathir", "db:fixtures", "--dir", "custom/fixtures"]).unwrap();
+    match cli.command {
+        Commands::DbFixtures { dir, .. } => assert_eq!(dir, PathBuf::from("custom/fixtures")),
+        _ => panic!("Expected DbFixtures command"),
+    }
+
+    let cli = Cli::try_parse_from(["syathir", "queue:pause"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Commands::QueueLegacy(cmd) if matches!(*cmd, QueueLegacyCommands::QueuePause { .. })
+    ));
+
+    let cli = Cli::try_parse_from(["syathir", "queue:resume"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Commands::QueueLegacy(cmd) if matches!(*cmd, QueueLegacyCommands::QueueResume { .. })
+    ));
+
+    let cli = Cli::try_parse_from(["syathir", "queue:monitor", "--max", "250", "--max-failed", "25"]).unwrap();
+    match cli.command {
+        Commands::QueueLegacy(cmd) => match *cmd {
+            QueueLegacyCommands::QueueMonitor { max, max_failed, .. } => {
+                assert_eq!(max, 250);
+                assert_eq!(max_failed, 25);
+            }
+            _ => panic!("Expected QueueMonitor command"),
+        },
+        _ => panic!("Expected QueueMonitor command"),
+    }
+
+    let cli = Cli::try_parse_from(["syathir", "queue:prune", "--days", "14", "--queue", "emails"]).unwrap();
+    match cli.command {
+        Commands::QueueLegacy(cmd) => match *cmd {
+            QueueLegacyCommands::QueuePrune { days, queue, .. } => {
+                assert_eq!(days, 14);
+                assert_eq!(queue, "emails");
+            }
+            _ => panic!("Expected QueuePrune command"),
+        },
+        _ => panic!("Expected QueuePrune command"),
+    }
+}
+
+#[test]
+fn test_maintenance_and_env_crypto_cli() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let root = temp_dir.path();
+
+    down_cmd(root, Some("bypass-token-123".into()), 45, Some("Server upgrade in progress".into())).unwrap();
+    let down_file = root.join("storage/down.json");
+    assert!(down_file.exists());
+    let content = fs::read_to_string(&down_file).unwrap();
+    assert!(content.contains("bypass-token-123"));
+    assert!(content.contains("Server upgrade in progress"));
+    assert!(content.contains("45"));
+
+    up_cmd(root).unwrap();
+    assert!(!down_file.exists());
+
+    queue_restart_cmd(root).unwrap();
+    let marker = root.join(syathir_services::queue::DEFAULT_RESTART_SIGNAL_FILE);
+    assert!(marker.exists());
+    assert!(syathir_services::queue::restart_requested_since(&marker, 0));
+
+    queue_pause_cmd(root).unwrap();
+    let pause_marker = root.join(syathir_services::queue::DEFAULT_PAUSE_SIGNAL_FILE);
+    assert!(pause_marker.exists());
+    assert!(syathir_services::queue::is_queue_paused(&pause_marker));
+
+    queue_resume_cmd(root).unwrap();
+    assert!(!pause_marker.exists());
+    assert!(!syathir_services::queue::is_queue_paused(&pause_marker));
+
+    let env_file = root.join(".env");
+    fs::write(&env_file, "DATABASE_URL=postgres://user:pass@localhost:5432/mydb\nSECRET_KEY=mysecret\n").unwrap();
+    let encrypted_file = root.join(".env.encrypted");
+    let restored_file = root.join(".env.restored");
+
+    let key = "base64:7z8k9m0n1p2q3r4s5t6u7v8w9x0y1z2a3b4c5d6e7f8=";
+    env_encrypt_cmd(root, &PathBuf::from(".env"), &PathBuf::from(".env.encrypted"), Some(key.to_string())).unwrap();
+    assert!(encrypted_file.exists());
+    let encrypted_content = fs::read_to_string(&encrypted_file).unwrap();
+    assert!(!encrypted_content.contains("postgres://"));
+
+    env_decrypt_cmd(root, &PathBuf::from(".env.encrypted"), &PathBuf::from(".env.restored"), Some(key.to_string()), true).unwrap();
+    assert!(restored_file.exists());
+    let restored_content = fs::read_to_string(&restored_file).unwrap();
+    assert_eq!(restored_content, "DATABASE_URL=postgres://user:pass@localhost:5432/mydb\nSECRET_KEY=mysecret\n");
+
+    add(AddKind::Notification, "InvoicePaid", root).unwrap();
+    let notif_file = root.join("src/notifications/invoice_paid.rs");
+    assert!(notif_file.exists());
+    let notif_content = fs::read_to_string(&notif_file).unwrap();
+    assert!(notif_content.contains("pub struct InvoicePaid"));
+    assert!(notif_content.contains("impl Notification for InvoicePaid"));
+
+    add(AddKind::Command, "PruneOldAudits", root).unwrap();
+    let cmd_file = root.join("src/commands/prune_old_audits.rs");
+    assert!(cmd_file.exists());
+    let cmd_content = fs::read_to_string(&cmd_file).unwrap();
+    assert!(cmd_content.contains("pub struct PruneOldAudits"));
+    assert!(cmd_content.contains("pub async fn handle(&self) -> Result<()>"));
+
+    add(AddKind::Contract, "PaymentGateway", root).unwrap();
+    let contract_file = root.join("src/contracts/payment_gateway.rs");
+    assert!(contract_file.exists());
+    let contract_content = fs::read_to_string(&contract_file).unwrap();
+    assert!(contract_content.contains("pub trait PaymentGateway: ServiceContract"));
+
+    add(AddKind::Channel, "PusherChannel", root).unwrap();
+    let channel_file = root.join("src/channels/pusher_channel.rs");
+    assert!(channel_file.exists());
+    let channel_content = fs::read_to_string(&channel_file).unwrap();
+    assert!(channel_content.contains("impl CustomChannel for PusherChannel"));
+}
+
+#[test]
+fn test_work_command_parses_all_lifecycle_flags() {
+    let cli = Cli::try_parse_from([
+        "syathir",
+        "work",
+        "--queue",
+        "emails",
+        "--concurrency",
+        "4",
+        "--max-jobs",
+        "500",
+        "--max-time",
+        "3600",
+        "--memory",
+        "256",
+        "--timeout",
+        "60",
+        "--drain-timeout",
+        "30",
+        "--sleep",
+        "100",
+    ])
+    .expect("syathir work lifecycle flags should parse");
+
+    match cli.command {
+        Commands::Work {
+            queue,
+            concurrency,
+            max_jobs,
+            max_time,
+            memory,
+            timeout,
+            drain_timeout,
+            sleep,
+            ..
+        } => {
+            let opts = WorkOptions {
+                queue,
+                concurrency,
+                max_jobs,
+                max_time,
+                memory,
+                timeout,
+                drain_timeout,
+                sleep,
+            };
+            assert_eq!(
+                opts.to_worker_args(),
+                vec![
+                    "--queue",
+                    "emails",
+                    "--concurrency",
+                    "4",
+                    "--max-jobs",
+                    "500",
+                    "--max-time",
+                    "3600",
+                    "--memory",
+                    "256",
+                    "--timeout",
+                    "60",
+                    "--drain-timeout",
+                    "30",
+                    "--sleep",
+                    "100",
+                ]
+            );
+        }
+        _ => panic!("unexpected command variant"),
+    }
+}
+
+#[test]
+fn test_kiri_cli_commands_parsing() {
+    let up_cli = Cli::try_parse_from(["syathir", "kiri", "up", "--build"]).unwrap();
+    match up_cli.command {
+        Commands::Kiri {
+            action:
+                Some(KiriAction::Up {
+                    foreground: false,
+                    build: true,
+                    ..
+                }),
+            ..
+        } => {}
+        _ => panic!("expected KiriAction::Up"),
+    }
+
+    let share_cli =
+        Cli::try_parse_from(["syathir", "kiri", "share", "8080", "--name", "demo"]).unwrap();
+    match share_cli.command {
+        Commands::Kiri {
+            action: Some(KiriAction::Share { port: 8080, name }),
+            ..
+        } => assert_eq!(name.as_deref(), Some("demo")),
+        _ => panic!("expected KiriAction::Share"),
+    }
+}
+
+#[test]
+fn test_make_migration_modular_postgres_autodetect() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join(".env"),
+        "DATABASE_URL=postgres://postgres:pass@localhost:5432/erp\n",
+    )
+    .unwrap();
+
+    add_migration_with_opts("create_invoices_table", dir.path(), Some("sales"), None).unwrap();
+
+    let mod_mig = dir.path().join("src/modules/sales/migrations");
+    let entries: Vec<_> = fs::read_dir(&mod_mig).unwrap().flatten().collect();
+    assert_eq!(entries.len(), 1);
+    let content = fs::read_to_string(entries[0].path()).unwrap();
+    assert!(content.contains("-- dialect: postgres"));
+    assert!(content.contains("id BIGSERIAL PRIMARY KEY"));
+    assert!(content.contains("uuid UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE"));
+    assert!(content.contains("CREATE TABLE IF NOT EXISTS invoices"));
+}
+
+#[test]
+fn test_new_api_app_has_no_inertia_or_postcss_junk() {
+    let dir = tempfile::tempdir().unwrap();
+    scaffold::new_app("clean_api_app", dir.path(), "api", "none").unwrap();
+    let app_dir = dir.path().join("clean_api_app");
+
+    assert!(app_dir.join("Cargo.toml").exists());
+    assert!(app_dir.join("src/main.rs").exists());
+    assert!(app_dir.join("src/config.rs").exists());
+    assert!(app_dir.join("src/modules/mod.rs").exists());
+    assert!(app_dir.join("database/migrations/.gitkeep").exists());
+    assert!(app_dir.join("database/seeders/.gitkeep").exists());
+    assert!(!app_dir.join("resources").exists(), "--api must not create resources/");
+    assert!(!app_dir.join("postcss.config.js").exists(), "--api must not create postcss.config.js");
+    assert!(!app_dir.join("package.json").exists(), "--api must not create package.json");
+    assert!(!app_dir.join("vite.config.js").exists(), "--api must not create vite.config.js");
+}
+
+#[test]
+fn test_space_separated_native_cli_subcommands() {
+    let gen_cli = Cli::try_parse_from([
+        "syathir", "gen", "model", "Product", "-m", "inventory",
+    ])
+    .unwrap();
+    match gen_cli.command {
+        Commands::Add {
+            kind: AddKind::Model,
+            name,
+            module,
+            ..
+        } => {
+            assert_eq!(name, "Product");
+            assert_eq!(module.as_deref(), Some("inventory"));
+        }
+        _ => panic!("expected Commands::Add via `gen` alias"),
+    }
+
+    let db_cli = Cli::try_parse_from(["syathir", "db", "fresh", "--seed"]).unwrap();
+    assert!(matches!(
+        db_cli.command,
+        Commands::Db { action } if matches!(*action, DbCmd::Fresh { seed: true, .. })
+    ));
+
+    let q_cli = Cli::try_parse_from(["syathir", "queue", "stats", "--queue", "emails"]).unwrap();
+    assert!(matches!(
+        q_cli.command,
+        Commands::Queue { action } if matches!(*action, QueueCmd::Stats { ref queue, .. } if queue == "emails")
+    ));
+
+    let env_cli = Cli::try_parse_from(["syathir", "env", "key"]).unwrap();
+    assert!(matches!(
+        env_cli.command,
+        Commands::Env { action } if matches!(*action, EnvCmd::Key { .. })
+    ));
+
+    let cache_cli = Cli::try_parse_from(["syathir", "cache", "clear-all"]).unwrap();
+    assert!(matches!(
+        cache_cli.command,
+        Commands::Cache { action } if matches!(*action, CacheCmd::ClearAll { .. })
+    ));
+
+    let storage_cli = Cli::try_parse_from(["syathir", "storage", "link"]).unwrap();
+    assert!(matches!(
+        storage_cli.command,
+        Commands::Storage { action } if matches!(*action, StorageCmd::Link { .. })
+    ));
+
+    let search_cli = Cli::try_parse_from(["syathir", "search", "index", "products"]).unwrap();
+    assert!(matches!(
+        search_cli.command,
+        Commands::Search { action } if matches!(*action, SearchCmd::Index { ref index, .. } if index == "products")
+    ));
+
+    let deploy_cli =
+        Cli::try_parse_from(["syathir", "deploy", "run", "--dry-run", "--skip-build"]).unwrap();
+    assert!(matches!(
+        deploy_cli.command,
+        Commands::Deploy { action } if matches!(*action, DeployCmd::Run { dry_run: true, skip_build: true, .. })
+    ));
+
+    let backup_cli =
+        Cli::try_parse_from(["syathir", "backup", "run", "--keep", "14"]).unwrap();
+    assert!(matches!(
+        backup_cli.command,
+        Commands::Backup { action } if matches!(*action, BackupCmd::Run { keep: 14, .. })
+    ));
+}
