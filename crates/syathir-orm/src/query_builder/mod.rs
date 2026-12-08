@@ -751,14 +751,14 @@ impl<'a> QueryBuilder<'a> {
 
     pub fn where_ilike(self, col: &str, pattern: impl Into<String>) -> Self {
         let Ok(c) = validate_ident(col) else {
-            return self;
+            return self.where_raw("1 = 0", vec![]);
         };
         self.where_raw(&format!("{c} ILIKE ?"), vec![Value::from(pattern.into())])
     }
 
     pub fn where_fulltext_lang(self, col: &str, config: &str, query: impl Into<String>) -> Self {
         let Ok(c) = validate_ident(col) else {
-            return self;
+            return self.where_raw("1 = 0", vec![]);
         };
         let cfg = match config.trim().to_ascii_lowercase().as_str() {
             "english" => "english",
@@ -773,7 +773,7 @@ impl<'a> QueryBuilder<'a> {
 
     pub fn where_jsonb_contains(self, col: &str, json_val: &serde_json::Value) -> Self {
         let Ok(c) = validate_ident(col) else {
-            return self;
+            return self.where_raw("1 = 0", vec![]);
         };
         self.where_raw(
             &format!("{c} @> ?::jsonb"),
@@ -783,7 +783,7 @@ impl<'a> QueryBuilder<'a> {
 
     pub fn where_jsonb_has_key(self, col: &str, key: impl Into<String>) -> Self {
         let Ok(c) = validate_ident(col) else {
-            return self;
+            return self.where_raw("1 = 0", vec![]);
         };
         self.where_raw(
             &format!("jsonb_exists({c}, ?)"),
@@ -798,7 +798,7 @@ impl<'a> QueryBuilder<'a> {
         val: impl Into<String>,
     ) -> Self {
         let (Ok(c), Ok(k)) = (validate_ident(col), validate_ident(key)) else {
-            return self;
+            return self.where_raw("1 = 0", vec![]);
         };
         let k_clean = k.trim_matches('"');
         self.where_raw(

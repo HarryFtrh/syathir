@@ -8,6 +8,22 @@ use crate::query_builder::{DbExec, QueryConn};
 use crate::row_ext::RowExt;
 use crate::validate_sql_ident;
 
+fn validate_ddl_expr(expr: &str, kind: &str) -> Result<()> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(';')
+        || trimmed.contains("--")
+        || trimmed.contains("/*")
+        || trimmed.contains("*/")
+        || trimmed.contains('\0')
+    {
+        return Err(SyathirError::Validation(format!(
+            "Invalid SQL {kind} expression"
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 enum ColType {
     BigIncrements,
@@ -444,6 +460,7 @@ impl SchemaStatement {
                 }
                 for (cname, expr) in &blueprint.checks {
                     let cn = validate_sql_ident(cname)?;
+                    validate_ddl_expr(expr, "CHECK")?;
                     col_defs.push(format!("CONSTRAINT {cn} CHECK ({expr})"));
                 }
                 let partition_suffix = match (&blueprint.partition_by, backend) {
@@ -491,6 +508,7 @@ impl SchemaStatement {
                         Self::create_index_sql(backend, idx.unique, &idx_name, tbl, &validated)
                     };
                     if let Some(ref wh) = idx.where_clause {
+                        validate_ddl_expr(wh, "partial index WHERE")?;
                         if matches!(backend, DatabaseBackend::Postgres | DatabaseBackend::Sqlite) {
                             idx_sql.push_str(&format!(" WHERE ({wh})"));
                         }
@@ -550,6 +568,7 @@ impl SchemaStatement {
                         Self::create_index_sql(backend, idx.unique, &idx_name, tbl, &validated)
                     };
                     if let Some(ref wh) = idx.where_clause {
+                        validate_ddl_expr(wh, "partial index WHERE")?;
                         if matches!(backend, DatabaseBackend::Postgres | DatabaseBackend::Sqlite) {
                             idx_sql.push_str(&format!(" WHERE ({wh})"));
                         }
