@@ -123,6 +123,83 @@ fn validate_foreign_key_targets(schema: &Schema, report: &mut DiagnosticReport) 
     }
 }
 
+fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_rs_files(&p, out);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(p);
+            }
+        }
+    }
+}
+
+fn scan_cross_module_refs(content: &str, self_mod: &str) -> Vec<(String, String)> {
+    let mut refs = Vec::new();
+    let needle = "crate::modules::";
+    for line in content.lines() {
+        let mut rest = line;
+        while let Some(idx) = rest.find(needle) {
+            let after = &rest[idx + needle.len()..];
+            let target: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !target.is_empty() && target != self_mod {
+                let tail = &after[target.len()..];
+                let sym = tail.strip_prefix("::").unwrap_or("");
+                refs.push((target, sym.to_string()));
+            }
+            rest = after;
+        }
+    }
+    refs
+}
+
+fn detect_module_cycles(
+    graph: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+) -> Vec<String> {
+    fn dfs(
+        node: &str,
+        graph: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+        state: &mut std::collections::BTreeMap<String, u8>,
+        stack: &mut Vec<String>,
+        cycles: &mut Vec<String>,
+    ) {
+        state.insert(node.to_string(), 1);
+        stack.push(node.to_string());
+        if let Some(neighbors) = graph.get(node) {
+            for next in neighbors {
+                match state.get(next).copied().unwrap_or(0) {
+                    0 => dfs(next, graph, state, stack, cycles),
+                    1 => {
+                        if let Some(pos) = stack.iter().position(|s| s == next) {
+                            let mut path: Vec<String> = stack[pos..].to_vec();
+                            path.push(next.clone());
+                            cycles.push(path.join(" -> "));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        stack.pop();
+        state.insert(node.to_string(), 2);
+    }
+
+    let mut state = std::collections::BTreeMap::new();
+    let mut stack = Vec::new();
+    let mut cycles = Vec::new();
+    for node in graph.keys() {
+        if state.get(node).copied().unwrap_or(0) == 0 {
+            dfs(node, graph, &mut state, &mut stack, &mut cycles);
+        }
+    }
+    cycles
+}
+
 fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
     let modules_dir = app_root.join("src/modules");
     if !modules_dir.exists() {
@@ -135,23 +212,59 @@ fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
     };
 
     let mut module_count = 0;
+    let mut graph: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    let mut boundary_violations = 0usize;
+
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
             module_count += 1;
+            let mod_name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
             let mod_file = path.join("mod.rs");
             if !mod_file.exists() {
                 report.errors.push(format!(
-                    "Module `{}` is missing an entrypoint `mod.rs`",
-                    path.file_name().unwrap_or_default().to_string_lossy()
+                    "Module `{mod_name}` is missing an entrypoint `mod.rs`"
                 ));
+            }
+            graph.entry(mod_name.clone()).or_default();
+
+            let mut rs_files = Vec::new();
+            collect_rs_files(&path, &mut rs_files);
+            for file in rs_files {
+                let Ok(content) = fs::read_to_string(&file) else {
+                    continue;
+                };
+                for (target, sym) in scan_cross_module_refs(&content, &mod_name) {
+                    graph.entry(mod_name.clone()).or_default().insert(target.clone());
+                    let via_api = sym == "api" || sym.starts_with("api::");
+                    if !via_api {
+                        boundary_violations += 1;
+                        let rel = file.strip_prefix(app_root).unwrap_or(&file);
+                        report.errors.push(format!(
+                            "Module boundary violation in `{}`: `{mod_name}` imports `crate::modules::{target}::{sym}` directly instead of `crate::modules::{target}::api::*`",
+                            rel.display()
+                        ));
+                    }
+                }
             }
         }
     }
 
-    if module_count > 0 {
+    let cycles = detect_module_cycles(&graph);
+    for cycle in &cycles {
+        report.errors.push(format!(
+            "Circular dependency detected between modules: {cycle}"
+        ));
+    }
+
+    if module_count > 0 && boundary_violations == 0 && cycles.is_empty() {
         report.passed_checks.push(format!(
-            "Verified {module_count} bounded context module(s) in src/modules/"
+            "Verified {module_count} bounded context module(s) in src/modules/ (0 boundary violations, 0 cycles)"
         ));
     }
 }
@@ -171,5 +284,51 @@ mod tests {
 
         report.errors.push("Error A".into());
         assert!(!report.is_clean());
+    }
+
+    #[test]
+    fn test_module_boundary_allows_api_and_rejects_internal_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let sales = dir.path().join("src/modules/sales");
+        let inv = dir.path().join("src/modules/inventory");
+        fs::create_dir_all(&sales).unwrap();
+        fs::create_dir_all(&inv).unwrap();
+        fs::write(inv.join("mod.rs"), "pub mod api;\n").unwrap();
+        fs::write(inv.join("api.rs"), "pub fn reserve() {}\n").unwrap();
+        fs::write(
+            sales.join("mod.rs"),
+            "use crate::modules::inventory::api::reserve;\n",
+        )
+        .unwrap();
+
+        let mut ok_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut ok_report);
+        assert!(ok_report.is_clean(), "expected clean report, got: {:?}", ok_report.errors);
+
+        fs::write(
+            sales.join("mod.rs"),
+            "use crate::modules::inventory::internal_fn;\n",
+        )
+        .unwrap();
+        let mut bad_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut bad_report);
+        assert!(!bad_report.is_clean());
+        assert!(bad_report.errors[0].contains("Module boundary violation"));
+    }
+
+    #[test]
+    fn test_module_boundary_detects_circular_dependency() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("src/modules/alpha");
+        let b = dir.path().join("src/modules/beta");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("mod.rs"), "use crate::modules::beta::api::ping;\n").unwrap();
+        fs::write(b.join("mod.rs"), "use crate::modules::alpha::api::pong;\n").unwrap();
+
+        let mut report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut report);
+        assert!(!report.is_clean());
+        assert!(report.errors.iter().any(|e| e.contains("Circular dependency")));
     }
 }
