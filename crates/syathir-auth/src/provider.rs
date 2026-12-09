@@ -247,6 +247,7 @@ impl DatabaseUserProvider {
     }
 }
 
+#[cfg(feature = "database")]
 fn decode_is_active(row: &syathir_orm::QueryResult, col: &str) -> bool {
     if let Ok(b) = row.try_get::<bool>("", col) {
         b

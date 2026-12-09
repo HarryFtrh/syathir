@@ -218,6 +218,7 @@ impl ColumnDef {
         if self.default_now {
             parts.push("DEFAULT CURRENT_TIMESTAMP".to_string());
         } else if let Some(ref expr) = self.default_expr {
+            validate_ddl_expr(expr, "DEFAULT")?;
             parts.push(format!("DEFAULT {expr}"));
         }
         if let Some(ref fk) = self.fk {

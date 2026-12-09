@@ -61,6 +61,8 @@ fn validate_es_field(field: &str) -> Result<&str> {
     let trimmed = field.trim();
     if trimmed.is_empty()
         || trimmed.len() > 128
+        || trimmed.starts_with('_')
+        || trimmed.contains("..")
         || !trimmed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
@@ -70,6 +72,36 @@ fn validate_es_field(field: &str) -> Result<&str> {
         )));
     }
     Ok(trimmed)
+}
+
+#[cfg(feature = "elasticsearch")]
+fn validate_es_scope_key(key: &str) -> Result<&str> {
+    let trimmed = key.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(SyathirError::Validation(format!(
+            "Invalid Elasticsearch scope key '{key}'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[cfg(feature = "elasticsearch")]
+fn redact_err(err: &reqwest::Error) -> String {
+    let msg = err.to_string();
+    if let Some(scheme_pos) = msg.find("://") {
+        let rest = &msg[scheme_pos + 3..];
+        if let Some(at_pos) = rest.find('@') {
+            if !rest[..at_pos].contains('/') && !rest[..at_pos].contains(' ') {
+                return format!("{}://[REDACTED]@{}", &msg[..scheme_pos], &rest[at_pos + 1..]);
+            }
+        }
+    }
+    msg
 }
 
 #[cfg(feature = "elasticsearch")]
@@ -148,7 +180,7 @@ impl ElasticsearchEngine {
             .request(reqwest::Method::GET, "/")
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch ping failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch ping failed: {}", redact_err(&e))))?;
         if resp.status().is_success() {
             Ok(())
         } else {
@@ -240,16 +272,18 @@ impl SearchEngine for ElasticsearchEngine {
         let term = query.term.trim();
         if !term.is_empty() {
             must.push(json!({
-                "query_string": {
+                "simple_query_string": {
                     "query": term,
-                    "default_operator": "AND"
+                    "default_operator": "AND",
+                    "flags": "AND|OR|PHRASE|PREFIX",
+                    "lenient": true
                 }
             }));
         }
 
         let mut filter = Vec::new();
         for (scope_k, scope_v) in &query.scopes {
-            let safe_k = validate_es_field(scope_k)?;
+            let safe_k = validate_es_scope_key(scope_k)?;
             filter.push(json!({
                 "term": { format!("_scopes.{safe_k}.keyword"): scope_v }
             }));
@@ -294,7 +328,7 @@ impl SearchEngine for ElasticsearchEngine {
             .json(&Value::Object(body))
             .send()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Elasticsearch search failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Elasticsearch search failed: {}", redact_err(&e))))?;
 
         if resp.status().as_u16() == 404 {
             return Ok(RawSearchResult::new(Vec::new(), 0, query.page, query.per_page));
@@ -544,6 +578,8 @@ mod tests {
         assert!(validate_es_index("../etc").is_err());
         assert!(validate_es_index("_security").is_err());
         assert!(validate_es_index("").is_err());
+        assert!(validate_es_field("_scopes.tenant").is_err());
+        assert!(validate_es_field("price").is_ok());
     }
 
     #[tokio::test]

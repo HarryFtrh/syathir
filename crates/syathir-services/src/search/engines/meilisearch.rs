@@ -24,8 +24,13 @@ pub struct MeilisearchEngine {
 impl MeilisearchEngine {
 
     pub fn new(host: impl Into<String>, api_key: Option<String>) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .pool_max_idle_per_host(16)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            client: reqwest::Client::new(),
+            client,
             host: host.into().trim_end_matches('/').to_string(),
             api_key: api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
         }
@@ -62,6 +67,40 @@ fn validate_index_name(index: &str) -> Result<&str> {
 }
 
 #[cfg(feature = "meilisearch")]
+fn validate_meili_scope_key(key: &str) -> Result<&str> {
+    let trimmed = key.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(SyathirError::Validation(format!(
+            "Invalid Meilisearch scope key '{key}'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[cfg(feature = "meilisearch")]
+fn validate_meili_field(field: &str) -> Result<&str> {
+    let trimmed = field.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.starts_with('_')
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+    {
+        return Err(SyathirError::Validation(format!(
+            "Invalid Meilisearch field name '{field}'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[cfg(feature = "meilisearch")]
 #[async_trait]
 impl SearchEngine for MeilisearchEngine {
     fn name(&self) -> &'static str {
@@ -74,17 +113,12 @@ impl SearchEngine for MeilisearchEngine {
 
         let mut filter_parts = Vec::new();
         for (k, v) in &query.scopes {
-            let clean_k: String = k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            let clean_k = validate_meili_scope_key(k)?;
             let escaped_v = v.replace('\\', "\\\\").replace('\'', "\\'");
             filter_parts.push(format!("_scopes.{} = '{}'", clean_k, escaped_v));
         }
         for (k, v) in &query.filters {
-            let clean_k: String = k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.').collect();
-            if clean_k.is_empty() {
-                return Err(SyathirError::Validation(format!(
-                    "Invalid Meilisearch filter field name '{k}'"
-                )));
-            }
+            let clean_k = validate_meili_field(k)?;
             if let Some(s) = v.as_str() {
                 let escaped_s = s.replace('\\', "\\\\").replace('\'', "\\'");
                 filter_parts.push(format!("{} = '{}'", clean_k, escaped_s));
@@ -108,8 +142,9 @@ impl SearchEngine for MeilisearchEngine {
         }
 
         if let Some(ref sort_col) = query.sort_field {
+            let safe_sort = validate_meili_field(sort_col)?;
             let dir = if query.sort_ascending { "asc" } else { "desc" };
-            body["sort"] = json!([format!("{}:{}", sort_col, dir)]);
+            body["sort"] = json!([format!("{}:{}", safe_sort, dir)]);
         }
 
         let resp = self

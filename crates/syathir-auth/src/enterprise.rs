@@ -142,6 +142,11 @@ impl ImpersonationContext {
 }
 
 fn sign_purpose_token(purpose: &str, subject: &str, ttl_secs: u64, secret: &str) -> Result<String> {
+    if secret.len() < 16 {
+        return Err(SyathirError::Config(
+            "Signing secret must be at least 16 bytes".into(),
+        ));
+    }
     let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
     let exp = chrono::Utc::now().timestamp().saturating_add(ttl_i64);
     let encoded_subject = URL_SAFE_NO_PAD.encode(subject.as_bytes());
@@ -155,6 +160,11 @@ fn sign_purpose_token(purpose: &str, subject: &str, ttl_secs: u64, secret: &str)
 }
 
 fn verify_purpose_token(purpose: &str, token: &str, secret: &str) -> Result<String> {
+    if secret.len() < 16 {
+        return Err(SyathirError::Config(
+            "Signing secret must be at least 16 bytes".into(),
+        ));
+    }
     let (encoded_payload, encoded_sig) = token
         .split_once('.')
         .ok_or(SyathirError::Unauthorized)?;

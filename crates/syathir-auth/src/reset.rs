@@ -18,6 +18,11 @@ pub fn generate_reset_token_bound(
     secret: &str,
     expires_in_secs: u64,
 ) -> Result<String> {
+    if secret.len() < 16 {
+        return Err(SyathirError::Config(
+            "Reset token secret must be at least 16 bytes".into(),
+        ));
+    }
     let exp = (chrono::Utc::now().timestamp().max(0) as u64).saturating_add(expires_in_secs);
     let email_hex = hex::encode(email);
     let payload = format!("{email_hex}.{exp}");
@@ -36,6 +41,11 @@ pub fn verify_reset_token_bound(
     password_binding: &str,
     secret: &str,
 ) -> Result<String> {
+    if secret.len() < 16 {
+        return Err(SyathirError::Config(
+            "Reset token secret must be at least 16 bytes".into(),
+        ));
+    }
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
         return Err(SyathirError::Unauthorized);
@@ -45,7 +55,7 @@ pub fn verify_reset_token_bound(
     let sig_hex = parts[2];
 
     let exp: u64 = exp_str.parse().map_err(|_| SyathirError::Unauthorized)?;
-    let now = chrono::Utc::now().timestamp() as u64;
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
     if now > exp {
         return Err(SyathirError::Unauthorized);
     }
@@ -74,7 +84,7 @@ pub fn extract_token_email(token: &str) -> Result<String> {
     let email_hex = parts[0];
     let exp_str = parts[1];
     let exp: u64 = exp_str.parse().map_err(|_| SyathirError::Unauthorized)?;
-    let now = chrono::Utc::now().timestamp() as u64;
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
     if now > exp {
         return Err(SyathirError::Unauthorized);
     }

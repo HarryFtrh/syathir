@@ -266,6 +266,19 @@ fn ensure_compose_env_secrets(
     Ok(true)
 }
 
+fn validate_safe_name(value: &str, label: &str) -> Result<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("Invalid {label} '{value}': must be 1..=64 ASCII alphanumeric, '-', or '_' characters");
+    }
+    Ok(trimmed.to_string())
+}
+
 pub fn init_docker(
     root: &Path,
     app_name: &str,
@@ -274,7 +287,8 @@ pub fn init_docker(
     with_clickhouse: bool,
     with_elasticsearch: bool,
 ) -> Result<()> {
-    let clean_app = app_name.replace('-', "_");
+    let validated = validate_safe_name(app_name, "app name")?;
+    let clean_app = validated.replace('-', "_");
 
     let dockerfile_path = root.join("Dockerfile");
     if dockerfile_path.exists() && !force {
@@ -583,10 +597,12 @@ storage/app/public/
 }
 
 pub fn init_systemd(root: &Path, app_name: &str, user: &str) -> Result<()> {
+    let validated_app = validate_safe_name(app_name, "app name")?;
+    let user = validate_safe_name(user, "systemd user")?;
     let deploy_dir = root.join("deploy").join("systemd");
     fs::create_dir_all(&deploy_dir)?;
 
-    let clean_app = app_name.replace('-', "_");
+    let clean_app = validated_app.replace('-', "_");
 
     let web_service_path = deploy_dir.join(format!("{clean_app}.service"));
     let web_unit = format!(

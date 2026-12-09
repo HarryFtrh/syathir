@@ -46,6 +46,18 @@ fn sanitize_header_val(s: &str) -> String {
     s.chars().filter(|&c| c != '\r' && c != '\n' && c != '\0').collect()
 }
 
+fn redact_url_creds(msg: &str) -> String {
+    if let Some(scheme_pos) = msg.find("://") {
+        let rest = &msg[scheme_pos + 3..];
+        if let Some(at_pos) = rest.find('@') {
+            if !rest[..at_pos].contains('/') && !rest[..at_pos].contains(' ') {
+                return format!("{}://[REDACTED]@{}", &msg[..scheme_pos], &rest[at_pos + 1..]);
+            }
+        }
+    }
+    msg.to_string()
+}
+
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
     status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
 }
@@ -95,7 +107,12 @@ impl ClickHouseClient {
         req
     }
 
-    fn build_query_url(&self, sql: &str, params: &[(&str, &str)], extra_query: &str) -> String {
+    fn build_query_url(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+        extra_query: &str,
+    ) -> syathir_core::Result<String> {
         let clean_db = sanitize_header_val(&self.config.database);
         let mut url = format!(
             "{}/?database={}&query={}",
@@ -104,19 +121,22 @@ impl ClickHouseClient {
             urlencoding::encode(sql),
         );
         for (k, v) in params {
-            if is_valid_sql_ident(k) {
-                url.push_str(&format!(
-                    "&param_{}={}",
-                    k,
-                    urlencoding::encode(v),
-                ));
+            if !is_valid_sql_ident(k) {
+                return Err(syathir_core::SyathirError::Validation(format!(
+                    "Invalid ClickHouse parameter name: '{k}'"
+                )));
             }
+            url.push_str(&format!(
+                "&param_{}={}",
+                k,
+                urlencoding::encode(v),
+            ));
         }
         if !extra_query.is_empty() {
             url.push('&');
             url.push_str(extra_query);
         }
-        url
+        Ok(url)
     }
 
     async fn send_with_retry(
@@ -152,7 +172,7 @@ impl ClickHouseClient {
                     }
                 }
                 Err(e) => {
-                    last_err = format!("ClickHouse request error: {e}");
+                    last_err = format!("ClickHouse request error: {}", redact_url_creds(&e.to_string()));
                 }
             }
 
@@ -182,7 +202,7 @@ impl ClickHouseClient {
 
     pub async fn execute(&self, sql: &str, params: &[(&str, &str)]) -> syathir_core::Result<()> {
         let started = std::time::Instant::now();
-        let url = self.build_query_url(sql, params, "");
+        let url = self.build_query_url(sql, params, "")?;
         let res = self
             .send_with_retry(reqwest::Method::POST, &url, None, None)
             .await;
@@ -210,7 +230,7 @@ impl ClickHouseClient {
         } else {
             format!("{trimmed} FORMAT JSONEachRow")
         };
-        let url = self.build_query_url(&final_sql, params, "");
+        let url = self.build_query_url(&final_sql, params, "")?;
         let text = self
             .send_with_retry(reqwest::Method::POST, &url, None, None)
             .await?;
@@ -296,7 +316,7 @@ impl ClickHouseClient {
             String::new()
         };
         let sql = format!("INSERT INTO {table} FORMAT JSONEachRow");
-        let url = self.build_query_url(&sql, &[], &extra);
+        let url = self.build_query_url(&sql, &[], &extra)?;
         self.send_with_retry(
             reqwest::Method::POST,
             &url,
@@ -407,6 +427,11 @@ impl ClickHouseClient {
 
         let mut total_rows = 0;
         for (idx, (table, rows)) in work_chunks.iter().enumerate() {
+            if !is_valid_sql_ident(table) {
+                return Err(syathir_core::SyathirError::Validation(format!(
+                    "Invalid ClickHouse table identifier: {table}"
+                )));
+            }
             let (path, body) = self.build_http_request(table, rows);
             let url = format!("{}{}", self.base_url(), path);
             let send_res = self
