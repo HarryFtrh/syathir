@@ -41,15 +41,15 @@ impl S3Config {
 
 #[cfg(feature = "s3")]
 pub struct S3Driver {
-    bucket: Box<s3::Bucket>,
+    bucket: Box<::s3::Bucket>,
 }
 
 #[cfg(feature = "s3")]
 impl S3Driver {
     pub fn new(config: S3Config) -> Result<Self> {
-        use s3::creds::Credentials;
-        use s3::region::Region;
-        use s3::Bucket;
+        use ::s3::creds::Credentials;
+        use ::s3::region::Region;
+        use ::s3::Bucket;
 
         let creds = Credentials::new(
             Some(&config.access_key),
@@ -210,7 +210,7 @@ impl Driver for S3Driver {
         match response.status_code {
             200..=299 => {
                 let reader = S3StreamReader {
-                    stream: response.bytes,
+                    stream: response,
                     buffer: bytes::Bytes::new(),
                 };
                 Ok(Box::new(reader))
@@ -225,7 +225,7 @@ impl Driver for S3Driver {
 
 #[cfg(feature = "s3")]
 struct S3StreamReader {
-    stream: s3::request::DataStream,
+    stream: ::s3::request::ResponseDataStream,
     buffer: bytes::Bytes,
 }
 

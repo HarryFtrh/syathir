@@ -1,7 +1,8 @@
 [advisories]
 version = 2
 ignore = [
-    { id = "RUSTSEC-2023-0071", reason = "Transitive via optional sqlx-mysql feature only; not compiled in default PostgreSQL/SQLite builds" },
+    { id = "RUSTSEC-2023-0071", reason = "Transitive via optional sqlx-mysql feature only; not compiled in default PostgreSQL builds" },
+    { id = "RUSTSEC-2026-0459", reason = "Transitive via sqlx-sqlite 0.8.6 (libsqlite3-sys 0.30.1); fixed in sqlx 0.9.1 (requires rustc 1.94); SQLite is dev/test-only, PostgreSQL is production default" },
 ]
 
 [licenses]
