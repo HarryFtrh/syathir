@@ -319,8 +319,15 @@ pub mod prelude {
         SocialUser, ThrottleConfig, TokenStore, Totp, User, UserProvider, UserRecord,
         SESSION_COOKIE_NAME,
     };
+    #[cfg(feature = "auth")]
+    pub use syathir_auth::{
+        require_permission, verify_webauthn_assertion, AbacContext, AbacRule,
+        RecoveryCodeSet, RefreshTokenStore, TokenPair,
+    };
+    #[cfg(all(feature = "auth", feature = "redis"))]
+    pub use syathir_auth::RedisTokenStore;
     #[cfg(all(feature = "auth", feature = "database-auth"))]
-    pub use syathir_auth::{DatabaseRbacStore, DatabaseTokenStore, DatabaseUserProvider, DEFAULT_USER_TABLE};
+    pub use syathir_auth::{DatabaseRbacStore, DatabaseTokenStore, DatabaseUserProvider, EffectivePermissions, DEFAULT_USER_TABLE};
     #[cfg(all(feature = "feature", feature = "database-feature"))]
     pub use syathir_services::feature::{DatabaseFeatureDriver, DEFAULT_FEATURE_TABLE};
     #[cfg(all(feature = "feature", feature = "redis-feature"))]
@@ -340,8 +347,10 @@ pub mod prelude {
     #[cfg(feature = "event")]
     pub use syathir_services::event::{
         Event, Event as DomainEventContract, EventBus, EventBus as DomainEventBus, EventFake,
-        Listener, QueuedEventJob, ShouldQueue,
+        Listener, OutboxDispatchReport, OutboxMessage, QueuedEventJob, ShouldQueue,
     };
+    #[cfg(all(feature = "event", feature = "database-queue"))]
+    pub use syathir_services::event::{DatabaseOutbox, DEFAULT_OUTBOX_TABLE};
     #[cfg(feature = "http")]
     pub use syathir_http::{
 
@@ -596,6 +605,7 @@ pub mod prelude {
         preload_belongs_to,
         preload_has_many,
         preload_many_to_many,
+        preload_morph_many,
         AuditLog,
         AuditLogger,
         DatabaseAuditStore,
@@ -610,6 +620,7 @@ pub mod prelude {
         ClickHouseEngine,
         ClickHouseMigration,
         ClickHouseMigrator,
+        ClickHouseQuery,
         ClickHouseTableBuilder,
         ColumnDef,
         ConnectionTrait,
@@ -625,6 +636,8 @@ pub mod prelude {
         DbOptions,
         DbRule,
         DirtyTracker,
+        EagerSchema,
+        EncryptionKeyring,
         ExecResult,
         Factory,
         FieldChange,
@@ -649,6 +662,8 @@ pub mod prelude {
         QueryRecord,
         QueryResult,
         Record,
+        RelationKind,
+        RelationSpec,
         ReplicatedDb,
         Row,
         RowExt,
@@ -692,8 +707,8 @@ pub mod prelude {
     pub use syathir_services::workflow::{DatabaseWorkflowStore, DEFAULT_WORKFLOW_TABLE};
     #[cfg(feature = "queue")]
     pub use syathir_services::workflow::{
-        MemoryWorkflowStore, WorkflowContext, WorkflowOutcome, WorkflowRunner, WorkflowState,
-        WorkflowStatus, WorkflowStore,
+        MemoryWorkflowStore, SignalWaitResult, WorkflowContext, WorkflowOutcome, WorkflowRunner,
+        WorkflowState, WorkflowStatus, WorkflowStore,
     };
 
     #[cfg(feature = "resource")]

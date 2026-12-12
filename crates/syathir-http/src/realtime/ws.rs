@@ -390,21 +390,93 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct WebSocketHub {
-
+    node_id: String,
     clients: Arc<RwLock<HashMap<String, mpsc::Sender<Message>>>>,
-
     rooms: Arc<RwLock<HashMap<String, Vec<String>>>>,
+    cluster: Option<Arc<dyn crate::realtime::broadcast::BroadcastClusterDriver>>,
+}
+
+impl Default for WebSocketHub {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl WebSocketHub {
 
     pub fn new() -> Self {
         Self {
+            node_id: uuid::Uuid::new_v4().to_string(),
             clients: Arc::new(RwLock::new(HashMap::new())),
             rooms: Arc::new(RwLock::new(HashMap::new())),
+            cluster: None,
         }
+    }
+
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
+    pub fn with_cluster<D: crate::realtime::broadcast::BroadcastClusterDriver + 'static>(
+        mut self,
+        driver: D,
+    ) -> Self {
+        self.cluster = Some(Arc::new(driver));
+        self
+    }
+
+    #[cfg(feature = "redis")]
+    pub fn with_redis_cluster(self, redis_url: &str) -> Result<Self, String> {
+        let driver = crate::realtime::broadcast::RedisBroadcastClusterDriver::new_with_node_id(
+            redis_url,
+            self.node_id.clone(),
+        )?;
+        Ok(self.with_cluster(driver))
+    }
+
+    #[cfg(feature = "redis")]
+    pub fn spawn_redis_subscriber(&self, redis_url: impl Into<String>) -> tokio::task::JoinHandle<()> {
+        use futures_util::StreamExt;
+        let hub = self.clone();
+        let url = redis_url.into();
+        tokio::spawn(async move {
+            let mut backoff_ms = 250u64;
+            loop {
+                match redis::Client::open(url.as_str()) {
+                    Ok(client) => match client.get_async_pubsub().await {
+                        Ok(mut pubsub) => {
+                            if let Err(e) = pubsub.psubscribe("syathir:broadcast:__ws:*").await {
+                                tracing::warn!(error = %e, "Redis WebSocket PSUBSCRIBE failed");
+                            } else {
+                                backoff_ms = 250;
+                                let mut stream = pubsub.on_message();
+                                while let Some(msg) = stream.next().await {
+                                    if let Ok(payload) = msg.get_payload::<String>() {
+                                        if let Ok(env) = serde_json::from_str::<crate::realtime::broadcast::ClusterEnvelope>(&payload) {
+                                            if env.origin_node != hub.node_id {
+                                                if let Some(text) = env.message.data.as_str() {
+                                                    if env.message.channel == "__ws:__all__" {
+                                                        let _ = hub.broadcast_all_local(Message::Text(text.to_string())).await;
+                                                    } else if let Some(room) = env.message.channel.strip_prefix("__ws:") {
+                                                        let _ = hub.broadcast_local(room, Message::Text(text.to_string())).await;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => tracing::warn!(error = %e, "Redis WS pubsub connect failed"),
+                    },
+                    Err(e) => tracing::warn!(error = %e, "Redis WS client open failed"),
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                backoff_ms = (backoff_ms * 2).min(10_000);
+            }
+        })
     }
 
     pub async fn connect(&self, client_id: &str, sender: mpsc::Sender<Message>) {
@@ -452,6 +524,28 @@ impl WebSocketHub {
     }
 
     pub async fn broadcast(&self, room: &str, msg: Message) -> usize {
+        let delivered = self.broadcast_local(room, msg.clone()).await;
+        if let Some(ref cluster) = self.cluster {
+            let text = match &msg {
+                Message::Text(t) => Some(t.clone()),
+                _ => None,
+            };
+            if let Some(t) = text {
+                let channel = format!("__ws:{room}");
+                let bmsg = crate::realtime::broadcast::BroadcastMessage {
+                    channel: channel.clone(),
+                    event: "ws.message".to_string(),
+                    data: serde_json::Value::String(t),
+                };
+                if let Err(err) = cluster.publish(&channel, &bmsg).await {
+                    tracing::warn!(error = %err, room = %room, "Failed to publish WebSocket room message to cluster");
+                }
+            }
+        }
+        delivered
+    }
+
+    pub async fn broadcast_local(&self, room: &str, msg: Message) -> usize {
         let senders: Vec<mpsc::Sender<Message>> = {
             let rooms = self.rooms.read().await;
             let Some(members) = rooms.get(room) else {
@@ -466,7 +560,6 @@ impl WebSocketHub {
 
         let mut delivered = 0;
         for sender in senders {
-
             if sender.try_send(msg.clone()).is_ok() {
                 delivered += 1;
             }
@@ -475,6 +568,24 @@ impl WebSocketHub {
     }
 
     pub async fn broadcast_all(&self, msg: Message) -> usize {
+        let delivered = self.broadcast_all_local(msg.clone()).await;
+        if let Some(ref cluster) = self.cluster {
+            if let Message::Text(ref t) = msg {
+                let channel = "__ws:__all__";
+                let bmsg = crate::realtime::broadcast::BroadcastMessage {
+                    channel: channel.to_string(),
+                    event: "ws.broadcast_all".to_string(),
+                    data: serde_json::Value::String(t.clone()),
+                };
+                if let Err(err) = cluster.publish(channel, &bmsg).await {
+                    tracing::warn!(error = %err, "Failed to publish WebSocket broadcast_all to cluster");
+                }
+            }
+        }
+        delivered
+    }
+
+    pub async fn broadcast_all_local(&self, msg: Message) -> usize {
         let senders: Vec<mpsc::Sender<Message>> = {
             let clients = self.clients.read().await;
             clients.values().cloned().collect()
@@ -482,7 +593,6 @@ impl WebSocketHub {
 
         let mut delivered = 0;
         for sender in senders {
-
             if sender.try_send(msg.clone()).is_ok() {
                 delivered += 1;
             }

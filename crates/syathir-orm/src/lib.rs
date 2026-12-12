@@ -23,8 +23,12 @@ pub mod soft_delete;
 pub mod sql;
 
 pub use audit::{AuditLog, AuditLogger, Auditable, DatabaseAuditStore};
-pub use crypto::{blind_index, decrypt_field, encrypt_field, is_encrypted_field};
-pub use cursor::{CursorPage, CursorPoint, CursorQuery};
+pub use crypto::{
+    blind_index, decrypt_field, encrypt_field, is_encrypted_field, EncryptionKeyring,
+};
+pub use cursor::{
+    build_materialized_prefix_ids_sql, CursorDirection, CursorPage, CursorPoint, CursorQuery,
+};
 pub use dirty::{DirtyTracker, FieldChange};
 #[cfg(feature = "postgres")]
 pub use pg_ext::{
@@ -39,8 +43,8 @@ pub use query_builder::{
     DbExec, GlobalScope, KeysetPage, Page, QueryBuilder, SimplePage, WhereGroup, MAX_PER_PAGE,
 };
 pub use record::{
-    preload_belongs_to, preload_has_many, preload_many_to_many, FromRow, FromRowValue, ModelQuery,
-    Record, Row,
+    preload_belongs_to, preload_has_many, preload_many_to_many, preload_morph_many, EagerSchema,
+    FromRow, FromRowValue, ModelQuery, Record, RelationKind, RelationSpec, Row,
 };
 pub use row_ext::RowExt;
 pub use rules::DbRule;
@@ -56,7 +60,7 @@ pub use chrono;
 pub use uuid::Uuid;
 pub use clickhouse::{
     ClickHouseClient, ClickHouseConfig, ClickHouseDdl, ClickHouseEngine, ClickHouseMigration,
-    ClickHouseMigrator, ClickHouseTableBuilder,
+    ClickHouseMigrator, ClickHouseQuery, ClickHouseTableBuilder,
 };
 pub use db::{is_retryable_tx_error, Backend, Db, DbOptions};
 pub use decimal::Decimal;
@@ -286,5 +290,66 @@ mod tests {
 
         store.clear().await;
         assert_eq!(store.count().await, 0);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn nested_eager_with_resolves_items_and_product() {
+        let db = Db::memory().await.unwrap();
+        SqlExt::exec(
+            &db,
+            "CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+        SqlExt::exec(
+            &db,
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, code TEXT NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+        SqlExt::exec(
+            &db,
+            "CREATE TABLE order_items (id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, product_id INTEGER NOT NULL, qty INTEGER NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+
+        SqlExt::exec(&db, "INSERT INTO products (id, sku) VALUES (10, 'LAKBAN-48')", ())
+            .await
+            .unwrap();
+        SqlExt::exec(&db, "INSERT INTO orders (id, code) VALUES (1, 'SO-001')", ())
+            .await
+            .unwrap();
+        SqlExt::exec(
+            &db,
+            "INSERT INTO order_items (id, order_id, product_id, qty) VALUES (100, 1, 10, 5)",
+            (),
+        )
+        .await
+        .unwrap();
+
+        let schema = EagerSchema::new()
+            .has_many("orders", "items", "order_items", "order_id", "id")
+            .belongs_to("order_items", "product", "products", "product_id", "id");
+
+        let rows = QueryBuilder::new(&db.conn, "orders").rows().await.unwrap();
+        let hydrated = record::resolve_eager_relations(
+            &db,
+            &schema,
+            "orders",
+            rows,
+            &["items.product".to_string()],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(hydrated.len(), 1);
+        assert_eq!(hydrated[0]["code"], "SO-001");
+        assert_eq!(hydrated[0]["items"][0]["qty"], 5);
+        assert_eq!(hydrated[0]["items"][0]["product"]["sku"], "LAKBAN-48");
     }
 }

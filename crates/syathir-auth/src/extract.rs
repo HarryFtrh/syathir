@@ -263,6 +263,52 @@ pub async fn require_verified_email(req: Request, next: Next) -> Response {
     }
 }
 
+pub fn require_permission(
+    permission: &'static str,
+) -> impl Fn(Request, Next) -> std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>>
+       + Clone
+       + Send
+       + Sync
+       + 'static {
+    move |req: Request, next: Next| {
+        Box::pin(async move {
+            let Some(CurrentUser(Some(user))) = req.extensions().get::<CurrentUser>().cloned() else {
+                return unauthorized_response();
+            };
+
+            let policy = req
+                .extensions()
+                .get::<crate::rbac::RbacPolicy>()
+                .cloned()
+                .unwrap_or_default();
+
+            #[cfg(feature = "database")]
+            if let Some(store) = req.extensions().get::<crate::rbac::DatabaseRbacStore>() {
+                let scope_pair = req
+                    .extensions()
+                    .get::<syathir_core::scope::IsolationScopes>()
+                    .and_then(|iso| {
+                        iso.0
+                            .first()
+                            .map(|(k, v)| (k.as_str(), v.as_str()))
+                    });
+                if let Ok(eff) = store.effective_user_permissions(user.id, scope_pair).await {
+                    if policy.allows_multi(&eff.roles, &eff.permissions, permission) {
+                        return next.run(req).await;
+                    }
+                    return forbidden_response();
+                }
+            }
+
+            if policy.allows_multi(&user.roles, &user.permissions, permission) {
+                next.run(req).await
+            } else {
+                forbidden_response()
+            }
+        })
+    }
+}
+
 pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
     let auth_opt = req.extensions().get::<Auth>().cloned();
     if let Some(ref auth) = auth_opt {

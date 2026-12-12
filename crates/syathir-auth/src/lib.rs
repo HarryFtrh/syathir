@@ -26,20 +26,22 @@ pub use gate::{Ability, AccessPolicy, Authorizer, BeforeHook, Gate, Guard, Guest
 pub use user::{Authorizable, User};
 
 pub use extract::{
-    bearer_auth, require_active_user, require_auth, require_verified_email, AuthUser, Authorized,
-    CurrentUser, MaybeUser, PermissionSpec, PolicyRule, RequirePermission, RequireRole, RoleSpec,
+    bearer_auth, require_active_user, require_auth, require_permission, require_verified_email,
+    AuthUser, Authorized, CurrentUser, MaybeUser, PermissionSpec, PolicyRule, RequirePermission,
+    RequireRole, RoleSpec,
 };
 pub use syathir_core::IsolationScopes;
 pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
 pub use jwks::{JwksKey, JwksSet};
 pub use passkey::{
-    AllowedCredential, AuthenticatorSelection, CredParam, PasskeyAuthenticationChallenge,
-    PasskeyRegistrationChallenge, PasskeyUser, RelyingParty, StoredPasskeyCredential,
+    verify_webauthn_assertion, AllowedCredential, AuthenticatorSelection, CredParam,
+    PasskeyAuthenticationChallenge, PasskeyRegistrationChallenge, PasskeyUser, RelyingParty,
+    StoredPasskeyCredential,
 };
 pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
-pub use rbac::RbacPolicy;
+pub use rbac::{AbacContext, AbacRule, CaslRule, RbacPolicy, RbacRegistry, RbacRouteRule};
 #[cfg(feature = "database")]
-pub use rbac::DatabaseRbacStore;
+pub use rbac::{DatabaseRbacStore, EffectivePermissions};
 #[cfg(feature = "database")]
 pub use provider::{DatabaseUserProvider, DEFAULT_USER_TABLE};
 pub use reset::{
@@ -53,14 +55,20 @@ pub use routes::{
     ERR_CODE_SESSION_REVOCATION_FAILED, ERR_CODE_TOO_MANY_REQUESTS,
 };
 pub use session::{
-    build_clear_session_cookie, build_session_cookie, extract_session_token, SESSION_COOKIE_NAME,
+    build_clear_session_cookie, build_clear_session_hint_cookie, build_session_cookie,
+    build_session_hint_cookie, extract_session_token, SESSION_COOKIE_NAME,
 };
 pub use oauth::{SocialProvider, SocialUser, OAuth};
 pub use throttle::{LoginThrottler, ThrottleConfig};
-pub use token::{MemoryTokenStore, TokenStore};
+pub use token::{MemoryTokenStore, RefreshTokenStore, TokenPair, TokenStore};
+#[cfg(feature = "redis")]
+pub use token::RedisTokenStore;
 #[cfg(feature = "database")]
 pub use token::{DatabaseTokenStore, DEFAULT_TOKEN_TABLE};
-pub use totp::{Totp, DEFAULT_TOTP_DIGITS, DEFAULT_TOTP_STEP_SECS, DEFAULT_TOTP_TOLERANCE_STEPS};
+pub use totp::{
+    RecoveryCodeSet, Totp, DEFAULT_TOTP_DIGITS, DEFAULT_TOTP_STEP_SECS,
+    DEFAULT_TOTP_TOLERANCE_STEPS,
+};
 
 use std::sync::Arc;
 

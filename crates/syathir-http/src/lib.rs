@@ -102,7 +102,9 @@ pub use security::{
     escape_html, safe_upload_headers, validate_upload_bytes, LoginThrottle, ValidatedUpload,
 };
 pub use security_txt::{security_txt_router, SecurityTxtConfig};
-pub use realtime::sse::{LastEventId, SseEvent, SseStream, HEADER_LAST_EVENT_ID};
+pub use realtime::sse::{
+    sse_with_replay, LastEventId, SseEvent, SseReplayBuffer, SseStream, HEADER_LAST_EVENT_ID,
+};
 pub use structured_fields::{
     SfDictionary, SfItem, SfList, SfParser, SfValue,
 };
@@ -172,7 +174,7 @@ pub use response::{
 };
 pub use routing::{
     any, delete, get, head, options, patch, post, put, trace, GrantedPermissions, MethodFilter,
-    MethodRouter, Route, RouteGroup,
+    MethodRouter, Route, RouteEntry, RouteGroup,
 };
 pub use scope::{
     query_scope_middleware, subdomain_scope_middleware, trusted_headers_scope_middleware,

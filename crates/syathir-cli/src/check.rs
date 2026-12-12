@@ -60,6 +60,7 @@ pub fn run_preflight_check(app_root: &Path, schema_file: &Path) -> Result<()> {
     }
 
     validate_module_boundaries(app_root, &mut report);
+    validate_migration_fk_indexes(app_root, &mut report);
 
     report.print_summary();
 
@@ -419,6 +420,80 @@ fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
     }
 }
 
+fn validate_migration_fk_indexes(app_root: &Path, report: &mut DiagnosticReport) {
+    let mig_dir = app_root.join("database/migrations");
+    if !mig_dir.is_dir() {
+        return;
+    }
+    let mut sql_files: Vec<_> = fs::read_dir(&mig_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("sql"))
+        .collect();
+    sql_files.sort();
+
+    let mut fk_cols: Vec<(String, String)> = Vec::new();
+    let mut all_sql = String::new();
+    for path in &sql_files {
+        if let Ok(content) = fs::read_to_string(path) {
+            let up_part = content.split("-- migrate:down").next().unwrap_or(&content);
+            all_sql.push_str(up_part);
+            all_sql.push('\n');
+
+            let mut current_table: Option<String> = None;
+            for line in up_part.lines() {
+                let trimmed = line.trim();
+                let upper = trimmed.to_ascii_uppercase();
+                if upper.starts_with("CREATE TABLE") {
+                    let parts: Vec<&str> = trimmed
+                        .split(|c: char| c.is_whitespace() || c == '(')
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let tname = parts
+                        .iter()
+                        .find(|s| {
+                            let u = s.to_ascii_uppercase();
+                            !(u == "CREATE" || u == "TABLE" || u == "IF" || u == "NOT" || u == "EXISTS")
+                        })
+                        .map(|s| s.trim_matches('"').to_string());
+                    current_table = tname;
+                } else if trimmed.starts_with(");") {
+                    current_table = None;
+                } else if upper.contains("REFERENCES ") && !upper.starts_with("--") {
+                    if let (Some(tbl), Some(col)) = (&current_table, trimmed.split_whitespace().next()) {
+                        let col_clean = col.trim_matches('"').to_string();
+                        if col_clean != "FOREIGN" && !upper.contains("UNIQUE") && !upper.contains("PRIMARY KEY") {
+                            fk_cols.push((tbl.clone(), col_clean));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let lower_sql = all_sql.to_ascii_lowercase();
+    let mut missing = 0usize;
+    for (tbl, col) in &fk_cols {
+        let needle = format!("on {} ({}", tbl.to_ascii_lowercase(), col.to_ascii_lowercase());
+        let needle_nospace = format!("on {}({}", tbl.to_ascii_lowercase(), col.to_ascii_lowercase());
+        if !lower_sql.contains(&needle) && !lower_sql.contains(&needle_nospace) {
+            report.warnings.push(format!(
+                "Migration FK `{tbl}.{col}` has no leading CREATE INDEX (add an index to prevent seq scans on JOIN/DELETE)"
+            ));
+            missing += 1;
+        }
+    }
+    if missing == 0 && !fk_cols.is_empty() {
+        report.passed_checks.push(format!(
+            "All {} migration foreign keys have matching indexes",
+            fk_cols.len()
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,5 +640,23 @@ use super::local_helper::foo;
         let mut out = Vec::new();
         collect_rs_files(dir.path(), &mut out);
         assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn test_migration_fk_index_linter_detects_missing_and_present_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mig = dir.path().join("database/migrations");
+        fs::create_dir_all(&mig).unwrap();
+        fs::write(
+            mig.join("001_create_orders.sql"),
+            "CREATE TABLE orders (\n  id BIGSERIAL PRIMARY KEY,\n  customer_id BIGINT NOT NULL REFERENCES customers(id),\n  vendor_id BIGINT REFERENCES vendors(id)\n);\nCREATE INDEX idx_orders_customer ON orders (customer_id);\n",
+        )
+        .unwrap();
+
+        let mut report = DiagnosticReport::default();
+        validate_migration_fk_indexes(dir.path(), &mut report);
+        assert!(report.is_clean());
+        assert_eq!(report.warnings.len(), 1);
+        assert!(report.warnings[0].contains("orders.vendor_id"));
     }
 }

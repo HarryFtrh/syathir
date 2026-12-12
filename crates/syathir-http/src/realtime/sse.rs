@@ -1,4 +1,7 @@
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -219,6 +222,77 @@ where
     SseStream::new(fallible).into_response()
 }
 
+type ReplayChannels = HashMap<String, VecDeque<(u64, SseEvent)>>;
+
+#[derive(Clone)]
+pub struct SseReplayBuffer {
+    channels: Arc<tokio::sync::RwLock<ReplayChannels>>,
+    seq: Arc<AtomicU64>,
+    max_per_channel: usize,
+}
+
+impl Default for SseReplayBuffer {
+    fn default() -> Self {
+        Self::new(256)
+    }
+}
+
+impl SseReplayBuffer {
+    pub fn new(max_per_channel: usize) -> Self {
+        Self {
+            channels: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            seq: Arc::new(AtomicU64::new(1)),
+            max_per_channel: max_per_channel.max(16),
+        }
+    }
+
+    pub async fn push(&self, channel: &str, mut event: SseEvent) -> SseEvent {
+        let id_num = self.seq.fetch_add(1, Ordering::Relaxed);
+        let id_str = id_num.to_string();
+        if event.id.is_none() {
+            event.id = Some(id_str);
+        }
+        let mut map = self.channels.write().await;
+        let buf = map.entry(channel.to_string()).or_default();
+        if buf.len() >= self.max_per_channel {
+            buf.pop_front();
+        }
+        buf.push_back((id_num, event.clone()));
+        event
+    }
+
+    pub async fn replay_since(&self, channel: &str, last_id: &LastEventId) -> Vec<SseEvent> {
+        let Some(ref raw_id) = last_id.0 else {
+            return Vec::new();
+        };
+        let Ok(since_seq) = raw_id.trim().parse::<u64>() else {
+            return Vec::new();
+        };
+        let map = self.channels.read().await;
+        let Some(buf) = map.get(channel) else {
+            return Vec::new();
+        };
+        buf.iter()
+            .filter(|(seq, _)| *seq > since_seq)
+            .map(|(_, ev)| ev.clone())
+            .collect()
+    }
+}
+
+pub async fn sse_with_replay<S>(
+    buffer: &SseReplayBuffer,
+    channel: &str,
+    last_id: &LastEventId,
+    live: S,
+) -> Response
+where
+    S: Stream<Item = SseEvent> + Send + 'static,
+{
+    let missed = buffer.replay_since(channel, last_id).await;
+    let combined = futures_util::stream::iter(missed).chain(live);
+    sse(combined)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,5 +424,19 @@ mod tests {
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(text.contains(": ping\n\n"), "expected keep-alive ping, got: {text:?}");
         assert!(text.contains("data: done\n\n"));
+    }
+
+    #[tokio::test]
+    async fn test_sse_replay_buffer_replays_after_last_event_id() {
+        let buffer = SseReplayBuffer::new(16);
+        let e1 = buffer.push("orders", SseEvent::new("one").event("created")).await;
+        let e2 = buffer.push("orders", SseEvent::new("two").event("updated")).await;
+        let e3 = buffer.push("orders", SseEvent::new("three").event("paid")).await;
+        assert!(e1.id.is_some() && e2.id.is_some() && e3.id.is_some());
+
+        let replayed = buffer.replay_since("orders", &LastEventId(e1.id.clone())).await;
+        assert_eq!(replayed.len(), 2);
+        assert_eq!(replayed[0].data, "two");
+        assert_eq!(replayed[1].data, "three");
     }
 }

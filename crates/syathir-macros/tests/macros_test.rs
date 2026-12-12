@@ -117,7 +117,7 @@ struct GenericEnvelope<T: Serialize> {
 
 #[test]
 fn test_derive_api_resource_generic_struct_and_collection() {
-    let items = vec![
+    let items = [
         GenericEnvelope {
             code: 200,
             payload: "ok",

@@ -571,5 +571,44 @@ where
     Ok(map)
 }
 
+pub async fn preload_morph_many<C, K, E, F>(
+    exec: &E,
+    parent_table: &str,
+    parent_ids: impl IntoIterator<Item = K>,
+    morph_prefix: &str,
+    child_morph_id: F,
+) -> Result<HashMap<K, Vec<C>>>
+where
+    C: Record,
+    K: Eq + Hash + Clone + IntoParam + Send,
+    E: DbExec,
+    F: Fn(&C) -> K,
+{
+    let unique: Vec<K> = parent_ids
+        .into_iter()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mp = crate::validate_sql_ident(morph_prefix)?;
+    let type_col = format!("{mp}_type");
+    let id_col = format!("{mp}_id");
+    let children = C::query(exec)
+        .where_eq(&type_col, parent_table.to_string())
+        .where_in(&id_col, unique)
+        .get()
+        .await?;
+    let mut map: HashMap<K, Vec<C>> = HashMap::new();
+    for child in children {
+        let key = child_morph_id(&child);
+        map.entry(key).or_default().push(child);
+    }
+    Ok(map)
+}
+
+pub mod eager;
 mod model_query;
+pub use eager::{resolve_eager_relations, EagerSchema, RelationKind, RelationSpec};
 pub use model_query::ModelQuery;

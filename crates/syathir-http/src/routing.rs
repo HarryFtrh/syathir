@@ -42,10 +42,19 @@ macro_rules! define_routes {
     };
 }
 
+#[derive(Clone, Debug)]
+pub struct RouteEntry {
+    pub method: String,
+    pub path: String,
+    pub summary: Option<String>,
+    pub tags: Vec<String>,
+}
+
 pub struct RouteGroup {
     prefix: String,
     router: Router,
     deferred_layers: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
+    entries: Vec<RouteEntry>,
 }
 
 impl Default for RouteGroup {
@@ -70,6 +79,7 @@ impl RouteGroup {
             prefix: String::new(),
             router: Router::new(),
             deferred_layers: Vec::new(),
+            entries: Vec::new(),
         }
     }
 
@@ -78,7 +88,49 @@ impl RouteGroup {
             prefix: normalize_prefix(prefix),
             router: Router::new(),
             deferred_layers: Vec::new(),
+            entries: Vec::new(),
         }
+    }
+
+    fn record_entry(&mut self, method: &str, path: &str) {
+        let full = if self.prefix.is_empty() {
+            path.to_string()
+        } else if path == "/" {
+            self.prefix.clone()
+        } else {
+            format!("{}{}", self.prefix, if path.starts_with('/') { path.to_string() } else { format!("/{path}") })
+        };
+        self.entries.push(RouteEntry {
+            method: method.to_ascii_lowercase(),
+            path: full,
+            summary: None,
+            tags: Vec::new(),
+        });
+    }
+
+    pub fn openapi_entries(&self) -> &[RouteEntry] {
+        &self.entries
+    }
+
+    pub fn to_openapi(&self, title: impl Into<String>, version: impl Into<String>) -> crate::openapi_ui::OpenApiBuilder {
+        let mut builder = crate::openapi_ui::OpenApiBuilder::new(title, version).bearer_auth();
+        for entry in &self.entries {
+            let summary = entry
+                .summary
+                .clone()
+                .unwrap_or_else(|| format!("{} {}", entry.method.to_ascii_uppercase(), entry.path));
+            let mut op = crate::openapi_ui::OpenApiOperation::new(summary).bearer_secured();
+            for tag in &entry.tags {
+                op = op.tag(tag.clone());
+            }
+            for seg in entry.path.split('/') {
+                if let Some(param) = seg.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                    op = op.path_param(param, "string", format!("Path parameter {param}"));
+                }
+            }
+            builder = builder.route(&entry.method, &entry.path, op);
+        }
+        builder
     }
 
     pub fn get<H, T>(mut self, path: &str, handler: H) -> Self
@@ -86,6 +138,7 @@ impl RouteGroup {
         H: Handler<T, ()>,
         T: 'static,
     {
+        self.record_entry("get", path);
         self.router = self.router.route(path, get(handler));
         self
     }
@@ -95,6 +148,7 @@ impl RouteGroup {
         H: Handler<T, ()>,
         T: 'static,
     {
+        self.record_entry("post", path);
         self.router = self.router.route(path, post(handler));
         self
     }
@@ -104,6 +158,7 @@ impl RouteGroup {
         H: Handler<T, ()>,
         T: 'static,
     {
+        self.record_entry("put", path);
         self.router = self.router.route(path, put(handler));
         self
     }
@@ -113,6 +168,7 @@ impl RouteGroup {
         H: Handler<T, ()>,
         T: 'static,
     {
+        self.record_entry("patch", path);
         self.router = self.router.route(path, patch(handler));
         self
     }
@@ -122,6 +178,7 @@ impl RouteGroup {
         H: Handler<T, ()>,
         T: 'static,
     {
+        self.record_entry("delete", path);
         self.router = self.router.route(path, delete(handler));
         self
     }
@@ -136,6 +193,12 @@ impl RouteGroup {
         F: FnOnce(RouteGroup) -> RouteGroup,
     {
         let sub = configure(RouteGroup::prefix(prefix));
+        for mut entry in sub.entries.clone() {
+            if !self.prefix.is_empty() {
+                entry.path = format!("{}{}", self.prefix, entry.path);
+            }
+            self.entries.push(entry);
+        }
         self.router = self.router.merge(sub.into_router());
         self
     }
@@ -354,5 +417,15 @@ mod tests {
             .insert(GrantedPermissions::from_perms(["hris:read"]));
         let ok_resp = router.oneshot(req_ok).await.unwrap();
         assert_eq!(ok_resp.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn route_group_auto_collects_openapi_entries() {
+        let group = RouteGroup::prefix("/api/v1")
+            .get("/orders", ping)
+            .group("/sales", |g| g.post("/invoices/{id}", ping));
+        let spec = group.to_openapi("ERP API", "2.5.0").build();
+        assert!(spec.pointer("/paths/~1api~1v1~1orders/get").is_some());
+        assert!(spec.pointer("/paths/~1api~1v1~1sales~1invoices~1{id}/post").is_some());
     }
 }

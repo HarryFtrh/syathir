@@ -169,6 +169,14 @@ impl Migrator {
     }
 
     pub async fn up(&self, db: &Db) -> Result<Vec<String>> {
+        let lock_key = migrator_lock_key(&self.dirs);
+        let lock_conn = acquire_pg_migration_lock(db, lock_key).await?;
+        let res = self.up_unlocked(db).await;
+        release_pg_migration_lock(lock_conn, lock_key).await;
+        res
+    }
+
+    async fn up_unlocked(&self, db: &Db) -> Result<Vec<String>> {
         let files = self.discover()?;
         let applied: std::collections::HashSet<_> = self
             .applied(db)
@@ -197,6 +205,14 @@ impl Migrator {
     }
 
     pub async fn down(&self, db: &Db, steps: u32) -> Result<Vec<String>> {
+        let lock_key = migrator_lock_key(&self.dirs);
+        let lock_conn = acquire_pg_migration_lock(db, lock_key).await?;
+        let res = self.down_unlocked(db, steps).await;
+        release_pg_migration_lock(lock_conn, lock_key).await;
+        res
+    }
+
+    async fn down_unlocked(&self, db: &Db, steps: u32) -> Result<Vec<String>> {
         let steps = steps.max(1);
         let applied = self.applied(db).await?;
         if applied.is_empty() {
@@ -239,6 +255,60 @@ impl Migrator {
         Ok(rolled)
     }
 }
+
+fn migrator_lock_key(dirs: &[PathBuf]) -> i64 {
+    let mut key = String::from("syathir_migrate:");
+    if let Some(first) = dirs.first() {
+        key.push_str(&first.to_string_lossy());
+    }
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in key.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash as i64
+}
+
+#[cfg(feature = "postgres")]
+async fn acquire_pg_migration_lock(
+    db: &Db,
+    key: i64,
+) -> Result<Option<sqlx::pool::PoolConnection<sqlx::Postgres>>> {
+    let Some(pool) = db.conn.as_pg_pool() else {
+        return Ok(None);
+    };
+    let mut conn = pool.acquire().await.map_err(db_err)?;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(key)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(Some(conn))
+}
+
+#[cfg(not(feature = "postgres"))]
+async fn acquire_pg_migration_lock(_db: &Db, _key: i64) -> Result<Option<()>> {
+    Ok(None)
+}
+
+#[cfg(feature = "postgres")]
+async fn release_pg_migration_lock(
+    conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+    key: i64,
+) {
+    if let Some(mut c) = conn {
+        if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(key)
+            .execute(&mut *c)
+            .await
+        {
+            tracing::warn!(error = %err, "Failed to release PostgreSQL migration advisory lock");
+        }
+    }
+}
+
+#[cfg(not(feature = "postgres"))]
+async fn release_pg_migration_lock(_conn: Option<()>, _key: i64) {}
 
 fn split_migration(body: &str) -> (String, String) {
     let body = body.trim_start_matches('\u{feff}');

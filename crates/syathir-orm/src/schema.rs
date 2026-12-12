@@ -57,6 +57,7 @@ pub struct ColumnDef {
     unique: bool,
     indexed: bool,
     default_expr: Option<String>,
+    default_literal: Option<String>,
     default_now: bool,
     fk: Option<ForeignKeyDef>,
 }
@@ -71,6 +72,7 @@ impl ColumnDef {
             unique: false,
             indexed: false,
             default_expr: None,
+            default_literal: None,
             default_now: false,
             fk: None,
         }
@@ -97,13 +99,14 @@ impl ColumnDef {
     }
 
     pub fn default(&mut self, expr: impl Into<String>) -> &mut Self {
+        self.default_literal = None;
         self.default_expr = Some(expr.into());
         self
     }
 
     pub fn default_str(&mut self, value: &str) -> &mut Self {
-        let escaped = value.replace('\\', "\\\\").replace('\'', "''");
-        self.default_expr = Some(format!("'{escaped}'"));
+        self.default_expr = None;
+        self.default_literal = Some(value.to_string());
         self
     }
 
@@ -217,6 +220,17 @@ impl ColumnDef {
         }
         if self.default_now {
             parts.push("DEFAULT CURRENT_TIMESTAMP".to_string());
+        } else if let Some(ref lit) = self.default_literal {
+            if lit.contains('\0') {
+                return Err(SyathirError::Validation(
+                    "DEFAULT literal must not contain NUL bytes".into(),
+                ));
+            }
+            let mut escaped = lit.replace('\'', "''");
+            if matches!(backend, DatabaseBackend::MySql) {
+                escaped = lit.replace('\\', "\\\\").replace('\'', "''");
+            }
+            parts.push(format!("DEFAULT '{escaped}'"));
         } else if let Some(ref expr) = self.default_expr {
             validate_ddl_expr(expr, "DEFAULT")?;
             parts.push(format!("DEFAULT {expr}"));

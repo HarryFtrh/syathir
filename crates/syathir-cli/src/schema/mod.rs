@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod codegen;
 pub mod diff;
+pub mod drift;
 pub mod error;
 pub mod ir;
 pub mod lexer;

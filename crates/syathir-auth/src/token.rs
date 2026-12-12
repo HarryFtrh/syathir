@@ -398,6 +398,238 @@ impl TokenStore for DatabaseTokenStore {
     }
 }
 
+#[cfg(feature = "redis")]
+#[derive(Clone)]
+pub struct RedisTokenStore {
+    client: redis::Client,
+    conn: Arc<tokio::sync::OnceCell<redis::aio::MultiplexedConnection>>,
+    prefix: String,
+    ttl: Duration,
+}
+
+#[cfg(feature = "redis")]
+impl RedisTokenStore {
+    pub fn new(redis_url: &str) -> Result<Self> {
+        let client = redis::Client::open(redis_url)
+            .map_err(|e| syathir_core::SyathirError::Config(format!("Invalid Redis URL: {e}")))?;
+        Ok(Self {
+            client,
+            conn: Arc::new(tokio::sync::OnceCell::new()),
+            prefix: "syathir:auth:tok".to_string(),
+            ttl: DEFAULT_TOKEN_LIFETIME,
+        })
+    }
+
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
+    pub fn with_ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = ttl;
+        self
+    }
+
+    async fn conn(&self) -> Result<redis::aio::MultiplexedConnection> {
+        self.conn
+            .get_or_try_init(|| async {
+                self.client
+                    .get_multiplexed_async_connection()
+                    .await
+                    .map_err(|e| {
+                        syathir_core::SyathirError::Database(format!("Redis token connection error: {e}"))
+                    })
+            })
+            .await
+            .cloned()
+    }
+}
+
+#[cfg(feature = "redis")]
+#[async_trait]
+impl TokenStore for RedisTokenStore {
+    async fn issue_with_ttl(&self, subject: &str, ttl: Option<Duration>) -> Result<String> {
+        use redis::AsyncCommands;
+        let token = generate_secure_token();
+        let hashed = hash_token(&token);
+        let ttl_secs = ttl.unwrap_or(self.ttl).as_secs().max(1);
+        let mut conn = self.conn().await?;
+        let tok_key = format!("{}:t:{hashed}", self.prefix);
+        let subj_key = format!("{}:s:{subject}", self.prefix);
+        let _: () = conn
+            .set_ex(&tok_key, subject, ttl_secs)
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let _: () = conn
+            .sadd(&subj_key, &hashed)
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let _: () = conn
+            .expire(&subj_key, ttl_secs as i64)
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        Ok(token)
+    }
+
+    async fn subject(&self, token: &str) -> Result<Option<String>> {
+        use redis::AsyncCommands;
+        let hashed = hash_token(token);
+        let tok_key = format!("{}:t:{hashed}", self.prefix);
+        let mut conn = self.conn().await?;
+        let subj: Option<String> = conn
+            .get(&tok_key)
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        Ok(subj)
+    }
+
+    async fn revoke(&self, token: &str) -> Result<()> {
+        use redis::AsyncCommands;
+        let hashed = hash_token(token);
+        let tok_key = format!("{}:t:{hashed}", self.prefix);
+        let mut conn = self.conn().await?;
+        let subj: Option<String> = conn.get(&tok_key).await.ok().flatten();
+        let _: () = conn
+            .del(&tok_key)
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        if let Some(s) = subj {
+            let subj_key = format!("{}:s:{s}", self.prefix);
+            let _: () = conn.srem(&subj_key, &hashed).await.unwrap_or(());
+        }
+        Ok(())
+    }
+
+    async fn revoke_all_for_subject(&self, subject: &str) -> Result<usize> {
+        use redis::AsyncCommands;
+        let subj_key = format!("{}:s:{subject}", self.prefix);
+        let mut conn = self.conn().await?;
+        let hashes: Vec<String> = conn
+            .smembers(&subj_key)
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let count = hashes.len();
+        if !hashes.is_empty() {
+            let keys: Vec<String> = hashes
+                .iter()
+                .map(|h| format!("{}:t:{h}", self.prefix))
+                .collect();
+            let _: () = conn
+                .del(keys)
+                .await
+                .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        }
+        let _: () = conn.del(&subj_key).await.unwrap_or(());
+        Ok(count)
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TokenPair {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub token_type: String,
+    pub expires_in: u64,
+}
+
+#[derive(Clone)]
+struct RefreshRecord {
+    subject: String,
+    family_id: String,
+    expires_at: Instant,
+    used: bool,
+}
+
+#[derive(Clone)]
+pub struct RefreshTokenStore {
+    access_ttl: Duration,
+    refresh_ttl: Duration,
+    records: Arc<RwLock<HashMap<String, RefreshRecord>>>,
+}
+
+impl Default for RefreshTokenStore {
+    fn default() -> Self {
+        Self::new(Duration::from_secs(900), Duration::from_secs(30 * 86_400))
+    }
+}
+
+impl RefreshTokenStore {
+    pub fn new(access_ttl: Duration, refresh_ttl: Duration) -> Self {
+        Self {
+            access_ttl,
+            refresh_ttl,
+            records: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    pub async fn issue_pair(
+        &self,
+        access_store: &dyn TokenStore,
+        subject: &str,
+    ) -> Result<TokenPair> {
+        let family_id = uuid::Uuid::new_v4().to_string();
+        self.issue_in_family(access_store, subject, &family_id).await
+    }
+
+    async fn issue_in_family(
+        &self,
+        access_store: &dyn TokenStore,
+        subject: &str,
+        family_id: &str,
+    ) -> Result<TokenPair> {
+        let access_token = access_store
+            .issue_with_ttl(subject, Some(self.access_ttl))
+            .await?;
+        let refresh_token = generate_secure_token();
+        let hash = hash_token(&refresh_token);
+        let mut map = self.records.write().await;
+        map.insert(
+            hash,
+            RefreshRecord {
+                subject: subject.to_string(),
+                family_id: family_id.to_string(),
+                expires_at: Instant::now() + self.refresh_ttl,
+                used: false,
+            },
+        );
+        Ok(TokenPair {
+            access_token,
+            refresh_token,
+            token_type: "Bearer".to_string(),
+            expires_in: self.access_ttl.as_secs(),
+        })
+    }
+
+    pub async fn rotate(
+        &self,
+        access_store: &dyn TokenStore,
+        refresh_token: &str,
+    ) -> Result<TokenPair> {
+        let hash = hash_token(refresh_token);
+        let (subject, family_id) = {
+            let mut map = self.records.write().await;
+            let Some(rec) = map.get_mut(&hash) else {
+                return Err(syathir_core::SyathirError::Unauthorized);
+            };
+            if rec.used {
+                let fam = rec.family_id.clone();
+                let subj = rec.subject.clone();
+                map.retain(|_, r| r.family_id != fam);
+                let _ = access_store.revoke_all_for_subject(&subj).await;
+                tracing::warn!(subject = %subj, "Refresh token reuse detected — revoked entire token family");
+                return Err(syathir_core::SyathirError::Unauthorized);
+            }
+            if Instant::now() >= rec.expires_at {
+                map.remove(&hash);
+                return Err(syathir_core::SyathirError::Unauthorized);
+            }
+            rec.used = true;
+            (rec.subject.clone(), rec.family_id.clone())
+        };
+        self.issue_in_family(access_store, &subject, &family_id).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,5 +704,23 @@ mod tests {
         assert_eq!(count, 1);
         assert!(store.subject(&tok2).await.unwrap().is_none());
         assert_eq!(store.subject(&tok3).await.unwrap().as_deref(), Some("user-200"));
+    }
+
+    #[tokio::test]
+    async fn refresh_token_rotation_detects_replay_and_revokes_family() {
+        let access_store = MemoryTokenStore::new();
+        let refresh_store = RefreshTokenStore::default();
+        let pair1 = refresh_store.issue_pair(&access_store, "42").await.unwrap();
+        let pair2 = refresh_store
+            .rotate(&access_store, &pair1.refresh_token)
+            .await
+            .unwrap();
+        assert_ne!(pair1.refresh_token, pair2.refresh_token);
+
+        let replay = refresh_store.rotate(&access_store, &pair1.refresh_token).await;
+        assert!(replay.is_err());
+
+        let after_compromise = refresh_store.rotate(&access_store, &pair2.refresh_token).await;
+        assert!(after_compromise.is_err());
     }
 }

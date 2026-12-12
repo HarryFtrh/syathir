@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod audit_sink;
 #[cfg(feature = "storage")]
 pub mod storage;
 #[cfg(feature = "cache")]

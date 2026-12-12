@@ -358,6 +358,73 @@ pub(crate) fn openapi_export_cmd(
     Ok(())
 }
 
+fn resolve_in_root(root: &Path, p: &Path) -> PathBuf {
+    if p.exists() || !p.is_relative() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
+    }
+}
+
+pub(crate) async fn schema_drift_cmd(
+    schema_path: PathBuf,
+    project_root: PathBuf,
+    database_url: Option<String>,
+) -> Result<()> {
+    use syathir_orm::{resolve_database_url, Db};
+    let root = project_root.canonicalize().unwrap_or(project_root);
+    let schema = schema::check_schema(&resolve_in_root(&root, &schema_path))?;
+    let url = match database_url {
+        Some(u) => u,
+        None => resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?,
+    };
+    if !url.starts_with("postgres") {
+        bail!("schema drift needs a PostgreSQL DATABASE_URL");
+    }
+    println!("Database: {}", redact_database_url(&url));
+    let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let live = schema::drift::introspect_postgres_columns(&db).await?;
+    let report = schema::drift::detect_schema_drift(&schema, &live);
+    if report.is_clean() {
+        println!("✓ No drift: {} model(s) match the live database", schema.models.len());
+        if !report.extra_tables.is_empty() {
+            println!("{}", report.render());
+        }
+        return Ok(());
+    }
+    println!("{}", report.render());
+    bail!("schema drift detected; run `syathir schema diff` to generate a migration")
+}
+
+pub(crate) fn schema_ts_cmd(
+    input: &Path,
+    output: &Path,
+    title: &str,
+    version: &str,
+    project_root: &Path,
+) -> Result<()> {
+    let root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    let input_file = resolve_in_root(&root, input);
+    let spec = if input_file.extension().and_then(|e| e.to_str()) == Some("json") {
+        let text = fs::read_to_string(&input_file)
+            .with_context(|| format!("reading {}", input_file.display()))?;
+        serde_json::from_str(&text)?
+    } else {
+        schema::export_openapi_spec(&input_file, title, version)?
+    };
+    let ts = schema::codegen::openapi_ts::generate_ts_from_openapi(&spec);
+    let target = if output.is_relative() { root.join(output) } else { output.to_path_buf() };
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&target, ts)?;
+    let display = target.strip_prefix(&root).unwrap_or(&target);
+    println!("✓ Generated TypeScript types & client at {}", display.display());
+    Ok(())
+}
+
 pub(crate) fn migrate_diff_cmd(
     name: Option<&str>,
     schema_path: &Path,

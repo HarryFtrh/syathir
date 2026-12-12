@@ -207,7 +207,13 @@ impl TryGetable for i64 {
                 .try_get::<i64, _>(col)
                 .or_else(|_| r.try_get::<i32, _>(col).map(i64::from))
                 .or_else(|_| r.try_get::<i16, _>(col).map(i64::from))
-                .map_err(DbErr::from),
+                .map_err(DbErr::from)
+                .or_else(|_| {
+                    pg_try_get_string(r, col)?
+                        .trim()
+                        .parse::<i64>()
+                        .map_err(|e| DbErr::custom(e.to_string()))
+                }),
             #[cfg(feature = "mysql")]
             RowInner::MySql(r) => r
                 .try_get::<i64, _>(col)
@@ -227,7 +233,13 @@ impl TryGetable for i64 {
                 .try_get::<i64, _>(idx)
                 .or_else(|_| r.try_get::<i32, _>(idx).map(i64::from))
                 .or_else(|_| r.try_get::<i16, _>(idx).map(i64::from))
-                .map_err(DbErr::from),
+                .map_err(DbErr::from)
+                .or_else(|_| {
+                    pg_try_get_string(r, idx)?
+                        .trim()
+                        .parse::<i64>()
+                        .map_err(|e| DbErr::custom(e.to_string()))
+                }),
             #[cfg(feature = "mysql")]
             RowInner::MySql(r) => r
                 .try_get::<i64, _>(idx)
@@ -252,7 +264,15 @@ impl TryGetable for f64 {
                 .try_get::<f64, _>(col)
                 .or_else(|_| r.try_get::<f32, _>(col).map(f64::from))
                 .or_else(|_| r.try_get::<i64, _>(col).map(|v| v as f64))
-                .map_err(DbErr::from),
+                .or_else(|_| r.try_get::<i32, _>(col).map(f64::from))
+                .or_else(|_| r.try_get::<i16, _>(col).map(f64::from))
+                .map_err(DbErr::from)
+                .or_else(|_| {
+                    pg_try_get_string(r, col)?
+                        .trim()
+                        .parse::<f64>()
+                        .map_err(|e| DbErr::custom(e.to_string()))
+                }),
             #[cfg(feature = "mysql")]
             RowInner::MySql(r) => r
                 .try_get::<f64, _>(col)
@@ -275,7 +295,15 @@ impl TryGetable for f64 {
                 .try_get::<f64, _>(idx)
                 .or_else(|_| r.try_get::<f32, _>(idx).map(f64::from))
                 .or_else(|_| r.try_get::<i64, _>(idx).map(|v| v as f64))
-                .map_err(DbErr::from),
+                .or_else(|_| r.try_get::<i32, _>(idx).map(f64::from))
+                .or_else(|_| r.try_get::<i16, _>(idx).map(f64::from))
+                .map_err(DbErr::from)
+                .or_else(|_| {
+                    pg_try_get_string(r, idx)?
+                        .trim()
+                        .parse::<f64>()
+                        .map_err(|e| DbErr::custom(e.to_string()))
+                }),
             #[cfg(feature = "mysql")]
             RowInner::MySql(r) => r
                 .try_get::<f64, _>(idx)

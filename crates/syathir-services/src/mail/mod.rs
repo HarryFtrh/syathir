@@ -747,6 +747,21 @@ impl Mailer for SmtpMailer {
     }
 }
 
+#[cfg(feature = "http")]
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Mail {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<Mail>().cloned().ok_or((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "Mail extension missing — call app.with_mail(mail)",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -960,20 +975,5 @@ mod tests {
         let dbg = format!("{cfg:?}");
         assert!(dbg.contains("[REDACTED]"));
         assert!(!dbg.contains("super-secret-smtp-password"));
-    }
-}
-
-#[cfg(feature = "http")]
-impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Mail {
-    type Rejection = (axum::http::StatusCode, &'static str);
-
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _state: &S,
-    ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<Mail>().cloned().ok_or((
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "Mail extension missing — call app.with_mail(mail)",
-        ))
     }
 }

@@ -2,6 +2,7 @@ pub mod factory;
 pub mod flutter;
 pub mod migration;
 pub mod openapi;
+pub mod openapi_ts;
 pub mod react;
 pub mod rust;
 pub mod sql;

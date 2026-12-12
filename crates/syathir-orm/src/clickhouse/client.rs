@@ -80,6 +80,10 @@ impl ClickHouseClient {
         Ok(Self::new(ClickHouseConfig::try_from_env()?))
     }
 
+    pub fn table(&self, table: impl Into<String>) -> crate::clickhouse::query::ClickHouseQuery<'_> {
+        crate::clickhouse::query::ClickHouseQuery::new(self, table)
+    }
+
     fn base_url(&self) -> String {
         let raw = self.config.url.trim().trim_end_matches('/');
         if raw.is_empty() {

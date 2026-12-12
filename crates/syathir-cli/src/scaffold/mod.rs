@@ -1,4 +1,5 @@
 mod frontend;
+mod vue_kit;
 
 use std::fs;
 use std::path::{Path, PathBuf};

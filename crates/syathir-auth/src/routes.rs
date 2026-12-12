@@ -19,6 +19,13 @@ use crate::{Auth, AuthUser, Credentials, User};
 pub fn router() -> Router {
     Router::new()
         .route("/login", post(login))
+        .route("/refresh", post(refresh_token))
+        .route("/verify-email", post(verify_email))
+        .route("/oauth/authorize", get(oauth_authorize))
+        .route("/oauth/callback", post(oauth_callback))
+        .route("/passkeys/register/start", post(passkey_register_start))
+        .route("/passkeys/login/start", post(passkey_login_start))
+        .route("/passkeys/login/finish", post(passkey_login_finish))
         .route("/me", get(me))
         .route("/logout", post(logout))
         .route("/logout-all", post(logout_all))
@@ -659,4 +666,228 @@ pub async fn reset_password(
     }
 
     res
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RefreshRequest {
+    pub refresh_token: String,
+}
+
+pub async fn refresh_token(
+    Extension(auth): Extension<Auth>,
+    refresh_store: Option<Extension<crate::token::RefreshTokenStore>>,
+    Json(body): Json<RefreshRequest>,
+) -> Response {
+    let Some(Extension(store)) = refresh_store else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "success": false, "error": "RefreshTokenStore extension is not configured" })),
+        )
+            .into_response();
+    };
+    match store.rotate(auth.tokens(), &body.refresh_token).await {
+        Ok(pair) => {
+            let is_prod = syathir_core::is_production();
+            let cookie = build_session_cookie_with_config(
+                auth.config(),
+                &pair.access_token,
+                Some(pair.expires_in),
+                is_prod,
+            );
+            let mut res = (StatusCode::OK, Json(pair)).into_response();
+            if let Ok(cookie_val) = HeaderValue::from_str(&cookie) {
+                res.headers_mut().append(header::SET_COOKIE, cookie_val);
+            }
+            res
+        }
+        Err(_) => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "success": false, "error": "Invalid or reused refresh token" })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VerifyEmailRequest {
+    pub token: String,
+}
+
+pub async fn verify_email(
+    Extension(auth): Extension<Auth>,
+    Json(body): Json<VerifyEmailRequest>,
+) -> Response {
+    match crate::enterprise::verify_email_verification_token(&body.token, auth.secret()) {
+        Ok(email) => (
+            StatusCode::OK,
+            Json(json!({ "verified": true, "email": email })),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "verified": false, "error": "Invalid or expired verification token" })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn oauth_authorize(oauth: Option<Extension<crate::OAuth>>) -> Response {
+    let Some(Extension(provider)) = oauth else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "OAuth extension is not configured" })),
+        )
+            .into_response();
+    };
+    let state = crate::OAuth::generate_state();
+    let (verifier, challenge) = crate::OAuth::generate_pkce();
+    let url = provider.redirect_url_with_pkce(&state, &challenge);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "authorize_url": url,
+            "state": state,
+            "code_verifier": verifier,
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OAuthCallbackRequest {
+    pub code: String,
+    pub state: String,
+    pub expected_state: String,
+    pub code_verifier: Option<String>,
+}
+
+pub async fn oauth_callback(
+    oauth: Option<Extension<crate::OAuth>>,
+    Json(body): Json<OAuthCallbackRequest>,
+) -> Response {
+    if crate::OAuth::verify_state(&body.expected_state, &body.state).is_err() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Invalid OAuth state" })),
+        )
+            .into_response();
+    }
+    let Some(Extension(provider)) = oauth else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "OAuth extension is not configured" })),
+        )
+            .into_response();
+    };
+    #[cfg(feature = "oauth")]
+    {
+        let res = match body.code_verifier.as_deref() {
+            Some(v) if !v.is_empty() => provider.user_from_code_with_pkce(&body.code, v).await,
+            _ => provider.user_from_code(&body.code).await,
+        };
+        match res {
+            Ok(social_user) => (StatusCode::OK, Json(social_user)).into_response(),
+            Err(e) => (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+        }
+    }
+    #[cfg(not(feature = "oauth"))]
+    {
+        let _ = provider;
+        (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "OAuth Cargo feature is not enabled" })),
+        )
+            .into_response()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PasskeyRegisterStartRequest {
+    pub rp_id: String,
+    pub rp_name: String,
+}
+
+pub async fn passkey_register_start(
+    AuthUser(user): AuthUser,
+    Json(body): Json<PasskeyRegisterStartRequest>,
+) -> Response {
+    let challenge = crate::passkey::PasskeyRegistrationChallenge::new(
+        body.rp_id,
+        body.rp_name,
+        user.id.to_string(),
+        user.email,
+    );
+    (StatusCode::OK, Json(challenge)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PasskeyLoginStartRequest {
+    pub rp_id: String,
+    pub allowed_credential_ids: Vec<String>,
+}
+
+pub async fn passkey_login_start(Json(body): Json<PasskeyLoginStartRequest>) -> Response {
+    let challenge = crate::passkey::PasskeyAuthenticationChallenge::new(
+        body.rp_id,
+        &body.allowed_credential_ids,
+    );
+    (StatusCode::OK, Json(challenge)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PasskeyLoginFinishRequest {
+    pub public_key_b64: String,
+    pub alg: i32,
+    pub authenticator_data_b64: String,
+    pub client_data_json_b64: String,
+    pub signature_b64: String,
+    pub counter: u32,
+    pub previous_counter: u32,
+}
+
+pub async fn passkey_login_finish(Json(body): Json<PasskeyLoginFinishRequest>) -> Response {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+
+    let Ok(pk) = URL_SAFE_NO_PAD.decode(body.public_key_b64.trim()) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid public key encoding" }))).into_response();
+    };
+    let Ok(auth_data) = URL_SAFE_NO_PAD.decode(body.authenticator_data_b64.trim()) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid authenticator_data encoding" }))).into_response();
+    };
+    let Ok(client_data) = URL_SAFE_NO_PAD.decode(body.client_data_json_b64.trim()) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid client_data_json encoding" }))).into_response();
+    };
+    let Ok(sig) = URL_SAFE_NO_PAD.decode(body.signature_b64.trim()) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid signature encoding" }))).into_response();
+    };
+
+    let mut cred = crate::passkey::StoredPasskeyCredential {
+        credential_id: "cred".to_string(),
+        public_key_spki: body.public_key_b64,
+        counter: body.previous_counter,
+        user_id: "0".to_string(),
+        created_at_ms: 0,
+    };
+    if let Err(msg) = cred.verify_and_increment_counter(body.counter) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
+    }
+    if let Err(msg) = crate::passkey::verify_webauthn_assertion(
+        &pk,
+        body.alg,
+        &auth_data,
+        &client_data,
+        &sig,
+    ) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "verified": true, "next_counter": cred.counter })),
+    )
+        .into_response()
 }

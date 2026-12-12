@@ -6,7 +6,8 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use syathir_core::{Result, SyathirError};
 
-const FIELD_ENC_PREFIX: &str = "enc:v1:";
+const FIELD_ENC_V1_PREFIX: &str = "enc:v1:";
+const FIELD_ENC_V2_PREFIX: &str = "enc:v2:";
 type HmacSha256 = Hmac<Sha256>;
 
 fn derive_aes_key(secret: &str) -> Result<[u8; 32]> {
@@ -24,7 +25,7 @@ fn derive_aes_key(secret: &str) -> Result<[u8; 32]> {
     Ok(key)
 }
 
-pub fn encrypt_field(plaintext: &str, secret: &str) -> Result<String> {
+fn encrypt_with_prefix(plaintext: &str, secret: &str, prefix: &str) -> Result<String> {
     let key = derive_aes_key(secret)?;
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|_| SyathirError::Internal("Failed to initialize AES-256-GCM cipher".into()))?;
@@ -41,13 +42,10 @@ pub fn encrypt_field(plaintext: &str, secret: &str) -> Result<String> {
     let mut buf = Vec::with_capacity(12 + ciphertext.len());
     buf.extend_from_slice(&nonce_bytes);
     buf.extend_from_slice(&ciphertext);
-    Ok(format!("{FIELD_ENC_PREFIX}{}", STANDARD.encode(buf)))
+    Ok(format!("{prefix}{}", STANDARD.encode(buf)))
 }
 
-pub fn decrypt_field(encoded: &str, secret: &str) -> Result<String> {
-    let b64 = encoded.strip_prefix(FIELD_ENC_PREFIX).ok_or_else(|| {
-        SyathirError::Validation("Value does not have valid `enc:v1:` prefix".into())
-    })?;
+fn decrypt_payload_b64(b64: &str, secret: &str) -> Result<String> {
     let raw = STANDARD
         .decode(b64)
         .map_err(|_| SyathirError::Validation("Invalid base64 in encrypted column".into()))?;
@@ -65,8 +63,132 @@ pub fn decrypt_field(encoded: &str, secret: &str) -> Result<String> {
         .map_err(|_| SyathirError::Internal("Decrypted column is not valid UTF-8".into()))
 }
 
+pub fn encrypt_field(plaintext: &str, secret: &str) -> Result<String> {
+    encrypt_with_prefix(plaintext, secret, FIELD_ENC_V1_PREFIX)
+}
+
+pub fn decrypt_field(encoded: &str, secret: &str) -> Result<String> {
+    if let Some(b64) = encoded.strip_prefix(FIELD_ENC_V1_PREFIX) {
+        return decrypt_payload_b64(b64, secret);
+    }
+    if let Some((_ver, b64)) = strip_versioned_prefix(encoded) {
+        return decrypt_payload_b64(b64, secret);
+    }
+    Err(SyathirError::Validation(
+        "Value does not have valid `enc:v*:` prefix".into(),
+    ))
+}
+
+fn strip_versioned_prefix(encoded: &str) -> Option<(u32, &str)> {
+    let rest = encoded.strip_prefix("enc:v")?;
+    let (ver_str, b64) = rest.split_once(':')?;
+    let ver: u32 = ver_str.parse().ok()?;
+    Some((ver, b64))
+}
+
+#[derive(Clone)]
+pub struct EncryptionKeyring {
+    current_version: u32,
+    current_secret: String,
+    previous_secrets: Vec<(Option<u32>, String)>,
+}
+
+impl EncryptionKeyring {
+    pub fn new(current_secret: impl Into<String>) -> Result<Self> {
+        let s = current_secret.into();
+        let _ = derive_aes_key(&s)?;
+        Ok(Self {
+            current_version: 2,
+            current_secret: s,
+            previous_secrets: Vec::new(),
+        })
+    }
+
+    pub fn from_env() -> Result<Self> {
+        let current = std::env::var("APP_KEY")
+            .ok()
+            .filter(|s| s.trim().len() >= 16)
+            .ok_or_else(|| SyathirError::Config("APP_KEY (>=16 chars) is required for EncryptionKeyring".into()))?;
+        let mut ring = Self::new(current)?;
+        if let Ok(prev) = std::env::var("APP_PREVIOUS_KEYS") {
+            for item in prev.split(',').map(str::trim).filter(|s| s.len() >= 16) {
+                ring = ring.with_previous_key(item);
+            }
+        }
+        Ok(ring)
+    }
+
+    pub fn with_version(mut self, version: u32) -> Self {
+        self.current_version = version.max(1);
+        self
+    }
+
+    pub fn with_previous_key(mut self, old_secret: impl Into<String>) -> Self {
+        let s = old_secret.into();
+        if s.trim().len() >= 16 {
+            self.previous_secrets.push((None, s));
+        }
+        self
+    }
+
+    pub fn with_versioned_previous_key(mut self, version: u32, old_secret: impl Into<String>) -> Self {
+        let s = old_secret.into();
+        if s.trim().len() >= 16 {
+            self.previous_secrets.push((Some(version), s));
+        }
+        self
+    }
+
+    pub fn encrypt(&self, plaintext: &str) -> Result<String> {
+        let prefix = if self.current_version == 2 {
+            FIELD_ENC_V2_PREFIX.to_string()
+        } else {
+            format!("enc:v{}:", self.current_version)
+        };
+        encrypt_with_prefix(plaintext, &self.current_secret, &prefix)
+    }
+
+    pub fn decrypt(&self, encoded: &str) -> Result<String> {
+        let Some((ver, b64)) = strip_versioned_prefix(encoded) else {
+            return Err(SyathirError::Validation(
+                "Value does not have valid `enc:v*:` prefix".into(),
+            ));
+        };
+        if ver == self.current_version {
+            if let Ok(plain) = decrypt_payload_b64(b64, &self.current_secret) {
+                return Ok(plain);
+            }
+        }
+        for (opt_ver, prev_secret) in &self.previous_secrets {
+            if opt_ver.is_none() || *opt_ver == Some(ver) {
+                if let Ok(plain) = decrypt_payload_b64(b64, prev_secret) {
+                    return Ok(plain);
+                }
+            }
+        }
+        if ver != self.current_version {
+            if let Ok(plain) = decrypt_payload_b64(b64, &self.current_secret) {
+                return Ok(plain);
+            }
+        }
+        Err(SyathirError::Unauthorized)
+    }
+
+    pub fn needs_reencryption(&self, encoded: &str) -> bool {
+        match strip_versioned_prefix(encoded) {
+            Some((ver, _)) => ver < self.current_version,
+            None => false,
+        }
+    }
+
+    pub fn rotate(&self, encoded: &str) -> Result<String> {
+        let plain = self.decrypt(encoded)?;
+        self.encrypt(&plain)
+    }
+}
+
 pub fn is_encrypted_field(val: &str) -> bool {
-    val.starts_with(FIELD_ENC_PREFIX)
+    strip_versioned_prefix(val).is_some()
 }
 
 pub fn blind_index(column_context: &str, plaintext: &str, secret: &str) -> Result<String> {
@@ -109,5 +231,24 @@ mod tests {
         assert_eq!(idx1, idx2);
         assert_ne!(idx1, idx_other_col);
         assert_eq!(idx1.len(), 64);
+    }
+
+    #[test]
+    fn keyring_rotation_decrypts_v1_and_reencrypts_as_v2() {
+        let old_key = "legacy-v1-master-key-32-bytes-long";
+        let new_key = "rotated-v2-master-key-32-bytes-long";
+        let legacy_cipher = encrypt_field("NPWP-012345", old_key).unwrap();
+        assert!(legacy_cipher.starts_with("enc:v1:"));
+
+        let ring = EncryptionKeyring::new(new_key)
+            .unwrap()
+            .with_versioned_previous_key(1, old_key);
+        assert!(ring.needs_reencryption(&legacy_cipher));
+        assert_eq!(ring.decrypt(&legacy_cipher).unwrap(), "NPWP-012345");
+
+        let rotated = ring.rotate(&legacy_cipher).unwrap();
+        assert!(rotated.starts_with("enc:v2:"));
+        assert!(!ring.needs_reencryption(&rotated));
+        assert_eq!(ring.decrypt(&rotated).unwrap(), "NPWP-012345");
     }
 }

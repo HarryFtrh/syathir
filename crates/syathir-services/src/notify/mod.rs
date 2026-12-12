@@ -18,6 +18,21 @@ pub use notification::{
 };
 pub use notifier::Notifier;
 
+#[cfg(feature = "http")]
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Notifier {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<Notifier>().cloned().ok_or((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "Notifier extension missing — call app.with_notifier(notifier)",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,20 +294,5 @@ mod tests {
         let rows = db_store.for_user("88").await;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].data["allowed"], true);
-    }
-}
-
-#[cfg(feature = "http")]
-impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Notifier {
-    type Rejection = (axum::http::StatusCode, &'static str);
-
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _state: &S,
-    ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<Notifier>().cloned().ok_or((
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "Notifier extension missing — call app.with_notifier(notifier)",
-        ))
     }
 }

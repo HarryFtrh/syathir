@@ -17,6 +17,7 @@ pub struct App {
     router: Router,
     middleware_stack: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
     shutdown_hooks: Vec<ShutdownHook>,
+    openapi_entries: Vec<crate::routing::RouteEntry>,
     defaults_applied: bool,
     body_limit_bytes: Option<usize>,
     cors_layer: Option<CorsLayer>,
@@ -49,6 +50,7 @@ impl App {
             router: Router::new(),
             middleware_stack: Vec::new(),
             shutdown_hooks: Vec::new(),
+            openapi_entries: Vec::new(),
             defaults_applied: false,
             body_limit_bytes: None,
             cors_layer: None,
@@ -63,6 +65,7 @@ impl App {
             router: Router::new(),
             middleware_stack: Vec::new(),
             shutdown_hooks: Vec::new(),
+            openapi_entries: Vec::new(),
             defaults_applied: false,
             body_limit_bytes: None,
             cors_layer: None,
@@ -132,47 +135,78 @@ impl App {
         self
     }
 
-    pub fn get<H, T>(self, path: &str, handler: H) -> Self
+    pub fn get<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: axum::handler::Handler<T, ()>,
         T: 'static,
     {
+        self.openapi_entries.push(crate::routing::RouteEntry {
+            method: "get".to_string(),
+            path: path.to_string(),
+            summary: None,
+            tags: Vec::new(),
+        });
         self.route(path, get(handler))
     }
 
-    pub fn post<H, T>(self, path: &str, handler: H) -> Self
+    pub fn post<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: axum::handler::Handler<T, ()>,
         T: 'static,
     {
+        self.openapi_entries.push(crate::routing::RouteEntry {
+            method: "post".to_string(),
+            path: path.to_string(),
+            summary: None,
+            tags: Vec::new(),
+        });
         self.route(path, post(handler))
     }
 
-    pub fn put<H, T>(self, path: &str, handler: H) -> Self
+    pub fn put<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: axum::handler::Handler<T, ()>,
         T: 'static,
     {
+        self.openapi_entries.push(crate::routing::RouteEntry {
+            method: "put".to_string(),
+            path: path.to_string(),
+            summary: None,
+            tags: Vec::new(),
+        });
         self.route(path, put(handler))
     }
 
-    pub fn patch<H, T>(self, path: &str, handler: H) -> Self
+    pub fn patch<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: axum::handler::Handler<T, ()>,
         T: 'static,
     {
+        self.openapi_entries.push(crate::routing::RouteEntry {
+            method: "patch".to_string(),
+            path: path.to_string(),
+            summary: None,
+            tags: Vec::new(),
+        });
         self.route(path, patch(handler))
     }
 
-    pub fn delete<H, T>(self, path: &str, handler: H) -> Self
+    pub fn delete<H, T>(mut self, path: &str, handler: H) -> Self
     where
         H: axum::handler::Handler<T, ()>,
         T: 'static,
     {
+        self.openapi_entries.push(crate::routing::RouteEntry {
+            method: "delete".to_string(),
+            path: path.to_string(),
+            summary: None,
+            tags: Vec::new(),
+        });
         self.route(path, delete(handler))
     }
 
     pub fn routes(mut self, group: RouteGroup) -> Self {
+        self.openapi_entries.extend(group.openapi_entries().iter().cloned());
         self.router = self.router.merge(group.into_router());
         self
     }
@@ -230,9 +264,44 @@ impl App {
     }
 
     pub fn routes_mut(&mut self, group: RouteGroup) -> &mut Self {
+        self.openapi_entries.extend(group.openapi_entries().iter().cloned());
         let router = std::mem::take(&mut self.router);
         self.router = router.merge(group.into_router());
         self
+    }
+
+    pub fn openapi_builder(&self) -> crate::openapi_ui::OpenApiBuilder {
+        let mut builder = crate::openapi_ui::OpenApiBuilder::new(
+            &self.state.config.app_name,
+            syathir_core::VERSION,
+        )
+        .bearer_auth();
+        for entry in &self.openapi_entries {
+            let summary = entry
+                .summary
+                .clone()
+                .unwrap_or_else(|| format!("{} {}", entry.method.to_ascii_uppercase(), entry.path));
+            let mut op = crate::openapi_ui::OpenApiOperation::new(summary).bearer_secured();
+            for tag in &entry.tags {
+                op = op.tag(tag.clone());
+            }
+            for seg in entry.path.split('/') {
+                if let Some(param) = seg
+                    .strip_prefix('{')
+                    .and_then(|s| s.strip_suffix('}'))
+                    .or_else(|| seg.strip_prefix(':'))
+                {
+                    op = op.path_param(param, "string", format!("Path parameter {param}"));
+                }
+            }
+            builder = builder.route(&entry.method, &entry.path, op);
+        }
+        builder
+    }
+
+    pub fn with_auto_openapi(self, docs_path: &str, spec_path: &str) -> Self {
+        let docs = self.openapi_builder().into_router(docs_path, spec_path);
+        self.merge(docs)
     }
 
     pub fn layer_mut<L>(&mut self, layer: L) -> &mut Self
@@ -272,6 +341,10 @@ impl App {
 
     pub fn with_request_id(self) -> Self {
         self.layer(from_fn(request_id_middleware))
+    }
+
+    pub fn with_compression(self) -> Self {
+        self.layer(tower_http::compression::CompressionLayer::new())
     }
 
     pub fn with_w3c_trace(self) -> Self {
@@ -753,6 +826,7 @@ impl App {
         }
 
         self.with_security_headers()
+            .with_compression()
             .layer(TraceLayer::new_for_http())
     }
 

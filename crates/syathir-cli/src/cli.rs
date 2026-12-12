@@ -662,6 +662,24 @@ pub(crate) enum MakeLegacyCommands {
     MakeContract { name: String, #[arg(long, default_value = ".")] path: PathBuf },
     #[command(name = "make:channel")]
     MakeChannel { name: String, #[arg(long, default_value = ".")] path: PathBuf },
+    #[command(name = "make:e2e")]
+    MakeE2e {
+        #[arg(short, long, default_value = "tests/e2e/smoke.spec.ts")]
+        output: PathBuf,
+        #[arg(long)]
+        force: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    #[command(name = "make:ts")]
+    MakeTs {
+        #[arg(long, default_value = "schema.syathir")]
+        input: PathBuf,
+        #[arg(short, long, default_value = "resources/js/api/client.ts")]
+        output: PathBuf,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1054,6 +1072,35 @@ pub(crate) enum SchemaCmd {
 
         #[arg(long, default_value = "postgres")]
         dialect: String,
+    },
+
+    Drift {
+        #[arg(long, default_value = "schema.syathir")]
+        schema: PathBuf,
+
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+
+        #[arg(long)]
+        database_url: Option<String>,
+    },
+
+    #[command(alias = "typescript")]
+    Ts {
+        #[arg(long, default_value = "schema.syathir")]
+        input: PathBuf,
+
+        #[arg(short, long, default_value = "resources/js/api/client.ts")]
+        output: PathBuf,
+
+        #[arg(long, default_value = "Syathir Application API")]
+        title: String,
+
+        #[arg(long, default_value = "1.0.0")]
+        version: String,
+
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
     },
 }
 

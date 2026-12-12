@@ -141,6 +141,15 @@ impl ApiError {
         Self::new(StatusCode::FORBIDDEN, message)
     }
 
+    /// Map a raw database error (PostgreSQL `23505`/`23503`/`23514`/`23502`) to a clean HTTP status & message.
+    pub fn from_db_error(context: &str, err: impl std::fmt::Display) -> Self {
+        let raw = err.to_string();
+        let problem = crate::problem::ProblemDetails::from_db_error(context, &raw);
+        let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::BAD_REQUEST);
+        let msg = problem.detail.unwrap_or_else(|| format!("{context}: {raw}"));
+        Self::new(status, msg)
+    }
+
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, message)
     }
@@ -221,6 +230,7 @@ impl std::error::Error for ApiError {}
 
 pub trait ResultApiExt<T, E> {
     fn or_bad_request(self, ctx: &str) -> HttpResult<T>;
+    fn or_db_error(self, ctx: &str) -> HttpResult<T>;
     fn or_internal(self, ctx: &str) -> HttpResult<T>;
     fn or_conflict(self, ctx: &str) -> HttpResult<T>;
     fn or_not_found(self, ctx: &str) -> HttpResult<T>;
@@ -229,6 +239,10 @@ pub trait ResultApiExt<T, E> {
 impl<T, E: std::fmt::Display> ResultApiExt<T, E> for std::result::Result<T, E> {
     fn or_bad_request(self, ctx: &str) -> HttpResult<T> {
         self.map_err(|e| ApiError::bad_request(format!("{ctx}: {e}")))
+    }
+
+    fn or_db_error(self, ctx: &str) -> HttpResult<T> {
+        self.map_err(|e| ApiError::from_db_error(ctx, e))
     }
 
     fn or_internal(self, ctx: &str) -> HttpResult<T> {
@@ -393,6 +407,20 @@ mod tests {
 
         let unauth: HttpResult<i64> = None.or_unauthorized();
         assert_eq!(unauth.unwrap_err().status, StatusCode::UNAUTHORIZED);
+
+        let uniq: HttpResult<()> = Err::<(), _>(
+            "database error: duplicate key value violates unique constraint \"customers_code_key\"",
+        )
+        .or_db_error("Simpan customer");
+        let uniq_err = uniq.unwrap_err();
+        assert_eq!(uniq_err.status, StatusCode::CONFLICT);
+        assert!(uniq_err.message.contains("duplikat"));
+
+        let chk: HttpResult<()> = Err::<(), _>(
+            "database error: new row violates check constraint \"sales_activities_activity_type_check\"",
+        )
+        .or_db_error("Simpan aktivitas");
+        assert_eq!(chk.unwrap_err().status, StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]

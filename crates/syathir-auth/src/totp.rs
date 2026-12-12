@@ -238,6 +238,75 @@ fn base32_encode(data: &[u8]) -> String {
     out
 }
 
+pub struct RecoveryCodeSet;
+
+impl RecoveryCodeSet {
+    pub fn generate(count: usize) -> (Vec<String>, Vec<String>) {
+        let n = count.clamp(1, 32);
+        let mut plain = Vec::with_capacity(n);
+        let mut hashed = Vec::with_capacity(n);
+        for _ in 0..n {
+            let mut raw = [0u8; 6];
+            if getrandom::fill(&mut raw).is_err() {
+                let u = uuid::Uuid::new_v4();
+                raw.copy_from_slice(&u.as_bytes()[..6]);
+            }
+            let code_hex = hex::encode_upper(raw);
+            let formatted = format!("{}-{}-{}", &code_hex[0..4], &code_hex[4..8], &code_hex[8..12]);
+            let hash_entry = Self::hash_code(&formatted);
+            plain.push(formatted);
+            hashed.push(hash_entry);
+        }
+        (plain, hashed)
+    }
+
+    pub fn hash_code(code: &str) -> String {
+        let mut salt = [0u8; 8];
+        let _ = getrandom::fill(&mut salt);
+        let salt_hex = hex::encode(salt);
+        let digest = Self::digest_with_salt(&salt_hex, code);
+        format!("sha256${salt_hex}${digest}")
+    }
+
+    fn digest_with_salt(salt_hex: &str, code: &str) -> String {
+        use sha2::Digest;
+        let normalized: String = code
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(salt_hex.as_bytes());
+        hasher.update(b":");
+        hasher.update(normalized.as_bytes());
+        hex::encode(hasher.finalize())
+    }
+
+    pub fn verify_and_consume(hashed_codes: &mut Vec<String>, candidate: &str) -> bool {
+        let mut matched_idx = None;
+        for (idx, stored) in hashed_codes.iter().enumerate() {
+            let Some(rest) = stored.strip_prefix("sha256$") else {
+                continue;
+            };
+            let Some((salt, expected)) = rest.split_once('$') else {
+                continue;
+            };
+            let actual = Self::digest_with_salt(salt, candidate);
+            if constant_time_compare(&actual, expected) {
+                matched_idx = Some(idx);
+                break;
+            }
+        }
+        if let Some(idx) = matched_idx {
+            hashed_codes.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 fn base32_decode(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 5 / 8);
     let mut buffer = 0u64;
@@ -345,5 +414,19 @@ mod tests {
             !totp_req_2.verify_at(&code, 3005, 1),
             "Replayed OTP must be rejected even when a new Totp struct is instantiated per request"
         );
+    }
+
+    #[test]
+    fn test_totp_recovery_codes_single_use_and_constant_time() {
+        let (plain, mut hashed) = RecoveryCodeSet::generate(8);
+        assert_eq!(plain.len(), 8);
+        assert_eq!(hashed.len(), 8);
+        assert!(hashed[0].starts_with("sha256$"));
+
+        let code = plain[0].replace('-', "").to_ascii_lowercase();
+        assert!(RecoveryCodeSet::verify_and_consume(&mut hashed, &code));
+        assert_eq!(hashed.len(), 7);
+        assert!(!RecoveryCodeSet::verify_and_consume(&mut hashed, &plain[0]));
+        assert!(!RecoveryCodeSet::verify_and_consume(&mut hashed, "INVALID-CODE-0000"));
     }
 }

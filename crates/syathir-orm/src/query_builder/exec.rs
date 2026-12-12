@@ -298,6 +298,41 @@ impl<'a> QueryBuilder<'a> {
         })
     }
 
+    pub async fn cursor_paginate_asc<T, K, F>(
+        mut self,
+        cursor_col: &str,
+        after: Option<K>,
+        per_page: u64,
+        extract_key: F,
+    ) -> Result<KeysetPage<T, K>>
+    where
+        T: FromQueryResult,
+        K: IntoParam + Clone,
+        F: Fn(&T) -> K,
+    {
+        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        if let Some(cur) = after {
+            self = self.where_gt(cursor_col, cur);
+        }
+        self = self.order_asc(cursor_col).limit(safe_per_page + 1);
+        let mut items = self.get::<T>().await?;
+        let has_more = items.len() as u64 > safe_per_page;
+        if has_more {
+            items.truncate(safe_per_page as usize);
+        }
+        let next_cursor = if has_more {
+            items.last().map(extract_key)
+        } else {
+            None
+        };
+        Ok(KeysetPage {
+            items,
+            per_page: safe_per_page,
+            has_more,
+            next_cursor,
+        })
+    }
+
     pub async fn count(self) -> Result<i64> {
         self.count_ref().await
     }

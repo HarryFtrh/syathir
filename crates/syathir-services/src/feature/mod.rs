@@ -528,6 +528,21 @@ impl Feature {
     }
 }
 
+#[cfg(feature = "http")]
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for FeatureManager {
+    type Rejection = (axum::http::StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.get::<FeatureManager>().cloned().ok_or((
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "FeatureManager extension missing — call app.with_feature_flags(features)",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,20 +640,5 @@ mod tests {
             .with_prefix("erp:flags");
         assert_eq!(drv.hash_key("new_pos"), "erp:flags:new_pos");
         assert!(RedisFeatureDriver::connect("not-a-valid-url").is_err());
-    }
-}
-
-#[cfg(feature = "http")]
-impl<S: Send + Sync> axum::extract::FromRequestParts<S> for FeatureManager {
-    type Rejection = (axum::http::StatusCode, &'static str);
-
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _state: &S,
-    ) -> std::result::Result<Self, Self::Rejection> {
-        parts.extensions.get::<FeatureManager>().cloned().ok_or((
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "FeatureManager extension missing — call app.with_feature_flags(features)",
-        ))
     }
 }

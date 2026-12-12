@@ -229,14 +229,9 @@ async fn chaos_memory_queue_500_concurrent_jobs_no_loss_or_deadlock() {
         let q = queue.clone();
         let count = processed.clone();
         workers.push(tokio::spawn(async move {
-            loop {
-                match q.pop().await.unwrap() {
-                    Some(job) => {
-                        job.handle().await.unwrap();
-                        count.fetch_add(1, Ordering::SeqCst);
-                    }
-                    None => break,
-                }
+            while let Some(job) = q.pop().await.unwrap() {
+                job.handle().await.unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
             }
         }));
     }

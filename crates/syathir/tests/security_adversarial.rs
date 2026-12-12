@@ -99,18 +99,13 @@ async fn orm_where_has_must_not_fail_open_on_invalid_ident() {
         .rows()
         .await;
 
-    match res {
-        Ok(rows) => {
-            assert_eq!(
-                rows.len(),
-                0,
-                "FAIL-OPEN BUG: where_has on aliased table silently dropped EXISTS predicate and returned {} unpaid order(s)!",
-                rows.len()
-            );
-        }
-        Err(_) => {
-
-        }
+    if let Ok(rows) = res {
+        assert_eq!(
+            rows.len(),
+            0,
+            "FAIL-OPEN BUG: where_has on aliased table silently dropped EXISTS predicate and returned {} unpaid order(s)!",
+            rows.len()
+        );
     }
 }
 

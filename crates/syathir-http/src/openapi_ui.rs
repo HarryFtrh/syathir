@@ -337,6 +337,42 @@ impl OpenApiBuilder {
         self
     }
 
+    pub fn merge_route_group(mut self, group: &crate::routing::RouteGroup) -> Self {
+        for entry in group.openapi_entries() {
+            let summary = entry
+                .summary
+                .clone()
+                .unwrap_or_else(|| format!("{} {}", entry.method.to_ascii_uppercase(), entry.path));
+            let mut op = OpenApiOperation::new(summary).bearer_secured();
+            for tag in &entry.tags {
+                op = op.tag(tag.clone());
+            }
+            for seg in entry.path.split('/') {
+                if let Some(param) = seg
+                    .strip_prefix('{')
+                    .and_then(|s| s.strip_suffix('}'))
+                    .or_else(|| seg.strip_prefix(':'))
+                {
+                    op = op.path_param(param, "string", format!("Path parameter {param}"));
+                }
+            }
+            self = self.route(&entry.method, &entry.path, op);
+        }
+        self
+    }
+
+    pub fn from_route_groups(
+        title: impl Into<String>,
+        version: impl Into<String>,
+        groups: &[&crate::routing::RouteGroup],
+    ) -> Self {
+        let mut builder = Self::new(title, version).bearer_auth();
+        for g in groups {
+            builder = builder.merge_route_group(g);
+        }
+        builder
+    }
+
     pub fn get(self, path: impl AsRef<str>, operation: OpenApiOperation) -> Self {
         self.route("get", path, operation)
     }

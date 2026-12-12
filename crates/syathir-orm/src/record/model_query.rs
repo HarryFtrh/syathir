@@ -9,6 +9,7 @@ use super::{FromRow, Record};
 
 pub struct ModelQuery<'a, M: Record> {
     inner: QueryBuilder<'a>,
+    eager_with: Vec<String>,
     _marker: PhantomData<M>,
 }
 
@@ -16,8 +17,27 @@ impl<'a, M: Record> ModelQuery<'a, M> {
     pub(crate) fn new(inner: QueryBuilder<'a>) -> Self {
         Self {
             inner,
+            eager_with: Vec::new(),
             _marker: PhantomData,
         }
+    }
+
+    pub fn with(mut self, relation_path: &str) -> Self {
+        let trimmed = relation_path.trim();
+        if !trimmed.is_empty() {
+            self.eager_with.push(trimmed.to_string());
+        }
+        self
+    }
+
+    pub fn with_many(mut self, relation_paths: &[&str]) -> Self {
+        for p in relation_paths {
+            let trimmed = p.trim();
+            if !trimmed.is_empty() {
+                self.eager_with.push(trimmed.to_string());
+            }
+        }
+        self
     }
 
     pub fn distinct(mut self) -> Self {
@@ -539,6 +559,40 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         })
     }
 
+    pub async fn cursor_paginate_asc<K, F>(
+        mut self,
+        cursor_col: &str,
+        after: Option<K>,
+        per_page: u64,
+        extract_key: F,
+    ) -> Result<KeysetPage<M, K>>
+    where
+        K: IntoParam + Clone,
+        F: Fn(&M) -> K,
+    {
+        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        if let Some(cur) = after {
+            self.inner = self.inner.where_gt(cursor_col, cur);
+        }
+        self.inner = self.inner.order_asc(cursor_col).limit(safe_per_page + 1);
+        let mut items = self.get().await?;
+        let has_more = items.len() as u64 > safe_per_page;
+        if has_more {
+            items.truncate(safe_per_page as usize);
+        }
+        let next_cursor = if has_more {
+            items.last().map(extract_key)
+        } else {
+            None
+        };
+        Ok(KeysetPage {
+            items,
+            per_page: safe_per_page,
+            has_more,
+            next_cursor,
+        })
+    }
+
     pub async fn count(self) -> Result<i64> {
         self.inner.count().await
     }
@@ -665,5 +719,70 @@ impl<'a, M: Record> ModelQuery<'a, M> {
                 (item, parent)
             })
             .collect())
+    }
+
+    pub async fn get_with_many_to_many<T, K, E, F>(
+        self,
+        exec: &E,
+        owner_pk: F,
+        pivot_table: &str,
+        self_fk_col: &str,
+        target_fk_col: &str,
+    ) -> Result<Vec<(M, Vec<T>)>>
+    where
+        T: Record,
+        K: Eq + std::hash::Hash + Clone + IntoParam + super::FromRowValue + Send,
+        E: super::DbExec,
+        F: Fn(&M) -> K,
+    {
+        let owners = self.get().await?;
+        let ids: Vec<K> = owners.iter().map(&owner_pk).collect();
+        let mut grouped =
+            super::preload_many_to_many(exec, ids, pivot_table, self_fk_col, target_fk_col).await?;
+        Ok(owners
+            .into_iter()
+            .map(|o| {
+                let k = owner_pk(&o);
+                let items = grouped.remove(&k).unwrap_or_default();
+                (o, items)
+            })
+            .collect())
+    }
+
+    pub async fn get_with_morph_many<C, K, E, FP, FC>(
+        self,
+        exec: &E,
+        owner_pk: FP,
+        morph_prefix: &str,
+        child_morph_id: FC,
+    ) -> Result<Vec<(M, Vec<C>)>>
+    where
+        C: Record,
+        K: Eq + std::hash::Hash + Clone + IntoParam + Send,
+        E: super::DbExec,
+        FP: Fn(&M) -> K,
+        FC: Fn(&C) -> K,
+    {
+        let owners = self.get().await?;
+        let ids: Vec<K> = owners.iter().map(&owner_pk).collect();
+        let mut grouped =
+            super::preload_morph_many(exec, M::TABLE, ids, morph_prefix, child_morph_id).await?;
+        Ok(owners
+            .into_iter()
+            .map(|o| {
+                let k = owner_pk(&o);
+                let items = grouped.remove(&k).unwrap_or_default();
+                (o, items)
+            })
+            .collect())
+    }
+
+    pub async fn get_with_eager<E: super::DbExec>(
+        self,
+        exec: &E,
+        schema: &super::EagerSchema,
+    ) -> Result<Vec<serde_json::Value>> {
+        let rows = self.inner.rows().await?;
+        super::resolve_eager_relations(exec, schema, M::TABLE, rows, &self.eager_with).await
     }
 }

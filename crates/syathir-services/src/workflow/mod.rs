@@ -13,9 +13,22 @@ use tokio::sync::RwLock;
 pub enum WorkflowStatus {
     Running,
     WaitingSignal(String),
+    WaitingSignalWithDeadline { signal: String, deadline_ms: i64 },
+    TimedOut(String),
     Completed,
     Failed(String),
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignalWaitResult<T> {
+    Received(T),
+    Pending,
+    TimedOut,
+}
+
+type CompensationHook = Box<
+    dyn FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync,
+>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkflowState {
@@ -84,7 +97,11 @@ impl WorkflowStore for MemoryWorkflowStore {
             return Ok(false);
         };
         state.signals.insert(signal.to_string(), payload);
-        if matches!(&state.status, WorkflowStatus::WaitingSignal(s) if s == signal) {
+        if matches!(
+            &state.status,
+            WorkflowStatus::WaitingSignal(s) | WorkflowStatus::WaitingSignalWithDeadline { signal: s, .. }
+                if s == signal
+        ) {
             state.status = WorkflowStatus::Running;
         }
         Ok(true)
@@ -184,7 +201,11 @@ impl WorkflowStore for DatabaseWorkflowStore {
             return Ok(false);
         };
         state.signals.insert(signal.to_string(), payload);
-        if matches!(&state.status, WorkflowStatus::WaitingSignal(s) if s == signal) {
+        if matches!(
+            &state.status,
+            WorkflowStatus::WaitingSignal(s) | WorkflowStatus::WaitingSignalWithDeadline { signal: s, .. }
+                if s == signal
+        ) {
             state.status = WorkflowStatus::Running;
         }
         self.save(&state).await?;
@@ -196,6 +217,7 @@ impl WorkflowStore for DatabaseWorkflowStore {
 pub struct WorkflowContext {
     store: Arc<dyn WorkflowStore>,
     state: Arc<RwLock<WorkflowState>>,
+    compensations: Arc<tokio::sync::Mutex<Vec<(String, CompensationHook)>>>,
 }
 
 impl WorkflowContext {
@@ -237,6 +259,33 @@ impl WorkflowContext {
         Ok(value)
     }
 
+    pub async fn on_compensate<F, Fut>(&self, step_name: impl Into<String>, compensate: F)
+    where
+        F: FnOnce() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        let mut guard = self.compensations.lock().await;
+        guard.push((step_name.into(), Box::new(move || Box::pin(compensate()))));
+    }
+
+    pub async fn step_with_compensation<T, F, Fut, C, CFut>(
+        &self,
+        step_name: &str,
+        f: F,
+        compensate: C,
+    ) -> Result<T>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T>>,
+        C: FnOnce() -> CFut + Send + Sync + 'static,
+        CFut: Future<Output = Result<()>> + Send + 'static,
+    {
+        let val = self.step(step_name, f).await?;
+        self.on_compensate(step_name, compensate).await;
+        Ok(val)
+    }
+
     pub async fn wait_for_signal<T: DeserializeOwned>(&self, signal: &str) -> Result<Option<T>> {
         if let Some(payload) = self.state.read().await.signals.get(signal).cloned() {
             let decoded: T = serde_json::from_value(payload).map_err(|e| {
@@ -254,6 +303,55 @@ impl WorkflowContext {
         };
         self.store.save(&snapshot).await?;
         Ok(None)
+    }
+
+    pub async fn wait_for_signal_with_timeout<T: DeserializeOwned>(
+        &self,
+        signal: &str,
+        timeout: std::time::Duration,
+    ) -> Result<SignalWaitResult<T>> {
+        if let Some(payload) = self.state.read().await.signals.get(signal).cloned() {
+            let decoded: T = serde_json::from_value(payload).map_err(|e| {
+                SyathirError::Validation(format!(
+                    "Workflow signal '{signal}' payload decode failed: {e}"
+                ))
+            })?;
+            return Ok(SignalWaitResult::Received(decoded));
+        }
+
+        let now_ms = syathir_core::current_timestamp_ms();
+        let existing_deadline = match &self.state.read().await.status {
+            WorkflowStatus::WaitingSignalWithDeadline { signal: s, deadline_ms } if s == signal => {
+                Some(*deadline_ms)
+            }
+            WorkflowStatus::TimedOut(s) if s == signal => return Ok(SignalWaitResult::TimedOut),
+            _ => None,
+        };
+
+        if let Some(deadline_ms) = existing_deadline {
+            if now_ms >= deadline_ms {
+                let snapshot = {
+                    let mut st = self.state.write().await;
+                    st.status = WorkflowStatus::TimedOut(signal.to_string());
+                    st.clone()
+                };
+                self.store.save(&snapshot).await?;
+                return Ok(SignalWaitResult::TimedOut);
+            }
+            return Ok(SignalWaitResult::Pending);
+        }
+
+        let deadline_ms = now_ms.saturating_add(timeout.as_millis() as i64);
+        let snapshot = {
+            let mut st = self.state.write().await;
+            st.status = WorkflowStatus::WaitingSignalWithDeadline {
+                signal: signal.to_string(),
+                deadline_ms,
+            };
+            st.clone()
+        };
+        self.store.save(&snapshot).await?;
+        Ok(SignalWaitResult::Pending)
     }
 
     pub async fn suspended<T>(&self, signal: impl Into<String>) -> WorkflowOutcome<T> {
@@ -319,6 +417,7 @@ impl WorkflowRunner {
         let ctx = WorkflowContext {
             store: self.store.clone(),
             state: Arc::new(RwLock::new(initial)),
+            compensations: Arc::new(tokio::sync::Mutex::new(Vec::new())),
         };
 
         match f(ctx.clone()).await {
@@ -341,7 +440,12 @@ impl WorkflowRunner {
             }) => {
                 let snapshot = {
                     let mut st = ctx.state.write().await;
-                    st.status = WorkflowStatus::WaitingSignal(signal.clone());
+                    if !matches!(
+                        &st.status,
+                        WorkflowStatus::WaitingSignalWithDeadline { signal: s, .. } if s == &signal
+                    ) {
+                        st.status = WorkflowStatus::WaitingSignal(signal.clone());
+                    }
                     st.clone()
                 };
                 self.store.save(&snapshot).await?;
@@ -351,6 +455,16 @@ impl WorkflowRunner {
                 })
             }
             Err(err) => {
+                let mut hooks = {
+                    let mut guard = ctx.compensations.lock().await;
+                    std::mem::take(&mut *guard)
+                };
+                hooks.reverse();
+                for (step_name, comp) in hooks {
+                    if let Err(ce) = comp().await {
+                        tracing::error!(step = %step_name, error = %ce, "Workflow saga compensation failed");
+                    }
+                }
                 let snapshot = {
                     let mut st = ctx.state.write().await;
                     st.status = WorkflowStatus::Failed(err.to_string());
@@ -498,5 +612,82 @@ mod tests {
             .unwrap();
         assert_eq!(second, WorkflowOutcome::Completed("INV-99:DIRECTOR".into()));
         assert_eq!(s1.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn saga_compensation_runs_in_reverse_order_and_signal_timeout_expires() {
+        let runner = WorkflowRunner::memory();
+        let order = Arc::new(tokio::sync::Mutex::new(Vec::<&'static str>::new()));
+
+        let res: Result<WorkflowOutcome<()>> = runner
+            .run("saga-1", "order_checkout", |ctx| {
+                let order = order.clone();
+                async move {
+                    let o1 = order.clone();
+                    ctx.step_with_compensation(
+                        "reserve_stock",
+                        || async move { Ok(()) },
+                        move || async move {
+                            o1.lock().await.push("release_stock");
+                            Ok(())
+                        },
+                    )
+                    .await?;
+
+                    let o2 = order.clone();
+                    ctx.step_with_compensation(
+                        "hold_credit",
+                        || async move { Ok(()) },
+                        move || async move {
+                            o2.lock().await.push("refund_credit");
+                            Ok(())
+                        },
+                    )
+                    .await?;
+
+                    Err(SyathirError::Internal("shipping gateway down".into()))
+                }
+            })
+            .await;
+
+        assert!(res.is_err());
+        assert_eq!(*order.lock().await, vec!["refund_credit", "release_stock"]);
+
+        let out1: WorkflowOutcome<String> = runner
+            .run("wf-timeout-1", "approval_timeout", |ctx| async move {
+                match ctx
+                    .wait_for_signal_with_timeout::<Value>(
+                        "mgr_ok",
+                        std::time::Duration::from_millis(10),
+                    )
+                    .await?
+                {
+                    SignalWaitResult::Received(_) => Ok(WorkflowOutcome::Completed("approved".to_string())),
+                    SignalWaitResult::Pending => Ok(ctx.suspended("mgr_ok").await),
+                    SignalWaitResult::TimedOut => Ok(WorkflowOutcome::Completed("auto_expired".to_string())),
+                }
+            })
+            .await
+            .unwrap();
+        assert!(matches!(out1, WorkflowOutcome::Suspended { .. }));
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        let out2: WorkflowOutcome<String> = runner
+            .run("wf-timeout-1", "approval_timeout", |ctx| async move {
+                match ctx
+                    .wait_for_signal_with_timeout::<Value>(
+                        "mgr_ok",
+                        std::time::Duration::from_millis(10),
+                    )
+                    .await?
+                {
+                    SignalWaitResult::Received(_) => Ok(WorkflowOutcome::Completed("approved".to_string())),
+                    SignalWaitResult::Pending => Ok(ctx.suspended("mgr_ok").await),
+                    SignalWaitResult::TimedOut => Ok(WorkflowOutcome::Completed("auto_expired".to_string())),
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(out2, WorkflowOutcome::Completed("auto_expired".to_string()));
     }
 }

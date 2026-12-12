@@ -1,6 +1,8 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use ring::signature;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CredParam {
@@ -168,6 +170,30 @@ impl StoredPasskeyCredential {
     }
 }
 
+pub fn verify_webauthn_assertion(
+    public_key_bytes: &[u8],
+    alg: i32,
+    authenticator_data: &[u8],
+    client_data_json: &[u8],
+    signature_bytes: &[u8],
+) -> Result<(), &'static str> {
+    if authenticator_data.len() < 37 {
+        return Err("Authenticator data is too short");
+    }
+    let client_hash = Sha256::digest(client_data_json);
+    let mut signed_data = Vec::with_capacity(authenticator_data.len() + 32);
+    signed_data.extend_from_slice(authenticator_data);
+    signed_data.extend_from_slice(&client_hash);
+
+    let key = match alg {
+        -7 => signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_ASN1, public_key_bytes),
+        -8 => signature::UnparsedPublicKey::new(&signature::ED25519, public_key_bytes),
+        _ => return Err("Unsupported COSE WebAuthn algorithm (supported: -7 ES256, -8 EdDSA)"),
+    };
+    key.verify(&signed_data, signature_bytes)
+        .map_err(|_| "Invalid passkey assertion signature")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +239,50 @@ mod tests {
 
         assert!(stored.verify_and_increment_counter(11).is_err());
         assert!(stored.verify_and_increment_counter(9).is_err());
+    }
+
+    #[test]
+    fn test_verify_webauthn_assertion_es256_and_ed25519() {
+        use ring::rand::SystemRandom;
+        use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+
+        let rng = SystemRandom::new();
+        let auth_data = vec![0x01u8; 37];
+        let client_json = br#"{"type":"webauthn.get","challenge":"abc"}"#;
+        let client_hash = Sha256::digest(client_json);
+        let mut msg = auth_data.clone();
+        msg.extend_from_slice(&client_hash);
+
+        let ed_pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let ed_kp = Ed25519KeyPair::from_pkcs8(ed_pkcs8.as_ref()).unwrap();
+        let ed_sig = ed_kp.sign(&msg);
+        assert!(verify_webauthn_assertion(
+            ed_kp.public_key().as_ref(),
+            -8,
+            &auth_data,
+            client_json,
+            ed_sig.as_ref()
+        )
+        .is_ok());
+        assert!(verify_webauthn_assertion(
+            ed_kp.public_key().as_ref(),
+            -8,
+            &auth_data,
+            br#"{"tampered":true}"#,
+            ed_sig.as_ref()
+        )
+        .is_err());
+
+        let ec_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let ec_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, ec_pkcs8.as_ref(), &rng).unwrap();
+        let ec_sig = ec_kp.sign(&rng, &msg).unwrap();
+        assert!(verify_webauthn_assertion(
+            ec_kp.public_key().as_ref(),
+            -7,
+            &auth_data,
+            client_json,
+            ec_sig.as_ref()
+        )
+        .is_ok());
     }
 }

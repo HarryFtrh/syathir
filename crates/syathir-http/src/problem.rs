@@ -121,6 +121,54 @@ impl ProblemDetails {
     pub fn internal_server_error(detail: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").detail(detail)
     }
+
+    /// Map a raw PostgreSQL/SQL database error string into a clean RFC 9457 ProblemDetails
+    /// (409 Conflict for unique violations, 400/409 for FK violations, 422 for CHECK / NOT NULL).
+    pub fn from_db_error(context: &str, raw_error: &str) -> Self {
+        let lower = raw_error.to_ascii_lowercase();
+        let constraint = extract_quoted_constraint(raw_error);
+
+        let mut problem = if lower.contains("23505")
+            || lower.contains("unique constraint")
+            || lower.contains("duplicate key")
+        {
+            Self::conflict(format!("{context}: data duplikat sudah terdaftar"))
+                .r#type("https://syathir.dev/problems/db-unique-violation")
+        } else if lower.contains("23503") || lower.contains("foreign key constraint") {
+            Self::bad_request(format!(
+                "{context}: referensi data tidak valid atau masih digunakan oleh data lain"
+            ))
+            .r#type("https://syathir.dev/problems/db-foreign-key-violation")
+        } else if lower.contains("23514") || lower.contains("check constraint") {
+            Self::unprocessable_entity(format!(
+                "{context}: nilai input tidak sesuai aturan validasi database"
+            ))
+            .r#type("https://syathir.dev/problems/db-check-violation")
+        } else if lower.contains("23502") || lower.contains("not-null constraint") {
+            Self::unprocessable_entity(format!("{context}: kolom wajib tidak boleh kosong"))
+                .r#type("https://syathir.dev/problems/db-not-null-violation")
+        } else {
+            Self::bad_request(format!("{context}: {raw_error}"))
+        };
+
+        if let Some(c) = constraint {
+            problem = problem.extension("constraint", c);
+        }
+        problem
+    }
+}
+
+fn extract_quoted_constraint(raw: &str) -> Option<String> {
+    let marker = "constraint \"";
+    let start = raw.find(marker)? + marker.len();
+    let rest = &raw[start..];
+    let end = rest.find('"')?;
+    let name = &rest[..end];
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
 }
 
 impl IntoResponse for ProblemDetails {

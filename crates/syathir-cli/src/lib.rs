@@ -220,6 +220,16 @@ pub fn run() -> Result<()> {
             MakeLegacyCommands::MakeCommand { name, path } => add(AddKind::Command, &name, &path)?,
             MakeLegacyCommands::MakeContract { name, path } => add(AddKind::Contract, &name, &path)?,
             MakeLegacyCommands::MakeChannel { name, path } => add(AddKind::Channel, &name, &path)?,
+            MakeLegacyCommands::MakeE2e { output, force, path } => {
+                commands::e2e::make_e2e_cmd(&path, &output, force)?
+            }
+            MakeLegacyCommands::MakeTs { input, output, path } => schema_ts_cmd(
+                &input,
+                &output,
+                "Syathir Application API",
+                "1.0.0",
+                &path,
+            )?,
         },
         Commands::KeyGenerate { path } => key_generate_cmd(&path)?,
         Commands::EnvEncrypt {
@@ -299,6 +309,18 @@ pub fn run() -> Result<()> {
                 path,
                 dialect,
             } => migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?,
+            SchemaCmd::Drift {
+                schema,
+                path,
+                database_url,
+            } => pollster_run(schema_drift_cmd(schema, path, database_url))?,
+            SchemaCmd::Ts {
+                input,
+                output,
+                title,
+                version,
+                path,
+            } => schema_ts_cmd(&input, &output, &title, &version, &path)?,
         },
         Commands::Migrate { path } => pollster_run(migrate_cmd(path))?,
         Commands::MigrateDiff {

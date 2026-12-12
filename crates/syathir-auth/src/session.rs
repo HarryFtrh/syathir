@@ -80,6 +80,40 @@ pub fn build_clear_session_cookie() -> String {
     build_clear_session_cookie_with_name(SESSION_COOKIE_NAME)
 }
 
+/// Non-HttpOnly session-hint cookie (`<name>=1`) so SPAs know whether to call `/auth/me`
+/// on cold boot without triggering noisy unauthenticated `401` requests.
+pub fn build_session_hint_cookie(
+    cookie_name: &str,
+    max_age_secs: Option<u64>,
+    secure: bool,
+) -> String {
+    let mut parts = vec![
+        format!("{cookie_name}=1"),
+        "Path=/".to_string(),
+        "SameSite=Lax".to_string(),
+    ];
+    if let Some(max_age) = max_age_secs {
+        parts.push(format!("Max-Age={max_age}"));
+    }
+    if secure || syathir_core::is_production() {
+        parts.push("Secure".to_string());
+    }
+    parts.join("; ")
+}
+
+pub fn build_clear_session_hint_cookie(cookie_name: &str) -> String {
+    let mut parts = vec![
+        format!("{cookie_name}="),
+        "Path=/".to_string(),
+        "SameSite=Lax".to_string(),
+        "Max-Age=0".to_string(),
+    ];
+    if syathir_core::is_production() {
+        parts.push("Secure".to_string());
+    }
+    parts.join("; ")
+}
+
 pub fn extract_session_token_with_name(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
     for cookie_header in headers.get_all(axum::http::header::COOKIE) {
         let Ok(cookie_str) = cookie_header.to_str() else {

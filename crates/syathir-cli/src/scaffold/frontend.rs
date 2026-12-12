@@ -425,6 +425,7 @@ export default function Login() {
             res_js.join("app.js"),
             r#"import { createApp, h } from 'vue';
 import { createInertiaApp } from '@inertiajs/vue3';
+import can from './directives/can';
 import '../css/app.css';
 
 createInertiaApp({
@@ -442,11 +443,13 @@ createInertiaApp({
   setup({ el, App, props, plugin }) {
     createApp({ render: () => h(App, props) })
       .use(plugin)
+      .use(can)
       .mount(el);
   },
 });
 "#,
         )?;
+        super::vue_kit::write_vue_kit(&res_js)?;
 
         fs::write(
             res_pages.join("Welcome.vue"),
