@@ -13,6 +13,12 @@ pub const WEBSOCKET_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 pub const DEFAULT_MAX_WS_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
+pub fn max_ws_frame_bytes() -> usize {
+    syathir_core::env_parse("WS_MAX_FRAME_BYTES", DEFAULT_MAX_WS_FRAME_BYTES)
+        .unwrap_or(DEFAULT_MAX_WS_FRAME_BYTES)
+        .max(1024)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
 
@@ -139,6 +145,13 @@ pub fn encode_frame(msg: &Message) -> Vec<u8> {
 }
 
 pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
+    decode_frame_with_max(buf, max_ws_frame_bytes())
+}
+
+pub fn decode_frame_with_max(
+    buf: &[u8],
+    max_frame_bytes: usize,
+) -> Result<Option<(Message, usize)>, WsError> {
     if buf.len() < 2 {
         return Ok(None);
     }
@@ -183,7 +196,7 @@ pub fn decode_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsError> {
         usize::try_from(len_u64).map_err(|_| WsError::PayloadTooLarge(usize::MAX))?
     };
 
-    if payload_len > DEFAULT_MAX_WS_FRAME_BYTES {
+    if payload_len > max_frame_bytes {
         return Err(WsError::PayloadTooLarge(payload_len));
     }
 
@@ -235,10 +248,17 @@ pub fn decode_client_frame(buf: &[u8]) -> Result<Option<(Message, usize)>, WsErr
             "RFC 6455 §5.1 protocol error: client frames must be masked",
         ));
     }
-    decode_frame(buf)
+    decode_frame_with_max(buf, max_ws_frame_bytes())
 }
 
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<Message>, WsError> {
+    read_frame_with_max(reader, max_ws_frame_bytes()).await
+}
+
+pub async fn read_frame_with_max<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    max_frame_bytes: usize,
+) -> Result<Option<Message>, WsError> {
     let mut header = [0u8; 2];
     match reader.read_exact(&mut header).await {
         Ok(_) => {}
@@ -276,7 +296,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
         usize::try_from(len_u64).map_err(|_| WsError::PayloadTooLarge(usize::MAX))?
     };
 
-    if payload_len > DEFAULT_MAX_WS_FRAME_BYTES {
+    if payload_len > max_frame_bytes {
         return Err(WsError::PayloadTooLarge(payload_len));
     }
 
@@ -319,16 +339,35 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<M
     Ok(Some(message))
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MessageAssembler {
     initial_opcode: Option<u8>,
     buffer: Vec<u8>,
+    max_frame_bytes: usize,
+}
+
+impl Default for MessageAssembler {
+    fn default() -> Self {
+        Self {
+            initial_opcode: None,
+            buffer: Vec::new(),
+            max_frame_bytes: max_ws_frame_bytes(),
+        }
+    }
 }
 
 impl MessageAssembler {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_max_bytes(max_frame_bytes: usize) -> Self {
+        Self {
+            initial_opcode: None,
+            buffer: Vec::new(),
+            max_frame_bytes: max_frame_bytes.max(1024),
+        }
     }
 
     pub fn feed(&mut self, fin: bool, opcode: u8, payload: Vec<u8>) -> Result<Option<Message>, WsError> {
@@ -360,7 +399,7 @@ impl MessageAssembler {
                     "Unexpected continuation frame without initial fragment",
                 ))?;
                 self.buffer.extend_from_slice(&payload);
-                if self.buffer.len() > DEFAULT_MAX_WS_FRAME_BYTES {
+                if self.buffer.len() > self.max_frame_bytes {
                     return Err(WsError::PayloadTooLarge(self.buffer.len()));
                 }
                 if fin {
@@ -432,49 +471,52 @@ impl WebSocketHub {
         let driver = crate::realtime::broadcast::RedisBroadcastClusterDriver::new_with_node_id(
             redis_url,
             self.node_id.clone(),
-        )?;
+        )?
+        .with_prefix(syathir_core::env_or(
+            "WS_REDIS_PREFIX",
+            &syathir_core::env_or("BROADCAST_REDIS_PREFIX", "syathir:broadcast"),
+        ));
         Ok(self.with_cluster(driver))
     }
 
     #[cfg(feature = "redis")]
     pub fn spawn_redis_subscriber(&self, redis_url: impl Into<String>) -> tokio::task::JoinHandle<()> {
-        use futures_util::StreamExt;
+        let prefix = syathir_core::env_or(
+            "WS_REDIS_PREFIX",
+            &syathir_core::env_or("BROADCAST_REDIS_PREFIX", "syathir:broadcast"),
+        );
+        self.spawn_redis_subscriber_with_prefix(redis_url, prefix)
+    }
+
+    #[cfg(feature = "redis")]
+    pub fn spawn_redis_subscriber_with_prefix(
+        &self,
+        redis_url: impl Into<String>,
+        prefix: impl Into<String>,
+    ) -> tokio::task::JoinHandle<()> {
         let hub = self.clone();
         let url = redis_url.into();
-        tokio::spawn(async move {
-            let mut backoff_ms = 250u64;
-            loop {
-                match redis::Client::open(url.as_str()) {
-                    Ok(client) => match client.get_async_pubsub().await {
-                        Ok(mut pubsub) => {
-                            if let Err(e) = pubsub.psubscribe("syathir:broadcast:__ws:*").await {
-                                tracing::warn!(error = %e, "Redis WebSocket PSUBSCRIBE failed");
-                            } else {
-                                backoff_ms = 250;
-                                let mut stream = pubsub.on_message();
-                                while let Some(msg) = stream.next().await {
-                                    if let Ok(payload) = msg.get_payload::<String>() {
-                                        if let Ok(env) = serde_json::from_str::<crate::realtime::broadcast::ClusterEnvelope>(&payload) {
-                                            if env.origin_node != hub.node_id {
-                                                if let Some(text) = env.message.data.as_str() {
-                                                    if env.message.channel == "__ws:__all__" {
-                                                        let _ = hub.broadcast_all_local(Message::Text(text.to_string())).await;
-                                                    } else if let Some(room) = env.message.channel.strip_prefix("__ws:") {
-                                                        let _ = hub.broadcast_local(room, Message::Text(text.to_string())).await;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+        let pattern = format!("{}:__ws:*", prefix.into().trim_end_matches(':'));
+        crate::realtime::spawn_redis_pubsub_loop("Redis WebSocket", url, pattern, move |payload| {
+            let hub = hub.clone();
+            async move {
+                if let Ok(env) =
+                    serde_json::from_str::<crate::realtime::broadcast::ClusterEnvelope>(&payload)
+                {
+                    if env.origin_node != hub.node_id {
+                        if let Some(text) = env.message.data.as_str() {
+                            if env.message.channel == "__ws:__all__" {
+                                let _ = hub
+                                    .broadcast_all_local(Message::Text(text.to_string()))
+                                    .await;
+                            } else if let Some(room) = env.message.channel.strip_prefix("__ws:") {
+                                let _ = hub
+                                    .broadcast_local(room, Message::Text(text.to_string()))
+                                    .await;
                             }
                         }
-                        Err(e) => tracing::warn!(error = %e, "Redis WS pubsub connect failed"),
-                    },
-                    Err(e) => tracing::warn!(error = %e, "Redis WS client open failed"),
+                    }
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
-                backoff_ms = (backoff_ms * 2).min(10_000);
             }
         })
     }
@@ -485,14 +527,17 @@ impl WebSocketHub {
     }
 
     pub async fn disconnect(&self, client_id: &str) {
-        let mut clients = self.clients.write().await;
-        clients.remove(client_id);
-
-        let mut rooms = self.rooms.write().await;
-        for members in rooms.values_mut() {
-            members.retain(|id| id != client_id);
+        {
+            let mut clients = self.clients.write().await;
+            clients.remove(client_id);
         }
-        rooms.retain(|_, members| !members.is_empty());
+        {
+            let mut rooms = self.rooms.write().await;
+            for members in rooms.values_mut() {
+                members.retain(|id| id != client_id);
+            }
+            rooms.retain(|_, members| !members.is_empty());
+        }
     }
 
     pub async fn join(&self, room: &str, client_id: &str) {

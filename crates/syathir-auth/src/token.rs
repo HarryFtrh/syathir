@@ -7,10 +7,18 @@ use sha2::{Digest, Sha256};
 use syathir_core::Result;
 use tokio::sync::RwLock;
 
-pub fn generate_secure_token() -> String {
+pub fn try_generate_secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("Failed to sample OS CSPRNG entropy for bearer token");
-    hex::encode(bytes)
+    getrandom::fill(&mut bytes).map_err(|e| {
+        syathir_core::SyathirError::Internal(format!(
+            "Failed to sample OS CSPRNG entropy for bearer token: {e}"
+        ))
+    })?;
+    Ok(hex::encode(bytes))
+}
+
+pub fn generate_secure_token() -> String {
+    try_generate_secure_token().expect("Failed to sample OS CSPRNG entropy for bearer token")
 }
 
 pub fn hash_token(raw: &str) -> String {
@@ -55,9 +63,12 @@ pub const MAX_TOKEN_CACHE_SIZE: usize = 10_000;
 
 impl Default for MemoryTokenStore {
     fn default() -> Self {
+        let ttl = syathir_core::config::AuthConfig::default()
+            .token_ttl_secs
+            .map(Duration::from_secs);
         Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
-            ttl: Some(DEFAULT_TOKEN_LIFETIME),
+            ttl,
             explicit_ttl: false,
             last_pruned: Arc::new(RwLock::new(Instant::now())),
         }
@@ -209,13 +220,7 @@ impl DatabaseTokenStore {
     pub async fn ensure_table(&self) -> Result<()> {
         use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
-
-        if !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(syathir_core::SyathirError::Config(format!(
-                "Invalid auth token table name '{table}': only ASCII alphanumeric and underscore characters are permitted."
-            )));
-        }
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
 
         let statements: Vec<String> = match backend {
             syathir_orm::DatabaseBackend::MySql => vec![
@@ -273,16 +278,10 @@ impl TokenStore for DatabaseTokenStore {
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let sql = if pg {
-            format!(
-                "INSERT INTO {table} (token_hash, subject, created_at, expires_at) VALUES ($1, $2, $3, $4)"
-            )
-        } else {
-            format!(
-                "INSERT INTO {table} (token_hash, subject, created_at, expires_at) VALUES (?, ?, ?, ?)"
-            )
-        };
+        let (p1, p2, p3, p4) = if pg { ("$1", "$2", "$3", "$4") } else { ("?", "?", "?", "?") };
+        let sql = format!(
+            "INSERT INTO {table} (token_hash, subject, created_at, expires_at) VALUES ({p1}, {p2}, {p3}, {p4})"
+        );
 
         let values = [
             hashed.into(),
@@ -306,13 +305,8 @@ impl TokenStore for DatabaseTokenStore {
         let hashed = hash_token(token);
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let sql = if pg {
-            format!("SELECT subject, expires_at FROM {table} WHERE token_hash = $1")
-        } else {
-            format!("SELECT subject, expires_at FROM {table} WHERE token_hash = ?")
-        };
+        let p1 = if backend == syathir_orm::DatabaseBackend::Postgres { "$1" } else { "?" };
+        let sql = format!("SELECT subject, expires_at FROM {table} WHERE token_hash = {p1}");
 
         let row = self
             .db
@@ -350,13 +344,8 @@ impl TokenStore for DatabaseTokenStore {
         let hashed = hash_token(token);
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let sql = if pg {
-            format!("DELETE FROM {table} WHERE token_hash = $1")
-        } else {
-            format!("DELETE FROM {table} WHERE token_hash = ?")
-        };
+        let p1 = if backend == syathir_orm::DatabaseBackend::Postgres { "$1" } else { "?" };
+        let sql = format!("DELETE FROM {table} WHERE token_hash = {p1}");
 
         self.db
             .execute(Statement::from_sql_and_values(backend, &sql, [hashed.into()]))
@@ -372,13 +361,8 @@ impl TokenStore for DatabaseTokenStore {
         use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
         let table = &self.table_name;
-        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
-
-        let sql = if pg {
-            format!("DELETE FROM {table} WHERE subject = $1")
-        } else {
-            format!("DELETE FROM {table} WHERE subject = ?")
-        };
+        let p1 = if backend == syathir_orm::DatabaseBackend::Postgres { "$1" } else { "?" };
+        let sql = format!("DELETE FROM {table} WHERE subject = {p1}");
 
         let res = self
             .db
@@ -402,7 +386,7 @@ impl TokenStore for DatabaseTokenStore {
 #[derive(Clone)]
 pub struct RedisTokenStore {
     client: redis::Client,
-    conn: Arc<tokio::sync::OnceCell<redis::aio::MultiplexedConnection>>,
+    conn: Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
     prefix: String,
     ttl: Duration,
 }
@@ -414,7 +398,7 @@ impl RedisTokenStore {
             .map_err(|e| syathir_core::SyathirError::Config(format!("Invalid Redis URL: {e}")))?;
         Ok(Self {
             client,
-            conn: Arc::new(tokio::sync::OnceCell::new()),
+            conn: Arc::new(tokio::sync::Mutex::new(None)),
             prefix: "syathir:auth:tok".to_string(),
             ttl: DEFAULT_TOKEN_LIFETIME,
         })
@@ -431,17 +415,23 @@ impl RedisTokenStore {
     }
 
     async fn conn(&self) -> Result<redis::aio::MultiplexedConnection> {
-        self.conn
-            .get_or_try_init(|| async {
-                self.client
-                    .get_multiplexed_async_connection()
-                    .await
-                    .map_err(|e| {
-                        syathir_core::SyathirError::Database(format!("Redis token connection error: {e}"))
-                    })
-            })
+        let mut guard = self.conn.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let fresh = self
+            .client
+            .get_multiplexed_async_connection()
             .await
-            .cloned()
+            .map_err(|e| {
+                syathir_core::SyathirError::Database(format!("Redis token connection error: {e}"))
+            })?;
+        *guard = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    async fn reset_conn(&self) {
+        *self.conn.lock().await = None;
     }
 }
 
@@ -459,15 +449,21 @@ impl TokenStore for RedisTokenStore {
         let _: () = conn
             .set_ex(&tok_key, subject, ttl_secs)
             .await
-            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+            .map_err(|e| {
+                let msg = e.to_string();
+                syathir_core::SyathirError::Database(msg)
+            })?;
         let _: () = conn
             .sadd(&subj_key, &hashed)
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
-        let _: () = conn
-            .expire(&subj_key, ttl_secs as i64)
-            .await
-            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let current_ttl: i64 = conn.ttl(&subj_key).await.unwrap_or(-1);
+        if current_ttl < ttl_secs as i64 {
+            let _: () = conn
+                .expire(&subj_key, ttl_secs as i64)
+                .await
+                .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        }
         Ok(token)
     }
 
@@ -476,11 +472,19 @@ impl TokenStore for RedisTokenStore {
         let hashed = hash_token(token);
         let tok_key = format!("{}:t:{hashed}", self.prefix);
         let mut conn = self.conn().await?;
-        let subj: Option<String> = conn
-            .get(&tok_key)
-            .await
-            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
-        Ok(subj)
+        let res: std::result::Result<Option<String>, redis::RedisError> = conn.get(&tok_key).await;
+        match res {
+            Ok(subj) => Ok(subj),
+            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                self.reset_conn().await;
+                let mut fresh = self.conn().await?;
+                fresh
+                    .get(&tok_key)
+                    .await
+                    .map_err(|err| syathir_core::SyathirError::Database(err.to_string()))
+            }
+            Err(e) => Err(syathir_core::SyathirError::Database(e.to_string())),
+        }
     }
 
     async fn revoke(&self, token: &str) -> Result<()> {
@@ -583,6 +587,10 @@ impl RefreshTokenStore {
         let refresh_token = generate_secure_token();
         let hash = hash_token(&refresh_token);
         let mut map = self.records.write().await;
+        if map.len() >= 10_000 {
+            let now = Instant::now();
+            map.retain(|_, r| r.expires_at > now);
+        }
         map.insert(
             hash,
             RefreshRecord {

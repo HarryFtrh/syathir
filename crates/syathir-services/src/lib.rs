@@ -1,5 +1,11 @@
 #![forbid(unsafe_code)]
 
+#[cfg(any(feature = "schedule", feature = "queue"))]
+pub mod alerts;
+#[cfg(any(feature = "schedule", feature = "queue"))]
+pub mod retry;
+
+#[cfg(feature = "audit-sink")]
 pub mod audit_sink;
 #[cfg(feature = "storage")]
 pub mod storage;

@@ -77,10 +77,9 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
         }
         (ctx, legacy_id.to_string())
     } else {
-        let raw_uuid = uuid::Uuid::new_v4();
-        let mut ctx = W3cTraceContext::new_root();
-        ctx.trace_id = format!("{:032x}", raw_uuid.as_u128());
-        (ctx, raw_uuid.to_string())
+        let ctx = W3cTraceContext::new_root();
+        let id = ctx.trace_id.clone();
+        (ctx, id)
     };
 
     let traceparent_val = w3c_ctx.to_traceparent();
@@ -107,8 +106,21 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
         uri = %uri
     );
 
+    let corr = syathir_core::RequestCorrelation {
+        trace_id: Some(w3c_ctx.trace_id.clone()),
+        request_id: Some(req_id_str.clone()),
+        user_id: None,
+        tenant_scope: None,
+    };
+
     use tracing::Instrument;
-    let mut response = next.run(req).instrument(span).await;
+    let mut response = syathir_core::scope_request_correlation(
+        corr,
+        syathir_core::with_trace_context(w3c_ctx, baggage, || {
+            next.run(req).instrument(span)
+        }),
+    )
+    .await;
 
     if let Ok(val) = HeaderValue::from_str(&traceparent_val) {
         response.headers_mut().insert(

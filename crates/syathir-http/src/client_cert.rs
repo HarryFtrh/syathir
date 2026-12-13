@@ -74,15 +74,11 @@ fn is_peer_trusted_for_client_cert(parts: &Parts) -> bool {
         }
     };
 
-    let trusted: Vec<String> = std::env::var("TRUSTED_PROXIES")
-        .ok()
-        .map(|v| {
-            v.split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_else(syathir_core::proxy::default_trusted_proxies);
+    let trusted: Vec<String> = parts
+        .extensions
+        .get::<std::sync::Arc<syathir_core::AppState>>()
+        .map(|s| s.app_config.server.trusted_proxies.clone())
+        .unwrap_or_else(syathir_core::config::parse_trusted_proxies_from_env);
 
     syathir_core::proxy::is_trusted_proxy(&peer, &trusted)
 }

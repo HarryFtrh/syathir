@@ -114,13 +114,39 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
         } else {
             project_root.join(raw_path)
         };
+        let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+        let has_wal = wal_path.exists()
+            && fs::metadata(&wal_path).map(|m| m.len() > 0).unwrap_or(false);
+
+        let snapshot = std::env::temp_dir().join(format!(
+            "syathir_backup_{}_{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let cmd_res = Command::new("sqlite3")
+            .arg(&db_path)
+            .arg(format!(".backup '{}'", snapshot.display().to_string().replace('\'', "''")))
+            .output();
+        if let Ok(out) = cmd_res {
+            if out.status.success() && snapshot.exists() {
+                let bytes = fs::read(&snapshot);
+                let _ = fs::remove_file(&snapshot);
+                return Ok((bytes?, "sqlite"));
+            }
+        }
+        let _ = fs::remove_file(&snapshot);
+        if has_wal {
+            bail!(
+                "SQLite WAL file `{}` has uncheckpointed data and `sqlite3` CLI is unavailable to perform `.backup` safely",
+                wal_path.display()
+            );
+        }
         let bytes = fs::read(&db_path)
             .with_context(|| format!("Failed to read SQLite database at {}", db_path.display()))?;
         return Ok((bytes, "sqlite"));
     }
 
     if database_url.starts_with("postgres://") || database_url.starts_with("postgresql://") {
-
         let (sanitized_url, extracted_pw) = strip_pg_url_password(database_url);
         let mut cmd = Command::new("pg_dump");
         cmd.arg("--no-owner").arg("--no-acl").arg(&sanitized_url);
@@ -137,7 +163,81 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
         return Ok((output.stdout, "sql"));
     }
 
+    if let Some(rest) = database_url
+        .strip_prefix("mysql://")
+        .or_else(|| database_url.strip_prefix("mariadb://"))
+    {
+        let parsed = parse_mysql_url(rest)?;
+        let mut cmd = Command::new("mysqldump");
+        cmd.arg("--single-transaction")
+            .arg("--quick")
+            .arg("-h")
+            .arg(&parsed.host)
+            .arg("-P")
+            .arg(parsed.port.to_string());
+        if let Some(u) = parsed.user {
+            cmd.arg("-u").arg(u);
+        }
+        if let Some(p) = parsed.password {
+            cmd.env("MYSQL_PWD", p);
+        }
+        cmd.arg(&parsed.database);
+        let output = cmd
+            .output()
+            .context("Failed to invoke `mysqldump` — ensure mysql-client is installed")?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            bail!("mysqldump failed: {stderr}");
+        }
+        return Ok((output.stdout, "sql"));
+    }
+
     bail!("Unsupported DATABASE_URL scheme for backup")
+}
+
+struct MysqlConnectionParams {
+    host: String,
+    port: u16,
+    user: Option<String>,
+    password: Option<String>,
+    database: String,
+}
+
+fn parse_mysql_url(rest: &str) -> Result<MysqlConnectionParams> {
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let tail = &rest[authority_end..];
+    let db_path = tail.split(['?', '#']).next().unwrap_or("").trim_start_matches('/');
+    if db_path.is_empty() {
+        bail!("Missing database name in MySQL DATABASE_URL");
+    }
+
+    let (userinfo, hostport) = match authority.rfind('@') {
+        Some(pos) => (Some(&authority[..pos]), &authority[pos + 1..]),
+        None => (None, authority),
+    };
+    let (user, password) = match userinfo {
+        Some(u) => match u.split_once(':') {
+            Some((usr, pass)) => (Some(percent_decode(usr)), Some(percent_decode(pass))),
+            None => (Some(percent_decode(u)), None),
+        },
+        None => (None, None),
+    };
+    let (host, port) = if let Some((h, p)) = hostport.rsplit_once(':') {
+        (h.to_string(), p.parse::<u16>().unwrap_or(3306))
+    } else {
+        (
+            if hostport.is_empty() { "127.0.0.1" } else { hostport }.to_string(),
+            3306,
+        )
+    };
+    Ok(MysqlConnectionParams {
+        host,
+        port,
+        user,
+        password,
+        database: db_path.to_string(),
+    })
 }
 
 fn percent_decode(input: &str) -> String {

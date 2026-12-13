@@ -1,8 +1,28 @@
 use super::super::diff::SchemaDiff;
+use super::super::ir::Field;
 use super::sql::{
-    build_rls_policy_expr, format_default_clause, generate_column_def,
-    generate_column_def_with_composite, to_snake_plural, SqlDialect,
+    build_create_table_ddl, build_m2m_pivot_ddls, build_rls_ddl, format_default_clause,
+    generate_column_def, to_snake_plural, SqlDialect,
 };
+
+fn drop_index_sql(dialect: &dyn SqlDialect, table_name: &str, idx_name: &str) -> String {
+    if dialect.name() == "mysql" {
+        format!("DROP INDEX {idx_name} ON {table_name};")
+    } else {
+        format!("DROP INDEX IF EXISTS {idx_name};")
+    }
+}
+
+fn mysql_modify_column_def(field: &Field, dialect: &dyn SqlDialect) -> String {
+    let sql_ty = dialect.sql_type(&field.field_type);
+    let nullability = if field.optional { "NULL" } else { "NOT NULL" };
+    let default_sql = field
+        .default_value
+        .as_ref()
+        .map(|def| format!(" DEFAULT {}", format_default_clause(def, dialect)))
+        .unwrap_or_default();
+    format!("{} {sql_ty} {nullability}{default_sql}", field.name)
+}
 
 pub fn generate_diff_migration_sql(
     diff: &SchemaDiff,
@@ -14,171 +34,79 @@ pub fn generate_diff_migration_sql(
 
     for model in &diff.created_models {
         let table_name = to_snake_plural(&model.name);
-        let is_composite = model.primary_keys.len() > 1;
-
-        let mut col_defs = Vec::new();
-        for field in &model.fields {
-            let is_pk_field = model.primary_keys.contains(&field.name) || field.is_primary;
-            col_defs.push(format!(
-                "    {}",
-                generate_column_def_with_composite(field, dialect, is_composite && is_pk_field)
-            ));
-        }
-
-        for field in &model.fields {
-            if let Some(fk) = &field.foreign_key {
-                let target_table = to_snake_plural(&fk.target_model_name);
-                let on_del = fk
-                    .on_delete
-                    .as_deref()
-                    .map(|a| format!(" ON DELETE {}", a.replace('_', " ").to_ascii_uppercase()))
-                    .unwrap_or_default();
-                col_defs.push(format!(
-                    "    FOREIGN KEY ({}) REFERENCES {}({}){on_del}",
-                    field.name, target_table, fk.target_field_name
-                ));
-            }
-        }
-
-        if is_composite {
-            col_defs.push(format!("    PRIMARY KEY ({})", model.primary_keys.join(", ")));
-        }
-
-        for u_cols in &model.composite_uniques {
-            col_defs.push(format!("    UNIQUE ({})", u_cols.join(", ")));
-        }
-
-        up_lines.push(format!(
-            "CREATE TABLE {table_name} (\n{}\n);",
-            col_defs.join(",\n")
-        ));
+        up_lines.push(build_create_table_ddl(model, dialect, false));
         down_lines.push(format!("DROP TABLE IF EXISTS {table_name};"));
 
-        for field in &model.fields {
-            if field.is_indexed && !field.is_primary && !field.is_unique {
-                let idx_name = format!("idx_{table_name}_{}", field.name);
+        if dialect.name() != "mysql" {
+            for field in &model.fields {
+                if field.is_indexed && !field.is_primary && !field.is_unique {
+                    let idx_name = format!("idx_{table_name}_{}", field.name);
+                    up_lines.push(format!(
+                        "CREATE INDEX {idx_name} ON {table_name} ({});",
+                        field.name
+                    ));
+                    down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
+                }
+            }
+
+            for idx_cols in &model.composite_indexes {
+                let idx_name = format!("idx_{table_name}_{}", idx_cols.join("_"));
                 up_lines.push(format!(
                     "CREATE INDEX {idx_name} ON {table_name} ({});",
-                    field.name
+                    idx_cols.join(", ")
                 ));
-                down_lines.insert(0, format!("DROP INDEX IF EXISTS {idx_name};"));
+                down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
             }
         }
 
-        for idx_cols in &model.composite_indexes {
-            let idx_name = format!("idx_{table_name}_{}", idx_cols.join("_"));
-            up_lines.push(format!(
-                "CREATE INDEX {idx_name} ON {table_name} ({});",
-                idx_cols.join(", ")
-            ));
-            down_lines.insert(0, format!("DROP INDEX IF EXISTS {idx_name};"));
-        }
-
-        for m2m in &model.many_to_many {
-            let pivot_name = m2m.pivot_table.clone().unwrap_or_else(|| {
-                let mut parts = [to_snake_plural(&model.name), to_snake_plural(&m2m.target_model)];
-                parts.sort();
-                parts.join("_")
-            });
-            let source_col = format!("{}_id", super::rust::to_snake(&model.name));
-            let target_col = format!("{}_id", super::rust::to_snake(&m2m.target_model));
-            let target_table = to_snake_plural(&m2m.target_model);
-            let id_type = if dialect.name() == "postgres" { "BIGINT" } else { "INTEGER" };
-            up_lines.push(format!(
-                "CREATE TABLE IF NOT EXISTS {pivot_name} (\n\
-                    {source_col} {id_type} NOT NULL,\n\
-                    {target_col} {id_type} NOT NULL,\n\
-                    PRIMARY KEY ({source_col}, {target_col}),\n\
-                    FOREIGN KEY ({source_col}) REFERENCES {table_name}(id) ON DELETE CASCADE,\n\
-                    FOREIGN KEY ({target_col}) REFERENCES {target_table}(id) ON DELETE CASCADE\n\
-                );"
-            ));
+        for (pivot_name, pivot_ddl) in build_m2m_pivot_ddls(model, &diff.created_models, dialect) {
+            up_lines.push(pivot_ddl);
             down_lines.insert(0, format!("DROP TABLE IF EXISTS {pivot_name};"));
         }
 
-        if model.is_scoped() && dialect.name() == "postgres" {
-            let policy_expr = build_rls_policy_expr(model);
-            up_lines.push(format!(
-                "-- Fail-Closed PostgreSQL Row Level Security (RLS)\n\
-                ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
-                ALTER TABLE {table_name} FORCE ROW LEVEL SECURITY;\n\
-                CREATE POLICY {table_name}_tenant_isolation_policy ON {table_name}\n\
-                    FOR ALL USING ({policy_expr})\n\
-                    WITH CHECK ({policy_expr});"
-            ));
+        if let Some(rls_sql) = build_rls_ddl(model, dialect, true) {
+            up_lines.push(rls_sql);
         }
     }
 
     for model in &diff.dropped_models {
         let table_name = to_snake_plural(&model.name);
-        let is_composite = model.primary_keys.len() > 1;
         up_lines.push(format!("DROP TABLE IF EXISTS {table_name};"));
+        down_lines.insert(0, build_create_table_ddl(model, dialect, false));
 
-        let mut col_defs = Vec::new();
-        for field in &model.fields {
-            let is_pk_field = model.primary_keys.contains(&field.name) || field.is_primary;
-            col_defs.push(format!(
-                "    {}",
-                generate_column_def_with_composite(field, dialect, is_composite && is_pk_field)
-            ));
-        }
-        for field in &model.fields {
-            if let Some(fk) = &field.foreign_key {
-                let target_table = to_snake_plural(&fk.target_model_name);
-                let on_del = fk
-                    .on_delete
-                    .as_deref()
-                    .map(|a| format!(" ON DELETE {}", a.replace('_', " ").to_ascii_uppercase()))
-                    .unwrap_or_default();
-                col_defs.push(format!(
-                    "    FOREIGN KEY ({}) REFERENCES {}({}){on_del}",
-                    field.name, target_table, fk.target_field_name
-                ));
-            }
-        }
-        if is_composite {
-            col_defs.push(format!("    PRIMARY KEY ({})", model.primary_keys.join(", ")));
-        }
-        for u_cols in &model.composite_uniques {
-            col_defs.push(format!("    UNIQUE ({})", u_cols.join(", ")));
-        }
-        down_lines.insert(
-            0,
-            format!("CREATE TABLE {table_name} (\n{}\n);", col_defs.join(",\n")),
-        );
-
-        for field in &model.fields {
-            if field.is_indexed && !field.is_primary && !field.is_unique {
-                let idx_name = format!("idx_{table_name}_{}", field.name);
-                down_lines.push(format!(
-                    "CREATE INDEX {idx_name} ON {table_name} ({});",
-                    field.name
-                ));
+        if dialect.name() != "mysql" {
+            for field in &model.fields {
+                if field.is_indexed && !field.is_primary && !field.is_unique {
+                    let idx_name = format!("idx_{table_name}_{}", field.name);
+                    down_lines.push(format!(
+                        "CREATE INDEX {idx_name} ON {table_name} ({});",
+                        field.name
+                    ));
+                }
             }
         }
 
-        if model.is_scoped() && dialect.name() == "postgres" {
-            let policy_expr = build_rls_policy_expr(model);
-            down_lines.push(format!(
-                "ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;\n\
-                ALTER TABLE {table_name} FORCE ROW LEVEL SECURITY;\n\
-                CREATE POLICY {table_name}_tenant_isolation_policy ON {table_name}\n\
-                    FOR ALL USING ({policy_expr})\n\
-                    WITH CHECK ({policy_expr});"
-            ));
+        if let Some(rls_sql) = build_rls_ddl(model, dialect, false) {
+            down_lines.push(rls_sql);
         }
     }
 
     for model_diff in &diff.altered_models {
         let table_name = to_snake_plural(&model_diff.model_name);
 
+        let sqlite_will_rebuild = dialect.name() != "postgres"
+            && dialect.name() != "mysql"
+            && !model_diff.altered_fields.is_empty();
+
         for field in &model_diff.added_fields {
             let col_def = generate_column_def(field, dialect);
             up_lines.push(format!("ALTER TABLE {table_name} ADD COLUMN {col_def};"));
-            down_lines.insert(
-                0,
-                format!("ALTER TABLE {table_name} DROP COLUMN {};", field.name),
-            );
+            if !sqlite_will_rebuild {
+                down_lines.insert(
+                    0,
+                    format!("ALTER TABLE {table_name} DROP COLUMN {};", field.name),
+                );
+            }
 
             if (field.is_unique || field.is_indexed) && !field.is_primary {
                 let idx_name = format!("idx_{table_name}_{}", field.name);
@@ -187,7 +115,9 @@ pub fn generate_diff_migration_sql(
                     "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
                     field.name
                 ));
-                down_lines.insert(0, format!("DROP INDEX IF EXISTS {idx_name};"));
+                if !sqlite_will_rebuild {
+                    down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
+                }
             }
         }
 
@@ -295,8 +225,17 @@ pub fn generate_diff_migration_sql(
                     }
                 }
             }
+        } else if dialect.name() == "mysql" {
+            for alter in &model_diff.altered_fields {
+                let new_def = mysql_modify_column_def(&alter.new_field, dialect);
+                let old_def = mysql_modify_column_def(&alter.old_field, dialect);
+                up_lines.push(format!("ALTER TABLE {table_name} MODIFY COLUMN {new_def};"));
+                down_lines.insert(
+                    0,
+                    format!("ALTER TABLE {table_name} MODIFY COLUMN {old_def};"),
+                );
+            }
         } else if !model_diff.altered_fields.is_empty() {
-
             let temp_table = format!("{table_name}_dg_tmp");
             let common_cols: Vec<&str> = model_diff
                 .new_model
@@ -313,35 +252,83 @@ pub fn generate_diff_migration_sql(
                 .collect();
             let common_cols_str = common_cols.join(", ");
 
-            let mut new_col_defs = Vec::new();
-            for f in &model_diff.new_model.fields {
-                new_col_defs.push(format!("    {}", generate_column_def(f, dialect)));
+            let new_temp_ddl = build_create_table_ddl(&model_diff.new_model, dialect, false)
+                .replacen(
+                    &format!("CREATE TABLE {table_name}"),
+                    &format!("CREATE TABLE {temp_table}"),
+                    1,
+                );
+            let mut new_idx_stmts = Vec::new();
+            for field in &model_diff.new_model.fields {
+                if (field.is_indexed || field.is_unique) && !field.is_primary {
+                    let unique = if field.is_unique { "UNIQUE " } else { "" };
+                    let idx_name = format!("idx_{table_name}_{}", field.name);
+                    new_idx_stmts.push(format!(
+                        "CREATE {unique}INDEX IF NOT EXISTS {idx_name} ON {table_name} ({});",
+                        field.name
+                    ));
+                }
             }
-            let new_body = new_col_defs.join(",\n");
+            for idx_cols in &model_diff.new_model.composite_indexes {
+                let idx_name = format!("idx_{table_name}_{}", idx_cols.join("_"));
+                new_idx_stmts.push(format!(
+                    "CREATE INDEX IF NOT EXISTS {idx_name} ON {table_name} ({});",
+                    idx_cols.join(", ")
+                ));
+            }
+            let new_idx_block = if new_idx_stmts.is_empty() {
+                String::new()
+            } else {
+                format!("\n{}", new_idx_stmts.join("\n"))
+            };
 
             up_lines.push(format!(
                 "PRAGMA foreign_keys=off;\n\
-CREATE TABLE {temp_table} (\n{new_body}\n);\n\
+{new_temp_ddl}\n\
 INSERT INTO {temp_table} ({common_cols_str}) SELECT {common_cols_str} FROM {table_name};\n\
 DROP TABLE {table_name};\n\
-ALTER TABLE {temp_table} RENAME TO {table_name};\n\
+ALTER TABLE {temp_table} RENAME TO {table_name};{new_idx_block}\n\
 PRAGMA foreign_keys=on;"
             ));
 
-            let mut old_col_defs = Vec::new();
-            for f in &model_diff.old_model.fields {
-                old_col_defs.push(format!("    {}", generate_column_def(f, dialect)));
+            let old_temp_ddl = build_create_table_ddl(&model_diff.old_model, dialect, false)
+                .replacen(
+                    &format!("CREATE TABLE {table_name}"),
+                    &format!("CREATE TABLE {temp_table}"),
+                    1,
+                );
+            let mut old_idx_stmts = Vec::new();
+            for field in &model_diff.old_model.fields {
+                if (field.is_indexed || field.is_unique) && !field.is_primary {
+                    let unique = if field.is_unique { "UNIQUE " } else { "" };
+                    let idx_name = format!("idx_{table_name}_{}", field.name);
+                    old_idx_stmts.push(format!(
+                        "CREATE {unique}INDEX IF NOT EXISTS {idx_name} ON {table_name} ({});",
+                        field.name
+                    ));
+                }
             }
-            let old_body = old_col_defs.join(",\n");
+            for idx_cols in &model_diff.old_model.composite_indexes {
+                let idx_name = format!("idx_{table_name}_{}", idx_cols.join("_"));
+                old_idx_stmts.push(format!(
+                    "CREATE INDEX IF NOT EXISTS {idx_name} ON {table_name} ({});",
+                    idx_cols.join(", ")
+                ));
+            }
+            let old_idx_block = if old_idx_stmts.is_empty() {
+                String::new()
+            } else {
+                format!("\n{}", old_idx_stmts.join("\n"))
+            };
 
             down_lines.insert(
                 0,
                 format!(
                     "PRAGMA foreign_keys=off;\n\
-CREATE TABLE {temp_table} (\n{old_body}\n);\n\
+{old_temp_ddl}\n\
 INSERT INTO {temp_table} ({common_cols_str}) SELECT {common_cols_str} FROM {table_name};\n\
 DROP TABLE {table_name};\n\
-ALTER TABLE {temp_table} RENAME TO {table_name};\n\
+ALTER TABLE {temp_table} RENAME TO {table_name};{old_idx_block}\n\
 PRAGMA foreign_keys=on;"
                 ),
             );
@@ -354,13 +341,13 @@ PRAGMA foreign_keys=on;"
                 "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
                 idx.column_name
             ));
-            down_lines.insert(0, format!("DROP INDEX IF EXISTS {idx_name};"));
+            down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
         }
 
         for idx in &model_diff.dropped_indexes {
             let idx_name = format!("idx_{table_name}_{}", idx.column_name);
             let unique = if idx.is_unique { "UNIQUE " } else { "" };
-            up_lines.push(format!("DROP INDEX IF EXISTS {idx_name};"));
+            up_lines.push(drop_index_sql(dialect, &table_name, &idx_name));
             down_lines.insert(
                 0,
                 format!(

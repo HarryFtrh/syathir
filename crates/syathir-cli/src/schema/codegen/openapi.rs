@@ -4,6 +4,29 @@ use super::super::ir::{Field, Model, ResolvedType, Schema};
 use super::sql::to_snake_plural;
 
 pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Value {
+    let prefix = std::env::var("OPENAPI_API_PREFIX")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/api".to_string());
+    generate_openapi_spec_with_prefix(schema, title, version, &prefix)
+}
+
+pub fn generate_openapi_spec_with_prefix(
+    schema: &Schema,
+    title: &str,
+    version: &str,
+    api_prefix: &str,
+) -> Value {
+    let clean_prefix = {
+        let p = api_prefix.trim().trim_end_matches('/');
+        if p.is_empty() || p == "/" {
+            String::new()
+        } else if p.starts_with('/') {
+            p.to_string()
+        } else {
+            format!("/{p}")
+        }
+    };
     let mut paths_map = Map::new();
     let mut schemas_map = Map::new();
 
@@ -48,9 +71,9 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
         let update_req_schema = build_update_request_schema(model);
         schemas_map.insert(format!("Update{model_name}Request"), update_req_schema);
 
-        let collection_path = format!("/api/{plural}");
+        let collection_path = format!("{clean_prefix}/{plural}");
         paths_map.insert(
-            collection_path,
+            collection_path.clone(),
             json!({
                 "get": {
                     "tags": [model_name],
@@ -143,19 +166,27 @@ pub fn generate_openapi_spec(schema: &Schema, title: &str, version: &str) -> Val
             }),
         );
 
-        let item_path = format!("/api/{plural}/{{id}}");
+        let pk_field = model.primary_field().or_else(|| {
+            model
+                .primary_keys
+                .first()
+                .and_then(|pk_name| model.fields.iter().find(|f| &f.name == pk_name))
+        });
+        let (pk_name, pk_schema) = match pk_field {
+            Some(f) => (f.name.clone(), field_to_json_schema(f)),
+            None => ("id".to_string(), json!({ "type": "integer" })),
+        };
+        let item_path = format!("{collection_path}/{{{pk_name}}}");
         paths_map.insert(
             item_path,
             json!({
                 "parameters": [
                     {
-                        "name": "id",
+                        "name": pk_name,
                         "in": "path",
                         "required": true,
-                        "description": format!("ID of the {model_name}"),
-                        "schema": {
-                            "type": "integer"
-                        }
+                        "description": format!("Primary key of the {model_name}"),
+                        "schema": pk_schema
                     }
                 ],
                 "get": {
@@ -408,8 +439,6 @@ fn build_create_request_schema(model: &Model) -> Value {
             || f.name == "updated_at"
             || f.name == "deleted_at"
             || f.scope.is_some()
-            || f.name == "tenant_id"
-            || f.name == "location_id"
         {
             continue;
         }
@@ -436,8 +465,6 @@ fn build_update_request_schema(model: &Model) -> Value {
             || f.name == "updated_at"
             || f.name == "deleted_at"
             || f.scope.is_some()
-            || f.name == "tenant_id"
-            || f.name == "location_id"
         {
             continue;
         }

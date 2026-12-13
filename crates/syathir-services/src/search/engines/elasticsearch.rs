@@ -35,6 +35,8 @@ pub struct ElasticsearchEngine {
     client: reqwest::Client,
     host: String,
     auth: ElasticsearchAuth,
+    scope_fields: Vec<String>,
+    refresh: String,
 }
 
 #[cfg(feature = "elasticsearch")]
@@ -107,16 +109,61 @@ fn redact_err(err: &reqwest::Error) -> String {
 #[cfg(feature = "elasticsearch")]
 impl ElasticsearchEngine {
     pub fn new(host: impl Into<String>, auth: ElasticsearchAuth) -> Self {
+        let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
+        let refresh = syathir_core::env_or("SEARCH_ES_REFRESH", "wait_for");
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
-            .pool_max_idle_per_host(16)
+            .pool_max_idle_per_host(pool_idle)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             client,
             host: host.into().trim().trim_end_matches('/').to_string(),
             auth,
+            scope_fields: vec!["tenant".to_string(), "tenant_id".to_string()],
+            refresh: if refresh.trim().is_empty() {
+                "wait_for".to_string()
+            } else {
+                refresh
+            },
         }
+    }
+
+    pub fn with_scope_fields<I, S>(mut self, fields: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let parsed: Vec<String> = fields.into_iter().map(Into::into).filter(|s| !s.is_empty()).collect();
+        if !parsed.is_empty() {
+            self.scope_fields = parsed;
+        }
+        self
+    }
+
+    pub fn with_refresh(mut self, refresh: impl Into<String>) -> Self {
+        let val = refresh.into();
+        if !val.trim().is_empty() {
+            self.refresh = val;
+        }
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
+        if let Ok(client) = reqwest::Client::builder()
+            .timeout(timeout)
+            .pool_max_idle_per_host(pool_idle)
+            .build()
+        {
+            self.client = client;
+        }
+        self
+    }
+
+    pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
+        self
     }
 
     pub fn with_api_key(host: impl Into<String>, api_key: impl Into<String>) -> Self {
@@ -422,8 +469,9 @@ impl SearchEngine for ElasticsearchEngine {
             ndjson.push('\n');
         }
 
+        let bulk_path = format!("/_bulk?refresh={}", self.refresh);
         let resp = self
-            .request(reqwest::Method::POST, "/_bulk?refresh=wait_for")
+            .request(reqwest::Method::POST, &bulk_path)
             .header("Content-Type", "application/x-ndjson")
             .body(ndjson)
             .send()
@@ -478,8 +526,9 @@ impl SearchEngine for ElasticsearchEngine {
             ndjson.push('\n');
         }
 
+        let bulk_path = format!("/_bulk?refresh={}", self.refresh);
         let resp = self
-            .request(reqwest::Method::POST, "/_bulk?refresh=wait_for")
+            .request(reqwest::Method::POST, &bulk_path)
             .header("Content-Type", "application/x-ndjson")
             .body(ndjson)
             .send()
@@ -510,21 +559,32 @@ impl SearchEngine for ElasticsearchEngine {
             return Ok(());
         }
 
+        let should_clauses: Vec<Value> = self
+            .scope_fields
+            .iter()
+            .map(|f| json!({ "term": { format!("_scopes.{f}.keyword"): tid } }))
+            .collect();
         let body = json!({
             "query": {
                 "bool": {
                     "filter": [
-                        { "ids": { "values": ids } },
-                        { "term": { "_scopes.tenant.keyword": tid } }
-                    ]
+                        { "ids": { "values": ids } }
+                    ],
+                    "should": should_clauses,
+                    "minimum_should_match": 1
                 }
             }
         });
 
+        let query_refresh = if self.refresh == "wait_for" {
+            "true"
+        } else {
+            &self.refresh
+        };
         let resp = self
             .request(
                 reqwest::Method::POST,
-                &format!("/{idx}/_delete_by_query?refresh=true"),
+                &format!("/{idx}/_delete_by_query?refresh={query_refresh}"),
             )
             .json(&body)
             .send()
@@ -603,7 +663,7 @@ mod tests {
             let (mut sock2, _) = listener.accept().await.unwrap();
             let n2 = sock2.read(&mut buf).await.unwrap();
             let req2 = String::from_utf8_lossy(&buf[..n2]).to_string();
-            let search_resp = r#"{"hits":{"total":{"value":1},"hits":[{"_id":"42","_source":{"title":"Lakban Bening","_scopes":{"tenant":"t1"}}}]}}"#;
+            let search_resp = r#"{"hits":{"total":{"value":1},"hits":[{"_id":"42","_source":{"title":"Adhesive Tape","_scopes":{"tenant":"t1"}}}]}}"#;
             let http2 = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 search_resp.len(),
@@ -615,11 +675,11 @@ mod tests {
 
         let engine = ElasticsearchEngine::with_api_key(format!("http://{addr}"), "my-secret-key");
         let mut fields = Map::new();
-        fields.insert("title".into(), json!("Lakban Bening"));
+        fields.insert("title".into(), json!("Adhesive Tape"));
         let doc = SearchDocument::new("42", fields).with_scope("tenant", "t1");
         engine.index_documents("products", &[doc]).await.unwrap();
 
-        let q = SearchQuery::new("products", "lakban").with_scope("tenant", "t1");
+        let q = SearchQuery::new("products", "tape").with_scope("tenant", "t1");
         let res = engine.search(&q).await.unwrap();
         assert_eq!(res.total, 1);
         assert_eq!(res.ids, vec!["42".to_string()]);

@@ -20,6 +20,7 @@ pub struct Cache {
     driver: Arc<dyn CacheDriver>,
     singleflight: SingleFlight,
     prefix: String,
+    default_ttl: Duration,
 }
 
 impl Cache {
@@ -29,6 +30,7 @@ impl Cache {
             driver,
             singleflight: SingleFlight::new(),
             prefix: String::new(),
+            default_ttl: Duration::from_secs(syathir_core::config::DEFAULT_CACHE_TTL_SECS),
         }
     }
 
@@ -42,8 +44,8 @@ impl Cache {
 
     #[cfg(feature = "redis-cache")]
     pub fn redis(url: &str) -> Result<Self> {
-        let driver = RedisDriver::connect(url)?;
-        Ok(Self::new(Arc::new(driver)))
+        let driver = RedisDriver::connect(url)?.with_prefix("");
+        Ok(Self::new(Arc::new(driver)).with_prefix("syathir:cache"))
     }
 
     #[cfg(feature = "database-cache")]
@@ -62,6 +64,15 @@ impl Cache {
         self
     }
 
+    pub fn with_default_ttl(mut self, ttl: Duration) -> Self {
+        self.default_ttl = ttl.max(Duration::from_secs(1));
+        self
+    }
+
+    pub fn default_ttl(&self) -> Duration {
+        self.default_ttl
+    }
+
     pub fn from_config(config: &syathir_core::config::CacheConfig) -> Result<Self> {
         let cache = match config.driver.to_ascii_lowercase().as_str() {
             #[cfg(feature = "redis-cache")]
@@ -69,7 +80,8 @@ impl Cache {
                 let url = config.redis_url.as_deref().ok_or_else(|| {
                     SyathirError::Config("Cache driver is set to redis but REDIS_URL is not configured".into())
                 })?;
-                Self::redis(url)?
+                let driver = RedisDriver::connect(url)?.with_prefix("");
+                Self::new(Arc::new(driver))
             }
             #[cfg(not(feature = "redis-cache"))]
             "redis" => {
@@ -77,9 +89,16 @@ impl Cache {
                     "CACHE_DRIVER is set to 'redis', but the 'redis' / 'redis-driver' Cargo feature is not enabled on syathir / syathir-cache".into(),
                 ));
             }
+            "database" => {
+                return Err(SyathirError::Config(
+                    "CACHE_DRIVER is set to 'database'; construct Cache::from_db(&db) or pass Db to boot".into(),
+                ));
+            }
             _ => Self::memory(),
         };
-        Ok(cache.with_prefix(&config.prefix))
+        Ok(cache
+            .with_prefix(&config.prefix)
+            .with_default_ttl(Duration::from_secs(config.default_ttl_secs.max(1))))
     }
 
     pub fn driver(&self) -> &Arc<dyn CacheDriver> {
@@ -248,76 +267,8 @@ impl Cache {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<T>> + Send + 'static,
     {
-        let [fresh_ttl, stale_grace] = window;
-        let total_ttl = fresh_ttl + stale_grace;
         let full_key = self.prefixed_key(key);
-
-        if let Some(json) = self.driver.get(&full_key).await? {
-            if let Ok(entry) = serde_json::from_str::<CacheEntry<T>>(&json) {
-                if entry.is_fresh() {
-
-                    return Ok(entry.value);
-                }
-
-                if entry.is_stale_allowed() {
-
-                    let stale_val = entry.value.clone();
-                    let driver = self.driver.clone();
-                    let sf = self.singleflight.clone();
-                    let fk = full_key.clone();
-
-                    tokio::spawn(async move {
-                        let fk_target = fk.clone();
-                        let _ = sf
-                            .execute(&fk, move || async move {
-                                match fetcher().await {
-                                    Ok(fresh) => {
-                                        let new_entry =
-                                            CacheEntry::new(&fresh, fresh_ttl, stale_grace);
-                                        let new_json =
-                                            serde_json::to_string(&new_entry).map_err(|e| {
-                                                SyathirError::Internal(format!(
-                                                    "Cache serialize error: {e}"
-                                                ))
-                                            })?;
-                                        if let Err(err) =
-                                            driver.set(&fk_target, &new_json, total_ttl).await
-                                        {
-                                            warn!("SWR background cache write failed for '{fk_target}': {err}");
-                                        }
-                                        Ok(new_json)
-                                    }
-                                    Err(err) => {
-                                        warn!("SWR background revalidation failed for '{fk_target}': {err}");
-                                        Err(err)
-                                    }
-                                }
-                            })
-                            .await;
-                    });
-
-                    return Ok(stale_val);
-                }
-            }
-        }
-
-        let driver = self.driver.clone();
-        let fk = full_key.clone();
-        let res_json = self
-            .singleflight
-            .execute(&full_key, move || async move {
-                let fresh = fetcher().await?;
-                let entry = CacheEntry::new(&fresh, fresh_ttl, stale_grace);
-                let json = serde_json::to_string(&entry)
-                    .map_err(|e| SyathirError::Internal(format!("Cache serialize error: {e}")))?;
-                driver.set(&fk, &json, total_ttl).await?;
-                Ok(json)
-            })
-            .await?;
-
-        let entry: CacheEntry<T> = serde_json::from_str(&res_json)
-            .map_err(|e| SyathirError::Internal(format!("Cache deserialize error: {e}")))?;
-        Ok(entry.value)
+        flexible_with_key(&self.driver, &self.singleflight, full_key, window, fetcher).await
     }
 
     pub async fn forget(&self, key: &str) -> Result<bool> {
@@ -349,6 +300,7 @@ impl Cache {
             driver: self.driver.clone(),
             singleflight: self.singleflight.clone(),
             prefix,
+            default_ttl: self.default_ttl,
         }
     }
 
@@ -360,6 +312,86 @@ impl Cache {
             tags.iter().map(|s| s.to_string()).collect(),
         )
     }
+}
+
+pub(crate) async fn flexible_with_key<T, F, Fut>(
+    driver: &Arc<dyn CacheDriver>,
+    singleflight: &SingleFlight,
+    full_key: String,
+    window: [Duration; 2],
+    fetcher: F,
+) -> Result<T>
+where
+    T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<T>> + Send + 'static,
+{
+    let [fresh_ttl, stale_grace] = window;
+    let total_ttl = fresh_ttl + stale_grace;
+
+    if let Some(json) = driver.get(&full_key).await? {
+        if let Ok(entry) = serde_json::from_str::<CacheEntry<T>>(&json) {
+            if entry.is_fresh() {
+                return Ok(entry.value);
+            }
+
+            if entry.is_stale_allowed() {
+                let stale_val = entry.value.clone();
+                let driver = driver.clone();
+                let sf = singleflight.clone();
+                let fk = full_key.clone();
+
+                tokio::spawn(async move {
+                    let fk_target = fk.clone();
+                    let _ = sf
+                        .execute(&fk, move || async move {
+                            match fetcher().await {
+                                Ok(fresh) => {
+                                    let new_entry =
+                                        CacheEntry::new(&fresh, fresh_ttl, stale_grace);
+                                    let new_json =
+                                        serde_json::to_string(&new_entry).map_err(|e| {
+                                            SyathirError::Internal(format!(
+                                                "Cache serialize error: {e}"
+                                            ))
+                                        })?;
+                                    if let Err(err) =
+                                        driver.set(&fk_target, &new_json, total_ttl).await
+                                    {
+                                        warn!("SWR background cache write failed for '{fk_target}': {err}");
+                                    }
+                                    Ok(new_json)
+                                }
+                                Err(err) => {
+                                    warn!("SWR background revalidation failed for '{fk_target}': {err}");
+                                    Err(err)
+                                }
+                            }
+                        })
+                        .await;
+                });
+
+                return Ok(stale_val);
+            }
+        }
+    }
+
+    let driver = driver.clone();
+    let fk = full_key.clone();
+    let res_json = singleflight
+        .execute(&full_key, move || async move {
+            let fresh = fetcher().await?;
+            let entry = CacheEntry::new(&fresh, fresh_ttl, stale_grace);
+            let json = serde_json::to_string(&entry)
+                .map_err(|e| SyathirError::Internal(format!("Cache serialize error: {e}")))?;
+            driver.set(&fk, &json, total_ttl).await?;
+            Ok(json)
+        })
+        .await?;
+
+    let entry: CacheEntry<T> = serde_json::from_str(&res_json)
+        .map_err(|e| SyathirError::Internal(format!("Cache deserialize error: {e}")))?;
+    Ok(entry.value)
 }
 
 #[cfg(test)]

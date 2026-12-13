@@ -2,7 +2,8 @@ use crate::*;
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use syathir_core::{AppState, Config, Result, ServiceContainer};
+use syathir_core::config::AppConfig;
+use syathir_core::{AppState, Result, ServiceContainer};
 use tower::Layer;
 use tower::Service;
 use tower_http::cors::CorsLayer;
@@ -23,6 +24,12 @@ pub struct App {
     shutdown_hooks: Vec<ShutdownHook>,
     cli_commands: Vec<(String, String, CliCommand)>,
     openapi_entries: Vec<crate::routing::RouteEntry>,
+    public_routes: Vec<(String, String)>,
+    openapi_schemas: Vec<(String, serde_json::Value)>,
+    openapi_route_schemas: Vec<(String, String, Option<String>, Option<String>)>,
+    deferred_openapi: Option<(String, String)>,
+    readiness_probes: Vec<(String, Arc<ReadinessFn>)>,
+    drain_state: crate::drain::ConnectionDrainState,
     defaults_applied: bool,
     body_limit_bytes: Option<usize>,
     cors_layer: Option<CorsLayer>,
@@ -30,40 +37,27 @@ pub struct App {
 
 impl App {
     pub fn new() -> Self {
-        let config = Config::from_env().unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "Failed to load Config from environment; falling back to default configuration");
-            Config::default()
+        let config = AppConfig::from_env().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "Failed to load AppConfig from environment; falling back to default configuration");
+            AppConfig::default()
         });
-        Self::with_config(config)
+        Self::with_app_config(config)
     }
 
     pub fn try_new() -> Result<Self> {
-        let config = Config::from_env()?;
-        Ok(Self::with_config(config))
+        Self::try_from_env()
     }
 
     pub fn try_from_env() -> Result<Self> {
-        let app_config = syathir_core::config::AppConfig::from_env()?;
+        let app_config = AppConfig::from_env()?;
         Ok(Self::with_app_config(app_config))
     }
 
-    pub fn with_config(config: Config) -> Self {
-        let state = Arc::new(AppState::new(config));
-        state.boot_logging();
-        Self {
-            state,
-            router: Router::new(),
-            middleware_stack: Vec::new(),
-            shutdown_hooks: Vec::new(),
-            cli_commands: Vec::new(),
-            openapi_entries: Vec::new(),
-            defaults_applied: false,
-            body_limit_bytes: None,
-            cors_layer: None,
-        }
+    pub fn with_config(config: AppConfig) -> Self {
+        Self::with_app_config(config)
     }
 
-    pub fn with_app_config(config: syathir_core::config::AppConfig) -> Self {
+    pub fn with_app_config(config: AppConfig) -> Self {
         let state = Arc::new(AppState::with_app_config(config));
         state.boot_logging();
         Self {
@@ -73,6 +67,12 @@ impl App {
             shutdown_hooks: Vec::new(),
             cli_commands: Vec::new(),
             openapi_entries: Vec::new(),
+            public_routes: Vec::new(),
+            openapi_schemas: Vec::new(),
+            openapi_route_schemas: Vec::new(),
+            deferred_openapi: None,
+            readiness_probes: Vec::new(),
+            drain_state: crate::drain::ConnectionDrainState::new(),
             defaults_applied: false,
             body_limit_bytes: None,
             cors_layer: None,
@@ -85,10 +85,6 @@ impl App {
 
     pub fn state(&self) -> &AppState {
         &self.state
-    }
-
-    pub fn config(&self) -> &Config {
-        &self.state.config
     }
 
     pub fn services(&self) -> &ServiceContainer {
@@ -214,7 +210,20 @@ impl App {
 
     pub fn routes(mut self, group: RouteGroup) -> Self {
         self.openapi_entries.extend(group.openapi_entries().iter().cloned());
+        self.public_routes.extend(group.public_routes().iter().cloned());
+        for (name, schema) in group.openapi_schemas() {
+            if !self.openapi_schemas.iter().any(|(n, _)| n == name) {
+                self.openapi_schemas.push((name.clone(), schema.clone()));
+            }
+        }
+        self.openapi_route_schemas
+            .extend(group.openapi_route_schemas().iter().cloned());
         self.router = self.router.merge(group.into_router());
+        self
+    }
+
+    pub fn public_route(mut self, method: &str, path: &str) -> Self {
+        self.public_routes.push((method.to_ascii_lowercase(), path.to_string()));
         self
     }
 
@@ -272,23 +281,83 @@ impl App {
 
     pub fn routes_mut(&mut self, group: RouteGroup) -> &mut Self {
         self.openapi_entries.extend(group.openapi_entries().iter().cloned());
+        self.public_routes.extend(group.public_routes().iter().cloned());
+        for (name, schema) in group.openapi_schemas() {
+            if !self.openapi_schemas.iter().any(|(n, _)| n == name) {
+                self.openapi_schemas.push((name.clone(), schema.clone()));
+            }
+        }
+        self.openapi_route_schemas
+            .extend(group.openapi_route_schemas().iter().cloned());
         let router = std::mem::take(&mut self.router);
         self.router = router.merge(group.into_router());
         self
     }
 
+    pub fn with_openapi_entries(mut self, entries: Vec<crate::routing::RouteEntry>) -> Self {
+        self.openapi_entries.extend(entries);
+        self
+    }
+
+    pub fn with_openapi_schema(
+        mut self,
+        name: impl Into<String>,
+        schema: serde_json::Value,
+    ) -> Self {
+        self.openapi_schemas.push((name.into(), schema));
+        self
+    }
+
+    pub fn with_typed_schema<T: crate::openapi_ui::OpenApiSchema>(self) -> Self {
+        self.with_openapi_schema(T::schema_name(), T::json_schema())
+    }
+
+    pub fn with_route_schemas(
+        mut self,
+        method: &str,
+        path: &str,
+        request_schema: Option<&str>,
+        response_schema: Option<&str>,
+    ) -> Self {
+        self.openapi_route_schemas.push((
+            method.to_ascii_lowercase(),
+            path.to_string(),
+            request_schema.map(ToString::to_string),
+            response_schema.map(ToString::to_string),
+        ));
+        self
+    }
+
+    pub fn with_deferred_openapi(mut self, docs_path: &str, spec_path: &str) -> Self {
+        self.deferred_openapi = Some((docs_path.to_string(), spec_path.to_string()));
+        self
+    }
+
+    pub fn drain_state(&self) -> &crate::drain::ConnectionDrainState {
+        &self.drain_state
+    }
+
     pub fn openapi_builder(&self) -> crate::openapi_ui::OpenApiBuilder {
         let mut builder = crate::openapi_ui::OpenApiBuilder::new(
-            &self.state.config.app_name,
+            &self.state.app_config.server.name,
             syathir_core::VERSION,
         )
         .bearer_auth();
+        for (name, schema) in &self.openapi_schemas {
+            builder = builder.schema(name, schema.clone());
+        }
         for entry in &self.openapi_entries {
             let summary = entry
                 .summary
                 .clone()
                 .unwrap_or_else(|| format!("{} {}", entry.method.to_ascii_uppercase(), entry.path));
-            let mut op = crate::openapi_ui::OpenApiOperation::new(summary).bearer_secured();
+            let is_public = self.public_routes.iter().any(|(pm, pp)| {
+                pm.eq_ignore_ascii_case(&entry.method) && pp == &entry.path
+            });
+            let mut op = crate::openapi_ui::OpenApiOperation::new(summary);
+            if !is_public {
+                op = op.bearer_secured();
+            }
             for tag in &entry.tags {
                 op = op.tag(tag.clone());
             }
@@ -299,6 +368,16 @@ impl App {
                     .or_else(|| seg.strip_prefix(':'))
                 {
                     op = op.path_param(param, "string", format!("Path parameter {param}"));
+                }
+            }
+            if let Some((_, _, req_s, resp_s)) = self.openapi_route_schemas.iter().find(|(m, p, _, _)| {
+                m.eq_ignore_ascii_case(&entry.method) && p == &entry.path
+            }) {
+                if let Some(ref rs) = req_s {
+                    op = op.json_body_ref(rs);
+                }
+                if let Some(ref resps) = resp_s {
+                    op = op.response_ref(200, "Successful response", resps);
                 }
             }
             builder = builder.route(&entry.method, &entry.path, op);
@@ -366,21 +445,32 @@ impl App {
         self.layer(from_fn(server_timing_middleware))
     }
 
+    /// Attach rate limiting backed by [`crate::limiter::Limiter`] (keys by request identity/session/API key/scope by default, without IP).
     pub fn with_rate_limit(self, max_requests: u32, window: std::time::Duration) -> Self {
-        let limiter = RateLimiter::new(max_requests, window);
-        self.layer(axum::middleware::from_fn(rate_limit_middleware))
-            .layer(axum::Extension(limiter))
+        let limiter = crate::limiter::Limiter::from_env_limits(max_requests as u64, window);
+        self.with_rate_limiter(limiter)
     }
 
     pub fn with_rate_limit_from_env(self) -> Self {
-        let cfg = syathir_core::config::LimiterConfig::default();
-        self.with_rate_limit(cfg.max.max(1), std::time::Duration::from_secs(cfg.window_secs.max(1)))
+        let max = self.state.app_config.limiter.max.max(1);
+        let window_secs = self.state.app_config.limiter.window_secs.max(1);
+        let mut limiter = crate::limiter::Limiter::from_env_limits(
+            max as u64,
+            std::time::Duration::from_secs(window_secs),
+        );
+        let key_by = self.state.app_config.limiter.key_by.trim();
+        if !key_by.is_empty() && !key_by.eq_ignore_ascii_case("ip") {
+            limiter = limiter.with_key_strategy(key_by);
+        }
+        self.with_rate_limiter(limiter)
     }
 
-    pub fn with_rate_limit_config(self, config: RateLimiterConfig) -> Self {
-        let limiter = RateLimiter::with_config(config);
-        self.layer(axum::middleware::from_fn(rate_limit_middleware))
-            .layer(axum::Extension(limiter))
+    pub fn with_rate_limiter(self, limiter: crate::limiter::Limiter) -> Self {
+        self.layer(axum::middleware::from_fn_with_state(
+            limiter.clone(),
+            crate::limiter::rate_limit_middleware,
+        ))
+        .layer(axum::Extension(limiter))
     }
 
     pub fn with_csrf(self, config: CsrfConfig) -> Self {
@@ -448,17 +538,8 @@ impl App {
 
     pub fn with_swr(self, fresh_seconds: u32, stale_seconds: u32) -> Self {
         self.layer(axum::middleware::from_fn(
-            move |req: axum::extract::Request, next: axum::middleware::Next| async move {
-                let mut resp = next.run(req).await;
-                let header_val = format!(
-                    "public, max-age={}, stale-while-revalidate={}",
-                    fresh_seconds, stale_seconds
-                );
-                if let Ok(val) = axum::http::HeaderValue::from_str(&header_val) {
-                    resp.headers_mut()
-                        .insert(axum::http::header::CACHE_CONTROL, val);
-                }
-                resp
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                crate::cache_control::swr_cache_control_middleware(req, next, fresh_seconds, stale_seconds)
             },
         ))
     }
@@ -488,35 +569,75 @@ type ReadinessFuture =
 type ReadinessFn = dyn Fn() -> ReadinessFuture + Send + Sync;
 
 #[derive(Clone)]
-struct ReadinessProbe(Arc<ReadinessFn>);
+struct ReadinessProbes(Vec<(String, Arc<ReadinessFn>)>);
 
 async fn readyz_handler(
-    probe: Option<axum::extract::Extension<ReadinessProbe>>,
+    drain: Option<axum::extract::Extension<crate::drain::ConnectionDrainState>>,
+    probes: Option<axum::extract::Extension<ReadinessProbes>>,
 ) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
-    if let Some(axum::extract::Extension(ReadinessProbe(probe_fn))) = probe {
-        match probe_fn().await {
-            Ok(()) => (
-                axum::http::StatusCode::OK,
-                axum::Json(serde_json::json!({
-                    "status": "ready",
-                    "ready": true
-                })),
-            ),
-            Err(err) => (
+    if let Some(axum::extract::Extension(ds)) = drain {
+        if ds.is_draining() {
+            return (
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 axum::Json(serde_json::json!({
-                    "status": "unhealthy",
-                    "ready": false,
-                    "error": err
+                    "status": "draining",
+                    "ready": false
                 })),
-            ),
+            );
         }
-    } else {
-        (
+    }
+
+    let Some(axum::extract::Extension(ReadinessProbes(list))) = probes else {
+        return (
             axum::http::StatusCode::OK,
             axum::Json(serde_json::json!({
                 "status": "ready",
                 "ready": true
+            })),
+        );
+    };
+
+    if list.is_empty() {
+        return (
+            axum::http::StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "status": "ready",
+                "ready": true
+            })),
+        );
+    }
+
+    let mut checks = serde_json::Map::new();
+    let mut failed: Vec<String> = Vec::new();
+    for (name, probe_fn) in list {
+        match probe_fn().await {
+            Ok(()) => {
+                checks.insert(name, serde_json::json!({ "status": "up" }));
+            }
+            Err(err) => {
+                failed.push(format!("{name}: {err}"));
+                checks.insert(name, serde_json::json!({ "status": "down", "error": err }));
+            }
+        }
+    }
+
+    if failed.is_empty() {
+        (
+            axum::http::StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "status": "ready",
+                "ready": true,
+                "checks": checks
+            })),
+        )
+    } else {
+        (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({
+                "status": "unhealthy",
+                "ready": false,
+                "error": failed.join("; "),
+                "checks": checks
             })),
         )
     }
@@ -540,30 +661,68 @@ impl App {
         }))
     }
 
+    fn register_health_routes<H>(mut self, readiness_handler: H) -> Self
+    where
+        H: axum::handler::Handler<((),), ()> + Clone + Send + Sync + 'static,
+    {
+        for p in ["/health", "/healthz"] {
+            self = self.route(p, crate::routing::get(readiness_handler.clone()));
+        }
+        for p in ["/live", "/health/live"] {
+            self = self.route(p, crate::routing::get(crate::health::liveness_probe_handler));
+        }
+        for p in ["/ready", "/readyz", "/health/ready"] {
+            self = self.route(p, crate::routing::get(readiness_handler.clone()));
+        }
+        self
+    }
+
     pub fn with_health_checks(self) -> Self {
-        self.route("/healthz", crate::routing::get(crate::health::liveness_probe_handler))
-            .route("/health/live", crate::routing::get(crate::health::liveness_probe_handler))
-            .route("/readyz", crate::routing::get(readyz_handler))
-            .route("/health/ready", crate::routing::get(readyz_handler))
+        let mut app = self;
+        for p in ["/health", "/healthz", "/live", "/health/live"] {
+            app = app.route(p, crate::routing::get(crate::health::liveness_probe_handler));
+        }
+        for p in ["/ready", "/readyz", "/health/ready"] {
+            app = app.route(p, crate::routing::get(readyz_handler));
+        }
+        app
     }
 
     pub fn with_health_registry(self, registry: Arc<HealthCheckRegistry>) -> Self {
         let eval_fn = {
             let reg = registry.clone();
+            let ds = self.drain_state.clone();
             move || {
                 let reg = reg.clone();
+                let ds = ds.clone();
                 async move {
-                    reg.evaluate().await
+                    if ds.is_draining() {
+                        return (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(serde_json::json!({
+                                "status": "down",
+                                "ietf_status": "fail",
+                                "draining": true
+                            })),
+                        )
+                            .into_response();
+                    }
+                    reg.evaluate().await.into_response()
                 }
             }
         };
-        self.route("/healthz", crate::routing::get(eval_fn.clone()))
-            .route("/health/live", crate::routing::get(crate::health::liveness_probe_handler))
-            .route("/readyz", crate::routing::get(eval_fn.clone()))
-            .route("/health/ready", crate::routing::get(eval_fn))
+        self.register_health_routes(eval_fn)
     }
 
     pub fn with_readiness_probe<F, Fut>(self, probe: F) -> Self
+    where
+        F: Fn() -> Fut + Clone + Send + Sync + 'static,
+        Fut: std::future::Future<Output = std::result::Result<(), String>> + Send + 'static,
+    {
+        self.with_named_readiness_probe("readiness", probe)
+    }
+
+    pub fn with_named_readiness_probe<F, Fut>(mut self, name: impl Into<String>, probe: F) -> Self
     where
         F: Fn() -> Fut + Clone + Send + Sync + 'static,
         Fut: std::future::Future<Output = std::result::Result<(), String>> + Send + 'static,
@@ -575,7 +734,10 @@ impl App {
                     Box<dyn std::future::Future<Output = std::result::Result<(), String>> + Send>,
                 >
         });
-        self.layer(Extension(ReadinessProbe(probe_fn)))
+        let name = name.into();
+        self.readiness_probes.retain(|(n, _)| n != &name);
+        self.readiness_probes.push((name, probe_fn));
+        self
     }
 
     pub fn with_security_headers(self) -> Self {
@@ -605,7 +767,7 @@ impl App {
 
     pub fn with_openapi_ui(self, route_path: &str, spec_url_or_json: impl Into<String>) -> Self {
         let spec = spec_url_or_json.into();
-        let title = self.state.config.app_name.clone();
+        let title = self.state.app_config.server.name.clone();
         let html = openapi_ui::render_scalar_html(&spec, &title);
         self.route(route_path, crate::routing::get(move || {
             let h = html.clone();
@@ -615,7 +777,7 @@ impl App {
 
     pub fn with_swagger_ui(self, route_path: &str, spec_url_or_json: impl Into<String>) -> Self {
         let spec = spec_url_or_json.into();
-        let title = self.state.config.app_name.clone();
+        let title = self.state.app_config.server.name.clone();
         let html = openapi_ui::render_swagger_html(&spec, &title);
         self.route(route_path, crate::routing::get(move || {
             let h = html.clone();
@@ -645,6 +807,7 @@ impl App {
 }
 
 async fn default_fallback_handler(
+    app_state: Option<axum::Extension<Arc<AppState>>>,
     headers: axum::http::HeaderMap,
     uri: axum::http::Uri,
 ) -> axum::response::Response {
@@ -670,13 +833,14 @@ async fn default_fallback_handler(
             .into_response();
     }
 
-    let escaped_path = uri
-        .path()
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;");
+    let escaped_path = crate::security::escape_html(uri.path());
+    let escaped_app = crate::security::escape_html(
+        app_state
+            .as_ref()
+            .map(|axum::Extension(s)| s.app_config.server.name.as_str())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("Application"),
+    );
 
     let html = format!(
         r#"<!DOCTYPE html>
@@ -684,7 +848,7 @@ async fn default_fallback_handler(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>404 — Page Not Found | Syathir</title>
+  <title>404 — Page Not Found | {escaped_app}</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/css/app.css">
   <style>
@@ -701,12 +865,11 @@ async fn default_fallback_handler(
   <div class="card">
     <div class="code">404</div>
     <div class="title">Page Not Found</div>
-    <div class="desc">The route <code>{}</code> does not exist on this server.</div>
+    <div class="desc">The route <code>{escaped_path}</code> does not exist on this server.</div>
     <a href="/" class="btn">Return to Home</a>
   </div>
 </body>
-</html>"#,
-        escaped_path
+</html>"#
     );
 
     (axum::http::StatusCode::NOT_FOUND, axum::response::Html(html)).into_response()
@@ -718,11 +881,17 @@ impl App {
         use axum::handler::HandlerWithoutStateExt;
         use tower_http::services::ServeDir;
         let env_dir = std::env::var("PUBLIC_DIR").unwrap_or_else(|_| "public".to_string());
+        let url_prefix = syathir_core::env_or("PUBLIC_URL_PREFIX", "/public");
+        let clean_prefix = if url_prefix.starts_with('/') {
+            url_prefix
+        } else {
+            format!("/{url_prefix}")
+        };
         let public_path = std::path::Path::new(&env_dir);
         if public_path.is_dir() {
             self.router = self
                 .router
-                .nest_service("/public", ServeDir::new(public_path))
+                .nest_service(&clean_prefix, ServeDir::new(public_path))
                 .fallback_service(
                     ServeDir::new(public_path)
                         .fallback(default_fallback_handler.into_service()),
@@ -747,7 +916,7 @@ impl App {
             .filter_map(|m| axum::http::Method::from_bytes(m.as_bytes()).ok())
             .collect();
 
-        let is_prod = self.state.config.env.is_production() || syathir_core::is_production();
+        let is_prod = self.state.app_config.server.env.is_production() || syathir_core::is_production();
         let allow_credentials = self.state.app_config.cors.allow_credentials;
 
         let cors = if is_prod {
@@ -890,35 +1059,37 @@ impl App {
         self
     }
 
-    pub fn with_cors_local_dev(self) -> Self {
-        self.with_cors_origins(&[
-            "http://localhost:3000",
-            "http://localhost:5173",
-            "http://localhost:5174",
-            "http://localhost:4173",
-            "http://localhost:4174",
-            "http://localhost:8000",
-            "http://127.0.0.1:5173",
-            "http://127.0.0.1:5174",
-        ])
+    pub fn with_cors_dev_origins(self, extra_origins: &[&str]) -> Self {
+        let mut origins: Vec<String> = if let Ok(raw) = std::env::var("CORS_DEV_ORIGINS") {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else {
+            vec![
+                "http://localhost:3000".into(),
+                "http://localhost:5173".into(),
+                "http://localhost:5174".into(),
+                "http://localhost:4173".into(),
+                "http://localhost:4174".into(),
+                "http://localhost:8000".into(),
+                "http://127.0.0.1:3000".into(),
+                "http://127.0.0.1:5173".into(),
+                "http://127.0.0.1:5174".into(),
+                "http://127.0.0.1:8000".into(),
+            ]
+        };
+        origins.extend(extra_origins.iter().map(|s| (*s).to_string()));
+        let refs: Vec<&str> = origins.iter().map(String::as_str).collect();
+        self.with_cors_origins(&refs)
     }
 
-    pub fn with_cors_kiri_local(self) -> Self {
-        self.with_cors_origins(&[
-            "https://*.kiri.local",
-            "http://*.kiri.local",
-            "http://localhost:3000",
-            "http://localhost:5173",
-            "http://localhost:5174",
-            "http://localhost:4173",
-            "http://localhost:4174",
-            "http://localhost:8000",
-            "http://127.0.0.1:5173",
-            "http://127.0.0.1:5174",
-        ])
-    }
+    pub fn into_router(mut self) -> Router {
+        if let Some((docs_path, spec_path)) = self.deferred_openapi.take() {
+            let docs = self.openapi_builder().into_router(&docs_path, &spec_path);
+            self.router = self.router.merge(docs);
+        }
 
-    pub fn into_router(self) -> Router {
         let mut router = self.router;
 
         if let Some(limit) = self.body_limit_bytes {
@@ -931,7 +1102,15 @@ impl App {
         if let Some(cors) = self.cors_layer {
             router = router.layer(cors);
         }
+        let probes = ReadinessProbes(self.readiness_probes);
+        let drain_state = self.drain_state.clone();
         router
+            .layer(axum::middleware::from_fn_with_state(
+                drain_state.clone(),
+                crate::drain::connection_drain_middleware,
+            ))
+            .layer(Extension(drain_state))
+            .layer(Extension(probes))
             .layer(Extension(self.state.app_config.security.clone()))
             .layer(Extension(self.state))
     }
@@ -962,11 +1141,12 @@ impl App {
     }
 
     pub async fn serve(mut self) -> Result<()> {
-        let addr = self.state.config.try_listen_addr()?;
-        let name = self.state.config.app_name.clone();
+        let addr = self.state.app_config.try_listen_addr()?;
+        let name = self.state.app_config.server.name.clone();
         let hooks = std::mem::take(&mut self.shutdown_hooks);
+        let drain_state = self.drain_state.clone();
         let router = self.with_defaults().into_router();
-        let res = serve_router(name, addr, router).await;
+        let res = serve_router_with_drain(name, addr, router, Some(drain_state)).await;
         for hook in hooks {
             hook().await;
         }
@@ -992,6 +1172,11 @@ impl App {
         Fut: std::future::Future<Output = Result<()>>,
     {
         let cmd = std::env::args().nth(1);
+        if cmd.as_deref() == Some("work") {
+            if let Some(w) = worker {
+                return w(self.state).await;
+            }
+        }
         if let Some(name) = cmd.as_deref() {
             if let Some((_, _, handler)) = self.cli_commands.iter().find(|(n, _, _)| n == name) {
                 let handler = handler.clone();
@@ -1001,15 +1186,14 @@ impl App {
         }
         match cmd.as_deref() {
             None | Some("serve") => self.serve().await,
-            Some("work") => match worker {
-                Some(w) => w(self.state).await,
-                None => Err(syathir_core::SyathirError::Config(
-                    "No background worker registered. Use `app.run_cli_with_worker(|state| ...)` to enable the `work` command.".into(),
-                )),
-            },
+            Some("work") => Err(syathir_core::SyathirError::Config(
+                "No background worker registered. Enable the `queue` feature or use `app.run_cli_with_worker(|state| ...)`.".into(),
+            )),
             Some("down") => {
-                let dir = std::path::Path::new("storage");
-                tokio::fs::create_dir_all(dir).await?;
+                let down_path = crate::maintenance::MaintenanceConfig::from_env().down_file;
+                if let Some(parent) = down_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    tokio::fs::create_dir_all(parent).await?;
+                }
                 let payload = serde_json::json!({
                     "time": std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -1021,14 +1205,14 @@ impl App {
                 });
                 let serialized = serde_json::to_string_pretty(&payload)
                     .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
-                tokio::fs::write(dir.join("down.json"), serialized).await?;
+                tokio::fs::write(&down_path, serialized).await?;
                 println!("Application is now in maintenance mode (HTTP 503).");
                 Ok(())
             }
             Some("up") => {
-                let path = std::path::Path::new("storage/down.json");
-                if tokio::fs::try_exists(path).await.unwrap_or(false) {
-                    tokio::fs::remove_file(path).await?;
+                let path = crate::maintenance::MaintenanceConfig::from_env().down_file;
+                if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                    tokio::fs::remove_file(&path).await?;
                     println!("Application is now live.");
                 } else {
                     println!("Application was not in maintenance mode.");
@@ -1038,7 +1222,7 @@ impl App {
             Some("version" | "--version" | "-V") => {
                 println!(
                     "{} (Syathir v{})",
-                    self.state.config.app_name,
+                    self.state.app_config.server.name,
                     syathir_core::VERSION
                 );
                 Ok(())
@@ -1047,7 +1231,7 @@ impl App {
                 println!(
                     "Syathir v{} Runtime CLI ({})",
                     syathir_core::VERSION,
-                    self.state.config.app_name
+                    self.state.app_config.server.name
                 );
                 println!("  serve     Start the HTTP server (default)");
                 println!("  work      Run the background job & scheduler worker");
@@ -1073,10 +1257,11 @@ impl App {
     where
         A: tokio::net::ToSocketAddrs + std::fmt::Display,
     {
-        let name = self.state.config.app_name.clone();
+        let name = self.state.app_config.server.name.clone();
         let hooks = std::mem::take(&mut self.shutdown_hooks);
+        let drain_state = self.drain_state.clone();
         let router = self.with_defaults().into_router();
-        let res = serve_router_on(name, addr, router).await;
+        let res = serve_router_on_with_drain(name, addr, router, Some(drain_state)).await;
         for hook in hooks {
             hook().await;
         }
@@ -1092,5 +1277,8 @@ impl Default for App {
 
 
 mod server;
-pub use server::{origin_matches_pattern, serve_router, serve_router_on, static_mime_for_ext};
+pub use server::{
+    origin_matches_pattern, serve_router, serve_router_on, serve_router_on_with_drain,
+    serve_router_with_drain, static_mime_for_ext,
+};
 use server::serve_spa_fallback;

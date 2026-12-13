@@ -81,6 +81,8 @@ impl RealtimeServerFrame {
 pub struct RealtimeSession {
     socket_id: String,
     hub: Arc<BroadcastHub>,
+    presence: Option<Arc<crate::realtime::presence::PresenceTracker>>,
+    presence_members: HashMap<String, String>,
     subscriptions: HashMap<String, tokio::task::JoinHandle<()>>,
     out_tx: mpsc::Sender<RealtimeServerFrame>,
 }
@@ -93,10 +95,17 @@ impl RealtimeSession {
         let session = Self {
             socket_id,
             hub,
+            presence: None,
+            presence_members: HashMap::new(),
             subscriptions: HashMap::new(),
             out_tx,
         };
         (session, out_rx)
+    }
+
+    pub fn with_presence(mut self, tracker: Arc<crate::realtime::presence::PresenceTracker>) -> Self {
+        self.presence = Some(tracker);
+        self
     }
 
     pub fn socket_id(&self) -> &str {
@@ -177,6 +186,35 @@ impl RealtimeSession {
                     });
                     self.subscriptions.insert(channel.clone(), handle);
                 }
+                if channel.starts_with("presence-") {
+                    if let Some(ref tracker) = self.presence {
+                        let user_id = cmd
+                            .data
+                            .get("user_id")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| self.socket_id.clone());
+                        let meta = cmd
+                            .data
+                            .get("user_info")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        let diff = tracker.join(&channel, &user_id, meta);
+                        if !diff.is_empty() {
+                            let _ = self
+                                .hub
+                                .publish(&channel, "syathir:presence_diff", json!(diff))
+                                .await;
+                        }
+                        self.presence_members.insert(channel.clone(), user_id);
+                        let members = tracker.list(&channel);
+                        return Some(RealtimeServerFrame {
+                            event: "syathir:subscription_succeeded".to_string(),
+                            channel: Some(channel),
+                            data: Some(json!({ "presence": { "count": members.len(), "members": members } })),
+                        });
+                    }
+                }
                 Some(RealtimeServerFrame::subscription_succeeded(&channel))
             }
             "syathir:unsubscribe" | "pusher:unsubscribe" => {
@@ -191,6 +229,15 @@ impl RealtimeSession {
                     .unwrap_or_default();
                 if let Some(handle) = self.subscriptions.remove(&channel) {
                     handle.abort();
+                }
+                if let (Some(ref tracker), Some(uid)) = (&self.presence, self.presence_members.remove(&channel)) {
+                    let diff = tracker.leave(&channel, &uid);
+                    if !diff.is_empty() {
+                        let _ = self
+                            .hub
+                            .publish(&channel, "syathir:presence_diff", json!(diff))
+                            .await;
+                    }
                 }
                 None
             }
@@ -411,5 +458,40 @@ mod tests {
             .unwrap();
         assert_eq!(over.event, "syathir:subscription_error");
         assert_eq!(session.subscription_count(), MAX_SUBSCRIPTIONS_PER_SESSION);
+    }
+
+    #[tokio::test]
+    async fn test_realtime_session_presence_join_and_leave() {
+        let hub = Arc::new(BroadcastHub::new().with_authorizer(
+            crate::broadcast::CallbackChannelAuthorizer(|_ch: &str, tok: Option<&str>| {
+                tok == Some("valid")
+            }),
+        ));
+        let presence = Arc::new(crate::realtime::presence::PresenceTracker::new());
+        let (session, _rx) = RealtimeSession::new(hub.clone());
+        let mut session = session.with_presence(presence.clone());
+
+        let sub = session
+            .handle_command(RealtimeCommand {
+                event: "syathir:subscribe".into(),
+                channel: Some("presence-lobby".into()),
+                auth: Some("valid".into()),
+                data: json!({ "user_id": "u-42", "user_info": { "name": "Alice" } }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(sub.event, "syathir:subscription_succeeded");
+        assert_eq!(sub.data.unwrap()["presence"]["count"], 1);
+        assert_eq!(presence.list("presence-lobby").len(), 1);
+
+        session
+            .handle_command(RealtimeCommand {
+                event: "syathir:unsubscribe".into(),
+                channel: Some("presence-lobby".into()),
+                auth: None,
+                data: Value::Null,
+            })
+            .await;
+        assert!(presence.list("presence-lobby").is_empty());
     }
 }

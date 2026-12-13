@@ -2805,7 +2805,6 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "syathir"
 version = "2.5.0"
 dependencies = [
- "anyhow",
  "async-trait",
  "axum",
  "serde",
@@ -2843,7 +2842,6 @@ dependencies = [
  "sha2",
  "subtle",
  "syathir-core",
- "syathir-http",
  "syathir-orm",
  "tokio",
  "tower",
@@ -2864,14 +2862,15 @@ dependencies = [
  "clap",
  "dotenvy",
  "getrandom 0.4.4",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
+ "syathir-core",
  "syathir-orm",
  "syathir-services",
  "tempfile",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -2882,6 +2881,7 @@ dependencies = [
  "async-trait",
  "axum",
  "dotenvy",
+ "regex",
  "serde",
  "serde_json",
  "thiserror",
@@ -2991,7 +2991,6 @@ dependencies = [
  "syathir-http",
  "syathir-orm",
  "tempfile",
- "thiserror",
  "tokio",
  "tokio-stream",
  "tower",

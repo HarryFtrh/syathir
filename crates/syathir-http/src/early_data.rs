@@ -9,11 +9,29 @@ use crate::problem::ProblemDetails;
 
 pub const HEADER_EARLY_DATA: &str = "early-data";
 
+fn trim_ascii_bytes(mut bytes: &[u8]) -> &[u8] {
+    while let Some((first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((last, rest)) = bytes.split_last() {
+        if last.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
 fn has_early_data_header(headers: &axum::http::HeaderMap) -> bool {
     headers.get_all(HEADER_EARLY_DATA).iter().any(|val| {
         val.as_bytes()
             .split(|&b| b == b',')
-            .any(|tok| tok.trim_ascii() == b"1")
+            .any(|tok| trim_ascii_bytes(tok) == b"1")
     })
 }
 
@@ -44,10 +62,11 @@ pub async fn early_data_middleware(req: Request, next: Next) -> Response {
 
         if !is_safe {
             let problem = ProblemDetails::new(StatusCode::TOO_EARLY, "Too Early")
-                .r#type("https://syathir.dev/problems/too-early")
+                .r#type(syathir_core::problem_type_uri("too-early"))
                 .detail(
                     "State-modifying requests cannot be safely processed during TLS 1.3 0-RTT early data.",
-                );
+                )
+                .with_api_envelope();
             return problem.into_response();
         }
     }

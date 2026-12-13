@@ -60,7 +60,9 @@ impl Lock {
             return Ok(None);
         }
         let res = callback().await;
-        let _ = self.release().await;
+        if let Err(e) = self.release().await {
+            tracing::warn!(lock = %self.name, error = %e, "Failed to release cache lock");
+        }
         res.map(Some)
     }
 
@@ -73,7 +75,9 @@ impl Lock {
         loop {
             if self.acquire().await? {
                 let res = callback().await;
-                let _ = self.release().await;
+                if let Err(e) = self.release().await {
+                    tracing::warn!(lock = %self.name, error = %e, "Failed to release cache lock");
+                }
                 return res;
             }
             if start.elapsed() >= wait_timeout {

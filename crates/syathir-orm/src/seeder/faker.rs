@@ -1,25 +1,52 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const FIRST_NAMES: &[&str] = &[
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FakerLocale {
+    En,
+    Id,
+}
+
+impl FakerLocale {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "id" | "id-id" | "id_id" => Self::Id,
+            _ => Self::En,
+        }
+    }
+}
+
+const FIRST_NAMES_EN: &[&str] = &[
     "John", "Jane", "Michael", "Sarah", "David", "Emily", "James", "Jessica",
-    "Daniel", "Amanda", "Alex", "Budi", "Siti", "Agus", "Dewi", "Hendra",
-    "Rina", "Rizky", "Putri", "Bayu", "Lucas", "Sophia", "Liam", "Emma",
-    "Noah", "Olivia", "Ethan", "Ava", "Mason", "Isabella",
+    "Daniel", "Amanda", "Alex", "Lucas", "Sophia", "Liam", "Emma",
+    "Noah", "Olivia", "Ethan", "Ava", "Mason", "Isabella", "Benjamin",
 ];
 
-const LAST_NAMES: &[&str] = &[
+const FIRST_NAMES_ID: &[&str] = &[
+    "Budi", "Siti", "Agus", "Dewi", "Hendra", "Rina", "Rizky", "Putri",
+    "Bayu", "Fajar", "Nadia", "Aditya", "Lestari", "Eko", "Maya", "Dimas",
+];
+
+const LAST_NAMES_EN: &[&str] = &[
     "Smith", "Johnson", "Williams", "Brown", "Jones", "Garcia", "Miller", "Davis",
-    "Santoso", "Wijaya", "Kusuma", "Hidayat", "Saputra", "Pratama", "Setiawan",
-    "Tan", "Lee", "Kim", "Taylor", "Anderson", "Thomas", "Jackson", "White",
-    "Harris", "Martin", "Clark", "Lewis", "Robinson", "Walker", "Young",
+    "Taylor", "Anderson", "Thomas", "Jackson", "White", "Harris", "Martin",
+    "Clark", "Lewis", "Robinson", "Walker", "Young", "Lee", "Kim",
 ];
 
-const COMPANIES: &[&str] = &[
+const LAST_NAMES_ID: &[&str] = &[
+    "Santoso", "Wijaya", "Kusuma", "Hidayat", "Saputra", "Pratama", "Setiawan",
+    "Nugroho", "Siregar", "Halim", "Gunawan", "Utama", "Rahman", "Hartono",
+];
+
+const COMPANIES_EN: &[&str] = &[
     "Acme Corp", "Nexus Dynamics", "Globex Systems", "Wayne Enterprises",
-    "Cyberdyne Systems", "Initech Solutions", "Umbrella Tech", "Hooli Inc",
-    "Stark Industries", "Surya Cipta", "Nusantara Digital", "Maju Bersama",
-    "Apex Innovations", "Vanguard Labs", "Omni Consumer Products",
+    "Cyberdyne Systems", "Initech Solutions", "Northwind Traders", "Hooli Inc",
+    "Apex Innovations", "Vanguard Labs", "Summit Logistics", "Horizon Software",
+];
+
+const COMPANIES_ID: &[&str] = &[
+    "Surya Cipta", "Nusantara Digital", "Maju Bersama", "Karya Mandiri",
+    "Prima Logistik", "Cahaya Abadi", "Sentosa Jaya", "Bintang Timur",
 ];
 
 const JOB_TITLES: &[&str] = &[
@@ -28,21 +55,32 @@ const JOB_TITLES: &[&str] = &[
     "QA Engineer", "Solutions Architect", "Engineering Manager", "CTO",
 ];
 
-const CITIES: &[&str] = &[
-    "Jakarta", "Bandung", "Surabaya", "Yogyakarta", "Medan", "Bali", "Semarang",
-    "Singapore", "Tokyo", "London", "New York", "San Francisco", "Sydney", "Berlin",
-    "Amsterdam", "Toronto", "Seoul", "Bangkok",
+const CITIES_EN: &[&str] = &[
+    "London", "New York", "San Francisco", "Singapore", "Tokyo",
+    "Sydney", "Berlin", "Amsterdam", "Toronto", "Austin", "Seattle", "Dublin",
 ];
 
-const COUNTRIES: &[&str] = &[
-    "Indonesia", "Singapore", "Malaysia", "Japan", "United Kingdom", "United States",
-    "Germany", "Netherlands", "Australia", "Canada", "South Korea", "Thailand",
+const CITIES_ID: &[&str] = &[
+    "Jakarta", "Bandung", "Surabaya", "Yogyakarta", "Medan", "Denpasar", "Semarang", "Makassar",
 ];
 
-const STREET_PREFIXES: &[&str] = &[
+const COUNTRIES_EN: &[&str] = &[
+    "United States", "United Kingdom", "Singapore", "Japan", "Germany",
+    "Netherlands", "Australia", "Canada", "South Korea", "France",
+];
+
+const COUNTRIES_ID: &[&str] = &[
+    "Indonesia", "Singapore", "Malaysia", "Japan", "Australia",
+];
+
+const STREET_PREFIXES_EN: &[&str] = &[
+    "Baker Street", "Wall Street", "Broadway", "Market Street",
+    "Sunset Boulevard", "Fifth Avenue", "High Street", "Oak Avenue",
+];
+
+const STREET_PREFIXES_ID: &[&str] = &[
     "Jl. Sudirman", "Jl. Thamrin", "Jl. Gatot Subroto", "Jl. Asia Afrika",
-    "Jl. Diponegoro", "Jl. Malioboro", "Baker Street", "Wall Street",
-    "Broadway", "Market Street", "Sunset Boulevard", "Fifth Avenue",
+    "Jl. Diponegoro", "Jl. Malioboro", "Jl. Ahmad Yani",
 ];
 
 const LOREM_WORDS: &[&str] = &[
@@ -58,6 +96,7 @@ const LOREM_WORDS: &[&str] = &[
 
 pub struct Faker {
     state: AtomicU64,
+    locale: FakerLocale,
 }
 
 impl Default for Faker {
@@ -75,13 +114,26 @@ impl Faker {
             .unwrap_or(0x853c49e6748fea9b);
         Self {
             state: AtomicU64::new(nanos ^ 0x9e3779b97f4a7c15),
+            locale: FakerLocale::En,
         }
     }
 
     pub fn with_seed(seed: u64) -> Self {
         Self {
             state: AtomicU64::new(seed ^ 0x9e3779b97f4a7c15),
+            locale: FakerLocale::En,
         }
+    }
+
+    pub fn with_locale(locale: &str) -> Self {
+        let mut f = Self::new();
+        f.locale = FakerLocale::parse(locale);
+        f
+    }
+
+    pub fn locale(mut self, locale: &str) -> Self {
+        self.locale = FakerLocale::parse(locale);
+        self
     }
 
     pub fn seed(&self, seed: u64) {
@@ -137,11 +189,19 @@ impl Faker {
     }
 
     pub fn first_name(&self) -> &'static str {
-        self.random_element::<&str>(FIRST_NAMES)
+        let pool = match self.locale {
+            FakerLocale::Id => FIRST_NAMES_ID,
+            FakerLocale::En => FIRST_NAMES_EN,
+        };
+        self.random_element::<&str>(pool)
     }
 
     pub fn last_name(&self) -> &'static str {
-        self.random_element::<&str>(LAST_NAMES)
+        let pool = match self.locale {
+            FakerLocale::Id => LAST_NAMES_ID,
+            FakerLocale::En => LAST_NAMES_EN,
+        };
+        self.random_element::<&str>(pool)
     }
 
     pub fn name(&self) -> String {
@@ -149,7 +209,7 @@ impl Faker {
     }
 
     pub fn email(&self) -> String {
-        let domains = ["example.com", "mail.test", "syathir.dev", "demo.org"];
+        let domains = ["example.com", "example.org", "mail.test", "example.net"];
         let user = self.username();
         let domain = self.random_element(&domains);
         format!("{user}@{domain}")
@@ -162,13 +222,21 @@ impl Faker {
     }
 
     pub fn phone(&self) -> String {
-        let prefix = self.random_element(&["0812", "0813", "0821", "0856", "0878", "+62812"]);
+        let prefixes = match self.locale {
+            FakerLocale::Id => &["+62812", "+62813", "+62821", "+62856", "+62878"][..],
+            FakerLocale::En => &["+1555", "+4420", "+6561"][..],
+        };
+        let prefix = self.random_element(prefixes);
         let suffix = self.number_between(1000000, 9999999);
         format!("{prefix}{suffix}")
     }
 
     pub fn company(&self) -> String {
-        self.random_element(COMPANIES).to_string()
+        let pool = match self.locale {
+            FakerLocale::Id => COMPANIES_ID,
+            FakerLocale::En => COMPANIES_EN,
+        };
+        self.random_element(pool).to_string()
     }
 
     pub fn job_title(&self) -> &'static str {
@@ -176,18 +244,33 @@ impl Faker {
     }
 
     pub fn city(&self) -> &'static str {
-        self.random_element::<&str>(CITIES)
+        let pool = match self.locale {
+            FakerLocale::Id => CITIES_ID,
+            FakerLocale::En => CITIES_EN,
+        };
+        self.random_element::<&str>(pool)
     }
 
     pub fn country(&self) -> &'static str {
-        self.random_element::<&str>(COUNTRIES)
+        let pool = match self.locale {
+            FakerLocale::Id => COUNTRIES_ID,
+            FakerLocale::En => COUNTRIES_EN,
+        };
+        self.random_element::<&str>(pool)
     }
 
     pub fn address(&self) -> String {
-        let street = self.random_element(STREET_PREFIXES);
+        let pool = match self.locale {
+            FakerLocale::Id => STREET_PREFIXES_ID,
+            FakerLocale::En => STREET_PREFIXES_EN,
+        };
+        let street = self.random_element(pool);
         let num = self.number_between(1, 250);
         let city = self.city();
-        format!("{street} No. {num}, {city}")
+        match self.locale {
+            FakerLocale::Id => format!("{street} No. {num}, {city}"),
+            FakerLocale::En => format!("{num} {street}, {city}"),
+        }
     }
 
     pub fn word(&self) -> &'static str {
@@ -255,6 +338,7 @@ impl Faker {
 
 static GLOBAL_FAKER: Faker = Faker {
     state: AtomicU64::new(0x2545F4914F6CDD1D),
+    locale: FakerLocale::En,
 };
 
 pub fn name() -> String {

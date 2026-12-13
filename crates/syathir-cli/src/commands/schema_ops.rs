@@ -6,6 +6,9 @@ pub(crate) fn detect_migration_dialect(root: &Path, explicit: Option<&str>) -> &
         if lower == "postgres" || lower == "postgresql" || lower == "pg" {
             return "postgres";
         }
+        if lower == "mysql" || lower == "mariadb" {
+            return "mysql";
+        }
         return "sqlite";
     }
     if let Ok(env_text) = fs::read_to_string(root.join(".env")) {
@@ -15,6 +18,9 @@ pub(crate) fn detect_migration_dialect(root: &Path, explicit: Option<&str>) -> &
                 let v = val.trim().trim_matches('"').trim_matches('\'');
                 if v.starts_with("postgres://") || v.starts_with("postgresql://") {
                     return "postgres";
+                }
+                if v.starts_with("mysql://") || v.starts_with("mariadb://") {
+                    return "mysql";
                 }
             }
         }
@@ -70,6 +76,22 @@ CREATE TABLE IF NOT EXISTS {table_name} (
 DROP TABLE IF EXISTS {table_name};
 "#
         )
+    } else if is_create && sql_dialect == "mysql" {
+        format!(
+            r#"-- migration: {slug}
+-- dialect: mysql
+-- migrate:up
+CREATE TABLE IF NOT EXISTS {table_name} (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    uuid CHAR(36) NOT NULL UNIQUE,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+);
+
+-- migrate:down
+DROP TABLE IF EXISTS {table_name};
+"#
+        )
     } else if is_create {
         format!(
             r#"-- migration: {slug}
@@ -107,23 +129,7 @@ pub(crate) fn build_migrator(root: &Path) -> syathir_orm::Migrator {
 }
 
 pub(crate) fn redact_database_url(url: &str) -> String {
-    if let Some(scheme_idx) = url.find("://") {
-        let after_scheme = &url[scheme_idx + 3..];
-        let authority_end = after_scheme
-            .find(['/', '?', '#'])
-            .unwrap_or(after_scheme.len());
-        let authority = &after_scheme[..authority_end];
-        if let Some(at_idx) = authority.rfind('@') {
-            return format!(
-                "{}://***@{}",
-                &url[..scheme_idx],
-                &after_scheme[at_idx + 1..]
-            );
-        }
-    } else if url.contains('@') {
-        return "***".to_string();
-    }
-    url.to_string()
+    syathir_orm::redact_database_url(url)
 }
 
 pub(crate) async fn migrate_cmd(path: PathBuf) -> Result<()> {
@@ -224,16 +230,10 @@ pub(crate) fn schema_check_cmd(schema_path: &Path, project_root: &Path) -> Resul
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn generate_cmd(
     schema_path: &Path,
     project_root: &Path,
-    dialect: &str,
-    inertia: bool,
-    api_only: bool,
-    modular: bool,
-    flutter: bool,
-    stubs: Option<PathBuf>,
+    opts: &schema::GeneratorOptions,
 ) -> Result<()> {
     let root = project_root
         .canonicalize()
@@ -247,26 +247,18 @@ pub(crate) fn generate_cmd(
     };
 
     println!(
-        "Compiling schema: {} [dialect: {dialect}]",
-        schema_file.display()
+        "Compiling schema: {} [dialect: {}]",
+        schema_file.display(),
+        opts.dialect
     );
-    let opts = schema::GeneratorOptions {
-        dialect: dialect.to_string(),
-        inertia: inertia && !api_only,
-        factories: true,
-        api_only,
-        modular,
-        flutter,
-        stubs_dir: stubs,
-    };
-    let files = schema::generate_from_schema(&schema_file, &root, &opts)?;
+    let files = schema::generate_from_schema(&schema_file, &root, opts)?;
     println!("Generated {} artifact(s):", files.len());
     for f in &files {
         let display = f.strip_prefix(&root).unwrap_or(f);
         println!("  + {}", display.display());
     }
     println!("\nDone! Your models, validation DTOs, resources, factories, and SQL migrations are in sync.");
-    if modular {
+    if opts.modular {
         if let Ok(ir) = schema::check_schema(&schema_file) {
             for model in &ir.models {
                 let slug = to_snake(&model.name);
@@ -282,7 +274,7 @@ pub(crate) fn generate_cmd(
     }
     if opts.inertia {
         println!("  ✓ Generated Inertia frontend pages in resources/js/Pages/ and TypeScript types in resources/js/types/");
-    } else if api_only {
+    } else if opts.api_only {
         println!("  ✓ Headless API mode: generated backend models, migrations, DTOs, resources, and controllers.");
     }
     if opts.flutter || schema::is_flutter_project(&root) {
@@ -406,14 +398,32 @@ pub(crate) fn schema_ts_cmd(
     let root = project_root
         .canonicalize()
         .unwrap_or_else(|_| project_root.to_path_buf());
-    let input_file = resolve_in_root(&root, input);
-    let spec = if input_file.extension().and_then(|e| e.to_str()) == Some("json") {
-        let text = fs::read_to_string(&input_file)
-            .with_context(|| format!("reading {}", input_file.display()))?;
-        serde_json::from_str(&text)?
-    } else {
-        schema::export_openapi_spec(&input_file, title, version)?
-    };
+    let raw_input = input.to_string_lossy();
+    let spec: serde_json::Value =
+        if raw_input.starts_with("http://") || raw_input.starts_with("https://") {
+            let url = raw_input.to_string();
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(async move {
+                let resp = reqwest::get(&url)
+                    .await
+                    .with_context(|| format!("fetching OpenAPI spec from {url}"))?;
+                if !resp.status().is_success() {
+                    bail!("OpenAPI endpoint {url} returned HTTP {}", resp.status());
+                }
+                resp.json::<serde_json::Value>()
+                    .await
+                    .with_context(|| format!("parsing OpenAPI JSON from {url}"))
+            })?
+        } else {
+            let input_file = resolve_in_root(&root, input);
+            if input_file.extension().and_then(|e| e.to_str()) == Some("json") {
+                let text = fs::read_to_string(&input_file)
+                    .with_context(|| format!("reading {}", input_file.display()))?;
+                serde_json::from_str(&text)?
+            } else {
+                schema::export_openapi_spec(&input_file, title, version)?
+            }
+        };
     let ts = schema::codegen::openapi_ts::generate_ts_from_openapi(&spec);
     let target = if output.is_relative() { root.join(output) } else { output.to_path_buf() };
     if let Some(parent) = target.parent() {

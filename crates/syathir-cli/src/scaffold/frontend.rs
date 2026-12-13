@@ -52,6 +52,7 @@ createInertiaApp({
 });
 "#,
         )?;
+        super::ui_kit::write_svelte_kit(&res_js)?;
 
         fs::write(
             res_pages.join("Welcome.svelte"),
@@ -290,7 +291,7 @@ createInertiaApp({
 });
 "#;
         fs::write(res_js.join("app.tsx"), react_app_entry)?;
-        fs::write(res_js.join("app.js"), react_app_entry)?;
+        super::ui_kit::write_react_kit(&res_js)?;
 
         fs::write(
             res_pages.join("Welcome.tsx"),

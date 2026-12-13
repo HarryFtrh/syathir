@@ -10,6 +10,20 @@ use crate::row_ext::RowExt;
 
 pub trait IntoParam {
     fn into_param(self) -> Value;
+
+    /// Null [`Value`] matching this type's SQL representation for `Option<Self>::None`.
+    fn null_param() -> Value {
+        Value::String(None)
+    }
+}
+
+impl<T: IntoParam> IntoParam for Option<T> {
+    fn into_param(self) -> Value {
+        match self {
+            Some(v) => v.into_param(),
+            None => T::null_param(),
+        }
+    }
 }
 
 impl IntoParam for Value {
@@ -32,16 +46,6 @@ impl IntoParam for &String {
         Value::String(Some(Box::new(self.clone())))
     }
 }
-impl IntoParam for Option<String> {
-    fn into_param(self) -> Value {
-        Value::String(self.map(Box::new))
-    }
-}
-impl IntoParam for Option<&str> {
-    fn into_param(self) -> Value {
-        Value::String(self.map(|s| Box::new(s.to_owned())))
-    }
-}
 impl IntoParam for uuid::Uuid {
     fn into_param(self) -> Value {
         Value::String(Some(Box::new(self.to_string())))
@@ -52,74 +56,60 @@ impl IntoParam for &uuid::Uuid {
         Value::String(Some(Box::new(self.to_string())))
     }
 }
-impl IntoParam for Option<uuid::Uuid> {
-    fn into_param(self) -> Value {
-        Value::String(self.map(|u| Box::new(u.to_string())))
-    }
-}
 impl IntoParam for i64 {
     fn into_param(self) -> Value {
         Value::BigInt(Some(self))
     }
-}
-impl IntoParam for Option<i64> {
-    fn into_param(self) -> Value {
-        Value::BigInt(self)
+    fn null_param() -> Value {
+        Value::BigInt(None)
     }
 }
 impl IntoParam for i32 {
     fn into_param(self) -> Value {
         Value::Int(Some(self))
     }
-}
-impl IntoParam for Option<i32> {
-    fn into_param(self) -> Value {
-        Value::Int(self)
+    fn null_param() -> Value {
+        Value::Int(None)
     }
 }
 impl IntoParam for i16 {
     fn into_param(self) -> Value {
         Value::SmallInt(Some(self))
     }
+    fn null_param() -> Value {
+        Value::SmallInt(None)
+    }
 }
 impl IntoParam for usize {
     fn into_param(self) -> Value {
         Value::BigInt(Some(self as i64))
+    }
+    fn null_param() -> Value {
+        Value::BigInt(None)
     }
 }
 impl IntoParam for f64 {
     fn into_param(self) -> Value {
         Value::Double(Some(self))
     }
-}
-impl IntoParam for Option<f64> {
-    fn into_param(self) -> Value {
-        Value::Double(self)
+    fn null_param() -> Value {
+        Value::Double(None)
     }
 }
 impl IntoParam for f32 {
     fn into_param(self) -> Value {
         Value::Float(Some(self))
     }
+    fn null_param() -> Value {
+        Value::Float(None)
+    }
 }
 impl IntoParam for bool {
     fn into_param(self) -> Value {
         Value::Bool(Some(self))
     }
-}
-impl IntoParam for Option<bool> {
-    fn into_param(self) -> Value {
-        Value::Bool(self)
-    }
-}
-impl IntoParam for Option<i16> {
-    fn into_param(self) -> Value {
-        Value::SmallInt(self)
-    }
-}
-impl IntoParam for Option<f32> {
-    fn into_param(self) -> Value {
-        Value::Float(self)
+    fn null_param() -> Value {
+        Value::Bool(None)
     }
 }
 impl IntoParam for serde_json::Value {
@@ -127,49 +117,36 @@ impl IntoParam for serde_json::Value {
         Value::String(Some(Box::new(self.to_string())))
     }
 }
-impl IntoParam for Option<serde_json::Value> {
-    fn into_param(self) -> Value {
-        Value::String(self.map(|v| Box::new(v.to_string())))
-    }
-}
 impl IntoParam for Vec<u8> {
     fn into_param(self) -> Value {
         Value::Bytes(Some(Box::new(self)))
     }
-}
-impl IntoParam for Option<Vec<u8>> {
-    fn into_param(self) -> Value {
-        Value::Bytes(self.map(Box::new))
+    fn null_param() -> Value {
+        Value::Bytes(None)
     }
 }
 impl IntoParam for chrono::DateTime<chrono::Utc> {
     fn into_param(self) -> Value {
         Value::DateTime(Some(self))
     }
-}
-impl IntoParam for Option<chrono::DateTime<chrono::Utc>> {
-    fn into_param(self) -> Value {
-        Value::DateTime(self)
+    fn null_param() -> Value {
+        Value::DateTime(None)
     }
 }
 impl IntoParam for chrono::NaiveDate {
     fn into_param(self) -> Value {
         Value::NaiveDate(Some(self))
     }
-}
-impl IntoParam for Option<chrono::NaiveDate> {
-    fn into_param(self) -> Value {
-        Value::NaiveDate(self)
+    fn null_param() -> Value {
+        Value::NaiveDate(None)
     }
 }
 impl IntoParam for chrono::NaiveDateTime {
     fn into_param(self) -> Value {
         Value::NaiveDateTime(Some(self))
     }
-}
-impl IntoParam for Option<chrono::NaiveDateTime> {
-    fn into_param(self) -> Value {
-        Value::NaiveDateTime(self)
+    fn null_param() -> Value {
+        Value::NaiveDateTime(None)
     }
 }
 

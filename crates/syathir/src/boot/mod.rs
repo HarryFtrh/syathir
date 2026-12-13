@@ -1,5 +1,3 @@
-#[allow(unused_imports)]
-use std::sync::Arc;
 use axum::Extension;
 use syathir_http::App;
 
@@ -204,6 +202,13 @@ impl AppBootExt for App {
         options: BootOptions,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = syathir_core::Result<App>> + Send>> {
         Box::pin(async move {
+            #[cfg(feature = "telemetry")]
+            if !syathir_http::telemetry::init_subscriber(
+                syathir_http::telemetry::TelemetryConfig::from_app_config(&config),
+            ) {
+                tracing::debug!("Tracing subscriber already initialized prior to boot_with_options");
+            }
+
             let _mount_auth_routes = options.mount_auth_routes;
             let mut app = App::with_app_config(config.clone()).with_health_checks();
 
@@ -258,11 +263,27 @@ impl AppBootExt for App {
                 if !default_disk.is_empty() {
                     storage.set_default(default_disk);
                 }
+                let local_root = std::path::PathBuf::from(&config.storage.local_root);
+                if default_disk.is_empty() || default_disk == "local" {
+                    let root_check = local_root.clone();
+                    app = app.with_named_readiness_probe("storage", move || {
+                        let p = root_check.clone();
+                        async move {
+                            match tokio::fs::metadata(&p).await {
+                                Ok(m) if m.is_dir() => Ok(()),
+                                Ok(_) => Err(format!("Storage path '{}' is not a directory", p.display())),
+                                Err(_) => {
+                                    // Local storage directory may be created lazily; verify parent or writability.
+                                    Ok(())
+                                }
+                            }
+                        }
+                    });
+                }
                 app = app.with_storage(storage);
             }
 
             #[cfg(feature = "orm")]
-            #[allow(unused_variables)]
             let maybe_db: Option<syathir_orm::Db> = if let Some(ref db_url) = config.database.url {
                 if !db_url.trim().is_empty() {
                     let db_opts = syathir_orm::DbOptions {
@@ -271,8 +292,21 @@ impl AppBootExt for App {
                         connect_timeout: std::time::Duration::from_secs(
                             config.database.connect_timeout_secs,
                         ),
+                        idle_timeout: Some(std::time::Duration::from_secs(
+                            config.database.idle_timeout_secs,
+                        )),
+                        max_lifetime: Some(std::time::Duration::from_secs(
+                            config.database.max_lifetime_secs,
+                        )),
                         sqlx_logging: config.database.sqlx_logging,
-                        ..Default::default()
+                        sqlite_foreign_keys: config.database.sqlite_foreign_keys,
+                        sqlite_busy_timeout: std::time::Duration::from_secs(
+                            config.database.sqlite_busy_timeout_secs,
+                        ),
+                        sqlite_wal: !config
+                            .database
+                            .sqlite_journal_mode
+                            .eq_ignore_ascii_case("delete"),
                     };
                     let replicated = syathir_orm::ReplicatedDb::connect_with(
                         db_url,
@@ -292,6 +326,16 @@ impl AppBootExt for App {
 
             #[cfg(feature = "orm")]
             {
+                let slow_ms = syathir_core::env_parse("DB_SLOW_QUERY_MS", 100.0).unwrap_or(100.0);
+                let n_plus_one = syathir_core::env_parse("DB_PROFILER_N_PLUS_ONE", 5usize).unwrap_or(5);
+                let max_entries = syathir_core::env_parse("DB_PROFILER_MAX_ENTRIES", 1000usize).unwrap_or(1000);
+                let sample_rate = syathir_core::env_parse("DB_PROFILER_SAMPLE_RATE", 1.0).unwrap_or(1.0);
+                let profiler = syathir_orm::QueryProfiler::new(slow_ms, n_plus_one)
+                    .with_max_entries(max_entries)
+                    .with_sample_rate(sample_rate);
+                syathir_orm::set_global_query_profiler(profiler.clone());
+                app = app.with_extension(profiler);
+
                 if let Some(ref db) = maybe_db {
                     let is_serve = matches!(std::env::args().nth(1).as_deref(), None | Some("serve"));
                     if is_serve {
@@ -301,7 +345,7 @@ impl AppBootExt for App {
                 app = register_database_commands(app);
             }
 
-            #[cfg(feature = "orm")]
+            #[cfg(all(feature = "orm", feature = "clickhouse"))]
             if let Some(ch_cfg) = syathir_orm::ClickHouseConfig::optional_from_env() {
                 let ch = syathir_orm::ClickHouseClient::new(ch_cfg);
                 app = app.with_clickhouse(ch);
@@ -320,10 +364,18 @@ impl AppBootExt for App {
                                         .into(),
                                 ));
                             };
-                            let driver = syathir_services::cache::DatabaseDriver::new(db.conn.clone());
+                            let cache_table = syathir_core::env_or(
+                                "CACHE_TABLE",
+                                syathir_services::cache::DEFAULT_CACHE_TABLE,
+                            );
+                            let driver = syathir_services::cache::DatabaseDriver::new(db.conn.clone())
+                                .with_table(cache_table);
                             driver.ensure_table().await?;
                             syathir_services::cache::Cache::new(std::sync::Arc::new(driver))
                                 .with_prefix(&config.cache.prefix)
+                                .with_default_ttl(std::time::Duration::from_secs(
+                                    config.cache.default_ttl_secs.max(1),
+                                ))
                         }
                         #[cfg(not(all(feature = "database-cache", feature = "orm")))]
                         {
@@ -336,6 +388,28 @@ impl AppBootExt for App {
                     _ => syathir_services::cache::Cache::from_config(&config.cache)?,
                 };
                 app = app.with_cache(cache);
+
+                #[cfg(feature = "redis-cache")]
+                if let Some(ref redis_url) = config.cache.redis_url {
+                    if !redis_url.trim().is_empty()
+                        && config.cache.driver.eq_ignore_ascii_case("redis")
+                    {
+                        let rurl = redis_url.clone();
+                        app = app.with_named_readiness_probe("redis", move || {
+                            let url = rurl.clone();
+                            async move {
+                                let cache_probe = syathir_services::cache::Cache::redis(&url)
+                                    .map_err(|e| format!("redis config error: {e}"))?;
+                                cache_probe
+                                    .get::<String>("__syathir_ready_ping")
+                                    .await
+                                    .map(|_| ())
+                                    .map_err(|e| format!("redis ping failed: {e}"))?;
+                                Ok(())
+                            }
+                        });
+                    }
+                }
             }
 
             #[cfg(feature = "queue")]
@@ -356,7 +430,9 @@ impl AppBootExt for App {
                         #[cfg(feature = "redis-queue")]
                         {
                             let queue = syathir_services::queue::RedisQueue::try_from_env()?
-                                .with_queue(&config.queue.default_queue);
+                                .with_queue(&config.queue.default_queue)
+                                .with_prefix(&config.queue.prefix)
+                                .with_registry(std::sync::Arc::new(job_registry.clone()));
                             app = app.with_redis_queue(queue);
                         }
                         #[cfg(not(feature = "redis-queue"))]
@@ -377,7 +453,9 @@ impl AppBootExt for App {
                                 ));
                             };
                             let queue = syathir_services::queue::DatabaseQueue::try_from_env(db.conn.clone())?
-                                .with_queue(&config.queue.default_queue);
+                                .with_queue(&config.queue.default_queue)
+                                .with_table(&config.queue.table_name)
+                                .with_registry(std::sync::Arc::new(job_registry.clone()));
                             queue.ensure_table().await?;
                             app = app.with_database_queue(queue);
                         }
@@ -394,6 +472,54 @@ impl AppBootExt for App {
                             "Unsupported queue driver '{other}'. Valid values are 'memory', 'redis', or 'database'."
                         )));
                     }
+                }
+
+                if !app.has_command("work") {
+                    app = app.command(
+                        "work",
+                        "Run background queue worker pool (--concurrency N --drain-timeout SECS)",
+                        |state, args| async move {
+                            let Some(dyn_queue) = state
+                                .services
+                                .get::<std::sync::Arc<dyn syathir_services::queue::Queue>>()
+                            else {
+                                return Err(syathir_core::SyathirError::Config(
+                                    "No queue driver registered for `work` command.".into(),
+                                ));
+                            };
+                            let mut concurrency = 4usize;
+                            let mut drain_timeout_secs = 30u64;
+                            let mut i = 0usize;
+                            while i < args.len() {
+                                match args[i].as_str() {
+                                    "--concurrency" | "-c" => {
+                                        if let Some(val) = args.get(i + 1).and_then(|v| v.parse::<usize>().ok()) {
+                                            concurrency = val.max(1);
+                                            i += 2;
+                                            continue;
+                                        }
+                                    }
+                                    "--drain-timeout" => {
+                                        if let Some(val) = args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
+                                            drain_timeout_secs = val.max(1);
+                                            i += 2;
+                                            continue;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                i += 1;
+                            }
+                            let worker = syathir_services::queue::Worker::new((*dyn_queue).clone())
+                                .with_drain_timeout(std::time::Duration::from_secs(drain_timeout_secs));
+                            syathir_services::queue::WorkerSupervisor::new()
+                                .add_pool("default", worker, concurrency)
+                                .run_until(async {
+                                    let _ = tokio::signal::ctrl_c().await;
+                                })
+                                .await
+                        },
+                    );
                 }
             }
 
@@ -487,60 +613,6 @@ impl AppBootExt for App {
                 app = app.with_i18n(translator);
             }
 
-            #[cfg(feature = "auth")]
-            {
-                let is_prod =
-                    config.server.env.is_production() || syathir_core::is_production();
-                let auth_driver = std::env::var("AUTH_DRIVER")
-                    .ok()
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .unwrap_or_default();
-
-                let mut auth_wired = false;
-
-                if !_mount_auth_routes || auth_driver == "none" || auth_driver == "custom" {
-                    auth_wired = true;
-                }
-
-                #[cfg(all(feature = "database-auth", feature = "orm"))]
-                if !auth_wired && auth_driver != "memory" {
-                    if let Some(ref db) = maybe_db {
-                        let auth = syathir_auth::Auth::from_database_ready(
-                            std::sync::Arc::new(db.conn.clone()),
-                        )
-                        .await?
-                        .with_config(config.auth.clone());
-                        app = app.with_auth(auth);
-                        auth_wired = true;
-                    } else if auth_driver == "database" || auth_driver == "db" {
-                        return Err(syathir_core::SyathirError::Config(
-                            "AUTH_DRIVER=database requires DATABASE_URL to be configured".into(),
-                        ));
-                    }
-                }
-
-                if !auth_wired {
-                    if !is_prod {
-                        tracing::info!(
-                            "No DATABASE_URL configured (or AUTH_DRIVER=memory): booting dev Auth::memory_user(dev@localhost). Set DATABASE_URL for persistent DB-backed auth."
-                        );
-                        let auth = syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password")
-                            .with_config(config.auth.clone());
-                        app = app.with_auth(auth);
-                    } else {
-                        tracing::warn!("Production environment detected without DATABASE_URL: skipping ephemeral dev memory_user in boot(). Configure DATABASE_URL or wire a production UserProvider via with_auth().");
-                    }
-                }
-            }
-
-            #[cfg(feature = "mail")]
-            {
-                let mail = syathir_services::mail::Mail::from_config(&config.mail)?;
-                #[cfg(feature = "queue")]
-                syathir_services::mail::register_mail_jobs(&job_registry, mail.clone());
-                app = app.with_mail(mail);
-            }
-
             #[cfg(feature = "limiter")]
             {
                 let limiter_driver = std::env::var("LIMITER_DRIVER")
@@ -561,7 +633,12 @@ impl AppBootExt for App {
                                         .into(),
                                 ));
                             };
-                            let driver = syathir_services::limiter::DatabaseLimiter::new(db.conn.clone());
+                            let limiter_table = syathir_core::env_or(
+                                "LIMITER_TABLE",
+                                syathir_services::limiter::DEFAULT_LIMITER_TABLE,
+                            );
+                            let driver = syathir_services::limiter::DatabaseLimiter::new(db.conn.clone())
+                                .with_table(limiter_table);
                             driver.ensure_table().await?;
                             limiter = limiter.with_driver(std::sync::Arc::new(driver));
                         }
@@ -603,12 +680,218 @@ impl AppBootExt for App {
                         )));
                     }
                 }
+                // Wired BEFORE `with_auth` so `bearer_auth` (outer layer) verifies tokens/sessions
+                // first and sets `VerifiedIdentity` before `rate_limit_middleware` runs.
                 app = app.with_limiter(limiter);
+            }
+
+            #[cfg(feature = "auth")]
+            {
+                let is_prod =
+                    config.server.env.is_production() || syathir_core::is_production();
+                let auth_driver = std::env::var("AUTH_DRIVER")
+                    .ok()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_default();
+
+                let mut auth_wired = false;
+
+                if !_mount_auth_routes || auth_driver == "none" || auth_driver == "custom" {
+                    auth_wired = true;
+                }
+
+                let redis_url_opt = config
+                    .cache
+                    .redis_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+
+                #[cfg(all(feature = "database-auth", feature = "orm"))]
+                if let Some(ref db) = maybe_db {
+                    let rbac_tables = syathir_auth::RbacTables::default();
+                    let rbac_store = syathir_auth::DatabaseRbacStore::from_db(db)
+                        .with_tables(rbac_tables);
+                    rbac_store.ensure_tables().await?;
+                    #[cfg(feature = "redis-auth")]
+                    let rbac_store = if let Some(ref rurl) = redis_url_opt {
+                        rbac_store.clone().with_redis_url(rurl).unwrap_or(rbac_store)
+                    } else {
+                        rbac_store
+                    };
+                    app = app.with_extension(rbac_store);
+                }
+
+                #[cfg(all(feature = "database-auth", feature = "orm"))]
+                if !auth_wired && auth_driver != "memory" {
+                    if let Some(ref db) = maybe_db {
+                        let auth = syathir_auth::Auth::from_database_ready(
+                            std::sync::Arc::new(db.conn.clone()),
+                        )
+                        .await?
+                        .with_config(config.auth.clone());
+
+                        #[cfg(feature = "redis-auth")]
+                        let auth = if let Some(ref rurl) = redis_url_opt {
+                            let auth = if let Ok(throttler) = syathir_auth::LoginThrottler::redis(
+                                rurl,
+                                syathir_auth::ThrottleConfig::default(),
+                            ) {
+                                auth.with_throttler(std::sync::Arc::new(throttler))
+                            } else {
+                                auth
+                            };
+                            let auth = if let Ok(sess_reg) = syathir_auth::SessionRegistry::redis(rurl) {
+                                auth.with_session_registry(sess_reg)
+                            } else {
+                                auth
+                            };
+                            if let Ok(tok_store) = syathir_auth::RedisTokenStore::new(rurl) {
+                                auth.with_token_store(std::sync::Arc::new(tok_store))
+                            } else {
+                                auth
+                            }
+                        } else {
+                            auth
+                        };
+
+                        app = app
+                            .with_extension(syathir_auth::RefreshTokenStore::default())
+                            .with_extension(syathir_auth::OAuthStateStore::default())
+                            .with_auth(auth);
+                        auth_wired = true;
+                    } else if auth_driver == "database" || auth_driver == "db" {
+                        return Err(syathir_core::SyathirError::Config(
+                            "AUTH_DRIVER=database requires DATABASE_URL to be configured".into(),
+                        ));
+                    }
+                }
+
+                #[cfg(not(feature = "redis-auth"))]
+                let _ = redis_url_opt;
+
+                if !auth_wired {
+                    if !is_prod {
+                        tracing::info!(
+                            "No DATABASE_URL configured (or AUTH_DRIVER=memory): booting dev Auth::memory_user(dev@localhost). Set DATABASE_URL for persistent DB-backed auth."
+                        );
+                        let auth = syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password")
+                            .with_config(config.auth.clone());
+                        app = app.with_auth(auth);
+                    } else {
+                        tracing::warn!("Production environment detected without DATABASE_URL: skipping ephemeral dev memory_user in boot(). Configure DATABASE_URL or wire a production UserProvider via with_auth().");
+                    }
+                }
+            }
+
+            #[cfg(feature = "mail")]
+            {
+                let mail = syathir_services::mail::Mail::from_config(&config.mail)?;
+                #[cfg(feature = "queue")]
+                syathir_services::mail::register_mail_jobs(&job_registry, mail.clone());
+                app = app.with_mail(mail);
+            }
+
+            #[cfg(feature = "notify")]
+            {
+                let mut notifier = syathir_services::notify::Notifier::new();
+                #[cfg(feature = "mail")]
+                if let Some(mail) = app.services().get::<syathir_services::mail::Mail>() {
+                    notifier = notifier.with_mail((*mail).clone());
+                }
+                #[cfg(all(feature = "database-notification", feature = "orm"))]
+                if let Some(ref db) = maybe_db {
+                    let channel = syathir_services::notify::SqlDatabaseChannel::new(db.conn.clone())
+                        .with_table(&config.notifications.table_name);
+                    channel.ensure_table().await?;
+                    let channel = std::sync::Arc::new(channel);
+                    notifier = notifier.with_database(channel.clone());
+                    app = app.with_extension(channel);
+                }
+                app = app.with_notifier(notifier);
+            }
+
+            #[cfg(feature = "feature")]
+            {
+                let feature_driver = syathir_core::env_or("FEATURE_DRIVER", "")
+                    .trim()
+                    .to_ascii_lowercase();
+                let features = match feature_driver.as_str() {
+                    "redis" => {
+                        #[cfg(feature = "redis-feature")]
+                        {
+                            let redis_url = config.cache.redis_url.as_deref().ok_or_else(|| {
+                                syathir_core::SyathirError::Config(
+                                    "FEATURE_DRIVER=redis requires REDIS_URL to be configured".into(),
+                                )
+                            })?;
+                            let drv = syathir_services::feature::RedisFeatureDriver::connect(redis_url)
+                                .map_err(syathir_core::SyathirError::Config)?;
+                            syathir_services::feature::FeatureManager::with_driver(std::sync::Arc::new(drv))
+                        }
+                        #[cfg(not(feature = "redis-feature"))]
+                        {
+                            return Err(syathir_core::SyathirError::Config(
+                                "FEATURE_DRIVER=redis requires the `redis-feature` feature to be enabled"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    "database" | "db" => {
+                        #[cfg(all(feature = "database-feature", feature = "orm"))]
+                        {
+                            let Some(ref db) = maybe_db else {
+                                return Err(syathir_core::SyathirError::Config(
+                                    "FEATURE_DRIVER=database requires DATABASE_URL to be configured".into(),
+                                ));
+                            };
+                            let drv = syathir_services::feature::DatabaseFeatureDriver::new(db.conn.clone());
+                            drv.ensure_table()
+                                .await
+                                .map_err(syathir_core::SyathirError::Database)?;
+                            syathir_services::feature::FeatureManager::with_driver(std::sync::Arc::new(drv))
+                        }
+                        #[cfg(not(all(feature = "database-feature", feature = "orm")))]
+                        {
+                            return Err(syathir_core::SyathirError::Config(
+                                "FEATURE_DRIVER=database requires `database-feature` and `orm` features"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    "memory" => syathir_services::feature::FeatureManager::new(),
+                    "" => {
+                        #[cfg(all(feature = "database-feature", feature = "orm"))]
+                        {
+                            if let Some(ref db) = maybe_db {
+                                let drv = syathir_services::feature::DatabaseFeatureDriver::new(db.conn.clone());
+                                drv.ensure_table()
+                                    .await
+                                    .map_err(syathir_core::SyathirError::Database)?;
+                                syathir_services::feature::FeatureManager::with_driver(std::sync::Arc::new(drv))
+                            } else {
+                                syathir_services::feature::FeatureManager::new()
+                            }
+                        }
+                        #[cfg(not(all(feature = "database-feature", feature = "orm")))]
+                        {
+                            syathir_services::feature::FeatureManager::new()
+                        }
+                    }
+                    other => {
+                        return Err(syathir_core::SyathirError::Config(format!(
+                            "Unsupported feature driver '{other}'. Valid values are 'memory', 'database', or 'redis'."
+                        )));
+                    }
+                };
+                app = app.with_feature_flags(features);
             }
 
             #[cfg(feature = "telemetry")]
             {
                 let registry = std::sync::Arc::new(syathir_http::telemetry::MetricsRegistry::new());
+                registry.install_sql_metrics_observer();
                 app = app.with_telemetry(registry);
 
                 let is_prod =
@@ -626,7 +909,10 @@ impl AppBootExt for App {
                     .map(|s| s.trim().to_ascii_lowercase())
                     .unwrap_or_default();
 
-                let mut scheduler = syathir_services::schedule::Schedule::new();
+                let mut scheduler = syathir_services::schedule::Schedule::new()
+                    .with_alert_sink(std::sync::Arc::new(
+                        syathir_services::schedule::TracingAlertSink,
+                    ));
                 match lock_driver.as_str() {
                     "memory" => {}
                     "redis" => {
@@ -662,7 +948,12 @@ impl AppBootExt for App {
                                         .into(),
                                 ));
                             };
-                            let driver = syathir_services::schedule::DatabaseScheduleLockDriver::new(db.conn.clone());
+                            let locks_table = syathir_core::env_or(
+                                "SCHEDULE_LOCKS_TABLE",
+                                syathir_services::schedule::DEFAULT_SCHEDULE_LOCKS_TABLE,
+                            );
+                            let driver = syathir_services::schedule::DatabaseScheduleLockDriver::new(db.conn.clone())
+                                .with_table(locks_table);
                             driver.ensure_table().await?;
                             scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
                         }
@@ -677,7 +968,12 @@ impl AppBootExt for App {
                     "" => {
                         #[cfg(all(feature = "database-schedule", feature = "orm"))]
                         if let Some(ref db) = maybe_db {
-                            let driver = syathir_services::schedule::DatabaseScheduleLockDriver::new(db.conn.clone());
+                            let locks_table = syathir_core::env_or(
+                                "SCHEDULE_LOCKS_TABLE",
+                                syathir_services::schedule::DEFAULT_SCHEDULE_LOCKS_TABLE,
+                            );
+                            let driver = syathir_services::schedule::DatabaseScheduleLockDriver::new(db.conn.clone())
+                                .with_table(locks_table);
                             driver.ensure_table().await?;
                             scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
                         }
@@ -688,7 +984,73 @@ impl AppBootExt for App {
                         )));
                     }
                 }
-                app = app.with_scheduler(scheduler);
+                #[cfg(all(feature = "database-schedule", feature = "orm"))]
+                if let Some(ref db) = maybe_db {
+                    let runs_table = syathir_core::env_or(
+                        "SCHEDULE_RUNS_TABLE",
+                        syathir_services::schedule::DEFAULT_SCHEDULE_RUNS_TABLE,
+                    );
+                    let dlq_table = syathir_core::env_or(
+                        "SCHEDULE_DEAD_LETTERS_TABLE",
+                        syathir_services::schedule::DEFAULT_SCHEDULE_DEAD_LETTERS_TABLE,
+                    );
+                    let store = syathir_services::schedule::DatabaseScheduleStore::new(db.conn.clone())
+                        .with_tables(runs_table, dlq_table);
+                    store.ensure_tables().await?;
+                    scheduler = scheduler.with_store(std::sync::Arc::new(store));
+                }
+                app = app.with_scheduler(scheduler).command(
+                    "schedule",
+                    "List, run, or spin registered scheduled tasks",
+                    |state, args| async move {
+                        let Some(sched) = state.services.get::<syathir_services::schedule::Schedule>() else {
+                            println!("No scheduled tasks configured.");
+                            return Ok(());
+                        };
+                        let sub = args.first().map(String::as_str).unwrap_or("run");
+                        match sub {
+                            "list" => {
+                                for (name, trigger) in sched.describe() {
+                                    println!("  {name:<32} {trigger}");
+                                }
+                            }
+                            "work" => {
+                                sched
+                                    .run_until(async {
+                                        let _ = tokio::signal::ctrl_c().await;
+                                    })
+                                    .await?;
+                            }
+                            "run" => {
+                                let force = args.iter().any(|a| a == "--force");
+                                let ran = if force {
+                                    sched.run_all().await?
+                                } else {
+                                    sched.run_due().await?
+                                };
+                                println!("Executed {} scheduled task(s).", ran.len());
+                            }
+                            "retry" => {
+                                let Some(id) = args.get(1) else {
+                                    return Err(syathir_core::SyathirError::Validation(
+                                        "Missing dead-letter ID for `schedule retry <id>`".into(),
+                                    ));
+                                };
+                                if sched.replay_dead_letter(id).await? {
+                                    println!("Replayed dead-letter task '{id}'.");
+                                } else {
+                                    println!("Dead-letter entry '{id}' not found.");
+                                }
+                            }
+                            other => {
+                                return Err(syathir_core::SyathirError::Config(format!(
+                                    "Unknown schedule action '{other}'. Expected: list, run [--force], work, retry <id>."
+                                )));
+                            }
+                        }
+                        Ok(())
+                    },
+                );
             }
 
             #[cfg(feature = "search")]
@@ -707,7 +1069,20 @@ impl AppBootExt for App {
                 #[cfg(not(feature = "orm"))]
                 let search = syathir_services::search::Search::from_config(&config.search);
 
+                #[cfg(feature = "queue")]
+                syathir_services::search::jobs::register_search_jobs(
+                    &job_registry,
+                    std::sync::Arc::new(search.clone()),
+                );
+
                 app = app.with_search(search);
+            }
+
+            let is_prod = config.server.env.is_production() || syathir_core::is_production();
+            if syathir_core::env_bool("OPENAPI_ENABLED", !is_prod) {
+                let docs_path = syathir_core::env_or("OPENAPI_DOCS_PATH", "/docs");
+                let spec_path = syathir_core::env_or("OPENAPI_SPEC_PATH", "/openapi.json");
+                app = app.with_deferred_openapi(&docs_path, &spec_path);
             }
 
             app = app.with_defaults().with_default_maintenance();

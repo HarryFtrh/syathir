@@ -152,16 +152,6 @@ impl Job for JobChain {
     }
 }
 
-#[async_trait]
-pub trait UniqueJob: Job {
-
-    fn unique_id(&self) -> String;
-
-    fn unique_for_secs(&self) -> u64 {
-        60
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

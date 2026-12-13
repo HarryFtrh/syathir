@@ -115,11 +115,17 @@ where
     type Rejection = Response;
 
     async fn from_request(req: Request, _state: &S) -> std::result::Result<Self, Self::Rejection> {
-        let bytes = axum::body::to_bytes(req.into_body(), 10 * 1024 * 1024)
+        let default_limit = syathir_core::SecurityConfig::default()
+            .body_limit_bytes
+            .max(1024);
+        let max_bytes = syathir_core::env_parse("NDJSON_MAX_BYTES", default_limit)
+            .unwrap_or(default_limit)
+            .max(1024);
+        let bytes = axum::body::to_bytes(req.into_body(), max_bytes)
             .await
             .map_err(|e| {
                 let body = json!({
-                    "type": "https://syathir.dev/problems/payload-too-large",
+                    "type": syathir_core::problem_type_uri("payload-too-large"),
                     "title": "Payload Read Error",
                     "status": 400,
                     "detail": format!("Failed to read request body: {e}")
@@ -134,7 +140,7 @@ where
 
         let text = std::str::from_utf8(&bytes).map_err(|e| {
             let body = json!({
-                "type": "https://syathir.dev/problems/bad-request",
+                "type": syathir_core::problem_type_uri("bad-request"),
                 "title": "Invalid UTF-8",
                 "status": 400,
                 "detail": format!("Request body is not valid UTF-8: {e}")
@@ -157,7 +163,7 @@ where
                 Ok(item) => items.push(item),
                 Err(e) => {
                     let body = json!({
-                        "type": "https://syathir.dev/problems/validation",
+                        "type": syathir_core::problem_type_uri("validation"),
                         "title": "Invalid NDJSON Line",
                         "status": 422,
                         "detail": format!("Failed to parse line {}: {e}", line_num + 1),

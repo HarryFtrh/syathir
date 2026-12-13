@@ -6,7 +6,7 @@ use syathir::Record;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Record)]
 #[table("{{ TableName }}")]
-pub struct {{ ModelName }} {
+{{ ExtraModelAttrs }}pub struct {{ ModelName }} {
 {{ ModelFields }}
 }
 

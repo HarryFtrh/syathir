@@ -46,11 +46,18 @@ impl Argon2Hasher {
 
 pub const MAX_PASSWORD_LEN: usize = 1024;
 
+pub fn max_password_len() -> usize {
+    syathir_core::env_parse("AUTH_MAX_PASSWORD_LEN", MAX_PASSWORD_LEN)
+        .unwrap_or(MAX_PASSWORD_LEN)
+        .max(1)
+}
+
 impl Hasher for Argon2Hasher {
     fn hash(&self, password: &str) -> Result<String> {
-        if password.len() > MAX_PASSWORD_LEN {
+        let max_len = max_password_len();
+        if password.len() > max_len {
             return Err(SyathirError::Validation(format!(
-                "Password exceeds maximum allowed length of {MAX_PASSWORD_LEN} bytes"
+                "Password exceeds maximum allowed length of {max_len} bytes"
             )));
         }
         let argon2 = Argon2::new(
@@ -66,7 +73,7 @@ impl Hasher for Argon2Hasher {
     }
 
     fn verify(&self, hash_or_plain: &str, password: &str) -> bool {
-        if password.len() > MAX_PASSWORD_LEN {
+        if password.len() > max_password_len() {
             return false;
         }
         if hash_or_plain.starts_with("$argon2") {
@@ -101,9 +108,10 @@ pub fn verify_password(hash_or_plain: &str, password: &str) -> bool {
 }
 
 pub async fn hash_password_async(password: String) -> Result<String> {
-    if password.len() > MAX_PASSWORD_LEN {
+    let max_len = max_password_len();
+    if password.len() > max_len {
         return Err(SyathirError::Validation(format!(
-            "Password exceeds maximum allowed length of {MAX_PASSWORD_LEN} bytes"
+            "Password exceeds maximum allowed length of {max_len} bytes"
         )));
     }
     tokio::task::spawn_blocking(move || hash_password(&password))
@@ -112,7 +120,7 @@ pub async fn hash_password_async(password: String) -> Result<String> {
 }
 
 pub async fn verify_password_async(hash_or_plain: String, password: String) -> bool {
-    if password.len() > MAX_PASSWORD_LEN {
+    if password.len() > max_password_len() {
         return false;
     }
     tokio::task::spawn_blocking(move || verify_password(&hash_or_plain, &password))

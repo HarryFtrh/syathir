@@ -7,7 +7,7 @@ fn test_new_app_creates_all_bins() {
         .unwrap()
         .as_nanos();
     let temp_dir = std::env::temp_dir().join(format!("syathir_test_{nanos}"));
-    let res = new_app("sample-app", &temp_dir, "svelte", "pingora");
+    let res = new_app("sample-app", &temp_dir, "svelte");
 
     assert!(res.is_ok(), "new_app failed: {:?}", res.err());
 
@@ -34,7 +34,7 @@ fn test_new_app_creates_all_bins() {
     assert!(!app_dir.join("deploy").exists());
     assert!(!app_dir.join("Dockerfile").exists());
 
-    let api_res = new_app("api-app", &temp_dir, "api", "pingora");
+    let api_res = new_app("api-app", &temp_dir, "api");
     assert!(api_res.is_ok(), "new_app api failed: {:?}", api_res.err());
     let api_dir = temp_dir.join("api_app");
     assert!(api_dir.join("src/main.rs").exists());
@@ -42,7 +42,7 @@ fn test_new_app_creates_all_bins() {
     assert!(!api_dir.join("package.json").exists());
     assert!(!api_dir.join("public").exists());
 
-    let vue_res = new_app("vue-app", &temp_dir, "vue", "caddy");
+    let vue_res = new_app("vue-app", &temp_dir, "vue");
     assert!(vue_res.is_ok(), "new_app vue failed: {:?}", vue_res.err());
     let vue_dir = temp_dir.join("vue_app");
     assert!(vue_dir.join("resources/js/Pages/Welcome.vue").exists());
@@ -52,12 +52,15 @@ fn test_new_app_creates_all_bins() {
     generate_cmd(
         &vue_dir.join("schema.syathir"),
         &vue_dir,
-        "sqlite",
-        false,
-        false,
-        true,
-        false,
-        None,
+        &schema::GeneratorOptions {
+            dialect: "sqlite".to_string(),
+            inertia: false,
+            factories: true,
+            api_only: false,
+            modular: true,
+            flutter: false,
+            stubs_dir: None,
+        },
     )
     .expect("modular schema generate should succeed");
     assert!(vue_dir.join("src/modules/enums.rs").exists());
@@ -69,7 +72,7 @@ fn test_new_app_creates_all_bins() {
     assert!(!vue_dir.join("src/resources").exists());
     assert!(!vue_dir.join("src/factories").exists());
 
-    let react_res = new_app("react-app", &temp_dir, "react", "pingora");
+    let react_res = new_app("react-app", &temp_dir, "react");
     assert!(
         react_res.is_ok(),
         "new_app react failed: {:?}",
@@ -109,58 +112,88 @@ fn test_new_app_creates_all_bins() {
 fn test_queue_cli_commands_parsing() {
     use clap::Parser;
 
-    let cli = Cli::try_parse_from(["syathir", "queue:stats", "--queue", "emails"]).unwrap();
+    let cli = Cli::try_parse_from(["syathir", "queue", "stats", "--queue", "emails"]).unwrap();
     match cli.command {
-        Commands::QueueLegacy(cmd) => match *cmd {
-            QueueLegacyCommands::QueueStats { queue, .. } => assert_eq!(queue, "emails"),
-            _ => panic!("Expected QueueStats command"),
+        Commands::Queue { action } => match *action {
+            QueueCmd::Stats { queue, .. } => assert_eq!(queue, "emails"),
+            _ => panic!("Expected QueueCmd::Stats"),
         },
-        _ => panic!("Expected QueueStats command"),
+        _ => panic!("Expected Queue command"),
     }
 
-    let cli = Cli::try_parse_from(["syathir", "queue:failed", "--limit", "25"]).unwrap();
+    let cli = Cli::try_parse_from(["syathir", "queue", "failed", "--limit", "25"]).unwrap();
     match cli.command {
-        Commands::QueueLegacy(cmd) => match *cmd {
-            QueueLegacyCommands::QueueFailed { limit, queue, .. } => {
+        Commands::Queue { action } => match *action {
+            QueueCmd::Failed { limit, queue, .. } => {
                 assert_eq!(limit, 25);
                 assert_eq!(queue, "default");
             }
-            _ => panic!("Expected QueueFailed command"),
+            _ => panic!("Expected QueueCmd::Failed"),
         },
-        _ => panic!("Expected QueueFailed command"),
+        _ => panic!("Expected Queue command"),
     }
 
-    let cli = Cli::try_parse_from(["syathir", "queue:retry", "job-999"]).unwrap();
+    let cli = Cli::try_parse_from(["syathir", "queue", "retry", "job-999"]).unwrap();
     match cli.command {
-        Commands::QueueLegacy(cmd) => match *cmd {
-            QueueLegacyCommands::QueueRetry { id, queue, .. } => {
+        Commands::Queue { action } => match *action {
+            QueueCmd::Retry { id, queue, .. } => {
                 assert_eq!(id, "job-999");
                 assert_eq!(queue, "default");
             }
-            _ => panic!("Expected QueueRetry command"),
+            _ => panic!("Expected QueueCmd::Retry"),
         },
-        _ => panic!("Expected QueueRetry command"),
+        _ => panic!("Expected Queue command"),
     }
 
-    let cli = Cli::try_parse_from(["syathir", "queue:retry", "all", "--queue", "orders"]).unwrap();
+    let cli = Cli::try_parse_from(["syathir", "queue", "retry", "all", "--queue", "orders"]).unwrap();
     match cli.command {
-        Commands::QueueLegacy(cmd) => match *cmd {
-            QueueLegacyCommands::QueueRetry { id, queue, .. } => {
+        Commands::Queue { action } => match *action {
+            QueueCmd::Retry { id, queue, .. } => {
                 assert_eq!(id, "all");
                 assert_eq!(queue, "orders");
             }
-            _ => panic!("Expected QueueRetry command"),
+            _ => panic!("Expected QueueCmd::Retry"),
         },
-        _ => panic!("Expected QueueRetry command"),
+        _ => panic!("Expected Queue command"),
     }
 
-    let cli = Cli::try_parse_from(["syathir", "queue:flush", "--queue", "notifications"]).unwrap();
+    let cli = Cli::try_parse_from(["syathir", "queue", "flush", "--queue", "notifications"]).unwrap();
     match cli.command {
-        Commands::QueueLegacy(cmd) => match *cmd {
-            QueueLegacyCommands::QueueFlush { queue, .. } => assert_eq!(queue, "notifications"),
-            _ => panic!("Expected QueueFlush command"),
+        Commands::Queue { action } => match *action {
+            QueueCmd::Flush { queue, .. } => assert_eq!(queue, "notifications"),
+            _ => panic!("Expected QueueCmd::Flush"),
         },
-        _ => panic!("Expected QueueFlush command"),
+        _ => panic!("Expected Queue command"),
+    }
+
+    let cli = Cli::try_parse_from([
+        "syathir",
+        "schedule",
+        "history",
+        "--task",
+        "sync_orders",
+        "--limit",
+        "15",
+    ])
+    .unwrap();
+    match cli.command {
+        Commands::Schedule { action, .. } => match action {
+            ScheduleCmd::History { task, limit } => {
+                assert_eq!(task.as_deref(), Some("sync_orders"));
+                assert_eq!(limit, 15);
+            }
+            _ => panic!("Expected Schedule History subcommand"),
+        },
+        _ => panic!("Expected Schedule command"),
+    }
+
+    let cli = Cli::try_parse_from(["syathir", "schedule", "failed", "--limit", "20"]).unwrap();
+    match cli.command {
+        Commands::Schedule { action, .. } => match action {
+            ScheduleCmd::Failed { limit } => assert_eq!(limit, 20),
+            _ => panic!("Expected Schedule Failed subcommand"),
+        },
+        _ => panic!("Expected Schedule command"),
     }
 
     let cli = Cli::try_parse_from(["syathir", "db:wipe", "--force"]).unwrap();
@@ -175,40 +208,40 @@ fn test_queue_cli_commands_parsing() {
         _ => panic!("Expected DbFixtures command"),
     }
 
-    let cli = Cli::try_parse_from(["syathir", "queue:pause"]).unwrap();
+    let cli = Cli::try_parse_from(["syathir", "queue", "pause"]).unwrap();
     assert!(matches!(
         cli.command,
-        Commands::QueueLegacy(cmd) if matches!(*cmd, QueueLegacyCommands::QueuePause { .. })
+        Commands::Queue { action } if matches!(*action, QueueCmd::Pause { .. })
     ));
 
-    let cli = Cli::try_parse_from(["syathir", "queue:resume"]).unwrap();
+    let cli = Cli::try_parse_from(["syathir", "queue", "resume"]).unwrap();
     assert!(matches!(
         cli.command,
-        Commands::QueueLegacy(cmd) if matches!(*cmd, QueueLegacyCommands::QueueResume { .. })
+        Commands::Queue { action } if matches!(*action, QueueCmd::Resume { .. })
     ));
 
-    let cli = Cli::try_parse_from(["syathir", "queue:monitor", "--max", "250", "--max-failed", "25"]).unwrap();
+    let cli = Cli::try_parse_from(["syathir", "queue", "monitor", "--max", "250", "--max-failed", "25"]).unwrap();
     match cli.command {
-        Commands::QueueLegacy(cmd) => match *cmd {
-            QueueLegacyCommands::QueueMonitor { max, max_failed, .. } => {
+        Commands::Queue { action } => match *action {
+            QueueCmd::Monitor { max, max_failed, .. } => {
                 assert_eq!(max, 250);
                 assert_eq!(max_failed, 25);
             }
-            _ => panic!("Expected QueueMonitor command"),
+            _ => panic!("Expected QueueCmd::Monitor"),
         },
-        _ => panic!("Expected QueueMonitor command"),
+        _ => panic!("Expected Queue command"),
     }
 
-    let cli = Cli::try_parse_from(["syathir", "queue:prune", "--days", "14", "--queue", "emails"]).unwrap();
+    let cli = Cli::try_parse_from(["syathir", "queue", "prune", "--days", "14", "--queue", "emails"]).unwrap();
     match cli.command {
-        Commands::QueueLegacy(cmd) => match *cmd {
-            QueueLegacyCommands::QueuePrune { days, queue, .. } => {
+        Commands::Queue { action } => match *action {
+            QueueCmd::Prune { days, queue, .. } => {
                 assert_eq!(days, 14);
                 assert_eq!(queue, "emails");
             }
-            _ => panic!("Expected QueuePrune command"),
+            _ => panic!("Expected QueueCmd::Prune"),
         },
-        _ => panic!("Expected QueuePrune command"),
+        _ => panic!("Expected Queue command"),
     }
 }
 
@@ -385,7 +418,7 @@ fn test_kiri_cli_commands_parsing() {
 }
 
 #[test]
-fn test_make_migration_modular_postgres_autodetect() {
+fn test_add_migration_modular_postgres_autodetect() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join(".env"),
@@ -408,7 +441,7 @@ fn test_make_migration_modular_postgres_autodetect() {
 #[test]
 fn test_new_api_app_has_no_inertia_or_postcss_junk() {
     let dir = tempfile::tempdir().unwrap();
-    scaffold::new_app("clean_api_app", dir.path(), "api", "none").unwrap();
+    scaffold::new_app("clean_api_app", dir.path(), "api").unwrap();
     let app_dir = dir.path().join("clean_api_app");
 
     assert!(app_dir.join("Cargo.toml").exists());
@@ -497,26 +530,118 @@ fn test_space_separated_native_cli_subcommands() {
 fn test_add_module_vertical_slice_standard_api_and_inertia() {
     let dir = tempfile::tempdir().unwrap();
 
-    scaffold::new_app("api_mod_app", dir.path(), "api", "none").unwrap();
+    scaffold::new_app("api_mod_app", dir.path(), "api").unwrap();
     let api_root = dir.path().join("api_mod_app");
     add_module("Sales", &api_root).unwrap();
     assert!(api_root.join("src/modules/sales/mod.rs").exists());
     assert!(api_root.join("src/modules/sales/api.rs").exists());
-    assert!(api_root.join("src/modules/sales/model.rs").exists());
-    assert!(api_root.join("src/modules/sales/handlers.rs").exists());
+    assert!(api_root.join("src/modules/sales/models.rs").exists());
+    assert!(api_root.join("src/modules/sales/repositories.rs").exists());
+    assert!(api_root.join("src/modules/sales/controllers.rs").exists());
+    assert!(api_root.join("src/modules/sales/requests.rs").exists());
+    assert!(api_root.join("src/modules/sales/resources.rs").exists());
     assert!(!api_root.join("src/modules/sales/pages").exists());
     let api_mod_rs = fs::read_to_string(api_root.join("src/modules/sales/mod.rs")).unwrap();
     assert!(api_mod_rs.contains("define_module!"));
     assert!(api_mod_rs.contains("pub mod api;"));
+    assert!(api_mod_rs.contains("mod models;"));
+    assert!(api_mod_rs.contains("mod repositories;"));
+    assert!(api_mod_rs.contains("mod controllers;"));
+    assert!(!api_mod_rs.contains("pub mod models;"));
+    assert!(!api_mod_rs.contains("pub mod repositories;"));
+    assert!(!api_mod_rs.contains("pub mod controllers;"));
 
-    scaffold::new_app("vue_mod_app", dir.path(), "vue", "none").unwrap();
+    // Adding domain items routes them into separate layer sub-folders and promotes `<layer>.rs` -> `<layer>/mod.rs`
+    add_model("Sales/Customer", &api_root).unwrap();
+    add_repository("Sales/Customer", &api_root).unwrap();
+    add_controller("Sales/Customer", &api_root).unwrap();
+    add_request("Sales/StoreCustomer", &api_root).unwrap();
+    add_resource("Sales/Customer", &api_root).unwrap();
+
+    assert!(!api_root.join("src/modules/sales/models.rs").exists());
+    assert!(!api_root.join("src/modules/sales/repositories.rs").exists());
+    assert!(!api_root.join("src/modules/sales/controllers.rs").exists());
+    assert!(!api_root.join("src/modules/sales/requests.rs").exists());
+    assert!(!api_root.join("src/modules/sales/resources.rs").exists());
+    assert!(api_root.join("src/modules/sales/models/customer.rs").exists());
+    assert!(api_root.join("src/modules/sales/repositories/customer_repository.rs").exists());
+    assert!(api_root.join("src/modules/sales/controllers/customer.rs").exists());
+    assert!(api_root.join("src/modules/sales/requests/store_customer_request.rs").exists());
+    assert!(api_root.join("src/modules/sales/resources/customer_resource.rs").exists());
+
+    let sales_models_mod =
+        fs::read_to_string(api_root.join("src/modules/sales/models/mod.rs")).unwrap();
+    assert!(sales_models_mod.contains("pub struct SalesSummary"));
+    assert!(sales_models_mod.contains("pub mod customer;"));
+
+    // Non-modular flat mode stays under `src/models/`
+    add_model("Standalone", &api_root).unwrap();
+    assert!(api_root.join("src/models/standalone.rs").exists());
+
+    scaffold::new_app("vue_mod_app", dir.path(), "vue").unwrap();
     let vue_root = dir.path().join("vue_mod_app");
     add_module("Billing", &vue_root).unwrap();
     assert!(vue_root.join("src/modules/billing/mod.rs").exists());
     assert!(vue_root.join("src/modules/billing/api.rs").exists());
-    assert!(vue_root.join("src/modules/billing/model.rs").exists());
-    assert!(vue_root.join("src/modules/billing/handlers.rs").exists());
+    assert!(vue_root.join("src/modules/billing/models.rs").exists());
+    assert!(vue_root.join("src/modules/billing/repositories.rs").exists());
+    assert!(vue_root.join("src/modules/billing/controllers.rs").exists());
+    assert!(vue_root.join("src/modules/billing/requests.rs").exists());
+    assert!(vue_root.join("src/modules/billing/resources.rs").exists());
     assert!(vue_root.join("src/modules/billing/pages/Index.vue").exists());
     let vue_entry = fs::read_to_string(vue_root.join("resources/js/app.js")).unwrap();
     assert!(vue_entry.contains("../../src/modules/*/pages/**/*.vue"));
+}
+
+#[test]
+fn test_add_generators_emit_scaffold_compatible_imports() {
+    let dir = tempfile::tempdir().unwrap();
+    scaffold::new_app("gen_app", dir.path(), "api").unwrap();
+    let root = dir.path().join("gen_app");
+
+    add_command("SyncBilling", &root).unwrap();
+    add_contract("BillingGateway", &root).unwrap();
+    add_channel("PushNotify", &root).unwrap();
+    add_middleware("AuditTrace", &root).unwrap();
+    add_job("ProcessInvoice", &root).unwrap();
+    add_policy("Invoice", &root).unwrap();
+
+    let cmd = fs::read_to_string(root.join("src/commands/sync_billing.rs")).unwrap();
+    assert!(cmd.contains("use syathir::core::Result;"));
+    assert!(!cmd.contains("syathir_core::") && !cmd.contains("clap::"));
+
+    let contract = fs::read_to_string(root.join("src/contracts/billing_gateway.rs")).unwrap();
+    assert!(contract.contains("use syathir::ServiceContract;"));
+    assert!(contract.contains("use syathir::core::Result;"));
+    assert!(!contract.contains("syathir::contracts::") && !contract.contains("syathir_core::"));
+
+    let channel = fs::read_to_string(root.join("src/channels/push_notify.rs")).unwrap();
+    assert!(channel.contains("use syathir::tracing;"));
+    assert!(channel.contains("use syathir::core::Result;"));
+    assert!(!channel.contains("syathir_core::"));
+
+    let mw = fs::read_to_string(root.join("src/http/middleware/audit_trace.rs")).unwrap();
+    assert!(mw.contains("use syathir::http::{Next, Request, Response};"));
+
+    let job = fs::read_to_string(root.join("src/jobs/process_invoice.rs")).unwrap();
+    assert!(job.contains("use syathir::tracing;"));
+
+    let policy = fs::read_to_string(root.join("src/policies/invoice_policy.rs")).unwrap();
+    assert!(policy.contains("use syathir::auth::{Authorizable, User};"));
+}
+
+#[test]
+fn test_api_scaffold_includes_macros_and_split_module_rewrites_path() {
+    let dir = tempfile::tempdir().unwrap();
+    scaffold::new_app("lean_api", dir.path(), "api").unwrap();
+    let root = dir.path().join("lean_api");
+    let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(cargo_toml.contains("\"macros\""));
+
+    add_module("Billing", &root).unwrap();
+    split_module("Billing", &root).unwrap();
+    let svc_toml = fs::read_to_string(root.join("services/billing/Cargo.toml")).unwrap();
+    assert!(svc_toml.contains("\"macros\""));
+    let split_md = fs::read_to_string(root.join("services/billing/SPLIT.md")).unwrap();
+    assert!(!split_md.contains("Uncomment `.module("));
 }

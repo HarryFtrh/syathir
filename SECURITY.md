@@ -7,7 +7,8 @@
 
 | Version | Supported |
 | :--- | :---: |
-| `2.3.x` | Yes |
+| `2.5.x` | Yes |
+| `2.3.x` | No |
 
 ## Reporting a Vulnerability
 
@@ -29,7 +30,7 @@ Syathir enforces strict compile-time and runtime protections out of the box:
 1. **100% Memory-Safe Workspace (`#![forbid(unsafe_code)]`)**
    - Every single one of Syathir's 8 crates enforces `unsafe_code = "forbid"` at the workspace lint level and crate root. Zero raw pointer dereferences or manual `unsafe` blocks exist in framework code.
 2. **Pre-Auth Payload Limits & Bomb Mitigation**
-   - `App` enforces `axum::extract::DefaultBodyLimit` (default 2 MiB, configurable via `with_body_limit` / `HTTP_BODY_LIMIT_BYTES`) prior to JSON parsing or authentication handlers, preventing memory exhaustion and pre-auth decompression/JSON bombs.
+   - `App` enforces `axum::extract::DefaultBodyLimit` (default 10 MiB, configurable via `with_body_limit` / `APP_BODY_LIMIT_BYTES`) prior to JSON parsing or authentication handlers, preventing memory exhaustion and pre-auth decompression/JSON bombs.
 3. **SSRF DNS-Pinning & Redirect Protection**
    - Outbound HTTP clients (`HttpClient`, `HttpWebhookChannel`, `OAuth`) resolve and pin DNS via `syathir_core::proxy::resolve_safe_host`, blocking private/loopback/link-local IPs, `%`-encoded host bypasses, DNS rebinding, and unsafe redirects.
 4. **Constant-Time Cryptographic Verification**

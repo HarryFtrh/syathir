@@ -4,7 +4,7 @@ use super::super::ir::{Enum, Field, Model, ResolvedType};
 use super::super::stubs::StubManager;
 use super::sql::to_snake_plural;
 
-pub fn generate_enum_rs(enum_def: &Enum) -> String {
+pub fn render_enum_block(enum_def: &Enum) -> String {
     let name = &enum_def.name;
     let variants = enum_def
         .variants
@@ -12,16 +12,71 @@ pub fn generate_enum_rs(enum_def: &Enum) -> String {
         .map(|v| format!("    {v},"))
         .collect::<Vec<_>>()
         .join("\n");
+    let as_str_arms = enum_def
+        .variants
+        .iter()
+        .map(|v| format!("            Self::{v} => \"{v}\","))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let from_str_arms = enum_def
+        .variants
+        .iter()
+        .map(|v| format!("            \"{v}\" => Ok(Self::{v}),"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    format!(
+        r#"#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum {name} {{
+{variants}
+}}
+
+impl {name} {{
+    pub const fn as_str(&self) -> &'static str {{
+        match self {{
+{as_str_arms}
+        }}
+    }}
+}}
+
+impl std::str::FromStr for {name} {{
+    type Err = syathir::core::SyathirError;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {{
+        match s {{
+{from_str_arms}
+            other => Err(syathir::core::SyathirError::Validation(format!(
+                "Invalid {name} variant `{{other}}`"
+            ))),
+        }}
+    }}
+}}
+
+impl syathir::orm::FromRowValue for {name} {{
+    fn from_row_col(row: &syathir::orm::Row, col: &str) -> syathir::core::Result<Self> {{
+        let s = <String as syathir::orm::FromRowValue>::from_row_col(row, col)?;
+        s.parse()
+    }}
+}}
+
+impl syathir::orm::IntoParam for {name} {{
+    fn into_param(self) -> syathir::orm::Value {{
+        syathir::orm::Value::String(Some(Box::new(self.as_str().to_string())))
+    }}
+}}"#
+    )
+}
+
+pub fn generate_enum_rs(enum_def: &Enum) -> String {
+    let name = &enum_def.name;
+    let body = render_enum_block(enum_def);
 
     format!(
         r#"//! `{name}` enum generated from `schema.syathir`.
 
 use serde::{{Deserialize, Serialize}};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum {name} {{
-{variants}
-}}
+{body}
 "#
     )
 }
@@ -30,17 +85,44 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
     let name = &model.name;
     let mut fields = Vec::new();
 
+    let has_soft_deletes = model.fields.iter().any(|f| f.name == "deleted_at");
+    let has_created_at = model.fields.iter().any(|f| f.name == "created_at");
+    let has_updated_at = model.fields.iter().any(|f| f.name == "updated_at");
+    let mut extra_model_attrs = String::new();
+    if has_soft_deletes {
+        extra_model_attrs.push_str("#[soft_delete]\n");
+    }
+    match (has_created_at, has_updated_at) {
+        (true, true) => extra_model_attrs.push_str("#[timestamps]\n"),
+        (true, false) => extra_model_attrs.push_str("#[timestamps(updated = \"\")]\n"),
+        (false, true) => extra_model_attrs.push_str("#[timestamps(created = \"\")]\n"),
+        (false, false) => {}
+    }
+
     let (primary_field, primary_type, pk_is_copy) = resolve_primary_key(model, modular);
     for f in &model.fields {
         let rust_type = field_to_rust_type(f, modular);
+        let mut attrs = Vec::new();
         if f.name == primary_field {
             if f.is_autoincrement {
-                fields.push(format!("    #[pk]\n    pub {}: {},", f.name, rust_type));
+                attrs.push("    #[pk]".to_string());
             } else {
-                fields.push(format!("    #[pk(manual)]\n    pub {}: {},", f.name, rust_type));
+                attrs.push("    #[pk(manual)]".to_string());
             }
-        } else {
+        }
+        if let Some(ref scope_name) = f.scope {
+            attrs.push(format!("    #[scope(\"{scope_name}\")]"));
+        }
+        if f.name == "created_at" || f.name == "deleted_at" {
+            attrs.push("    #[skip_insert]".to_string());
+            attrs.push("    #[skip_update]".to_string());
+        } else if f.name == "updated_at" {
+            attrs.push("    #[skip_insert]".to_string());
+        }
+        if attrs.is_empty() {
             fields.push(format!("    pub {}: {},", f.name, rust_type));
+        } else {
+            fields.push(format!("{}\n    pub {}: {},", attrs.join("\n"), f.name, rust_type));
         }
     }
 
@@ -80,6 +162,13 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
                 } else {
                     format!("crate::models::{target_mod}::{target}")
                 };
+                let lookup_expr = if f.optional {
+                    format!(
+                        "        match &self.{fk_field} {{\n            Some(id) => store.find(id).await,\n            None => Ok(None),\n        }}"
+                    )
+                } else {
+                    format!("        store.find(&self.{fk_field}).await")
+                };
                 relations.push(format!(
                     r#"    /// Belongs-to relation to [`{target}`] via `{fk_field}` foreign key.
     pub fn {rel_fn}_id(&self) -> {fk_type} {{
@@ -87,7 +176,7 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
     }}
 
     pub async fn {rel_fn}(&self, store: &syathir::orm::MemoryStore<{target_type}>) -> syathir::core::Result<Option<{target_type}>> {{
-        store.find(&self.{fk_field}).await
+{lookup_expr}
     }}"#
                 ));
             }
@@ -104,6 +193,7 @@ pub fn generate_model_rs(model: &Model, manager: &StubManager, modular: bool) ->
     let mut vars = HashMap::new();
     vars.insert("ModelName", name.clone());
     vars.insert("TableName", to_snake_plural(name));
+    vars.insert("ExtraModelAttrs", extra_model_attrs);
     vars.insert("ModelFields", fields_str);
     vars.insert("PrimaryKeyField", primary_field_expr.clone());
     vars.insert("PkField", primary_field_expr);
@@ -175,25 +265,33 @@ fn build_request_fields_and_statics(
 
     for f in &model.fields {
 
-        if f.is_primary
+        let skip_pk = f.is_primary
+            && (is_update || f.is_autoincrement || matches!(f.field_type, ResolvedType::Uuid));
+        if skip_pk
             || f.name == "created_at"
             || f.name == "updated_at"
             || f.name == "deleted_at"
             || f.scope.is_some()
-            || f.name == "tenant_id"
-            || f.name == "location_id"
         {
             continue;
         }
 
         if let Some(ref pat) = f.regex_pattern {
+            let fn_name = if is_update {
+                format!("validate_re_update_{}", f.name)
+            } else {
+                format!("validate_re_{}", f.name)
+            };
             let static_name = if is_update {
                 format!("RE_UPDATE_{}", f.name.to_ascii_uppercase())
             } else {
                 format!("RE_{}", f.name.to_ascii_uppercase())
             };
             regex_statics.push(format!(
-                "static {static_name}: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new({pat:?}).expect(\"valid regex\"));"
+                r#"fn {fn_name}(value: &str) -> std::result::Result<(), syathir::validation::ValidationError> {{
+    static {static_name}: std::sync::OnceLock<Option<syathir::validation::Regex>> = std::sync::OnceLock::new();
+    syathir::validation::validate_regex_once(value, &{static_name}, {pat:?}, "regex")
+}}"#
             ));
         }
 
@@ -267,19 +365,18 @@ pub fn generate_resource_rs(model: &Model, manager: &StubManager, modular: bool)
     StubManager::render(&stub, &vars)
 }
 
-pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: bool) -> String {
+pub fn generate_repository_rs(model: &Model, manager: &StubManager, modular: bool) -> String {
     let name = &model.name;
-    let ctrl_name = format!("{name}Controller");
-    let res_name = format!("{name}Resource");
+    let repo_name = format!("{name}Repository");
     let model_module = to_snake(name);
-    let table_name = to_snake_plural(name);
+    let (primary_field, primary_type, _) = resolve_primary_key(model, modular);
+    let pk_const = primary_field.to_ascii_uppercase();
 
-    let (model_import, create_import, update_import, resource_import) = if modular {
+    let (model_import, create_import, update_import) = if modular {
         (
             format!("use super::models::{name};"),
             format!("use super::requests::Create{name}Request;"),
             format!("use super::requests::Update{name}Request;"),
-            format!("use super::resources::{res_name};"),
         )
     } else {
         (
@@ -290,335 +387,139 @@ pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: boo
             format!(
                 "use crate::http::requests::update_{model_module}_request::Update{name}Request;"
             ),
-            format!("use crate::resources::{res_name};"),
         )
     };
 
-    let (primary_field, primary_type, _) = resolve_primary_key(model, modular);
-    let has_soft_deletes = model.fields.iter().any(|f| f.name == "deleted_at");
-
-    let mut select_cols: Vec<String> = Vec::new();
-    let mut row_to_json_lines: Vec<String> = Vec::new();
-    let mut insert_lines: Vec<String> = Vec::new();
-    let mut update_lines: Vec<String> = Vec::new();
+    let mut insert_lines = Vec::new();
+    let mut update_lines = Vec::new();
 
     for f in &model.fields {
         let col = &f.name;
-        let is_hidden = matches!(
-            col.as_str(),
-            "deleted_at" | "password" | "password_hash" | "remember_token"
-        );
-
-        if !is_hidden {
-            select_cols.push(col.clone());
-            let getter = match &f.field_type {
-                ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt => {
-                    format!(
-                        r#"        if let Ok(v) = row.try_get::<Option<i64>>("", "{col}") {{ map.insert("{col}".to_string(), serde_json::json!(v)); }}"#
-                    )
-                }
-                ResolvedType::Decimal(_) | ResolvedType::Double => {
-                    format!(
-                        r#"        if let Ok(v) = row.try_get::<Option<f64>>("", "{col}") {{ map.insert("{col}".to_string(), serde_json::json!(v)); }}"#
-                    )
-                }
-                ResolvedType::Boolean => {
-                    format!(
-                        r#"        if let Ok(v) = row.try_get::<Option<bool>>("", "{col}").or_else(|_| row.try_get::<Option<i64>>("", "{col}").map(|o| o.map(|n| n != 0))) {{ map.insert("{col}".to_string(), serde_json::json!(v)); }}"#
-                    )
-                }
-                ResolvedType::Json => {
-                    format!(
-                        r#"        if let Ok(v) = row.try_get::<Option<serde_json::Value>>("", "{col}") {{ map.insert("{col}".to_string(), v.unwrap_or(serde_json::Value::Null)); }}"#
-                    )
-                }
-                _ => {
-                    format!(
-                        r#"        if let Ok(v) = row.try_get::<Option<String>>("", "{col}") {{ map.insert("{col}".to_string(), serde_json::json!(v)); }}"#
-                    )
-                }
-            };
-            row_to_json_lines.push(getter);
-        }
-
-        if f.is_primary || col == "created_at" || col == "updated_at" || col == "deleted_at" {
+        let col_upper = col.to_ascii_uppercase();
+        if f.is_primary {
+            if !f.is_autoincrement && matches!(f.field_type, ResolvedType::Uuid) {
+                insert_lines.push(format!(
+                    "        fields.push(({name}::COL_{col_upper}, syathir::orm::Uuid::new_v4().into_param()));"
+                ));
+            } else if !f.is_autoincrement {
+                insert_lines.push(format!(
+                    "        fields.push(({name}::COL_{col_upper}, payload.{col}.into_param()));"
+                ));
+            }
             continue;
         }
-        if f.scope.is_some() || col == "tenant_id" || col == "location_id" {
-            insert_lines.push(format!(
-                r#"        cols.push("{col}"); values.push(Value::from(scope_{col}_val.clone()));"#
-            ));
+        if col == "created_at"
+            || col == "updated_at"
+            || col == "deleted_at"
+            || f.scope.is_some()
+        {
             continue;
         }
 
         let is_password = matches!(col.as_str(), "password" | "password_hash");
-        let is_enum = matches!(&f.field_type, ResolvedType::Enum { .. });
-
         if is_password {
             if f.optional {
                 insert_lines.push(format!(
-                    r#"        if let Some(raw_pw) = payload.{col} {{ let hashed = syathir::auth::hash_password(&raw_pw).map_err(|e| ApiError::internal(e.to_string()))?; cols.push("{col}"); values.push(Value::from(hashed)); }}"#
+                    r#"        if let Some(raw_pw) = payload.{col} {{
+            let hashed = syathir::auth::hash_password(&raw_pw).map_err(|e| SyathirError::Internal(e.to_string()))?;
+            fields.push(({name}::COL_{col_upper}, hashed.into_param()));
+        }}"#
                 ));
             } else {
                 insert_lines.push(format!(
-                    r#"        let hashed_{col} = syathir::auth::hash_password(&payload.{col}).map_err(|e| ApiError::internal(e.to_string()))?; cols.push("{col}"); values.push(Value::from(hashed_{col}));"#
+                    r#"        let hashed_{col} = syathir::auth::hash_password(&payload.{col}).map_err(|e| SyathirError::Internal(e.to_string()))?;
+        fields.push(({name}::COL_{col_upper}, hashed_{col}.into_param()));"#
                 ));
             }
-        } else if is_enum {
-            if f.optional {
-                insert_lines.push(format!(
-                    r#"        if let Some(v) = payload.{col} {{ let s = serde_json::to_value(&v).ok().and_then(|j| j.as_str().map(str::to_string)).unwrap_or_else(|| format!("{{v:?}}")); cols.push("{col}"); values.push(Value::from(s)); }}"#
-                ));
-            } else {
-                insert_lines.push(format!(
-                    r#"        let enum_{col} = serde_json::to_value(&payload.{col}).ok().and_then(|j| j.as_str().map(str::to_string)).unwrap_or_else(|| format!("{{:?}}", payload.{col})); cols.push("{col}"); values.push(Value::from(enum_{col}));"#
-                ));
-            }
-        } else if matches!(&f.field_type, ResolvedType::DateTime) {
-            if f.optional {
-                insert_lines.push(format!(
-                    r#"        if let Some(v) = payload.{col} {{ cols.push("{col}"); values.push(Value::from(v.to_rfc3339())); }}"#
-                ));
-            } else {
-                insert_lines.push(format!(
-                    r#"        cols.push("{col}"); values.push(Value::from(payload.{col}.to_rfc3339()));"#
-                ));
-            }
-        } else if matches!(&f.field_type, ResolvedType::Uuid) {
-            if f.optional {
-                insert_lines.push(format!(
-                    r#"        if let Some(v) = payload.{col} {{ cols.push("{col}"); values.push(Value::from(v.to_string())); }}"#
-                ));
-            } else {
-                insert_lines.push(format!(
-                    r#"        cols.push("{col}"); values.push(Value::from(payload.{col}.to_string()));"#
-                ));
-            }
-        } else if f.optional {
-            insert_lines.push(format!(
-                r#"        if let Some(v) = payload.{col} {{ cols.push("{col}"); values.push(Value::from(v)); }}"#
+            update_lines.push(format!(
+                r#"        if let Some(raw_pw) = payload.{col} {{
+            let hashed = syathir::auth::hash_password(&raw_pw).map_err(|e| SyathirError::Internal(e.to_string()))?;
+            fields.push(({name}::COL_{col_upper}, hashed.into_param()));
+        }}"#
             ));
         } else {
-            insert_lines.push(format!(
-                r#"        cols.push("{col}"); values.push(Value::from(payload.{col}));"#
-            ));
-        }
-
-        if is_password {
+            if f.optional {
+                insert_lines.push(format!(
+                    "        if let Some(v) = payload.{col} {{ fields.push(({name}::COL_{col_upper}, v.into_param())); }}"
+                ));
+            } else {
+                insert_lines.push(format!(
+                    "        fields.push(({name}::COL_{col_upper}, payload.{col}.into_param()));"
+                ));
+            }
             update_lines.push(format!(
-                r#"        if let Some(raw_pw) = payload.{col} {{ let hashed = syathir::auth::hash_password(&raw_pw).map_err(|e| ApiError::internal(e.to_string()))?; let ph = Self::placeholder(backend, values.len() + 1); sets.push(format!("{col} = {{ph}}")); values.push(Value::from(hashed)); }}"#
-            ));
-        } else if is_enum {
-            update_lines.push(format!(
-                r#"        if let Some(v) = payload.{col} {{ let s = serde_json::to_value(&v).ok().and_then(|j| j.as_str().map(str::to_string)).unwrap_or_else(|| format!("{{v:?}}")); let ph = Self::placeholder(backend, values.len() + 1); sets.push(format!("{col} = {{ph}}")); values.push(Value::from(s)); }}"#
-            ));
-        } else if matches!(&f.field_type, ResolvedType::DateTime) {
-            update_lines.push(format!(
-                r#"        if let Some(v) = payload.{col} {{ let ph = Self::placeholder(backend, values.len() + 1); sets.push(format!("{col} = {{ph}}")); values.push(Value::from(v.to_rfc3339())); }}"#
-            ));
-        } else if matches!(&f.field_type, ResolvedType::Uuid) {
-            update_lines.push(format!(
-                r#"        if let Some(v) = payload.{col} {{ let ph = Self::placeholder(backend, values.len() + 1); sets.push(format!("{col} = {{ph}}")); values.push(Value::from(v.to_string())); }}"#
-            ));
-        } else {
-            update_lines.push(format!(
-                r#"        if let Some(v) = payload.{col} {{ let ph = Self::placeholder(backend, values.len() + 1); sets.push(format!("{col} = {{ph}}")); values.push(Value::from(v)); }}"#
+                "        if let Some(v) = payload.{col} {{ fields.push(({name}::COL_{col_upper}, v.into_param())); }}"
             ));
         }
     }
 
-    let soft_delete_where = if has_soft_deletes {
-        " WHERE deleted_at IS NULL"
-    } else {
-        ""
-    };
-    let soft_delete_and = if has_soft_deletes {
-        " AND deleted_at IS NULL"
-    } else {
-        ""
-    };
-    let delete_sql_template = if has_soft_deletes {
-        format!(
-            "UPDATE {table_name} SET deleted_at = CURRENT_TIMESTAMP WHERE {primary_field} = {{ph}} AND deleted_at IS NULL"
-        )
-    } else {
-        format!("DELETE FROM {table_name} WHERE {primary_field} = {{ph}}")
-    };
+    let stub = manager.load_stub("rust/repository.rs.stub");
+    let mut vars = HashMap::new();
+    vars.insert("RepositoryName", repo_name);
+    vars.insert("ModelName", name.clone());
+    vars.insert("ModelImport", model_import);
+    vars.insert("CreateRequestImport", create_import);
+    vars.insert("UpdateRequestImport", update_import);
+    vars.insert("PkType", primary_type);
+    vars.insert("PkConst", pk_const);
+    vars.insert("RepoInsertFields", insert_lines.join("\n"));
+    vars.insert("RepoUpdateFields", update_lines.join("\n"));
 
-    let scope_fields: Vec<(&str, &str, bool)> = model
-        .fields
-        .iter()
-        .filter(|f| f.scope.is_some() || f.name == "tenant_id" || f.name == "location_id")
-        .map(|f| {
-            let marker = match f.name.as_str() {
-                "location_id" => "LocationScope",
-                "branch_id" => "BranchScope",
-                "organization_id" | "org_id" => "OrganizationScope",
-                "workspace_id" => "WorkspaceScope",
-                _ => "TenantScope",
-            };
-            let is_numeric = matches!(
-                f.field_type,
-                ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt
-            );
-            (f.name.as_str(), marker, is_numeric)
-        })
-        .collect();
-    let select_cols_joined = select_cols.join(", ");
+    StubManager::render(&stub, &vars)
+}
 
-    let (
-        tenant_extractor_param,
-        tenant_extractor_store_param,
-        tenant_id_resolve,
-        index_query_block,
-        show_query_block,
-        update_where_block,
-        destroy_query_block,
-    ) = if !scope_fields.is_empty() {
-        let mut ext_params = String::new();
-        let mut ext_store_params = String::new();
-        let mut resolve_lines = String::new();
+pub fn generate_controller_rs(model: &Model, manager: &StubManager, modular: bool) -> String {
+    let name = &model.name;
+    let ctrl_name = format!("{name}Controller");
+    let repo_name = format!("{name}Repository");
+    let res_name = format!("{name}Resource");
+    let model_module = to_snake(name);
 
-        for (col, marker, is_numeric) in &scope_fields {
-            ext_params.push_str(&format!(
-                ", scope_{col}: syathir::http::scope::ScopeContext<syathir::http::scope::{marker}>"
-            ));
-            ext_store_params.push_str(&format!(
-                "        scope_{col}: syathir::http::scope::ScopeContext<syathir::http::scope::{marker}>,\n"
-            ));
-            if *is_numeric {
-                resolve_lines.push_str(&format!(
-                    "        let scope_{col}_val: i64 = scope_{col}.id.parse().map_err(|_| ApiError::forbidden(\"Invalid {col} scope\"))?;\n"
-                ));
-            } else {
-                resolve_lines.push_str(&format!(
-                    "        let scope_{col}_val: String = scope_{col}.id.clone();\n"
-                ));
-            }
-        }
-
-        let mut idx_phs = Vec::new();
-        let mut idx_conds = Vec::new();
-        let mut idx_vals = Vec::new();
-        for (i, (col, _, _)) in scope_fields.iter().enumerate() {
-            let ph_idx = i + 1;
-            idx_phs.push(format!("        let s_ph_{i} = Self::placeholder(backend, {ph_idx});"));
-            idx_conds.push(format!("{col} = {{s_ph_{i}}}"));
-            idx_vals.push(format!("Value::from(scope_{col}_val.clone())"));
-        }
-        let idx_blk = format!(
-            "{}\n        let sql = format!(\"SELECT {select_cols_joined} FROM {table_name} WHERE {}{soft_delete_and} ORDER BY {primary_field} DESC LIMIT 100\");\n        let rows = db.query_all(&sql, vec![{}]).await?;\n",
-            idx_phs.join("\n"),
-            idx_conds.join(" AND "),
-            idx_vals.join(", ")
-        );
-
-        let mut sd_phs = Vec::new();
-        let mut sd_conds = Vec::new();
-        let mut sd_vals = vec!["Value::from(id)".to_string()];
-        for (i, (col, _, _)) in scope_fields.iter().enumerate() {
-            let ph_idx = i + 2;
-            sd_phs.push(format!("        let s_ph_{i} = Self::placeholder(backend, {ph_idx});"));
-            sd_conds.push(format!("{col} = {{s_ph_{i}}}"));
-            sd_vals.push(format!("Value::from(scope_{col}_val.clone())"));
-        }
-        let show_blk = format!(
-            "{}\n        let sql = format!(\"SELECT {select_cols_joined} FROM {table_name} WHERE {primary_field} = {{ph}} AND {}{soft_delete_and} LIMIT 1\");\n        let bind_values = vec![{}];\n",
-            sd_phs.join("\n"),
-            sd_conds.join(" AND "),
-            sd_vals.join(", ")
-        );
-        let del_blk = if has_soft_deletes {
-            format!(
-                "{}\n        let sql = format!(\"UPDATE {table_name} SET deleted_at = CURRENT_TIMESTAMP WHERE {primary_field} = {{ph}} AND {} AND deleted_at IS NULL\");\n        let bind_values = vec![{}];\n",
-                sd_phs.join("\n"),
-                sd_conds.join(" AND "),
-                sd_vals.join(", ")
-            )
-        } else {
-            format!(
-                "{}\n        let sql = format!(\"DELETE FROM {table_name} WHERE {primary_field} = {{ph}} AND {}\");\n        let bind_values = vec![{}];\n",
-                sd_phs.join("\n"),
-                sd_conds.join(" AND "),
-                sd_vals.join(", ")
-            )
-        };
-
-        let mut upd_push = Vec::new();
-        let mut upd_conds = Vec::new();
-        for (i, (col, _, _)) in scope_fields.iter().enumerate() {
-            upd_push.push(format!(
-                "        let s_ph_{i} = Self::placeholder(backend, values.len() + 1);\n        values.push(Value::from(scope_{col}_val.clone()));"
-            ));
-            upd_conds.push(format!("{col} = {{s_ph_{i}}}"));
-        }
-        let upd_blk = format!(
-            "{}\n        let sql = format!(\"UPDATE {table_name} SET {{}} WHERE {primary_field} = {{id_ph}} AND {}{soft_delete_and}\", sets.join(\", \"));\n",
-            upd_push.join("\n"),
-            upd_conds.join(" AND ")
-        );
-
+    let (create_import, update_import, repo_import, resource_import) = if modular {
         (
-            ext_params,
-            ext_store_params,
-            resolve_lines,
-            idx_blk,
-            show_blk,
-            upd_blk,
-            del_blk,
+            format!("use super::requests::Create{name}Request;"),
+            format!("use super::requests::Update{name}Request;"),
+            format!("use super::repositories::{repo_name};"),
+            format!("use super::resources::{res_name};"),
         )
     } else {
-        let idx_blk = format!(
-            "        let sql = \"SELECT {select_cols_joined} FROM {table_name}{soft_delete_where} ORDER BY {primary_field} DESC LIMIT 100\";\n        let rows = db.query_all(sql, ()).await?;\n"
-        );
-        let show_blk = format!(
-            "        let sql = format!(\"SELECT {select_cols_joined} FROM {table_name} WHERE {primary_field} = {{ph}}{soft_delete_and} LIMIT 1\");\n        let bind_values = vec![Value::from(id)];\n"
-        );
-        let upd_blk = format!(
-            "        let sql = format!(\"UPDATE {table_name} SET {{}} WHERE {primary_field} = {{id_ph}}{soft_delete_and}\", sets.join(\", \"));\n"
-        );
-        let del_blk = format!(
-            "        let sql = format!(\"{delete_sql_template}\");\n        let bind_values = vec![Value::from(id)];\n"
-        );
         (
-            String::new(),
-            String::new(),
-            String::new(),
-            idx_blk,
-            show_blk,
-            upd_blk,
-            del_blk,
+            format!(
+                "use crate::http::requests::create_{model_module}_request::Create{name}Request;"
+            ),
+            format!(
+                "use crate::http::requests::update_{model_module}_request::Update{name}Request;"
+            ),
+            format!("use crate::repositories::{model_module}_repository::{repo_name};"),
+            format!("use crate::resources::{res_name};"),
         )
+    };
+
+    let (_, primary_type, _) = resolve_primary_key(model, modular);
+    let has_scope = model.fields.iter().any(|f| f.scope.is_some());
+    let db_extractor_type = if has_scope {
+        "ScopedDb".to_string()
+    } else {
+        "Db".to_string()
+    };
+    let path_id_param = if primary_type == "i64" {
+        "PathId(id): PathId".to_string()
+    } else {
+        format!("Path(id): Path<{primary_type}>")
     };
 
     let stub = manager.load_stub("rust/controller.rs.stub");
     let mut vars = HashMap::new();
     vars.insert("ControllerName", ctrl_name);
     vars.insert("ModelName", name.clone());
+    vars.insert("RepositoryName", repo_name);
     vars.insert("ResourceName", res_name);
-    vars.insert("ModelImport", model_import);
     vars.insert("CreateRequestImport", create_import);
     vars.insert("UpdateRequestImport", update_import);
+    vars.insert("RepositoryImport", repo_import);
     vars.insert("ResourceImport", resource_import);
-    vars.insert("PkType", primary_type.clone());
-    vars.insert("PrimaryKeyType", primary_type);
-    vars.insert("PkField", primary_field.clone());
-    vars.insert("PrimaryKeyField", primary_field);
-    vars.insert("TableName", table_name.clone());
-    vars.insert("SelectColumns", select_cols_joined);
-    vars.insert("RowToJsonFields", row_to_json_lines.join("\n"));
-    vars.insert("InsertBindBlock", insert_lines.join("\n"));
-    vars.insert("UpdateBindBlock", update_lines.join("\n"));
-    vars.insert("SoftDeleteWhere", soft_delete_where.to_string());
-    vars.insert("SoftDeleteAnd", soft_delete_and.to_string());
-    vars.insert("DeleteSqlTemplate", delete_sql_template);
-    vars.insert("TenantExtractorParam", tenant_extractor_param);
-    vars.insert("TenantExtractorStoreParam", tenant_extractor_store_param);
-    vars.insert("TenantIdResolve", tenant_id_resolve);
-    vars.insert("IndexQueryBlock", index_query_block);
-    vars.insert("ShowQueryBlock", show_query_block);
-    vars.insert("UpdateWhereBlock", update_where_block);
-    vars.insert("DestroyQueryBlock", destroy_query_block);
+    vars.insert("DbExtractorType", db_extractor_type);
+    vars.insert("PathIdParam", path_id_param);
 
     StubManager::render(&stub, &vars)
 }
@@ -644,6 +545,7 @@ pub fn generate_module_rs(model: &Model, manager: &StubManager) -> String {
 fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
     let mut validates = Vec::new();
     let is_str = matches!(f.field_type, ResolvedType::String(_) | ResolvedType::Text);
+    let is_float = matches!(f.field_type, ResolvedType::Double | ResolvedType::Decimal(_));
 
     if is_str {
         if let Some(max) = f.max_len {
@@ -654,22 +556,40 @@ fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
         }
     } else {
         if let Some(min) = f.min_val {
-            validates.push(format!("range(min = {min})"));
+            if is_float {
+                validates.push(format!("range(min = {min}.0)"));
+            } else {
+                validates.push(format!("range(min = {min})"));
+            }
+        } else if f.foreign_key.is_some()
+            && matches!(
+                f.field_type,
+                ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt
+            )
+        {
+            validates.push("range(min = 1)".to_string());
         }
         if let Some(max) = f.max_len {
-            validates.push(format!("range(max = {max})"));
+            if is_float {
+                validates.push(format!("range(max = {max}.0)"));
+            } else {
+                validates.push(format!("range(max = {max})"));
+            }
+        }
+        if is_float {
+            validates.push("custom(function = \"syathir::validation::validate_finite_f64\")".to_string());
         }
     }
     if f.is_email {
         validates.push("email".to_string());
     }
     if f.regex_pattern.is_some() {
-        let static_name = if is_update {
-            format!("RE_UPDATE_{}", f.name.to_ascii_uppercase())
+        let fn_name = if is_update {
+            format!("validate_re_update_{}", f.name)
         } else {
-            format!("RE_{}", f.name.to_ascii_uppercase())
+            format!("validate_re_{}", f.name)
         };
-        validates.push(format!("regex(path = *{static_name})"));
+        validates.push(format!("custom(function = \"{fn_name}\")"));
     }
     if !is_update && !f.optional && is_str && f.max_len.is_none() && f.min_val.is_none() {
         validates.push("length(min = 1)".to_string());
@@ -757,7 +677,7 @@ fn field_base_rust_type(f: &Field, modular: bool) -> String {
         ResolvedType::Decimal(_) | ResolvedType::Double => "f64".to_string(),
         ResolvedType::Boolean => "bool".to_string(),
         ResolvedType::DateTime => "chrono::DateTime<chrono::Utc>".to_string(),
-        ResolvedType::Uuid => "uuid::Uuid".to_string(),
+        ResolvedType::Uuid => "syathir::orm::Uuid".to_string(),
         ResolvedType::Json => "serde_json::Value".to_string(),
         ResolvedType::Bytes => "Vec<u8>".to_string(),
         ResolvedType::Enum { name, .. } => {

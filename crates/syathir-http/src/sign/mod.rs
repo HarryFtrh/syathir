@@ -20,26 +20,36 @@ pub const SIGNED_URL_SIGNATURE_PARAM: &str = syathir_core::config::DEFAULT_SIGNE
 #[derive(Clone)]
 pub struct UrlSigner {
     key: Vec<u8>,
+    previous_keys: Vec<Vec<u8>>,
 }
 
 impl UrlSigner {
     pub fn new(key: impl AsRef<[u8]>) -> Self {
         Self {
             key: key.as_ref().to_vec(),
+            previous_keys: Vec::new(),
         }
     }
 
+    /// Registers a rotated or legacy key accepted during signature validation.
+    pub fn with_previous_key(mut self, key: impl AsRef<[u8]>) -> Self {
+        let bytes = key.as_ref();
+        if !bytes.is_empty() {
+            self.previous_keys.push(bytes.to_vec());
+        }
+        self
+    }
+
     pub fn from_app_key() -> Result<Self> {
-        let key = std::env::var("APP_KEY")
-            .ok()
-            .map(|k| k.trim().to_string())
-            .filter(|k| !k.is_empty())
-            .ok_or_else(|| {
-                SyathirError::Config(
-                    "APP_KEY must be set and non-empty to use UrlSigner".into(),
-                )
-            })?;
-        Ok(Self::new(key))
+        let ring = syathir_core::DomainKeyRing::resolve_required(syathir_core::KeyDomain::Sign)?;
+        let mut signer = Self::new(ring.primary_bytes());
+        for prev in ring.all_keys().skip(1) {
+            signer = signer.with_previous_key(prev);
+        }
+        for legacy_raw in ring.legacy_raw_secrets() {
+            signer = signer.with_previous_key(legacy_raw.as_bytes());
+        }
+        Ok(signer)
     }
 
     pub fn sign(
@@ -89,10 +99,15 @@ impl UrlSigner {
             return Ok(false);
         }
         let payload = canonical(path, &map);
-        let mut mac = HmacSha256::new_from_slice(&self.key)
-            .map_err(|e| SyathirError::Config(e.to_string()))?;
-        mac.update(payload.as_bytes());
-        Ok(mac.verify_slice(&sig_bytes).is_ok())
+        for candidate in std::iter::once(&self.key).chain(self.previous_keys.iter()) {
+            let mut mac = HmacSha256::new_from_slice(candidate)
+                .map_err(|e| SyathirError::Config(e.to_string()))?;
+            mac.update(payload.as_bytes());
+            if mac.verify_slice(&sig_bytes).is_ok() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn mac(&self, payload: &str) -> Result<Vec<u8>> {
@@ -128,7 +143,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ValidSignature {
 
         let Some(signer) = signer else {
             let body = json!({
-                "type": "https://syathir.dev/problems/missing-signer",
+                "type": syathir_core::problem_type_uri("missing-signer"),
                 "title": "URL Signer Not Configured",
                 "status": 500,
                 "detail": "Application key or UrlSigner extension is not available"
@@ -151,7 +166,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ValidSignature {
             Ok(true) => Ok(ValidSignature),
             Ok(false) => {
                 let body = json!({
-                    "type": "https://syathir.dev/problems/invalid-signature",
+                    "type": syathir_core::problem_type_uri("invalid-signature"),
                     "title": "Invalid or Expired Signature",
                     "status": 403,
                     "detail": "The signed URL signature is invalid or has expired."
@@ -165,7 +180,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ValidSignature {
             }
             Err(e) => {
                 let body = json!({
-                    "type": "https://syathir.dev/problems/malformed-signed-url",
+                    "type": syathir_core::problem_type_uri("malformed-signed-url"),
                     "title": "Malformed Signed URL",
                     "status": 400,
                     "detail": e.to_string()
@@ -247,6 +262,9 @@ mod tests {
         params.insert("user".into(), "7".into());
         let url = signer.sign("/download", params, 60).unwrap();
         assert!(signer.validate(&url).unwrap());
+
+        let rotated = UrlSigner::new("rotated-new-secret-key").with_previous_key("secret-key");
+        assert!(rotated.validate(&url).unwrap());
     }
 
     #[test]

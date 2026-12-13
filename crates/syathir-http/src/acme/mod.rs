@@ -15,6 +15,16 @@ pub struct AcmeConfig {
 pub const DEFAULT_ACME_CACHE_DIR: &str = "storage/acme";
 pub const DEFAULT_ACME_CONTACT_EMAIL: &str = "admin@example.com";
 
+pub fn resolve_acme_cache_dir() -> PathBuf {
+    let storage_root =
+        syathir_core::env_or("STORAGE_ROOT", syathir_core::config::DEFAULT_STORAGE_DIR);
+    let default_cache = PathBuf::from(storage_root).join("acme");
+    match std::env::var("ACME_CACHE_DIR") {
+        Ok(p) if !p.trim().is_empty() => PathBuf::from(p.trim()),
+        _ => default_cache,
+    }
+}
+
 impl AcmeConfig {
 
     pub fn from_env() -> syathir_core::Result<Self> {
@@ -32,12 +42,7 @@ impl AcmeConfig {
             ));
         }
 
-        let storage_root = syathir_core::env_or("STORAGE_ROOT", syathir_core::config::DEFAULT_STORAGE_DIR);
-        let default_cache = PathBuf::from(storage_root).join("acme");
-        let cache_dir = match std::env::var("ACME_CACHE_DIR") {
-            Ok(p) if !p.trim().is_empty() => PathBuf::from(p.trim()),
-            _ => default_cache,
-        };
+        let cache_dir = resolve_acme_cache_dir();
         let production = syathir_core::env_bool("ACME_PRODUCTION", true);
 
         Ok(Self {
@@ -66,12 +71,7 @@ impl AcmeConfig {
             ));
         }
 
-        let storage_root = syathir_core::env_or("STORAGE_ROOT", syathir_core::config::DEFAULT_STORAGE_DIR);
-        let default_cache = PathBuf::from(storage_root).join("acme");
-        let cache_dir = match std::env::var("ACME_CACHE_DIR") {
-            Ok(p) if !p.trim().is_empty() => PathBuf::from(p.trim()),
-            _ => default_cache,
-        };
+        let cache_dir = resolve_acme_cache_dir();
 
         Ok(Self {
             domains: vec![domain],
@@ -100,10 +100,7 @@ impl AcmeConfig {
 impl Default for AcmeConfig {
     fn default() -> Self {
         let contact_email = syathir_core::env_or("ACME_EMAIL", DEFAULT_ACME_CONTACT_EMAIL);
-        let cache_dir = PathBuf::from(syathir_core::env_or(
-            "ACME_CACHE_DIR",
-            DEFAULT_ACME_CACHE_DIR,
-        ));
+        let cache_dir = resolve_acme_cache_dir();
         let production = syathir_core::env_bool("ACME_PRODUCTION", false);
         Self {
             domains: Vec::new(),

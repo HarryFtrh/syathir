@@ -7,7 +7,11 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
+rust-version.workspace = true
 description = "HTTP layer for syathir — routing, middleware, responses (Axum-powered)"
+
+[lints]
+workspace = true
 
 [features]
 default = ["module"]
@@ -15,10 +19,11 @@ i18n = ["syathir-core/i18n"]
 client = ["dep:reqwest"]
 redis = ["dep:redis"]
 module = []
-ssr = ["client"]
-inertia = ["ssr"]
+ssr = ["inertia", "client"]
+inertia = []
 view = ["inertia"]
-telemetry = ["dep:tracing-subscriber", "dep:chrono", "client"]
+otlp = ["telemetry", "client"]
+telemetry = ["dep:tracing-subscriber", "dep:chrono"]
 
 [dependencies]
 syathir-core = { workspace = true, features = ["http"] }

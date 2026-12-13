@@ -24,6 +24,7 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let mut flavor: Option<LitStr> = None;
     let mut worker_threads: Option<LitInt> = None;
+    let mut tokio_path_str: Option<String> = None;
 
     if !attr.is_empty() {
         let parser = syn::meta::parser(|meta| {
@@ -33,8 +34,12 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
             } else if meta.path.is_ident("worker_threads") {
                 worker_threads = Some(meta.value()?.parse()?);
                 Ok(())
+            } else if meta.path.is_ident("tokio_path") {
+                let s: LitStr = meta.value()?.parse()?;
+                tokio_path_str = Some(s.value());
+                Ok(())
             } else {
-                Err(meta.error("unsupported #[syathir::main] attribute; expected `flavor` or `worker_threads`"))
+                Err(meta.error("unsupported #[syathir::main] attribute; expected `flavor`, `worker_threads`, or `tokio_path`"))
             }
         });
         if let Err(err) = parser.parse(attr) {
@@ -42,11 +47,31 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
 
-    let tokio_attr = match (flavor, worker_threads) {
-        (Some(f), Some(w)) => quote!(#[::tokio::main(flavor = #f, worker_threads = #w)]),
-        (Some(f), None) => quote!(#[::tokio::main(flavor = #f)]),
-        (None, Some(w)) => quote!(#[::tokio::main(worker_threads = #w)]),
-        (None, None) => quote!(#[::tokio::main]),
+    let custom_tokio = tokio_path_str.is_some();
+    let tokio_crate: Path = match tokio_path_str {
+        Some(ref s) => match syn::parse_str::<Path>(s) {
+            Ok(p) => p,
+            Err(e) => return e.to_compile_error().into(),
+        },
+        None => syn::parse_quote!(::syathir::__private::tokio),
+    };
+    let tokio_crate_lit = quote!(#tokio_crate).to_string().replace(' ', "");
+
+    let tokio_attr = match (custom_tokio, flavor, worker_threads) {
+        (true, Some(f), Some(w)) => quote!(#[#tokio_crate::main(flavor = #f, worker_threads = #w)]),
+        (true, Some(f), None) => quote!(#[#tokio_crate::main(flavor = #f)]),
+        (true, None, Some(w)) => quote!(#[#tokio_crate::main(worker_threads = #w)]),
+        (true, None, None) => quote!(#[#tokio_crate::main]),
+        (false, Some(f), Some(w)) => {
+            quote!(#[#tokio_crate::main(crate = #tokio_crate_lit, flavor = #f, worker_threads = #w)])
+        }
+        (false, Some(f), None) => {
+            quote!(#[#tokio_crate::main(crate = #tokio_crate_lit, flavor = #f)])
+        }
+        (false, None, Some(w)) => {
+            quote!(#[#tokio_crate::main(crate = #tokio_crate_lit, worker_threads = #w)])
+        }
+        (false, None, None) => quote!(#[#tokio_crate::main(crate = #tokio_crate_lit)]),
     };
 
     let expanded = quote! {
@@ -62,13 +87,15 @@ pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let mut queue_name: Option<String> = None;
     let mut job_name_override: Option<String> = None;
-    let mut retries: u32 = 1;
+    let mut retries: u32 = 3;
     let mut backoff_ms: u64 = 100;
     let mut timeout_secs: Option<u64> = None;
     let mut delay_ms: u64 = 0;
     let mut unique_for_secs: u64 = 300;
     let mut enable_serde = false;
     let mut crate_path_str: Option<String> = None;
+    let mut serde_json_path_str: Option<String> = None;
+    let mut async_trait_path_str: Option<String> = None;
 
     if !attr.is_empty() {
         let parser = syn::meta::parser(|meta| {
@@ -108,6 +135,14 @@ pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
                 let s: LitStr = meta.value()?.parse()?;
                 crate_path_str = Some(s.value());
                 Ok(())
+            } else if meta.path.is_ident("serde_json_path") {
+                let s: LitStr = meta.value()?.parse()?;
+                serde_json_path_str = Some(s.value());
+                Ok(())
+            } else if meta.path.is_ident("async_trait_path") {
+                let s: LitStr = meta.value()?.parse()?;
+                async_trait_path_str = Some(s.value());
+                Ok(())
             } else {
                 Err(meta.error("unsupported #[job(...)] option"))
             }
@@ -117,12 +152,39 @@ pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
 
+    let custom_crate_path = crate_path_str.is_some();
     let queue_crate: Path = match crate_path_str {
         Some(ref s) => match syn::parse_str::<Path>(s) {
             Ok(p) => p,
             Err(e) => return e.to_compile_error().into(),
         },
         None => syn::parse_quote!(::syathir::queue),
+    };
+    let serde_json_crate: Path = match serde_json_path_str {
+        Some(ref s) => match syn::parse_str::<Path>(s) {
+            Ok(p) => p,
+            Err(e) => return e.to_compile_error().into(),
+        },
+        None => {
+            if custom_crate_path {
+                syn::parse_quote!(::serde_json)
+            } else {
+                syn::parse_quote!(::syathir::__private::serde_json)
+            }
+        }
+    };
+    let async_trait_crate: Path = match async_trait_path_str {
+        Some(ref s) => match syn::parse_str::<Path>(s) {
+            Ok(p) => p,
+            Err(e) => return e.to_compile_error().into(),
+        },
+        None => {
+            if custom_crate_path {
+                syn::parse_quote!(::async_trait)
+            } else {
+                syn::parse_quote!(::syathir::__private::async_trait)
+            }
+        }
     };
 
     let self_ty = &input_impl.self_ty;
@@ -162,7 +224,7 @@ pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
     let serialize_fn_tokens = if enable_serde {
         quote! {
             fn serialize_payload(&self) -> #queue_crate::Result<::std::string::String> {
-                ::serde_json::to_string(self)
+                #serde_json_crate::to_string(self)
                     .map_err(|e| #queue_crate::SyathirError::Internal(e.to_string()))
             }
         }
@@ -185,7 +247,7 @@ pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
     let expanded = quote! {
         #inherent_impl
 
-        #[::async_trait::async_trait]
+        #[#async_trait_crate::async_trait]
         impl #impl_generics #queue_crate::Job for #self_ty #where_clause {
             #handle_fn
 
@@ -397,6 +459,11 @@ fn pluralize_snake(s: &str) -> String {
         transient,
         skip_insert,
         skip_update,
+        scope,
+        tenant,
+        has_many,
+        has_one,
+        belongs_to,
         record
     )
 )]
@@ -426,21 +493,184 @@ pub fn derive_from_query_result(item: TokenStream) -> TokenStream {
     }
 }
 
+#[proc_macro_derive(OpenApiSchema, attributes(openapi))]
+pub fn derive_openapi_schema(item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
+    match expand_openapi_schema(&input) {
+        Ok(ts) => ts.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+fn rust_type_to_json_schema(ty: &Type) -> (bool, TokenStream2) {
+    if let Type::Path(tp) = ty {
+        if let Some(seg) = tp.path.segments.last() {
+            let ident = seg.ident.to_string();
+            if ident == "Option" {
+                if let syn::PathArguments::AngleBracketed(args) = &seg.arguments {
+                    if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
+                        let (_, inner_schema) = rust_type_to_json_schema(inner);
+                        return (
+                            true,
+                            quote!({
+                                let mut __s = #inner_schema;
+                                if let Some(__obj) = __s.as_object_mut() {
+                                    __obj.insert("nullable".to_string(), ::syathir::__private::serde_json::Value::Bool(true));
+                                }
+                                __s
+                            }),
+                        );
+                    }
+                }
+                return (true, quote!(::syathir::__private::serde_json::json!({ "type": "string", "nullable": true })));
+            }
+            if ident == "Vec" {
+                if let syn::PathArguments::AngleBracketed(args) = &seg.arguments {
+                    if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
+                        let (_, item_schema) = rust_type_to_json_schema(inner);
+                        return (
+                            false,
+                            quote!(::syathir::__private::serde_json::json!({ "type": "array", "items": #item_schema })),
+                        );
+                    }
+                }
+                return (false, quote!(::syathir::__private::serde_json::json!({ "type": "array" })));
+            }
+            let schema = match ident.as_str() {
+                "String" | "str" | "Decimal" => {
+                    quote!(::syathir::__private::serde_json::json!({ "type": "string" }))
+                }
+                "Uuid" => {
+                    quote!(::syathir::__private::serde_json::json!({ "type": "string", "format": "uuid" }))
+                }
+                "DateTime" | "NaiveDateTime" => {
+                    quote!(::syathir::__private::serde_json::json!({ "type": "string", "format": "date-time" }))
+                }
+                "NaiveDate" => {
+                    quote!(::syathir::__private::serde_json::json!({ "type": "string", "format": "date" }))
+                }
+                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+                    quote!(::syathir::__private::serde_json::json!({ "type": "integer" }))
+                }
+                "f32" | "f64" => {
+                    quote!(::syathir::__private::serde_json::json!({ "type": "number" }))
+                }
+                "bool" => {
+                    quote!(::syathir::__private::serde_json::json!({ "type": "boolean" }))
+                }
+                _ => quote!(::syathir::__private::serde_json::json!({ "type": "object" })),
+            };
+            return (false, schema);
+        }
+    }
+    (false, quote!(::syathir::__private::serde_json::json!({ "type": "object" })))
+}
+
+pub(crate) fn expand_openapi_schema(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let mut http_crate: Path = syn::parse_quote!(::syathir::http);
+    let mut name_override: Option<String> = None;
+
+    for attr in &input.attrs {
+        if attr.path().is_ident("openapi") {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("crate_path") {
+                    let s: LitStr = meta.value()?.parse()?;
+                    http_crate = syn::parse_str::<Path>(&s.value())?;
+                    Ok(())
+                } else if meta.path.is_ident("name") {
+                    name_override = Some(meta.value()?.parse::<LitStr>()?.value());
+                    Ok(())
+                } else {
+                    Err(meta.error("unsupported #[openapi(...)] attribute; expected `crate_path` or `name`"))
+                }
+            })?;
+        }
+    }
+
+    let Data::Struct(data_struct) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(OpenApiSchema)] can only be derived for structs with named fields",
+        ));
+    };
+    let Fields::Named(named_fields) = &data_struct.fields else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(OpenApiSchema)] requires named struct fields",
+        ));
+    };
+
+    let struct_ident = &input.ident;
+    let schema_name = name_override.unwrap_or_else(|| struct_ident.to_string());
+    let mut prop_inserts = Vec::new();
+    let mut req_names = Vec::new();
+
+    for field in &named_fields.named {
+        let Some(ident) = &field.ident else {
+            continue;
+        };
+        let fname = ident.to_string();
+        let (is_optional, schema_expr) = rust_type_to_json_schema(&field.ty);
+        prop_inserts.push(quote! {
+            props.insert(#fname.to_string(), #schema_expr);
+        });
+        if !is_optional {
+            req_names.push(fname);
+        }
+    }
+
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    Ok(quote! {
+        impl #impl_generics #http_crate::OpenApiSchema for #struct_ident #ty_generics #where_clause {
+            fn schema_name() -> &'static str {
+                #schema_name
+            }
+
+            fn json_schema() -> ::syathir::__private::serde_json::Value {
+                let mut props = ::syathir::__private::serde_json::Map::new();
+                #(#prop_inserts)*
+                ::syathir::__private::serde_json::json!({
+                    "type": "object",
+                    "properties": ::syathir::__private::serde_json::Value::Object(props),
+                    "required": [#(#req_names),*]
+                })
+            }
+        }
+    })
+}
+
 #[proc_macro_attribute]
 pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut input_impl = parse_macro_input!(item as ItemImpl);
 
-    let prefix: Option<String> = if attr.is_empty() {
-        None
-    } else {
-        match syn::parse::<LitStr>(attr) {
-            Ok(lit) => Some(lit.value()),
-            Err(err) => return err.to_compile_error().into(),
+    let mut prefix: Option<String> = None;
+    let mut crate_path = quote!(::syathir::http);
+    if !attr.is_empty() {
+        if let Ok(lit) = syn::parse::<LitStr>(attr.clone()) {
+            prefix = Some(lit.value());
+        } else {
+            let parser = syn::meta::parser(|meta| {
+                if meta.path.is_ident("prefix") {
+                    let s: LitStr = meta.value()?.parse()?;
+                    prefix = Some(s.value());
+                } else if meta.path.is_ident("crate_path") {
+                    let s: LitStr = meta.value()?.parse()?;
+                    let path: syn::Path = syn::parse_str(&s.value())
+                        .map_err(|e| syn::Error::new(s.span(), format!("invalid crate_path: {e}")))?;
+                    crate_path = quote!(#path);
+                } else {
+                    return Err(meta.error("expected prefix = \"...\" or crate_path = \"...\""));
+                }
+                Ok(())
+            });
+            syn::parse_macro_input!(attr with parser);
         }
-    };
+    }
 
     let mut route_calls = Vec::new();
-    let http_methods = ["get", "post", "put", "patch", "delete"];
+    let http_methods = [
+        "get", "post", "put", "patch", "delete", "head", "options", "any", "trace",
+    ];
 
     for impl_item in &mut input_impl.items {
         if let ImplItem::Fn(method) = impl_item {
@@ -471,8 +701,8 @@ pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 
     let group_init = match prefix {
-        Some(ref p) => quote!(::syathir::http::RouteGroup::prefix(#p)),
-        None => quote!(::syathir::http::RouteGroup::new()),
+        Some(ref p) => quote!(#crate_path::RouteGroup::prefix(#p)),
+        None => quote!(#crate_path::RouteGroup::new()),
     };
 
     let self_ty = &input_impl.self_ty;
@@ -484,7 +714,7 @@ pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
 
         impl #impl_generics #self_ty #where_clause {
 
-            pub fn routes() -> ::syathir::http::RouteGroup {
+            pub fn routes() -> #crate_path::RouteGroup {
                 #group_init
                     #(#route_calls)*
             }
@@ -520,5 +750,45 @@ mod tests {
 
         assert!(syn::parse_str::<ItemImpl>("struct NotAnImpl;").is_err());
         assert!(syn::parse_str::<ItemImpl>("struct NotAControllerImpl;").is_err());
+    }
+
+    #[test]
+    fn record_generates_relation_registration_and_openapi_schema() {
+        let user_struct: DeriveInput = syn::parse_str(
+            r#"
+            #[table("users")]
+            #[soft_delete]
+            #[has_many(name = "posts", table = "posts", fk = "user_id")]
+            #[belongs_to(name = "org", table = "orgs", fk = "org_id")]
+            struct User {
+                #[pk]
+                id: i64,
+                org_id: i64,
+                name: String,
+            }
+            "#,
+        )
+        .unwrap();
+        let expanded = record::expand_record(&user_struct).unwrap().to_string();
+        assert!(expanded.contains("register_relations"));
+        assert!(expanded.contains("has_many"));
+        assert!(expanded.contains("belongs_to"));
+        assert!(expanded.contains("with_soft_delete"));
+
+        let dto: DeriveInput = syn::parse_str(
+            r#"
+            struct CreateOrderDto {
+                customer_id: i64,
+                notes: Option<String>,
+                items: Vec<String>,
+            }
+            "#,
+        )
+        .unwrap();
+        let schema_ts = expand_openapi_schema(&dto).unwrap().to_string();
+        assert!(schema_ts.contains("OpenApiSchema"));
+        assert!(schema_ts.contains("CreateOrderDto"));
+        assert!(schema_ts.contains("\"integer\""));
+        assert!(schema_ts.contains("\"array\""));
     }
 }

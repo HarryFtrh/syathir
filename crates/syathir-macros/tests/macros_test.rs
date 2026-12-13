@@ -76,14 +76,14 @@ async fn test_job_macro_metadata_serialization_and_execution() {
 fn test_derive_api_resource_skip_rename_and_skip_if_none() {
     let u1 = UserModel {
         id: 7,
-        full_name: "Budi Santoso".to_string(),
+        full_name: "Alice Example".to_string(),
         password_hash: "argon2id$secret".to_string(),
         avatar_url: None,
     };
 
     let json_val = UserModel::one(&u1);
     assert_eq!(json_val["id"], 7);
-    assert_eq!(json_val["fullName"], "Budi Santoso");
+    assert_eq!(json_val["fullName"], "Alice Example");
     assert!(json_val.get("password_hash").is_none());
     assert!(json_val.get("avatar_url").is_none());
 
@@ -97,7 +97,7 @@ fn test_derive_api_resource_skip_rename_and_skip_if_none() {
 
 #[test]
 fn test_syathir_main_attribute_executes_async_body() {
-    #[syathir_macros::main(flavor = "current_thread")]
+    #[syathir_macros::main(flavor = "current_thread", tokio_path = "::tokio")]
     async fn sample_entry() -> Result<usize> {
         tokio::task::yield_now().await;
         Ok(42)
@@ -152,7 +152,7 @@ fn test_job_macro_defaults_and_custom_name_unique_for() {
     let j = DefaultJob;
     assert_eq!(j.job_name(), "custom.sync.job");
     assert_eq!(j.queue_name(), "default");
-    assert_eq!(j.max_retries(), 1);
+    assert_eq!(j.max_retries(), 3);
     assert_eq!(j.base_backoff_ms(), 100);
     assert_eq!(j.timeout_secs(), None);
     assert_eq!(j.delay_ms(), 0);

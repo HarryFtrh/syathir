@@ -32,25 +32,39 @@ impl DatabaseLimiter {
     pub async fn ensure_table(&self) -> Result<()> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let create_table_sql = format!(
-            "CREATE TABLE IF NOT EXISTS {table} (
-                key VARCHAR(255) NOT NULL,
-                timestamp_ms BIGINT NOT NULL
-            )"
-        );
-        let create_idx_sql = format!(
-            "CREATE INDEX IF NOT EXISTS idx_{table}_key_ts ON {table} (key, timestamp_ms)"
-        );
+        let create_table_sql = if backend == syathir_orm::DatabaseBackend::MySql {
+            format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    key VARCHAR(255) NOT NULL,
+                    timestamp_ms BIGINT NOT NULL,
+                    INDEX idx_{table}_key_ts (key, timestamp_ms)
+                )"
+            )
+        } else {
+            format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    key VARCHAR(255) NOT NULL,
+                    timestamp_ms BIGINT NOT NULL
+                )"
+            )
+        };
 
         self.db
             .execute(Statement::from_string(backend, create_table_sql))
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to create {table} table: {e}")))?;
 
-        let _ = self
-            .db
-            .execute(Statement::from_string(backend, create_idx_sql))
-            .await;
+        if backend != syathir_orm::DatabaseBackend::MySql {
+            let create_idx_sql = format!(
+                "CREATE INDEX IF NOT EXISTS idx_{table}_key_ts ON {table} (key, timestamp_ms)"
+            );
+            self.db
+                .execute(Statement::from_string(backend, create_idx_sql))
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Failed to create index on {table} table: {e}"))
+                })?;
+        }
 
         Ok(())
     }
@@ -71,14 +85,17 @@ impl LimiterDriver for DatabaseLimiter {
         } else {
             format!("DELETE FROM {table} WHERE key = ? AND timestamp_ms < ?")
         };
-        let _ = self
+        if let Err(e) = self
             .db
             .execute(Statement::from_sql_and_values(
                 backend,
                 &del_sql,
                 [key.to_string().into(), window_start.into()],
             ))
-            .await;
+            .await
+        {
+            tracing::warn!(key = %key, error = %e, "Failed to prune expired database rate-limit records");
+        }
 
         let count_sql = if pg {
             format!("SELECT COUNT(*) AS cnt, MIN(timestamp_ms) AS oldest_ts FROM {table} WHERE key = $1 AND timestamp_ms >= $2")

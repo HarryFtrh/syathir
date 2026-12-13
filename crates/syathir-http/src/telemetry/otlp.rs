@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(feature = "otlp")]
 use tokio::sync::mpsc;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -30,6 +31,10 @@ pub struct OtlpConfig {
     pub max_batch_size: usize,
 
     pub flush_interval: Duration,
+
+    pub timeout: Duration,
+
+    pub channel_capacity: usize,
 }
 
 impl Default for OtlpConfig {
@@ -37,11 +42,13 @@ impl Default for OtlpConfig {
         Self {
             endpoint: "http://127.0.0.1:4318/v1/traces".to_string(),
             service_name: "syathir-app".to_string(),
-            service_version: "0.1.0".to_string(),
+            service_version: env!("CARGO_PKG_VERSION").to_string(),
             environment: "development".to_string(),
             headers: HashMap::new(),
             max_batch_size: 64,
             flush_interval: Duration::from_secs(5),
+            timeout: Duration::from_secs(10),
+            channel_capacity: 2048,
         }
     }
 }
@@ -69,8 +76,35 @@ impl OtlpConfig {
         let service_name = std::env::var("OTEL_SERVICE_NAME")
             .or_else(|_| std::env::var("APP_NAME"))
             .unwrap_or_else(|_| "syathir-app".to_string());
-        let env = std::env::var("APP_ENV").unwrap_or_else(|_| "production".to_string());
-        Some(Self::new(endpoint, service_name).with_environment(env))
+        let env = syathir_core::env_or("APP_ENV", "local");
+        let timeout_ms = syathir_core::env_parse("OTEL_EXPORTER_OTLP_TIMEOUT", 10_000u64)
+            .unwrap_or(10_000);
+        let batch_size = syathir_core::env_parse("OTEL_EXPORTER_OTLP_BATCH_SIZE", 64usize)
+            .unwrap_or(64)
+            .max(1);
+        let flush_ms = syathir_core::env_parse("OTEL_EXPORTER_OTLP_FLUSH_INTERVAL_MS", 5_000u64)
+            .unwrap_or(5_000)
+            .max(100);
+        let capacity = syathir_core::env_parse("OTEL_CHANNEL_CAPACITY", 2048usize)
+            .unwrap_or(2048);
+
+        let mut cfg = Self::new(endpoint, service_name)
+            .with_environment(env)
+            .with_timeout(Duration::from_millis(timeout_ms))
+            .with_channel_capacity(capacity);
+        cfg.max_batch_size = batch_size;
+        cfg.flush_interval = Duration::from_millis(flush_ms);
+        Some(cfg)
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout.max(Duration::from_millis(100));
+        self
+    }
+
+    pub fn with_channel_capacity(mut self, capacity: usize) -> Self {
+        self.channel_capacity = capacity.max(64);
+        self
     }
 
     pub fn with_version(mut self, version: impl Into<String>) -> Self {
@@ -302,7 +336,8 @@ fn generate_span_id_hex(id: &Id) -> String {
 
 #[derive(Clone)]
 pub struct OtlpLayer {
-    sender: Option<mpsc::Sender<OtlpSpanData>>,
+    #[cfg(feature = "otlp")]
+    sender: Option<tokio::sync::mpsc::Sender<OtlpSpanData>>,
     buffer: Option<OtlpSpanBuffer>,
 }
 
@@ -310,17 +345,19 @@ impl OtlpLayer {
 
     pub fn with_buffer(buffer: OtlpSpanBuffer) -> Self {
         Self {
+            #[cfg(feature = "otlp")]
             sender: None,
             buffer: Some(buffer),
         }
     }
 
+    #[cfg(feature = "otlp")]
     pub fn spawn_exporter(config: OtlpConfig) -> (Self, OtlpExporterHandle) {
-        let (tx, mut rx) = mpsc::channel::<OtlpSpanData>(2048);
+        let (tx, mut rx) = mpsc::channel::<OtlpSpanData>(config.channel_capacity.max(64));
         let (flush_tx, mut flush_rx) = mpsc::channel::<tokio::sync::oneshot::Sender<()>>(8);
 
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            .timeout(config.timeout.max(Duration::from_millis(100)))
             .build()
             .unwrap_or_default();
 
@@ -375,11 +412,13 @@ impl OtlpLayer {
     }
 }
 
+#[cfg(feature = "otlp")]
 #[derive(Clone)]
 pub struct OtlpExporterHandle {
     flush_tx: mpsc::Sender<tokio::sync::oneshot::Sender<()>>,
 }
 
+#[cfg(feature = "otlp")]
 impl OtlpExporterHandle {
 
     pub async fn flush(&self) {
@@ -390,6 +429,7 @@ impl OtlpExporterHandle {
     }
 }
 
+#[cfg(feature = "otlp")]
 async fn send_otlp_batch(
     client: &reqwest::Client,
     config: &OtlpConfig,
@@ -407,7 +447,23 @@ async fn send_otlp_batch(
         req = req.header(k, v);
     }
 
-    let _ = req.send().await;
+    match req.send().await {
+        Ok(resp) if !resp.status().is_success() => {
+            tracing::warn!(
+                endpoint = %config.endpoint,
+                status = %resp.status(),
+                "OTLP trace export returned non-success HTTP status"
+            );
+        }
+        Err(e) => {
+            tracing::warn!(
+                endpoint = %config.endpoint,
+                error = %e,
+                "OTLP trace export failed"
+            );
+        }
+        Ok(_) => {}
+    }
 }
 
 impl<S> Layer<S> for OtlpLayer
@@ -512,9 +568,12 @@ where
         if let Some(buf) = &self.buffer {
             buf.push(record.clone());
         }
+        #[cfg(feature = "otlp")]
         if let Some(tx) = &self.sender {
             let _ = tx.try_send(record);
         }
+        #[cfg(not(feature = "otlp"))]
+        let _ = record;
     }
 }
 

@@ -3,25 +3,77 @@ use crate::*;
 pub(crate) fn add(kind: AddKind, name: &str, root: &Path) -> Result<()> {
     match kind {
         AddKind::Controller => add_controller(name, root)?,
+        AddKind::Repository => add_repository(name, root)?,
         AddKind::Model => add_model(name, root)?,
         AddKind::Migration => add_migration(name, root)?,
-        AddKind::Job => add_job(name, root)?,
-        AddKind::Event => add_event(name, root)?,
-        AddKind::Listener => add_listener(name, root)?,
-        AddKind::Mail => add_mail(name, root)?,
-        AddKind::Notification => add_notification(name, root)?,
+        AddKind::Job => {
+            warn_if_missing_feature(root, "queue", "job");
+            add_job(name, root)?;
+        }
+        AddKind::Event => {
+            warn_if_missing_feature(root, "event", "event");
+            add_event(name, root)?;
+        }
+        AddKind::Listener => {
+            warn_if_missing_feature(root, "event", "listener");
+            add_listener(name, root)?;
+        }
+        AddKind::Mail => {
+            warn_if_missing_feature(root, "mail", "mail");
+            add_mail(name, root)?;
+        }
+        AddKind::Notification => {
+            warn_if_missing_feature(root, "notify", "notification");
+            add_notification(name, root)?;
+        }
         AddKind::Middleware => add_middleware(name, root)?,
         AddKind::Request => add_request(name, root)?,
         AddKind::Policy => add_policy(name, root)?,
         AddKind::Resource => add_resource(name, root)?,
         AddKind::Factory => add_factory(name, root)?,
-        AddKind::Seeder => add_seeder(name, root)?,
+        AddKind::Seeder => {
+            warn_if_missing_feature(root, "seeder", "seeder");
+            add_seeder(name, root)?;
+        }
         AddKind::Module => add_module(name, root)?,
         AddKind::Command => add_command(name, root)?,
         AddKind::Contract => add_contract(name, root)?,
-        AddKind::Channel => add_channel(name, root)?,
+        AddKind::Channel => {
+            warn_if_missing_feature(root, "notify", "channel");
+            add_channel(name, root)?;
+        }
     }
     Ok(())
+}
+
+fn warn_if_missing_feature(root: &Path, feature: &str, kind: &str) {
+    let Ok(toml) = fs::read_to_string(root.join("Cargo.toml")) else {
+        return;
+    };
+    let Some(dep_line) = toml
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.starts_with('#') && (l.starts_with("syathir =") || l.starts_with("syathir=")))
+    else {
+        return;
+    };
+    if !dep_line.contains("default-features = false") && !dep_line.contains("default-features=false") {
+        return;
+    }
+    let has_preset_with_feature = matches!(feature, "queue" | "event" | "seeder")
+        && (dep_line.contains("\"api-slim\"")
+            || dep_line.contains("\"api-full\"")
+            || dep_line.contains("\"fullstack\"")
+            || dep_line.contains("\"full\""))
+        || (matches!(feature, "mail" | "notify")
+            && (dep_line.contains("\"api-full\"")
+                || dep_line.contains("\"fullstack\"")
+                || dep_line.contains("\"full\"")));
+    if !has_preset_with_feature && !dep_line.contains(&format!("\"{feature}\"")) {
+        eprintln!(
+            "\x1b[33m! Warning: Cargo.toml uses `default-features = false` without `{feature}`. Enable `\"{feature}\"` in `syathir` features to compile `{kind}`.\x1b[0m"
+        );
+    }
 }
 
 pub(crate) fn resolve_target_dir(name: &str, default_subpath: &str, root: &Path) -> (PathBuf, String) {
@@ -34,8 +86,55 @@ pub(crate) fn resolve_target_dir(name: &str, default_subpath: &str, root: &Path)
     }
 }
 
+/// Resolves `<module>/<Item>` into `src/modules/<module>/<layer>/` (promoting `<layer>.rs` to
+/// `<layer>/mod.rs` if present to avoid Rust `E0761` file/dir conflicts), or falls back to flat mode.
+fn resolve_layer_target(
+    name: &str,
+    layer: &str,
+    flat_subpath: &str,
+    root: &Path,
+) -> Result<(PathBuf, String, Option<PathBuf>)> {
+    if let Some((module, item_name)) = name.split_once(['/', ':', '\\']) {
+        let mod_slug = to_snake(module.trim());
+        let mod_dir = root.join("src/modules").join(mod_slug);
+        let layer_dir = mod_dir.join(layer);
+        let flat_layer_file = mod_dir.join(format!("{layer}.rs"));
+        let layer_mod_file = layer_dir.join("mod.rs");
+
+        fs::create_dir_all(&layer_dir)?;
+        if flat_layer_file.exists() && !layer_mod_file.exists() {
+            fs::rename(&flat_layer_file, &layer_mod_file)?;
+        }
+        Ok((layer_dir, item_name.trim().to_string(), Some(layer_mod_file)))
+    } else {
+        Ok((root.join(flat_subpath), name.to_string(), None))
+    }
+}
+
+fn ensure_submod_export(mod_file: Option<&Path>, file_stem: &str) -> Result<()> {
+    let Some(path) = mod_file else {
+        return Ok(());
+    };
+    let mut content = if path.exists() {
+        fs::read_to_string(path)?
+    } else {
+        String::new()
+    };
+    let decl = format!("pub mod {file_stem};");
+    if !content.lines().any(|line| line.trim() == decl) {
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(&decl);
+        content.push('\n');
+        fs::write(path, content)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn add_controller(name: &str, root: &Path) -> Result<()> {
-    let (dir, clean_name) = resolve_target_dir(name, "src/http/controllers", root);
+    let (dir, clean_name, layer_mod) =
+        resolve_layer_target(name, "controllers", "src/http/controllers", root)?;
     let type_name = to_pascal(&clean_name);
     let file_stem = to_snake(&type_name);
     fs::create_dir_all(&dir)?;
@@ -56,12 +155,52 @@ pub async fn index() -> Json<serde_json::Value> {{
 "#
         ),
     )?;
+    ensure_submod_export(layer_mod.as_deref(), &file_stem)?;
     println!("Added controller {}", path.display());
     Ok(())
 }
 
+pub(crate) fn add_repository(name: &str, root: &Path) -> Result<()> {
+    let (dir, clean_name, layer_mod) =
+        resolve_layer_target(name, "repositories", "src/repositories", root)?;
+    let mut type_name = to_pascal(&clean_name);
+    if !type_name.ends_with("Repository") {
+        type_name.push_str("Repository");
+    }
+    let model_name = type_name.trim_end_matches("Repository").to_string();
+    let file_stem = to_snake(&type_name);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"//! `{type_name}` typed repository backed by `Record` & `DbExec`.
+
+use syathir::orm::DbExec;
+use syathir::prelude::*;
+
+pub struct {type_name};
+
+impl {type_name} {{
+    pub async fn list<E: DbExec>(_exec: &E, _limit: u64) -> Result<Vec<serde_json::Value>> {{
+        // Replace with `{model_name}::query(exec).order_col_desc({model_name}::C_ID).limit(limit).get().await`
+        Ok(Vec::new())
+    }}
+}}
+"#
+        ),
+    )?;
+    ensure_submod_export(layer_mod.as_deref(), &file_stem)?;
+    println!("Added repository {}", path.display());
+    Ok(())
+}
+
 pub(crate) fn add_model(name: &str, root: &Path) -> Result<()> {
-    let (dir, clean_name) = resolve_target_dir(name, "src/models", root);
+    let (dir, clean_name, layer_mod) =
+        resolve_layer_target(name, "models", "src/models", root)?;
     let type_name = to_pascal(&clean_name);
     let file_stem = to_snake(&type_name);
     let table_name = if file_stem.ends_with('s') {
@@ -95,6 +234,7 @@ pub struct {type_name} {{
 "#
         ),
     )?;
+    ensure_submod_export(layer_mod.as_deref(), &file_stem)?;
     println!("Added model {}", path.display());
     Ok(())
 }
@@ -114,6 +254,7 @@ pub(crate) fn add_job(name: &str, root: &Path) -> Result<()> {
             r#"use async_trait::async_trait;
 use syathir::core::Result;
 use syathir::queue::Job;
+use syathir::tracing;
 
 pub struct {type_name};
 
@@ -321,12 +462,10 @@ pub(crate) fn add_command(name: &str, root: &Path) -> Result<()> {
         format!(
             r#"//! {type_name} console command
 
-use clap::Args;
-use syathir_core::Result;
+use syathir::core::Result;
 
-#[derive(Args, Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct {type_name} {{
-    #[arg(short, long)]
     pub name: Option<String>,
 }}
 
@@ -359,8 +498,8 @@ pub(crate) fn add_contract(name: &str, root: &Path) -> Result<()> {
 
 use async_trait::async_trait;
 use serde::{{Deserialize, Serialize}};
-use syathir::contracts::ServiceContract;
-use syathir_core::Result;
+use syathir::core::Result;
+use syathir::ServiceContract;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct {type_name}Dto {{
@@ -396,7 +535,8 @@ pub(crate) fn add_channel(name: &str, root: &Path) -> Result<()> {
 use async_trait::async_trait;
 use serde_json::Value;
 use syathir::notify::{{CustomChannel, Notifiable}};
-use syathir_core::Result;
+use syathir::core::Result;
+use syathir::tracing;
 
 #[derive(Clone, Default)]
 pub struct {type_name};
@@ -438,9 +578,7 @@ pub(crate) fn add_middleware(name: &str, root: &Path) -> Result<()> {
     fs::write(
         &path,
         format!(
-            r#"use syathir::http::extract::Request;
-use syathir::http::middleware::Next;
-use syathir::http::response::Response;
+            r#"use syathir::http::{{Next, Request, Response}};
 
 pub async fn {file_stem}(req: Request, next: Next) -> Response {{
     next.run(req).await
@@ -453,7 +591,8 @@ pub async fn {file_stem}(req: Request, next: Next) -> Response {{
 }
 
 pub(crate) fn add_request(name: &str, root: &Path) -> Result<()> {
-    let (dir, clean_name) = resolve_target_dir(name, "src/http/requests", root);
+    let (dir, clean_name, layer_mod) =
+        resolve_layer_target(name, "requests", "src/http/requests", root)?;
     let mut type_name: String = to_pascal(&clean_name);
     if !type_name.ends_with("Request") {
         type_name.push_str("Request");
@@ -486,6 +625,7 @@ impl FormRequest for {type_name} {{
 "#
         ),
     )?;
+    ensure_submod_export(layer_mod.as_deref(), &file_stem)?;
     println!("Added request {}", path.display());
     Ok(())
 }
@@ -508,7 +648,7 @@ pub(crate) fn add_policy(name: &str, root: &Path) -> Result<()> {
         format!(
             r#"//! Authorization policy for `{resource}` resources.
 
-use syathir::auth::User;
+use syathir::auth::{{Authorizable, User}};
 
 pub struct {type_name};
 
@@ -537,7 +677,8 @@ impl {type_name} {{
 }
 
 pub(crate) fn add_resource(name: &str, root: &Path) -> Result<()> {
-    let (dir, clean_name) = resolve_target_dir(name, "src/http/resources", root);
+    let (dir, clean_name, layer_mod) =
+        resolve_layer_target(name, "resources", "src/http/resources", root)?;
     let mut type_name: String = to_pascal(&clean_name);
     if !type_name.ends_with("Resource") {
         type_name.push_str("Resource");
@@ -568,6 +709,7 @@ impl Resource for {type_name} {{
 "#
         ),
     )?;
+    ensure_submod_export(layer_mod.as_deref(), &file_stem)?;
     println!("Added resource {}", path.display());
     Ok(())
 }
@@ -715,8 +857,12 @@ pub(crate) fn add_module(name: &str, root: &Path) -> Result<()> {
         mod_dir.join("mod.rs"),
         format!(
             r#"pub mod api;
-mod handlers;
-mod model;
+
+mod controllers;
+mod models;
+mod repositories;
+mod requests;
+mod resources;
 
 use syathir::prelude::*;
 
@@ -724,7 +870,7 @@ define_module!(
     {type_name},
     "{slug}",
     "/{slug}",
-    Router::new().route("/", get(handlers::index))
+    Router::new().route("/", get(controllers::{pascal}Controller::index))
 );
 "#
         ),
@@ -733,7 +879,7 @@ define_module!(
     fs::write(
         mod_dir.join("api.rs"),
         format!(
-            r#"use super::model::{pascal}Summary;
+            r#"pub use super::models::{pascal}Summary;
 use syathir::core::Result;
 
 pub async fn status() -> Result<{pascal}Summary> {{
@@ -747,9 +893,11 @@ pub async fn status() -> Result<{pascal}Summary> {{
     )?;
 
     fs::write(
-        mod_dir.join("model.rs"),
+        mod_dir.join("models.rs"),
         format!(
-            r#"use serde::Serialize;
+            r#"//! `{pascal}` domain models.
+
+use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct {pascal}Summary {{
@@ -761,17 +909,95 @@ pub struct {pascal}Summary {{
     )?;
 
     fs::write(
-        mod_dir.join("handlers.rs"),
+        mod_dir.join("repositories.rs"),
         format!(
-            r#"use syathir::prelude::*;
+            r#"//! `{pascal}` typed repositories backed by `DbExec` & `Record`.
 
-use super::model::{pascal}Summary;
+use syathir::orm::DbExec;
+use syathir::prelude::*;
 
-pub(super) async fn index() -> ApiResult<{pascal}Summary> {{
-    ok({pascal}Summary {{
-        module: "{slug}".to_string(),
-        status: "ok".to_string(),
-    }})
+use super::models::{pascal}Summary;
+
+pub struct {pascal}Repository;
+
+impl {pascal}Repository {{
+    pub async fn summary<E: DbExec>(_exec: &E) -> Result<{pascal}Summary> {{
+        Ok({pascal}Summary {{
+            module: "{slug}".to_string(),
+            status: "ok".to_string(),
+        }})
+    }}
+}}
+"#
+        ),
+    )?;
+
+    fs::write(
+        mod_dir.join("controllers.rs"),
+        format!(
+            r#"//! `{pascal}` HTTP controllers.
+
+use syathir::prelude::*;
+
+use super::models::{pascal}Summary;
+
+pub struct {pascal}Controller;
+
+impl {pascal}Controller {{
+    pub async fn index() -> ApiResult<{pascal}Summary> {{
+        ok({pascal}Summary {{
+            module: "{slug}".to_string(),
+            status: "ok".to_string(),
+        }})
+    }}
+}}
+"#
+        ),
+    )?;
+
+    fs::write(
+        mod_dir.join("requests.rs"),
+        format!(
+            r#"//! `{pascal}` request DTOs.
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use syathir::validation::{{FormRequest, Validate}};
+
+#[derive(Debug, Deserialize, Validate)]
+pub struct {pascal}FilterRequest {{
+    pub q: Option<String>,
+}}
+
+#[async_trait]
+impl FormRequest for {pascal}FilterRequest {{
+    async fn authorize(&self) -> bool {{
+        true
+    }}
+}}
+"#
+        ),
+    )?;
+
+    fs::write(
+        mod_dir.join("resources.rs"),
+        format!(
+            r#"//! `{pascal}` API response transformers.
+
+use syathir::resource::{{Resource, ResourceObject}};
+
+use super::models::{pascal}Summary;
+
+pub struct {pascal}SummaryResource;
+
+impl Resource for {pascal}SummaryResource {{
+    type Model = {pascal}Summary;
+
+    fn to_object(model: &Self::Model) -> ResourceObject {{
+        ResourceObject::new()
+            .put("module", &model.module)
+            .put("status", &model.status)
+    }}
 }}
 "#
         ),
@@ -889,7 +1115,7 @@ pub(crate) fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) ->
     }
 
     let scaffold_let_comment = format!("// let app = app.module(&modules::{slug}::{type_name});");
-    let generic_let_comment = "// let app = app.module(&modules::orders::OrdersModule);";
+    let generic_let_comment = "// let app = app.module(&modules::example::ExampleModule);";
     let live_let = format!("let app = app.module(&modules::{slug}::{type_name});");
     if src.contains(&scaffold_let_comment) {
         src = src.replace(&scaffold_let_comment, &live_let);
@@ -903,7 +1129,7 @@ pub(crate) fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) ->
     }
 
     let commented = format!("// .module(&modules::{slug}::{type_name})");
-    let generic_comment = "// .module(&modules::orders::OrdersModule)";
+    let generic_comment = "// .module(&modules::example::ExampleModule)";
     let live = format!(".module(&modules::{slug}::{type_name})");
     if src.contains(&commented) {
         src = src.replace(&commented, &live);
@@ -958,15 +1184,7 @@ pub(crate) fn split_module(name: &str, root: &Path) -> Result<()> {
     }
     fs::create_dir_all(svc.join("src"))?;
 
-    let syathir_dep_line = fs::read_to_string(root.join("Cargo.toml"))
-        .ok()
-        .and_then(|toml| {
-            toml.lines()
-                .map(str::trim)
-                .find(|l| l.starts_with("syathir =") || l.starts_with("syathir="))
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| r#"syathir = "0.1""#.to_string());
+    let syathir_dep_line = rewrite_split_syathir_dep(root);
 
     let crate_name = format!("{slug}_service");
     fs::write(
@@ -997,11 +1215,11 @@ tokio = {{ version = "1", features = ["full"] }}
 use syathir::prelude::*;
 
 #[tokio::main]
-pub(crate) async fn main() -> Result<()> {{
+async fn main() -> Result<()> {{
     std::env::set_var("APP_NAME", "{slug}-service");
 
     App::new()
-        .route("/health", get(|| async {{ Json(serde_json::json!({{ "service": "{slug}", "ok": true }})) }}))
+        .route("/healthz", get(|| async {{ Json(serde_json::json!({{ "service": "{slug}", "ok": true }})) }}))
         .serve()
         .await
 }}
@@ -1018,8 +1236,8 @@ Extracted from the Syathir modular monolith.
 
 ## Cut-over
 
-1. Copy `src/modules/{slug}/` into this service (or publish a shared crate).
-2. Uncomment `.module(&{type_name})` in `src/main.rs`.
+1. Copy `src/modules/{slug}/` into this service (or publish a shared crate) and register `{type_name}` in `src/main.rs` (`mod {slug}; ... app = app.module(&{slug}::{type_name});`).
+2. Update `App::new()` in `src/main.rs` to boot via `syathir::boot().await?.module(&...).serve().await` once the module's routes and dependencies are moved over.
 3. In the monolith, keep `modules::{slug}::api` but implement it as an HTTP/gRPC
    client with the **same** function signatures (facade) so callers barely change.
 4. Run on its own port (`APP_PORT=8100`).
@@ -1034,5 +1252,59 @@ Other modules stay in the monolith — only `{slug}` moves.
     println!("  Read {}", svc.join("SPLIT.md").display());
     println!("  Remaining modules stay in the monolith.");
     Ok(())
+}
+
+fn rewrite_split_syathir_dep(root: &Path) -> String {
+    let fallback = format!(r#"syathir = "{}""#, env!("CARGO_PKG_VERSION"));
+    let Ok(toml) = fs::read_to_string(root.join("Cargo.toml")) else {
+        return fallback;
+    };
+    let Some(raw) = toml
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("syathir =") || l.starts_with("syathir="))
+    else {
+        return fallback;
+    };
+
+    if raw.contains("workspace = true") || raw.contains("workspace=true") {
+        let mut dir = root.to_path_buf();
+        loop {
+            let cand = dir.join("crates/syathir");
+            if cand.join("Cargo.toml").exists() {
+                return format!(r#"syathir = {{ path = "{}" }}"#, cand.display().to_string().replace('\\', "/"));
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+        return fallback;
+    }
+
+    if let Some(start) = raw.find("path = \"") {
+        let after = &raw[start + 8..];
+        if let Some(end) = after.find('"') {
+            let orig_path = &after[..end];
+            let p = Path::new(orig_path);
+            let adjusted = if p.is_absolute() {
+                orig_path.to_string()
+            } else {
+                let resolved = root.join(p);
+                if let Ok(canon) = resolved.canonicalize() {
+                    let s = canon.to_string_lossy();
+                    s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/")
+                } else {
+                    format!("../../{}", orig_path.trim_start_matches("./"))
+                }
+            };
+            let mut out = String::with_capacity(raw.len() + 16);
+            out.push_str(&raw[..start + 8]);
+            out.push_str(&adjusted);
+            out.push_str(&after[end..]);
+            return out;
+        }
+    }
+
+    raw.to_string()
 }
 

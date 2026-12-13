@@ -55,6 +55,9 @@ pub struct RouteGroup {
     router: Router,
     deferred_layers: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
     entries: Vec<RouteEntry>,
+    public_routes: Vec<(String, String)>,
+    openapi_schemas: Vec<(String, serde_json::Value)>,
+    openapi_route_schemas: Vec<(String, String, Option<String>, Option<String>)>,
 }
 
 impl Default for RouteGroup {
@@ -80,6 +83,9 @@ impl RouteGroup {
             router: Router::new(),
             deferred_layers: Vec::new(),
             entries: Vec::new(),
+            public_routes: Vec::new(),
+            openapi_schemas: Vec::new(),
+            openapi_route_schemas: Vec::new(),
         }
     }
 
@@ -89,23 +95,129 @@ impl RouteGroup {
             router: Router::new(),
             deferred_layers: Vec::new(),
             entries: Vec::new(),
+            public_routes: Vec::new(),
+            openapi_schemas: Vec::new(),
+            openapi_route_schemas: Vec::new(),
         }
     }
 
-    fn record_entry(&mut self, method: &str, path: &str) {
-        let full = if self.prefix.is_empty() {
+    fn full_path(&self, path: &str) -> String {
+        if self.prefix.is_empty() {
             path.to_string()
         } else if path == "/" {
             self.prefix.clone()
         } else {
-            format!("{}{}", self.prefix, if path.starts_with('/') { path.to_string() } else { format!("/{path}") })
-        };
+            format!(
+                "{}{}",
+                self.prefix,
+                if path.starts_with('/') {
+                    path.to_string()
+                } else {
+                    format!("/{path}")
+                }
+            )
+        }
+    }
+
+    fn record_entry(&mut self, method: &str, path: &str) {
+        let full = self.full_path(path);
         self.entries.push(RouteEntry {
             method: method.to_ascii_lowercase(),
             path: full,
             summary: None,
             tags: Vec::new(),
         });
+    }
+
+    pub fn public_route(mut self, method: &str, path: &str) -> Self {
+        let full = self.full_path(path);
+        self.public_routes.push((method.to_ascii_lowercase(), full));
+        self
+    }
+
+    pub fn public_routes(&self) -> &[(String, String)] {
+        &self.public_routes
+    }
+
+    pub fn is_route_public(&self, method: &str, path: &str) -> bool {
+        let m = method.to_ascii_lowercase();
+        self.public_routes.iter().any(|(pm, pp)| pm == &m && pp == path)
+    }
+
+    /// Attaches a typed request body JSON schema to the most recently registered route in this group.
+    pub fn with_request_schema<T: crate::openapi_ui::OpenApiSchema>(mut self) -> Self {
+        let name = T::schema_name().to_string();
+        if !self.openapi_schemas.iter().any(|(n, _)| n == &name) {
+            self.openapi_schemas.push((name.clone(), T::json_schema()));
+        }
+        if let Some(last) = self.entries.last() {
+            if let Some(existing) = self
+                .openapi_route_schemas
+                .iter_mut()
+                .find(|(m, p, _, _)| m == &last.method && p == &last.path)
+            {
+                existing.2 = Some(name);
+            } else {
+                self.openapi_route_schemas.push((
+                    last.method.clone(),
+                    last.path.clone(),
+                    Some(name),
+                    None,
+                ));
+            }
+        }
+        self
+    }
+
+    /// Attaches a typed response body JSON schema to the most recently registered route in this group.
+    pub fn with_response_schema<T: crate::openapi_ui::OpenApiSchema>(mut self) -> Self {
+        let name = T::schema_name().to_string();
+        if !self.openapi_schemas.iter().any(|(n, _)| n == &name) {
+            self.openapi_schemas.push((name.clone(), T::json_schema()));
+        }
+        if let Some(last) = self.entries.last() {
+            if let Some(existing) = self
+                .openapi_route_schemas
+                .iter_mut()
+                .find(|(m, p, _, _)| m == &last.method && p == &last.path)
+            {
+                existing.3 = Some(name);
+            } else {
+                self.openapi_route_schemas.push((
+                    last.method.clone(),
+                    last.path.clone(),
+                    None,
+                    Some(name),
+                ));
+            }
+        }
+        self
+    }
+
+    pub fn openapi_schemas(&self) -> &[(String, serde_json::Value)] {
+        &self.openapi_schemas
+    }
+
+    pub fn openapi_route_schemas(&self) -> &[(String, String, Option<String>, Option<String>)] {
+        &self.openapi_route_schemas
+    }
+
+    pub fn get_public<H, T>(mut self, path: &str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        self = self.public_route("get", path);
+        self.get(path, handler)
+    }
+
+    pub fn post_public<H, T>(mut self, path: &str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        self = self.public_route("post", path);
+        self.post(path, handler)
     }
 
     pub fn openapi_entries(&self) -> &[RouteEntry] {
@@ -119,7 +231,10 @@ impl RouteGroup {
                 .summary
                 .clone()
                 .unwrap_or_else(|| format!("{} {}", entry.method.to_ascii_uppercase(), entry.path));
-            let mut op = crate::openapi_ui::OpenApiOperation::new(summary).bearer_secured();
+            let mut op = crate::openapi_ui::OpenApiOperation::new(summary);
+            if !self.is_route_public(&entry.method, &entry.path) {
+                op = op.bearer_secured();
+            }
             for tag in &entry.tags {
                 op = op.tag(tag.clone());
             }
@@ -183,6 +298,46 @@ impl RouteGroup {
         self
     }
 
+    pub fn head<H, T>(mut self, path: &str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        self.record_entry("head", path);
+        self.router = self.router.route(path, head(handler));
+        self
+    }
+
+    pub fn options<H, T>(mut self, path: &str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        self.record_entry("options", path);
+        self.router = self.router.route(path, options(handler));
+        self
+    }
+
+    pub fn trace<H, T>(mut self, path: &str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        self.record_entry("trace", path);
+        self.router = self.router.route(path, trace(handler));
+        self
+    }
+
+    pub fn any<H, T>(mut self, path: &str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        self.record_entry("get", path);
+        self.router = self.router.route(path, any(handler));
+        self
+    }
+
     pub fn route(mut self, path: &str, method_router: MethodRouter) -> Self {
         self.router = self.router.route(path, method_router);
         self
@@ -198,6 +353,28 @@ impl RouteGroup {
                 entry.path = format!("{}{}", self.prefix, entry.path);
             }
             self.entries.push(entry);
+        }
+        for (method, pub_path) in &sub.public_routes {
+            let full = if self.prefix.is_empty() {
+                pub_path.clone()
+            } else {
+                format!("{}{}", self.prefix, pub_path)
+            };
+            self.public_routes.push((method.clone(), full));
+        }
+        for (name, schema) in &sub.openapi_schemas {
+            if !self.openapi_schemas.iter().any(|(n, _)| n == name) {
+                self.openapi_schemas.push((name.clone(), schema.clone()));
+            }
+        }
+        for (method, path, req_s, resp_s) in &sub.openapi_route_schemas {
+            let full = if self.prefix.is_empty() {
+                path.clone()
+            } else {
+                format!("{}{}", self.prefix, path)
+            };
+            self.openapi_route_schemas
+                .push((method.clone(), full, req_s.clone(), resp_s.clone()));
         }
         self.router = self.router.merge(sub.into_router());
         self
@@ -424,8 +601,17 @@ mod tests {
         let group = RouteGroup::prefix("/api/v1")
             .get("/orders", ping)
             .group("/sales", |g| g.post("/invoices/{id}", ping));
-        let spec = group.to_openapi("ERP API", "2.5.0").build();
+        let spec = group.to_openapi("Sample API", "2.5.0").build();
         assert!(spec.pointer("/paths/~1api~1v1~1orders/get").is_some());
         assert!(spec.pointer("/paths/~1api~1v1~1sales~1invoices~1{id}/post").is_some());
+    }
+
+    #[test]
+    fn route_group_propagates_nested_public_routes_to_openapi() {
+        let group = RouteGroup::prefix("/api/v1")
+            .group("/auth", |g| g.get_public("/status", ping).post("/logout", ping));
+        let spec = group.to_openapi("Sample API", "2.5.0").build();
+        assert!(spec.pointer("/paths/~1api~1v1~1auth~1status/get/security").is_none());
+        assert!(spec.pointer("/paths/~1api~1v1~1auth~1logout/post/security").is_some());
     }
 }

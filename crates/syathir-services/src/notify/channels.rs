@@ -88,7 +88,10 @@ impl SqlDatabaseChannel {
     pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
         Self {
             db,
-            table_name: syathir_core::config::DEFAULT_NOTIFICATIONS_TABLE_NAME.into(),
+            table_name: syathir_core::env_or(
+                "NOTIFICATIONS_TABLE",
+                syathir_core::config::DEFAULT_NOTIFICATIONS_TABLE_NAME,
+            ),
         }
     }
 
@@ -552,14 +555,13 @@ impl TelegramChannel {
                 "TelegramChannel bot_token cannot be empty".into(),
             ));
         }
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = HttpWebhookChannel::build_client(std::time::Duration::from_secs(10), false);
         Ok(Self {
             bot_token: token,
             default_chat_id: None,
-            api_base: "https://api.telegram.org".to_string(),
+            api_base: syathir_core::env_or("TELEGRAM_API_BASE", "https://api.telegram.org")
+                .trim_end_matches('/')
+                .to_string(),
             parse_mode: Some("HTML".to_string()),
             client,
         })
@@ -577,6 +579,16 @@ impl TelegramChannel {
 
     pub fn with_api_base(mut self, base: impl Into<String>) -> Self {
         self.api_base = base.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.client = HttpWebhookChannel::build_client(timeout, false);
+        self
+    }
+
+    pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
         self
     }
 
@@ -636,6 +648,7 @@ pub struct WhatsAppChannel {
     phone_number_id: String,
     access_token: String,
     api_base: String,
+    default_language: String,
     client: reqwest::Client,
 }
 
@@ -653,20 +666,35 @@ impl WhatsAppChannel {
                 "WhatsAppChannel requires non-empty phone_number_id and access_token".into(),
             ));
         }
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = HttpWebhookChannel::build_client(std::time::Duration::from_secs(15), false);
         Ok(Self {
             phone_number_id: pid,
             access_token: tok,
-            api_base: "https://graph.facebook.com/v21.0".to_string(),
+            api_base: syathir_core::env_or("WHATSAPP_API_BASE", "https://graph.facebook.com/v21.0")
+                .trim_end_matches('/')
+                .to_string(),
+            default_language: syathir_core::env_or("APP_LOCALE", "en"),
             client,
         })
     }
 
     pub fn with_api_base(mut self, base: impl Into<String>) -> Self {
         self.api_base = base.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    pub fn with_default_language(mut self, lang: impl Into<String>) -> Self {
+        self.default_language = lang.into();
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.client = HttpWebhookChannel::build_client(timeout, false);
+        self
+    }
+
+    pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
         self
     }
 
@@ -766,7 +794,7 @@ impl CustomChannel for WhatsAppChannel {
             let lang = payload
                 .get("language")
                 .and_then(|v| v.as_str())
-                .unwrap_or("id");
+                .unwrap_or(&self.default_language);
             let params_owned: Vec<String> = payload
                 .get("params")
                 .and_then(|v| v.as_array())
@@ -802,18 +830,18 @@ mod messaging_channel_tests {
         assert_eq!(tp["parse_mode"], "HTML");
 
         assert!(WhatsAppChannel::new("", "tok").is_err());
-        let wa_txt = WhatsAppChannel::build_text_payload("6281234567890", "Halo ERP!");
+        let wa_txt = WhatsAppChannel::build_text_payload("15550100123", "Hello World!");
         assert_eq!(wa_txt["messaging_product"], "whatsapp");
-        assert_eq!(wa_txt["to"], "6281234567890");
-        assert_eq!(wa_txt["text"]["body"], "Halo ERP!");
+        assert_eq!(wa_txt["to"], "15550100123");
+        assert_eq!(wa_txt["text"]["body"], "Hello World!");
 
         let wa_tpl = WhatsAppChannel::build_template_payload(
-            "6281234567890",
+            "15550100123",
             "invoice_reminder",
-            "id",
-            &["INV-2026-001", "Rp 1.500.000"],
+            "en",
+            &["INV-2026-001", "$150.00"],
         );
         assert_eq!(wa_tpl["template"]["name"], "invoice_reminder");
-        assert_eq!(wa_tpl["template"]["components"][0]["parameters"][1]["text"], "Rp 1.500.000");
+        assert_eq!(wa_tpl["template"]["components"][0]["parameters"][1]["text"], "$150.00");
     }
 }

@@ -68,9 +68,13 @@ impl SearchQuery {
         self
     }
 
-    pub fn paginate(mut self, page: u64, per_page: u64) -> Self {
+    pub fn paginate(self, page: u64, per_page: u64) -> Self {
+        self.paginate_with_max(page, per_page, 1000)
+    }
+
+    pub fn paginate_with_max(mut self, page: u64, per_page: u64, max_per_page: u64) -> Self {
         self.page = page.max(1);
-        self.per_page = per_page.clamp(1, 1000);
+        self.per_page = per_page.clamp(1, max_per_page.max(1));
         self
     }
 

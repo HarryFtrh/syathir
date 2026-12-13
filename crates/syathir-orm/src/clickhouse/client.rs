@@ -37,9 +37,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClickHouseClient {
 pub const MAX_CLICKHOUSE_BUFFER_CAPACITY: usize = 50_000;
 
 pub fn is_valid_sql_ident(ident: &str) -> bool {
-    !ident.is_empty()
-        && ident.len() <= 128
-        && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    ident.len() <= 128 && crate::validate_sql_ident(ident).is_ok()
 }
 
 fn sanitize_header_val(s: &str) -> String {
@@ -47,15 +45,7 @@ fn sanitize_header_val(s: &str) -> String {
 }
 
 fn redact_url_creds(msg: &str) -> String {
-    if let Some(scheme_pos) = msg.find("://") {
-        let rest = &msg[scheme_pos + 3..];
-        if let Some(at_pos) = rest.find('@') {
-            if !rest[..at_pos].contains('/') && !rest[..at_pos].contains(' ') {
-                return format!("{}://[REDACTED]@{}", &msg[..scheme_pos], &rest[at_pos + 1..]);
-            }
-        }
-    }
-    msg.to_string()
+    crate::redact_url_credentials_with(msg, "[REDACTED]")
 }
 
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
@@ -389,24 +379,28 @@ impl ClickHouseClient {
         out
     }
 
-    pub fn build_http_request(&self, table: &str, rows: &[Value]) -> (String, String) {
-        let clean_table = if is_valid_sql_ident(table) {
-            table
-        } else {
-            "unnamed_table"
-        };
+    pub fn build_http_request(
+        &self,
+        table: &str,
+        rows: &[Value],
+    ) -> syathir_core::Result<(String, String)> {
+        if !is_valid_sql_ident(table) {
+            return Err(syathir_core::SyathirError::Validation(format!(
+                "Invalid ClickHouse table identifier: {table}"
+            )));
+        }
         let clean_db = sanitize_header_val(&self.config.database);
         let body = Self::format_json_each_row(rows);
         let mut path = format!(
             "/?database={}&query={}",
             urlencoding::encode(&clean_db),
-            urlencoding::encode(&format!("INSERT INTO {clean_table} FORMAT JSONEachRow"))
+            urlencoding::encode(&format!("INSERT INTO {table} FORMAT JSONEachRow"))
         );
         if self.config.async_insert {
             let wait = if self.config.wait_for_async_insert { 1 } else { 0 };
             path.push_str(&format!("&async_insert=1&wait_for_async_insert={wait}"));
         }
-        (path, body)
+        Ok((path, body))
     }
 
     pub async fn pending_count(&self) -> usize {
@@ -436,7 +430,7 @@ impl ClickHouseClient {
                     "Invalid ClickHouse table identifier: {table}"
                 )));
             }
-            let (path, body) = self.build_http_request(table, rows);
+            let (path, body) = self.build_http_request(table, rows)?;
             let url = format!("{}{}", self.base_url(), path);
             let send_res = self
                 .send_with_retry(
@@ -568,7 +562,9 @@ mod tests {
         assert!(formatted.contains("\"id\":2"));
         assert_eq!(formatted.lines().count(), 2);
 
-        let (path, _) = client.build_http_request("orders_log", batches.get("orders_log").unwrap());
+        let (path, _) = client
+            .build_http_request("orders_log", batches.get("orders_log").unwrap())
+            .unwrap();
         assert!(path.contains("INSERT%20INTO%20orders_log%20FORMAT%20JSONEachRow"));
     }
 
@@ -683,7 +679,9 @@ mod tests {
         assert!(client.flush().await.is_err());
         assert_eq!(client.pending_count().await, 3);
 
-        let (path, _) = client.build_http_request("events", &[json!({"id": 1})]);
+        let (path, _) = client
+            .build_http_request("events", &[json!({"id": 1})])
+            .unwrap();
         assert!(!path.contains('\r'));
         assert!(!path.contains('\n'));
     }

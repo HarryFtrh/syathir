@@ -89,12 +89,37 @@ pub(crate) fn work_cmd(path: &Path, opts: &WorkOptions) -> Result<()> {
     Ok(())
 }
 
+async fn open_cli_database_queue(
+    root: &Path,
+    queue: &str,
+) -> Result<syathir_services::queue::DatabaseQueue> {
+    let driver = std::env::var("QUEUE_DRIVER")
+        .or_else(|_| std::env::var("QUEUE_CONNECTION"))
+        .unwrap_or_else(|_| "database".to_string())
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(driver.as_str(), "" | "database" | "db") {
+        bail!(
+            "CLI dead-letter/stats inspection currently supports QUEUE_DRIVER=database (configured: '{driver}')"
+        );
+    }
+    let url = syathir_orm::resolve_database_url(root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let db = syathir_orm::Db::connect(&url)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut db_queue =
+        syathir_services::queue::DatabaseQueue::try_from_env(db.conn)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    if !queue.trim().is_empty() {
+        db_queue = db_queue.with_queue(queue.to_string());
+    }
+    Ok(db_queue)
+}
+
 pub(crate) async fn queue_failed_cmd(path: PathBuf, queue: String, limit: u64) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
-    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+    let db_queue = open_cli_database_queue(&root, &queue).await?;
 
     let failed = db_queue.failed_jobs(limit).await.map_err(|e| anyhow::anyhow!("{e}"))?;
     if failed.is_empty() {
@@ -121,9 +146,7 @@ pub(crate) async fn queue_failed_cmd(path: PathBuf, queue: String, limit: u64) -
 pub(crate) async fn queue_retry_cmd(path: PathBuf, queue: String, id: String) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
-    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+    let db_queue = open_cli_database_queue(&root, &queue).await?;
 
     if id.eq_ignore_ascii_case("all") {
         let failed = db_queue.failed_jobs(1000).await.map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -153,9 +176,7 @@ pub(crate) async fn queue_retry_cmd(path: PathBuf, queue: String, id: String) ->
 pub(crate) async fn queue_flush_cmd(path: PathBuf, queue: String) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
-    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+    let db_queue = open_cli_database_queue(&root, &queue).await?;
 
     let removed = db_queue.flush_failed().await.map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("\x1b[1;32m✓\x1b[0m Flushed {removed} failed jobs from dead-letter table in queue '{queue}'.");
@@ -166,13 +187,12 @@ pub(crate) async fn queue_stats_cmd(path: PathBuf, queue: String) -> Result<()> 
     use syathir_services::queue::Queue;
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
-    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+    let db_queue = open_cli_database_queue(&root, &queue).await?;
 
     let stats = db_queue.stats().await.map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("\x1b[1;37mQueue Statistics\x1b[0m");
     println!("  Queue:     {queue}");
+    println!("  Table:     {}", db_queue.table_name());
     println!("  Driver:    database");
     println!("  Pending:   \x1b[1;36m{}\x1b[0m", stats.pending);
     println!("  In-Flight: \x1b[1;33m{}\x1b[0m", stats.in_flight);
@@ -189,13 +209,12 @@ pub(crate) async fn queue_monitor_cmd(
     use syathir_services::queue::Queue;
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
-    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let template_q = open_cli_database_queue(&root, queues.first().map(String::as_str).unwrap_or("default")).await?;
 
     println!("\x1b[1;37mSyathir Queue Backlog Monitor\x1b[0m (threshold: pending <= {max_pending}, failed <= {max_failed})");
     let mut has_alert = false;
     for queue_name in &queues {
-        let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn.clone()).with_queue(queue_name.clone());
+        let db_queue = template_q.clone().with_queue(queue_name.clone());
         let stats = db_queue.stats().await.map_err(|e| anyhow::anyhow!("{e}"))?;
         let pending_alert = stats.pending > max_pending;
         let failed_alert = stats.failed > max_failed;
@@ -225,9 +244,7 @@ pub(crate) async fn queue_monitor_cmd(
 pub(crate) async fn queue_prune_cmd(path: PathBuf, queue: String, days: u64) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
-    let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-    let db_queue = syathir_services::queue::DatabaseQueue::new(db.conn).with_queue(queue.clone());
+    let db_queue = open_cli_database_queue(&root, &queue).await?;
 
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -240,24 +257,113 @@ pub(crate) async fn queue_prune_cmd(path: PathBuf, queue: String, days: u64) -> 
     Ok(())
 }
 
-pub(crate) fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()> {
+pub(crate) async fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()> {
+    use syathir_services::schedule::{DatabaseScheduleStore, ScheduleStore};
+
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    if root.join("src/bin/schedule.rs").exists() {
-        println!("syathir schedule — spawning cargo run --bin schedule");
-        let mut cmd = std::process::Command::new("cargo");
-        cmd.args(["run", "--bin", "schedule", "--"]);
-        match &action {
-            ScheduleCmd::List => {
-                cmd.arg("list");
+    match action {
+        ScheduleCmd::History { task, limit } => {
+            let _ = dotenvy::from_path(root.join(".env"));
+            let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+            let store = DatabaseScheduleStore::new(db.conn);
+            store.ensure_tables().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+            let runs = store
+                .list_runs(task.as_deref(), limit)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if runs.is_empty() {
+                println!("No schedule run history found.");
+                return Ok(());
             }
-            ScheduleCmd::Run { force: true } => {
-                cmd.args(["run", "--force"]);
+            println!("{:<22} {:<14} {:<8} {:<10} {:<34}", "TASK", "STATUS", "ATTEMPT", "DUR(ms)", "TRACE ID");
+            println!("{:-<96}", "");
+            for r in runs {
+                let trace_id = r
+                    .traceparent
+                    .as_deref()
+                    .and_then(|tp| tp.split('-').nth(1))
+                    .unwrap_or("-");
+                println!(
+                    "{:<22} {:<14} {:<8} {:<10} {:<34}",
+                    r.task_name,
+                    r.status.as_str(),
+                    format!("{}/{}", r.attempt, r.max_attempts),
+                    r.duration_ms.unwrap_or(0),
+                    trace_id
+                );
             }
-            ScheduleCmd::Run { force: false } => {
-                cmd.arg("run");
-            }
+            return Ok(());
         }
-        let status = cmd
+        ScheduleCmd::Failed { limit } => {
+            let _ = dotenvy::from_path(root.join(".env"));
+            let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+            let store = DatabaseScheduleStore::new(db.conn);
+            store.ensure_tables().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+            let failed = store
+                .list_dead_letters(limit)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if failed.is_empty() {
+                println!("No failed scheduled tasks in dead-letter store.");
+                return Ok(());
+            }
+            println!("{:<26} {:<20} {:<8} {:<36}", "ID", "TASK", "ATTEMPTS", "LAST ERROR");
+            println!("{:-<96}", "");
+            for d in failed {
+                let err_preview = if d.last_error.len() > 34 {
+                    format!("{}...", &d.last_error[..31])
+                } else {
+                    d.last_error
+                };
+                println!("{:<26} {:<20} {:<8} {:<36}", d.id, d.task_name, d.attempts, err_preview);
+            }
+            return Ok(());
+        }
+        ScheduleCmd::Prune { days } => {
+            let _ = dotenvy::from_path(root.join(".env"));
+            let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let db = syathir_orm::Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+            let store = DatabaseScheduleStore::new(db.conn);
+            store.ensure_tables().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let cutoff_ms = now_ms.saturating_sub(days.saturating_mul(86_400_000));
+            let pruned_runs = store.prune_runs(cutoff_ms).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+            let pruned_dlq = store
+                .purge_dead_letters(Some(cutoff_ms))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("✓ Pruned {pruned_runs} schedule run(s) and {pruned_dlq} dead-letter entry(ies) older than {days} day(s).");
+            return Ok(());
+        }
+        ScheduleCmd::List | ScheduleCmd::Run { .. } | ScheduleCmd::Work | ScheduleCmd::Retry { .. } => {}
+    }
+
+    let mut args = Vec::new();
+    match &action {
+        ScheduleCmd::List => args.push("list".to_string()),
+        ScheduleCmd::Run { force: true } => {
+            args.push("run".to_string());
+            args.push("--force".to_string());
+        }
+        ScheduleCmd::Run { force: false } => args.push("run".to_string()),
+        ScheduleCmd::Work => args.push("work".to_string()),
+        ScheduleCmd::Retry { id } => {
+            args.push("retry".to_string());
+            args.push(id.clone());
+        }
+        _ => unreachable!(),
+    }
+
+    if root.join("src/bin/schedule.rs").exists() {
+        println!("syathir schedule — spawning cargo run --bin schedule -- {}", args.join(" "));
+        let status = std::process::Command::new("cargo")
+            .args(["run", "--bin", "schedule", "--"])
+            .args(&args)
             .current_dir(&root)
             .status()
             .context("spawn schedule binary")?;
@@ -267,31 +373,74 @@ pub(crate) fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()> {
         return Ok(());
     }
 
+    if root.join("Cargo.toml").exists() {
+        println!("syathir schedule — spawning cargo run -- schedule {}", args.join(" "));
+        let status = std::process::Command::new("cargo")
+            .args(["run", "--", "schedule"])
+            .args(&args)
+            .current_dir(&root)
+            .status()
+            .context("spawn app schedule command")?;
+        if !status.success() {
+            bail!("schedule exited with status {status}");
+        }
+        return Ok(());
+    }
+
     println!("syathir schedule — @ {}", root.display());
-    println!("No src/bin/schedule.rs found.");
-    println!("To execute scheduled tasks with your application's schedule, create `src/bin/schedule.rs`");
-    println!("or run `syathir new` to scaffold it automatically.");
-    println!("Hint: see `syathir::schedule::Schedule` and `syathir::schedule::Task`.");
+    println!("No Cargo.toml or src/bin/schedule.rs found.");
     Ok(())
 }
 
 pub(crate) async fn search_flush_cmd(path: PathBuf, index: String) -> Result<()> {
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let _ = dotenvy::from_path(root.join(".env"));
-    let driver = std::env::var("SEARCH_DRIVER")
-        .unwrap_or_else(|_| "database".to_string())
+    let driver = syathir_core::env_or("SEARCH_DRIVER", syathir_core::DEFAULT_SEARCH_DRIVER)
         .to_ascii_lowercase();
 
     let search = match driver.as_str() {
         "meilisearch" => {
             let host = std::env::var("MEILISEARCH_HOST")
                 .or_else(|_| std::env::var("MEILISEARCH_URL"))
-                .unwrap_or_else(|_| "http://127.0.0.1:7700".to_string());
+                .unwrap_or_else(|_| syathir_core::DEFAULT_MEILISEARCH_HOST.to_string());
             let api_key = std::env::var("MEILISEARCH_KEY")
                 .or_else(|_| std::env::var("MEILISEARCH_API_KEY"))
                 .ok()
                 .filter(|s| !s.trim().is_empty());
             syathir_services::search::Search::meilisearch(host, api_key)
+        }
+        "elasticsearch" | "opensearch" => {
+            let host = std::env::var("ELASTICSEARCH_URL")
+                .or_else(|_| std::env::var("ELASTICSEARCH_HOST"))
+                .or_else(|_| std::env::var("OPENSEARCH_URL"))
+                .unwrap_or_else(|_| syathir_core::DEFAULT_ELASTICSEARCH_URL.to_string());
+            let api_key = std::env::var("ELASTICSEARCH_API_KEY")
+                .or_else(|_| std::env::var("OPENSEARCH_API_KEY"))
+                .ok()
+                .filter(|s| !s.trim().is_empty());
+            let user = std::env::var("ELASTICSEARCH_USER")
+                .or_else(|_| std::env::var("OPENSEARCH_USER"))
+                .ok()
+                .filter(|s| !s.trim().is_empty());
+            let pass = std::env::var("ELASTICSEARCH_PASSWORD")
+                .or_else(|_| std::env::var("OPENSEARCH_PASSWORD"))
+                .ok()
+                .filter(|s| !s.trim().is_empty());
+            let auth = if let Some(key) = api_key {
+                if let Some(tok) = key.strip_prefix("Bearer ") {
+                    syathir_services::search::ElasticsearchAuth::Bearer(tok.to_string())
+                } else {
+                    syathir_services::search::ElasticsearchAuth::ApiKey(key)
+                }
+            } else if let (Some(u), Some(p)) = (user, pass) {
+                syathir_services::search::ElasticsearchAuth::Basic {
+                    user: u,
+                    password: p,
+                }
+            } else {
+                syathir_services::search::ElasticsearchAuth::None
+            };
+            syathir_services::search::Search::elasticsearch(host, auth)
         }
         "database" => {
             let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -303,7 +452,7 @@ pub(crate) async fn search_flush_cmd(path: PathBuf, index: String) -> Result<()>
         "memory" => bail!(
             "SEARCH_DRIVER=memory keeps the index inside the running app process; there is nothing to flush from the CLI"
         ),
-        other => bail!("unsupported SEARCH_DRIVER '{other}' (expected meilisearch, database or memory)"),
+        other => bail!("unsupported SEARCH_DRIVER '{other}' (expected meilisearch, elasticsearch, database or memory)"),
     };
 
     println!("syathir search:flush — clearing index '{index}' on driver '{driver}'");
@@ -364,12 +513,20 @@ pub(crate) fn clickhouse_ddl_cmd(db: &str, host: &str, port: u16, pg_db: &str, u
     println!("{mat_ddl}\n");
 
     println!("-- 2. Federated PostgreSQL Engine Table (direct real-time query without sync):");
+    let fed_alias = std::env::var("CH_FEDERATED_TABLE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "pg_records".to_string());
+    let pg_source = std::env::var("PG_SOURCE_TABLE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "records".to_string());
     let fed_ddl = ClickHouseDdl::create_federated_postgres_table(
-        "pg_orders",
+        &fed_alias,
         host,
         port,
         pg_db,
-        "orders",
+        &pg_source,
         user,
         pass,
     );
@@ -380,6 +537,7 @@ pub(crate) fn clickhouse_ddl_cmd(db: &str, host: &str, port: u16, pg_db: &str, u
         ("id", "UInt64"),
         ("event", "String"),
         ("payload", "String"),
+        ("created_at", "DateTime"),
     ];
     let order_by = ["id"];
     let mt_ddl = ClickHouseDdl::create_analytics_mergetree_table(
@@ -392,9 +550,10 @@ pub(crate) fn clickhouse_ddl_cmd(db: &str, host: &str, port: u16, pg_db: &str, u
 }
 
 pub(crate) fn about() {
+    let version = env!("CARGO_PKG_VERSION");
     println!(
         r#"
-  Syathir  v0.1.0
+  Syathir  v{version}
   Precision in motion.
 
   Opinionated app kit on Axum.

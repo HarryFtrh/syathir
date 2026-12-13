@@ -114,25 +114,19 @@ impl SubdomainTenancyConfig {
 }
 
 pub async fn subdomain_scope_middleware(
+    req: Request,
+    next: Next,
+    config: SubdomainTenancyConfig,
+) -> Response {
+    subdomain_scope_middleware_for::<TenantScope>(req, next, config).await
+}
+
+pub async fn subdomain_scope_middleware_for<M: ScopeMarker>(
     mut req: Request,
     next: Next,
     config: SubdomainTenancyConfig,
 ) -> Response {
-    let peer_ip = req
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0.ip());
-
-    let trusted_proxies = req
-        .extensions()
-        .get::<std::sync::Arc<syathir_core::AppState>>()
-        .map(|s| s.config.trusted_proxies.as_slice())
-        .unwrap_or(&[]);
-
-    let is_peer_trusted = peer_ip
-        .as_ref()
-        .map(|ip| syathir_core::is_trusted_proxy(ip, trusted_proxies))
-        .unwrap_or_else(|| !syathir_core::is_production());
+    let is_peer_trusted = super::is_trusted_scope_peer(&req, None);
 
     let host = if is_peer_trusted {
         req.headers()
@@ -145,26 +139,26 @@ pub async fn subdomain_scope_middleware(
             .and_then(|h| h.to_str().ok())
     };
 
-    let tenant = host.and_then(|h| config.extract_subdomain(h));
+    let scope_val = host.and_then(|h| config.extract_subdomain(h));
 
-    match tenant {
-        Some(tenant_id) => {
+    match scope_val {
+        Some(val) => {
             req.extensions_mut()
-                .insert(ScopeContext::<TenantScope>::new(&tenant_id));
+                .insert(ScopeContext::<M>::new(&val));
 
             let mut iso = req
                 .extensions()
                 .get::<IsolationScopes>()
                 .cloned()
                 .unwrap_or_default();
-            iso.push(TenantScope::SCOPE_NAME, &tenant_id);
+            iso.push(M::SCOPE_NAME, &val);
             req.extensions_mut().insert(iso);
 
             next.run(req).await
         }
         None => {
             if config.require_subdomain {
-                ApiError::bad_request("Missing or invalid tenant subdomain").into_response()
+                ApiError::bad_request("Missing or invalid scope subdomain").into_response()
             } else {
                 next.run(req).await
             }

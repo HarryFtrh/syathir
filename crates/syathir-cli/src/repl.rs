@@ -259,10 +259,7 @@ async fn list_tables(session: &mut Session) -> Result<()> {
 }
 
 fn is_production() -> bool {
-    matches!(
-        std::env::var("APP_ENV").unwrap_or_default().to_ascii_lowercase().as_str(),
-        "production" | "prod"
-    )
+    syathir_core::is_production()
 }
 
 fn is_read_only(sql: &str) -> bool {

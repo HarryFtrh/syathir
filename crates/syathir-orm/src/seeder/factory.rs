@@ -27,11 +27,23 @@ where
     {
         FactoryBuilder::new(self, count)
     }
+
+    /// Creates a builder with a state override closure applied to every generated model.
+    fn state<Mod>(&self, modifier: Mod) -> FactoryBuilder<'_, Self, M>
+    where
+        Self: Sized,
+        Mod: Fn(&mut M) + Send + Sync + 'static,
+    {
+        FactoryBuilder::new(self, 1).state(modifier)
+    }
 }
+
+type StateModifier<M> = Box<dyn Fn(&mut M) + Send + Sync>;
 
 pub struct FactoryBuilder<'a, F, M> {
     factory: &'a F,
     count: usize,
+    modifiers: Vec<StateModifier<M>>,
     _marker: PhantomData<M>,
 }
 
@@ -44,16 +56,60 @@ where
         Self {
             factory,
             count,
+            modifiers: Vec::new(),
             _marker: PhantomData,
         }
     }
 
+    /// Sets how many models to build or insert.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = count;
+        self
+    }
+
+    /// Appends a state modifier applied in order to every generated model.
+    pub fn state<Mod>(mut self, modifier: Mod) -> Self
+    where
+        Mod: Fn(&mut M) + Send + Sync + 'static,
+    {
+        self.modifiers.push(Box::new(modifier));
+        self
+    }
+
+    fn build_one(&self) -> M {
+        let mut model = self.factory.definition();
+        for modifier in &self.modifiers {
+            modifier(&mut model);
+        }
+        model
+    }
+
+    pub fn make_one(&self) -> M {
+        self.build_one()
+    }
+
     pub fn make(&self) -> Vec<M> {
-        self.factory.make_many(self.count)
+        (0..self.count).map(|_| self.build_one()).collect()
     }
 
     pub async fn create<E: DbExec>(&self, exec: &E) -> Result<Vec<i64>> {
-        self.factory.create_many(self.count, exec).await
+        let mut results = Vec::with_capacity(self.count);
+        for _ in 0..self.count {
+            let model = self.build_one();
+            results.push(model.insert(exec).await?);
+        }
+        Ok(results)
+    }
+
+    /// Inserts all generated models and returns each `(inserted_id, model)` pair.
+    pub async fn create_models<E: DbExec>(&self, exec: &E) -> Result<Vec<(i64, M)>> {
+        let mut results = Vec::with_capacity(self.count);
+        for _ in 0..self.count {
+            let model = self.build_one();
+            let id = model.insert(exec).await?;
+            results.push((id, model));
+        }
+        Ok(results)
     }
 }
 
@@ -66,6 +122,13 @@ where
     async fn create<E: DbExec>(&self, exec: &E) -> Result<i64> {
         let model = self.definition();
         model.insert(exec).await
+    }
+
+    /// Inserts a single generated model and returns `(inserted_id, model)`.
+    async fn create_model<E: DbExec>(&self, exec: &E) -> Result<(i64, M)> {
+        let model = self.definition();
+        let id = model.insert(exec).await?;
+        Ok((id, model))
     }
 
     async fn create_many<E: DbExec>(&self, count: usize, exec: &E) -> Result<Vec<i64>> {

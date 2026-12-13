@@ -71,12 +71,13 @@ fn test_stub_manager_publish_and_override() {
     let mgr = StubManager::new(&root, None);
 
     let published = mgr.publish_to(&root.join("stubs"), false).unwrap();
-    assert_eq!(published.len(), 9);
+    assert_eq!(published.len(), 10);
     assert!(root.join("stubs/vue/Index.vue.stub").exists());
     assert!(root.join("stubs/vue/Show.vue.stub").exists());
     assert!(root.join("stubs/vue/Form.vue.stub").exists());
     assert!(root.join("stubs/vue/types.ts.stub").exists());
     assert!(root.join("stubs/rust/model.rs.stub").exists());
+    assert!(root.join("stubs/rust/repository.rs.stub").exists());
     assert!(root.join("stubs/rust/controller.rs.stub").exists());
     assert!(root.join("stubs/rust/request.rs.stub").exists());
     assert!(root.join("stubs/rust/resource.rs.stub").exists());
@@ -175,10 +176,16 @@ fn test_modular_domain_driven_generation() {
     assert!(!files.is_empty());
 
     assert!(root.join("src/modules/order/mod.rs").exists());
+    assert!(root.join("src/modules/order/api.rs").exists());
     assert!(root.join("src/modules/order/models.rs").exists());
+    assert!(root.join("src/modules/order/repositories.rs").exists());
     assert!(root.join("src/modules/order/requests.rs").exists());
     assert!(root.join("src/modules/order/resources.rs").exists());
     assert!(root.join("src/modules/order/controllers.rs").exists());
+    let order_mod = std::fs::read_to_string(root.join("src/modules/order/mod.rs")).unwrap();
+    assert!(order_mod.contains("pub mod api;"));
+    assert!(order_mod.contains("mod models;"));
+    assert!(!order_mod.contains("pub mod models;"));
 
     assert!(root.join("src/modules/mod.rs").exists());
     let root_mod = std::fs::read_to_string(root.join("src/modules/mod.rs")).unwrap();

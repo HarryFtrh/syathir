@@ -1,110 +1,52 @@
 //! `{{ ControllerName }}` RESTful CRUD endpoints generated from `schema.syathir`.
 //!
-//! Backed by Syathir v1.1.0 ergonomic DX (`db: Db`, `SqlExt`, `ok`/`created`/`no_content`).
+//! Backed by `{{ RepositoryName }}`, `PathId`, and `FormReq` with zero manual raw SQL.
 
-use syathir::orm::{QueryResult, Value};
 use syathir::prelude::*;
 {{ CreateRequestImport }}
 {{ UpdateRequestImport }}
+{{ RepositoryImport }}
+{{ ResourceImport }}
 
 pub struct {{ ControllerName }};
 
 impl {{ ControllerName }} {
-    fn placeholder(backend: DatabaseBackend, idx: usize) -> String {
-        match backend {
-            DatabaseBackend::Postgres => format!("${idx}"),
-            _ => "?".to_string(),
-        }
-    }
-
-    fn row_to_json(row: &QueryResult) -> serde_json::Value {
-        let mut map = serde_json::Map::new();
-{{ RowToJsonFields }}
-        serde_json::Value::Object(map)
-    }
-
-    /// `GET /` — List records from `{{ TableName }}`.
-    pub async fn index(db: Db{{ TenantExtractorParam }}) -> ApiResult<Vec<serde_json::Value>> {
-{{ TenantIdResolve }}        let backend = db.conn.get_database_backend();
-        let _ = backend;
-{{ IndexQueryBlock }}        let items = rows.iter().map(Self::row_to_json).collect();
-        ok(items)
+    /// `GET /` — List records via typed repository.
+    pub async fn index(db: {{ DbExtractorType }}) -> ApiResult {
+        let items = {{ RepositoryName }}::list(&db, 100).await?;
+        ok({{ ResourceName }}::collection(&items))
     }
 
     /// `GET /{id}` — Show a single record by primary key.
-    pub async fn show(db: Db{{ TenantExtractorParam }}, Path(id): Path<{{ PkType }}>) -> ApiResult {
-{{ TenantIdResolve }}        let backend = db.conn.get_database_backend();
-        let ph = Self::placeholder(backend, 1);
-{{ ShowQueryBlock }}        let row = db
-            .query_one(&sql, bind_values)
-            .await?
-            .ok_or_else(|| ApiError::not_found("{{ ModelName }} not found"))?;
-
-        ok(Self::row_to_json(&row))
+    pub async fn show(db: {{ DbExtractorType }}, {{ PathIdParam }}) -> ApiResult {
+        let item = {{ RepositoryName }}::find(&db, id).await?;
+        ok({{ ResourceName }}::one(&item))
     }
 
     /// `POST /` — Create a new record with validated input.
     pub async fn store(
-        db: Db,
-{{ TenantExtractorStoreParam }}        FormReq(payload): FormReq<Create{{ ModelName }}Request>,
+        db: {{ DbExtractorType }},
+        FormReq(payload): FormReq<Create{{ ModelName }}Request>,
     ) -> CreatedResult {
-{{ TenantIdResolve }}        let backend = db.conn.get_database_backend();
-        let mut cols: Vec<&str> = Vec::new();
-        let mut values: Vec<Value> = Vec::new();
-{{ InsertBindBlock }}
-        let placeholders: Vec<String> = (1..=cols.len())
-            .map(|i| Self::placeholder(backend, i))
-            .collect();
-        let sql = format!(
-            "INSERT INTO {{ TableName }} ({}) VALUES ({})",
-            cols.join(", "),
-            placeholders.join(", ")
-        );
-
-        let res = db
-            .conn
-            .execute(Statement::from_sql_and_values(backend, sql, values))
-            .await
-            .map_err(|e| ApiError::internal(format!("Failed to create {{ ModelName }}: {e}")))?;
-
-        created(json!({
-            "id": res.last_insert_id(),
-            "created": true,
-        }))
+        let item = {{ RepositoryName }}::create(&db, payload).await?;
+        created({{ ResourceName }}::one(&item))
     }
 
     /// `PUT /{id}` / `PATCH /{id}` — Update an existing record.
     pub async fn update(
-        db: Db,
-{{ TenantExtractorStoreParam }}        Path(id): Path<{{ PkType }}>,
+        db: {{ DbExtractorType }},
+        {{ PathIdParam }},
         FormReq(payload): FormReq<Update{{ ModelName }}Request>,
     ) -> ApiResult {
-{{ TenantIdResolve }}        let backend = db.conn.get_database_backend();
-        let mut sets: Vec<String> = Vec::new();
-        let mut values: Vec<Value> = Vec::new();
-{{ UpdateBindBlock }}
-        if sets.is_empty() {
-            return Err(ApiError::bad_request("No fields provided for update"));
-        }
-
-        let id_ph = Self::placeholder(backend, values.len() + 1);
-        values.push(Value::from(id));
-{{ UpdateWhereBlock }}
-        if db.exec(&sql, values).await? == 0 {
-            return Err(ApiError::not_found("{{ ModelName }} not found"));
-        }
-
-        ok(json!({ "updated": true }))
+        let item = {{ RepositoryName }}::update(&db, id, payload).await?;
+        ok({{ ResourceName }}::one(&item))
     }
 
     /// `DELETE /{id}` — Remove (or soft-delete) a record by primary key.
-    pub async fn destroy(db: Db{{ TenantExtractorParam }}, Path(id): Path<{{ PkType }}>) -> HttpResult<StatusCode> {
-{{ TenantIdResolve }}        let backend = db.conn.get_database_backend();
-        let ph = Self::placeholder(backend, 1);
-{{ DestroyQueryBlock }}        if db.exec(&sql, bind_values).await? == 0 {
+    pub async fn destroy(db: {{ DbExtractorType }}, {{ PathIdParam }}) -> HttpResult<StatusCode> {
+        if {{ RepositoryName }}::delete(&db, id).await? == 0 {
             return Err(ApiError::not_found("{{ ModelName }} not found"));
         }
-
         no_content()
     }
 

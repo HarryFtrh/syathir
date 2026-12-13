@@ -33,8 +33,93 @@ impl DiagnosticReport {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct CheckConfig {
+    pub modules_dir: String,
+    pub migrations_dir: String,
+    pub tests_dir: String,
+    pub require_tests: bool,
+    pub require_docker: bool,
+    pub tenant_columns: Vec<String>,
+}
+
+impl Default for CheckConfig {
+    fn default() -> Self {
+        Self {
+            modules_dir: "src/modules".to_string(),
+            migrations_dir: "database/migrations".to_string(),
+            tests_dir: "tests".to_string(),
+            require_tests: true,
+            require_docker: true,
+            tenant_columns: vec![
+                "tenant_id".to_string(),
+                "org_id".to_string(),
+                "account_id".to_string(),
+            ],
+        }
+    }
+}
+
+impl CheckConfig {
+    pub fn load(app_root: &Path) -> Self {
+        let mut cfg = Self::default();
+        let candidates = [app_root.join("syathir.check.toml"), app_root.join("syathir.toml")];
+        for path in candidates {
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let is_dedicated = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == "syathir.check.toml");
+            let mut in_section = is_dedicated;
+            for raw_line in raw.lines() {
+                let line = raw_line.split('#').next().unwrap_or("").trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if line.starts_with('[') && line.ends_with(']') {
+                    in_section = line == "[check]";
+                    continue;
+                }
+                if !in_section {
+                    continue;
+                }
+                let Some((k, v)) = line.split_once('=') else {
+                    continue;
+                };
+                let key = k.trim();
+                let val = v.trim();
+                let unquoted = val.trim_matches('"').trim_matches('\'');
+                match key {
+                    "modules_dir" if !unquoted.is_empty() => cfg.modules_dir = unquoted.to_string(),
+                    "migrations_dir" if !unquoted.is_empty() => cfg.migrations_dir = unquoted.to_string(),
+                    "tests_dir" if !unquoted.is_empty() => cfg.tests_dir = unquoted.to_string(),
+                    "require_tests" => cfg.require_tests = unquoted.eq_ignore_ascii_case("true"),
+                    "require_docker" => cfg.require_docker = unquoted.eq_ignore_ascii_case("true"),
+                    "tenant_columns" => {
+                        let inner = val.trim().trim_start_matches('[').trim_end_matches(']');
+                        let parsed: Vec<String> = inner
+                            .split(',')
+                            .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if !parsed.is_empty() {
+                            cfg.tenant_columns = parsed;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            break;
+        }
+        cfg
+    }
+}
+
 pub fn run_preflight_check(app_root: &Path, schema_file: &Path) -> Result<()> {
     let mut report = DiagnosticReport::default();
+    let cfg = CheckConfig::load(app_root);
 
     println!("Checking application at `{}`...", app_root.display());
 
@@ -55,12 +140,18 @@ pub fn run_preflight_check(app_root: &Path, schema_file: &Path) -> Result<()> {
     };
 
     if let Some(ref s) = schema {
-        validate_tenant_invariants(s, &mut report);
+        validate_tenant_invariants_with(s, &cfg, &mut report);
         validate_foreign_key_targets(s, &mut report);
     }
 
-    validate_module_boundaries(app_root, &mut report);
-    validate_migration_fk_indexes(app_root, &mut report);
+    validate_module_boundaries_with(app_root, &cfg, &mut report);
+    validate_migration_fk_indexes_with(app_root, &cfg, &mut report);
+    super::schema::sql_audit::validate_sql_drift_and_handlers(
+        app_root,
+        schema.as_ref(),
+        &mut report,
+    );
+    validate_supply_chain_and_tests_with(app_root, &cfg, &mut report);
 
     report.print_summary();
 
@@ -75,21 +166,27 @@ pub fn run_preflight_check(app_root: &Path, schema_file: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_tenant_invariants(schema: &Schema, report: &mut DiagnosticReport) {
+fn validate_tenant_invariants_with(
+    schema: &Schema,
+    cfg: &CheckConfig,
+    report: &mut DiagnosticReport,
+) {
     let mut tenant_models = 0;
     for model in &schema.models {
         if model.is_tenant_scoped {
             tenant_models += 1;
             let field_names: Vec<&str> = model.fields.iter().map(|f| f.name.as_str()).collect();
 
-            let has_tenant = field_names.contains(&"tenant_id")
-                || field_names.contains(&"org_id")
-                || field_names.contains(&"account_id");
+            let has_tenant = cfg
+                .tenant_columns
+                .iter()
+                .any(|col| field_names.contains(&col.as_str()));
 
             if !has_tenant {
                 report.errors.push(format!(
-                    "Model `{}` is marked @tenant but lacks a tenant identifier (`tenant_id`, `org_id`, or `account_id`). Under Fail-Closed RLS, records without a tenant identifier are inaccessible.",
-                    model.name
+                    "Model `{}` is marked @tenant but lacks a configured tenant identifier ({}). Under Fail-Closed RLS, records without a tenant identifier are inaccessible.",
+                    model.name,
+                    cfg.tenant_columns.join(", ")
                 ));
             } else {
                 report.passed_checks.push(format!(
@@ -124,17 +221,28 @@ fn validate_foreign_key_targets(schema: &Schema, report: &mut DiagnosticReport) 
     }
 }
 
-fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+pub(crate) fn collect_rs_files_excluding(
+    dir: &Path,
+    exclude: Option<&Path>,
+    out: &mut Vec<std::path::PathBuf>,
+) {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
+            if exclude.is_some_and(|ex| p == ex) {
+                continue;
+            }
             if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
-                collect_rs_files(&p, out);
+                collect_rs_files_excluding(&p, exclude, out);
             } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
                 out.push(p);
             }
         }
     }
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    collect_rs_files_excluding(dir, None, out);
 }
 
 fn is_ident_char(c: char) -> bool {
@@ -331,8 +439,17 @@ fn detect_module_cycles(
     cycles
 }
 
+#[cfg(test)]
 fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
-    let modules_dir = app_root.join("src/modules");
+    validate_module_boundaries_with(app_root, &CheckConfig::default(), report);
+}
+
+fn validate_module_boundaries_with(
+    app_root: &Path,
+    cfg: &CheckConfig,
+    report: &mut DiagnosticReport,
+) {
+    let modules_dir = app_root.join(&cfg.modules_dir);
     if !modules_dir.exists() {
         return;
     }
@@ -374,7 +491,15 @@ fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
         } else if let Ok(mod_src) = fs::read_to_string(&mod_file) {
             for line in mod_src.lines() {
                 let trimmed = line.trim();
-                if trimmed == "pub mod model;" || trimmed == "pub mod handlers;" {
+                if matches!(
+                    trimmed,
+                    "pub mod model;"
+                        | "pub mod models;"
+                        | "pub mod handlers;"
+                        | "pub mod controllers;"
+                        | "pub mod requests;"
+                        | "pub mod resources;"
+                ) {
                     report.warnings.push(format!(
                         "Module `{mod_name}` exposes `{trimmed}` publicly — keep internals private and re-export only through `pub mod api;`"
                     ));
@@ -390,6 +515,9 @@ fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
                 continue;
             };
             for (target, sym) in scan_cross_module_refs(&content, mod_name, &known_modules) {
+                if target == "enums" {
+                    continue;
+                }
                 graph
                     .entry(mod_name.clone())
                     .or_default()
@@ -420,8 +548,17 @@ fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
     }
 }
 
+#[cfg(test)]
 fn validate_migration_fk_indexes(app_root: &Path, report: &mut DiagnosticReport) {
-    let mig_dir = app_root.join("database/migrations");
+    validate_migration_fk_indexes_with(app_root, &CheckConfig::default(), report);
+}
+
+fn validate_migration_fk_indexes_with(
+    app_root: &Path,
+    cfg: &CheckConfig,
+    report: &mut DiagnosticReport,
+) {
+    let mig_dir = app_root.join(&cfg.migrations_dir);
     if !mig_dir.is_dir() {
         return;
     }
@@ -495,6 +632,81 @@ fn validate_migration_fk_indexes(app_root: &Path, report: &mut DiagnosticReport)
 }
 
 #[cfg(test)]
+fn validate_supply_chain_and_tests(app_root: &Path, report: &mut DiagnosticReport) {
+    validate_supply_chain_and_tests_with(app_root, &CheckConfig::default(), report);
+}
+
+fn validate_supply_chain_and_tests_with(
+    app_root: &Path,
+    cfg: &CheckConfig,
+    report: &mut DiagnosticReport,
+) {
+    let cargo_toml = app_root.join("Cargo.toml");
+    if let Ok(content) = fs::read_to_string(&cargo_toml) {
+        let mut floating_deps = Vec::new();
+        for (idx, raw) in content.lines().enumerate() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.contains("git =")
+                && line.contains("branch =")
+                && !line.contains("rev =")
+                && !line.contains("tag =")
+            {
+                floating_deps.push(idx + 1);
+                report.errors.push(format!(
+                    "Unpinned git dependency in `Cargo.toml` (line {}): uses floating `branch = ...` without `rev = \"...\"` or `tag = \"...\"`; pin an immutable commit/tag so builds remain reproducible.",
+                    idx + 1
+                ));
+            }
+        }
+        if floating_deps.is_empty() {
+            report.passed_checks.push(
+                "Cargo.toml dependency pinning check passed (no floating git branch deps)".into(),
+            );
+        }
+    }
+
+    if cfg.require_docker {
+        for df_name in ["Dockerfile", "Dockerfile.prod"] {
+            let df_path = app_root.join(df_name);
+            if let Ok(content) = fs::read_to_string(&df_path) {
+                let has_unlocked_build = content.lines().any(|raw| {
+                    let line = raw.trim();
+                    !line.starts_with('#')
+                        && line.contains("cargo build")
+                        && !line.contains("--locked")
+                });
+                if has_unlocked_build {
+                    report.warnings.push(format!(
+                        "`{df_name}` invokes `cargo build` without `--locked`; pass `--locked` so container builds fail instead of drifting from Cargo.lock."
+                    ));
+                }
+            }
+        }
+    }
+
+    let tests_dir = app_root.join(&cfg.tests_dir);
+    let mut integration_tests = Vec::new();
+    if tests_dir.is_dir() {
+        collect_rs_files(&tests_dir, &mut integration_tests);
+    }
+    if integration_tests.is_empty() && cfg.require_tests {
+        report.warnings.push(
+            "No HTTP/API integration tests found in `tests/*.rs`; add integration tests using `syathir::testing::TestClient` for auth/CSRF, DB transactions, worker, and SSE flows."
+                .into(),
+        );
+    } else if !integration_tests.is_empty() {
+        report.passed_checks.push(format!(
+            "Found {} integration test file(s) in `{}`",
+            integration_tests.len(),
+            cfg.tests_dir
+        ));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -522,13 +734,20 @@ mod tests {
         fs::write(inv.join("api.rs"), "pub fn reserve() {}\n").unwrap();
         fs::write(
             sales.join("mod.rs"),
-            "use crate::modules::inventory::api::reserve;\n",
+            "use crate::modules::inventory::api::reserve;\nuse crate::modules::enums::Role;\n",
         )
         .unwrap();
 
         let mut ok_report = DiagnosticReport::default();
         validate_module_boundaries(dir.path(), &mut ok_report);
         assert!(ok_report.is_clean(), "expected clean report, got: {:?}", ok_report.errors);
+        assert!(ok_report.warnings.is_empty(), "expected no warnings, got: {:?}", ok_report.warnings);
+
+        fs::write(inv.join("mod.rs"), "pub mod api;\npub mod models;\n").unwrap();
+        let mut warn_report = DiagnosticReport::default();
+        validate_module_boundaries(dir.path(), &mut warn_report);
+        assert!(warn_report.warnings.iter().any(|w| w.contains("pub mod models;")));
+        fs::write(inv.join("mod.rs"), "pub mod api;\nmod models;\n").unwrap();
 
         fs::write(
             sales.join("mod.rs"),
@@ -658,5 +877,96 @@ use super::local_helper::foo;
         assert!(report.is_clean());
         assert_eq!(report.warnings.len(), 1);
         assert!(report.warnings[0].contains("orders.vendor_id"));
+    }
+
+    #[test]
+    fn test_supply_chain_rejects_floating_branch_and_unlocked_docker() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        fs::write(
+            root.join("Cargo.toml"),
+            r#"[package]
+name = "sample"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+syathir = { git = "https://github.com/HarryFtrh/syathir.git", branch = "master" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("Dockerfile"),
+            "FROM rust:1.85\nRUN cargo build --release --bin sample\n",
+        )
+        .unwrap();
+
+        let mut bad = DiagnosticReport::default();
+        validate_supply_chain_and_tests(root, &mut bad);
+        assert!(!bad.is_clean());
+        assert!(bad
+            .errors
+            .iter()
+            .any(|e| e.contains("Unpinned git dependency in `Cargo.toml`")));
+        assert!(bad
+            .warnings
+            .iter()
+            .any(|w| w.contains("without `--locked`")));
+        assert!(bad
+            .warnings
+            .iter()
+            .any(|w| w.contains("No HTTP/API integration tests")));
+
+        // Pinned rev + --locked + tests/*.rs passes cleanly with 0 errors and 0 warnings
+        fs::write(
+            root.join("Cargo.toml"),
+            r#"[package]
+name = "sample"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+syathir = { git = "https://github.com/HarryFtrh/syathir.git", rev = "bde3705a26441cc7fae4f9c0e3c604e3c5787c64" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("Dockerfile"),
+            "FROM rust:1.85\nRUN cargo build --release --locked --bin sample\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("tests")).unwrap();
+        fs::write(root.join("tests/api_test.rs"), "#[test] fn ok() {}\n").unwrap();
+
+        let mut clean = DiagnosticReport::default();
+        validate_supply_chain_and_tests(root, &mut clean);
+        assert!(clean.is_clean(), "unexpected errors: {:?}", clean.errors);
+        assert!(clean.warnings.is_empty(), "unexpected warnings: {:?}", clean.warnings);
+    }
+
+    #[test]
+    fn test_check_config_customizes_dirs_and_tenant_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("syathir.check.toml"),
+            r#"
+modules_dir = "custom_modules"
+migrations_dir = "db/mig"
+tests_dir = "spec"
+require_tests = false
+require_docker = false
+tenant_columns = ["workspace_id"]
+"#,
+        )
+        .unwrap();
+        let cfg = CheckConfig::load(root);
+        assert_eq!(cfg.modules_dir, "custom_modules");
+        assert_eq!(cfg.migrations_dir, "db/mig");
+        assert_eq!(cfg.tests_dir, "spec");
+        assert!(!cfg.require_tests);
+        assert!(!cfg.require_docker);
+        assert_eq!(cfg.tenant_columns, vec!["workspace_id".to_string()]);
     }
 }

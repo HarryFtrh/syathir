@@ -239,6 +239,7 @@ pub struct HttpClient {
     inner: reqwest::Client,
     fake: Option<Arc<HttpFake>>,
     allow_private_ips: bool,
+    circuit_breaker: Option<Arc<CircuitBreaker>>,
 }
 
 impl Default for HttpClient {
@@ -263,12 +264,17 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
 
 impl HttpClient {
     fn build_reqwest(allow_private_ips: bool) -> reqwest::Client {
-        let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(30));
+        let timeout_secs = syathir_core::env_parse("HTTP_CLIENT_TIMEOUT_SECS", 30u64)
+            .unwrap_or(30)
+            .max(1);
+        let max_redirects = syathir_core::env_parse("HTTP_CLIENT_MAX_REDIRECTS", 10usize)
+            .unwrap_or(10);
+        let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs));
         if !allow_private_ips {
             builder = builder
                 .dns_resolver(Arc::new(SafeDnsResolver))
-                .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                    if attempt.previous().len() >= 10 {
+                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                    if attempt.previous().len() >= max_redirects {
                         return attempt.error("Too many redirects");
                     }
                     if let Err(e) = syathir_core::proxy::validate_outbound_url(attempt.url().as_str()) {
@@ -285,7 +291,13 @@ impl HttpClient {
             inner: Self::build_reqwest(false),
             fake: None,
             allow_private_ips: false,
+            circuit_breaker: None,
         }
+    }
+
+    pub fn with_circuit_breaker(mut self, breaker: Arc<CircuitBreaker>) -> Self {
+        self.circuit_breaker = Some(breaker);
+        self
     }
 
     pub fn allow_private_ips(mut self, allow: bool) -> Self {
@@ -300,6 +312,7 @@ impl HttpClient {
             inner: reqwest::Client::new(),
             fake: Some(fake.clone()),
             allow_private_ips: true,
+            circuit_breaker: None,
         };
         (client, fake)
     }
@@ -338,15 +351,20 @@ pub struct RequestBuilder {
 
 impl RequestBuilder {
     fn new(client: HttpClient, method: impl Into<String>, url: impl Into<String>) -> Self {
+        let timeout_secs = syathir_core::env_parse("HTTP_CLIENT_TIMEOUT_SECS", 30u64)
+            .unwrap_or(30)
+            .max(1);
+        let retry_delay_ms = syathir_core::env_parse("HTTP_CLIENT_RETRY_DELAY_MS", 100u64)
+            .unwrap_or(100);
         Self {
             client,
             method: method.into(),
             url: url.into(),
             headers: HashMap::new(),
             body: Vec::new(),
-            timeout: Some(Duration::from_secs(30)),
+            timeout: Some(Duration::from_secs(timeout_secs)),
             retries: 0,
-            retry_delay: Duration::from_millis(100),
+            retry_delay: Duration::from_millis(retry_delay_ms),
         }
     }
 
@@ -369,7 +387,7 @@ impl RequestBuilder {
         if let Some(ref ts) = child.tracestate {
             self.headers.insert("tracestate".to_string(), ts.clone());
         }
-        self.headers.insert("x-request-id".to_string(), child.trace_id);
+        self.headers.insert(syathir_core::HEADER_REQUEST_ID.to_string(), child.trace_id);
         self
     }
 
@@ -424,12 +442,30 @@ impl RequestBuilder {
         self
     }
 
+    pub fn form(mut self, pairs: &[(&str, &str)]) -> Self {
+        self.headers.insert(
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        );
+        let encoded: Vec<String> = pairs
+            .iter()
+            .map(|(k, v)| format!("{}={}", urlencoding::encode(k), urlencoding::encode(v)))
+            .collect();
+        self.body = encoded.join("&").into_bytes();
+        self
+    }
+
     pub fn body(mut self, body: Vec<u8>) -> Self {
         self.body = body;
         self
     }
 
     pub async fn send(self) -> Result<HttpResponse, HttpClientError> {
+        if let Some(ref cb) = self.client.circuit_breaker {
+            if !cb.allow() {
+                return Err(HttpClientError::Network("Circuit breaker is open".into()));
+            }
+        }
         let mut attempts = 0;
         let max_attempts = 1 + self.retries;
 
@@ -438,17 +474,32 @@ impl RequestBuilder {
             let result = self.execute_once().await;
 
             match result {
-                Ok(resp) if resp.is_success() || attempts >= max_attempts => return Ok(resp),
                 Ok(resp) => {
-
-                    tokio::time::sleep(self.retry_delay).await;
-                    if attempts >= max_attempts {
+                    let retryable = resp.status == 429 || resp.status >= 500;
+                    if !retryable || attempts >= max_attempts {
+                        if let Some(ref cb) = self.client.circuit_breaker {
+                            if resp.status >= 500 {
+                                cb.record_failure();
+                            } else {
+                                cb.record_success();
+                            }
+                        }
                         return Ok(resp);
                     }
+                    let shift = (attempts - 1).min(6) as u32;
+                    let backoff = self.retry_delay.saturating_mul(1u32 << shift);
+                    tokio::time::sleep(backoff).await;
                 }
-                Err(err) if attempts >= max_attempts => return Err(err),
+                Err(err) if attempts >= max_attempts => {
+                    if let Some(ref cb) = self.client.circuit_breaker {
+                        cb.record_failure();
+                    }
+                    return Err(err);
+                }
                 Err(_) => {
-                    tokio::time::sleep(self.retry_delay).await;
+                    let shift = (attempts - 1).min(6) as u32;
+                    let backoff = self.retry_delay.saturating_mul(1u32 << shift);
+                    tokio::time::sleep(backoff).await;
                 }
             }
         }
@@ -558,6 +609,7 @@ struct CircuitInner {
     state: CircuitState,
     consecutive_failures: usize,
     opened_at: Option<std::time::Instant>,
+    half_open_in_flight: bool,
 }
 
 #[derive(Clone)]
@@ -576,6 +628,7 @@ impl CircuitBreaker {
                 state: CircuitState::Closed,
                 consecutive_failures: 0,
                 opened_at: None,
+                half_open_in_flight: false,
             })),
         }
     }
@@ -586,6 +639,7 @@ impl CircuitBreaker {
             if let Some(opened_at) = g.opened_at {
                 if opened_at.elapsed() >= self.recovery_timeout {
                     g.state = CircuitState::HalfOpen;
+                    g.half_open_in_flight = false;
                 }
             }
         }
@@ -593,7 +647,27 @@ impl CircuitBreaker {
     }
 
     pub fn allow(&self) -> bool {
-        self.state() != CircuitState::Open
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.state == CircuitState::Open {
+            if let Some(opened_at) = g.opened_at {
+                if opened_at.elapsed() >= self.recovery_timeout {
+                    g.state = CircuitState::HalfOpen;
+                    g.half_open_in_flight = false;
+                }
+            }
+        }
+        match g.state {
+            CircuitState::Closed => true,
+            CircuitState::Open => false,
+            CircuitState::HalfOpen => {
+                if g.half_open_in_flight {
+                    false
+                } else {
+                    g.half_open_in_flight = true;
+                    true
+                }
+            }
+        }
     }
 
     pub fn record_success(&self) {
@@ -601,12 +675,14 @@ impl CircuitBreaker {
         g.state = CircuitState::Closed;
         g.consecutive_failures = 0;
         g.opened_at = None;
+        g.half_open_in_flight = false;
     }
 
     pub fn record_failure(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.half_open_in_flight = false;
         g.consecutive_failures += 1;
-        if g.consecutive_failures >= self.failure_threshold {
+        if g.consecutive_failures >= self.failure_threshold || g.state == CircuitState::HalfOpen {
             g.state = CircuitState::Open;
             g.opened_at = Some(std::time::Instant::now());
         }

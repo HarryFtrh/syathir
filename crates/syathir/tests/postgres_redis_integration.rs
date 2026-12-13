@@ -104,6 +104,55 @@ async fn test_postgres_rls_jsonb_fts_and_skip_locked() {
     .unwrap();
 
     let _ = db.exec("DROP TABLE IF EXISTS _syathir_ci_items", ()).await;
+
+    // Verify Migrator SQL execution + DatabaseQueue FOR UPDATE SKIP LOCKED + Worker on live Postgres
+    let tmp = std::env::temp_dir().join(format!("syathir_pg_mig_{}", syathir::UuidV7::new()));
+    let mig_dir = tmp.join("migrations");
+    std::fs::create_dir_all(&mig_dir).unwrap();
+    std::fs::write(
+        mig_dir.join("20261213000001_create_pg_ci_orders.sql"),
+        "-- migrate:up\n\
+         CREATE TABLE IF NOT EXISTS _syathir_pg_ci_orders (\n\
+           id BIGSERIAL PRIMARY KEY,\n\
+           tenant_id BIGINT NOT NULL,\n\
+           status TEXT NOT NULL\n\
+         );\n\
+         -- migrate:down\n\
+         DROP TABLE IF EXISTS _syathir_pg_ci_orders;\n",
+    )
+    .unwrap();
+    let migrator = syathir::orm::Migrator::new(&mig_dir);
+    let _ = migrator.down(&db, 1).await;
+    let applied = migrator.up(&db).await.unwrap();
+    assert_eq!(applied.len(), 1);
+
+    let registry = std::sync::Arc::new(syathir::queue::JobRegistry::new());
+    registry.register("PgCiJob", |_| async { Ok(()) });
+    let pg_queue = std::sync::Arc::new(
+        syathir::queue::DatabaseQueue::new(db.conn.clone())
+            .with_table("_syathir_pg_ci_jobs")
+            .with_registry(registry),
+    );
+    pg_queue.ensure_table().await.unwrap();
+
+    struct PgCiJob;
+    #[async_trait::async_trait]
+    impl syathir::queue::Job for PgCiJob {
+        async fn handle(&self) -> syathir::Result<()> {
+            Ok(())
+        }
+        fn job_name(&self) -> &str {
+            "PgCiJob"
+        }
+    }
+    syathir::queue::Queue::push(&*pg_queue, Box::new(PgCiJob)).await.unwrap();
+    let worker = syathir::queue::Worker::new(pg_queue).without_restart_signal();
+    assert!(worker.process_next().await.unwrap());
+
+    let _ = db.exec("DROP TABLE IF EXISTS _syathir_pg_ci_jobs_failed", ()).await;
+    let _ = db.exec("DROP TABLE IF EXISTS _syathir_pg_ci_jobs", ()).await;
+    let _ = migrator.down(&db, 1).await;
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[cfg(all(feature = "redis-cache", feature = "redis-feature", feature = "redis-limiter"))]

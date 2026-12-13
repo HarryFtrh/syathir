@@ -88,9 +88,10 @@ const matrix: RbacMatrix | null = fs.existsSync(matrixFile)
   : null;
 
 const extraPublic = (process.env.E2E_PUBLIC_PREFIXES ?? "").split(",").map((p) => p.trim()).filter(Boolean);
+const healthPaths = (process.env.E2E_HEALTH_PATHS ?? "/healthz,/readyz").split(",").map((p) => p.trim()).filter(Boolean);
 
 test.describe("health", () => {{
-  for (const p of ["/healthz", "/readyz"]) {{
+  for (const p of healthPaths) {{
     test(`GET ${{p}} is healthy`, async ({{ request }}) => {{
       const res = await request.get(p);
       expect(res.status(), `${{p}} status`).toBeLessThan(400);
@@ -112,7 +113,7 @@ test.describe("routes never 5xx and protected routes fail closed", () => {{
 
 test.describe("rbac matrix", () => {{
   test.skip(!matrix || matrix.cases.length === 0, "fill tests/e2e/rbac.matrix.json to enable");
-  const baseURL = process.env.E2E_BASE_URL ?? "http://127.0.0.1:3000";
+  const baseURL = process.env.E2E_BASE_URL ?? "http://{default_host}:{default_port}";
   for (const c of matrix?.cases ?? []) {{
     test(`${{c.role}} ${{c.method}} ${{c.path}} -> ${{c.expect}}`, async () => {{
       const ctx = await pwRequest.newContext({{ baseURL }});
@@ -128,6 +129,8 @@ test.describe("rbac matrix", () => {{
   }}
 }});
 "#,
+        default_host = syathir_core::DEFAULT_HOST,
+        default_port = syathir_core::DEFAULT_PORT,
         rows = rows.join("\n")
     )
 }
@@ -142,17 +145,23 @@ const MATRIX_TEMPLATE: &str = r#"{
 }
 "#;
 
-const PLAYWRIGHT_CONFIG: &str = r#"import { defineConfig } from "@playwright/test";
+fn render_playwright_config() -> String {
+    format!(
+        r#"import {{ defineConfig }} from "@playwright/test";
 
-export default defineConfig({
+export default defineConfig({{
   testDir: "./tests/e2e",
   timeout: 30_000,
-  use: {
-    baseURL: process.env.E2E_BASE_URL ?? "http://127.0.0.1:3000",
-    extraHTTPHeaders: { Accept: "application/json" },
-  },
-});
-"#;
+  use: {{
+    baseURL: process.env.E2E_BASE_URL ?? "http://{}:{}",
+    extraHTTPHeaders: {{ Accept: "application/json" }},
+  }},
+}});
+"#,
+        syathir_core::DEFAULT_HOST,
+        syathir_core::DEFAULT_PORT
+    )
+}
 
 pub(crate) fn make_e2e_cmd(project_root: &Path, output: &Path, force: bool) -> Result<()> {
     let root = project_root
@@ -175,10 +184,10 @@ pub(crate) fn make_e2e_cmd(project_root: &Path, output: &Path, force: bool) -> R
     }
     let config = root.join("playwright.config.ts");
     if !config.exists() {
-        fs::write(&config, PLAYWRIGHT_CONFIG)?;
+        fs::write(&config, render_playwright_config())?;
         println!("  + {}", config.display());
     }
-    println!("\nRun: npx playwright test   (E2E_BASE_URL=http://127.0.0.1:3000)");
+    println!("\nRun: npx playwright test   (E2E_BASE_URL=http://{}:{})", syathir_core::DEFAULT_HOST, syathir_core::DEFAULT_PORT);
     Ok(())
 }
 
@@ -210,6 +219,8 @@ mod tests {
         assert_eq!(spec.matches(r#"method: "GET", path: "/api/products/1""#).count(), 1);
         assert!(!spec.contains("/api/x"));
         assert!(spec.contains("rbac.matrix.json"));
+        assert!(spec.contains("http://127.0.0.1:8000"));
+        assert!(!spec.contains("127.0.0.1:3000"));
     }
 
     #[test]

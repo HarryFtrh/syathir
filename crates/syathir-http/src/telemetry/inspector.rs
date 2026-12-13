@@ -29,6 +29,18 @@ pub struct InspectorEntry {
     pub memory_bytes: Option<u64>,
 
     pub headers: HashMap<String, String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_scope: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sql_queries: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -51,16 +63,32 @@ pub struct InspectorConfig {
 
 impl Default for InspectorConfig {
     fn default() -> Self {
-        Self {
-            capacity: 250,
-            ignore_paths: vec![
-                "/__syathir/inspector".to_string(),
+        let mount = syathir_core::env_or("INSPECTOR_PATH", "/__syathir/inspector");
+        let capacity = syathir_core::env_parse("INSPECTOR_CAPACITY", 250usize).unwrap_or(250);
+        let ignore_paths = if let Ok(raw) = std::env::var("INSPECTOR_IGNORE_PATHS") {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else {
+            vec![
+                mount,
                 "/metrics".to_string(),
                 "/healthz".to_string(),
                 "/readyz".to_string(),
                 "/favicon.ico".to_string(),
-            ],
+            ]
+        };
+        Self {
+            capacity,
+            ignore_paths,
         }
+    }
+}
+
+impl InspectorConfig {
+    pub fn from_env() -> Self {
+        Self::default()
     }
 }
 
@@ -309,6 +337,8 @@ pub async fn inspector_middleware(
     let status = response.status().as_u16();
 
     let memory_bytes = current_memory_rss();
+    let correlation = syathir_core::current_request_correlation();
+    let sql_queries = syathir_core::take_request_sql_trace();
 
     let entry = InspectorEntry {
         id,
@@ -320,6 +350,10 @@ pub async fn inspector_middleware(
         ip,
         memory_bytes,
         headers,
+        trace_id: correlation.trace_id,
+        user_id: correlation.user_id,
+        tenant_scope: correlation.tenant_scope,
+        sql_queries,
     };
 
     let recorder = inspector.clone();
@@ -400,19 +434,55 @@ pub async fn inspector_api_clear(State(inspector): State<Arc<Inspector>>) -> imp
 }
 
 pub async fn inspector_dashboard() -> impl IntoResponse {
+    let base = syathir_core::env_or("INSPECTOR_PATH", "/__syathir/inspector");
+    inspector_dashboard_at(&base).await
+}
+
+pub async fn inspector_dashboard_at(base_path: &str) -> impl IntoResponse {
     if syathir_core::is_production() {
         return (StatusCode::NOT_FOUND, Html("Not Found")).into_response();
     }
-    let html = include_str!("assets/inspector.html");
+    let clean_base = base_path.trim().trim_end_matches('/');
+    let mount = if clean_base.is_empty() {
+        "/__syathir/inspector".to_string()
+    } else if clean_base.starts_with('/') {
+        clean_base.to_string()
+    } else {
+        format!("/{clean_base}")
+    };
+    let html = include_str!("assets/inspector.html").replace("{{BASE_PATH}}", &mount);
 
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], Html(html)).into_response()
 }
 
 pub fn inspector_routes(inspector: Arc<Inspector>) -> Router {
+    let base = syathir_core::env_or("INSPECTOR_PATH", "/__syathir/inspector");
+    inspector_routes_at(inspector, &base)
+}
+
+pub fn inspector_routes_at(inspector: Arc<Inspector>, base_path: &str) -> Router {
+    let clean_base = base_path.trim().trim_end_matches('/');
+    let mount = if clean_base.is_empty() {
+        "/__syathir/inspector".to_string()
+    } else if clean_base.starts_with('/') {
+        clean_base.to_string()
+    } else {
+        format!("/{clean_base}")
+    };
+    let entries_path = format!("{mount}/api/entries");
+    let clear_path = format!("{mount}/api/clear");
+    let dash_base = mount.clone();
+
     Router::new()
-        .route("/__syathir/inspector", get(inspector_dashboard))
-        .route("/__syathir/inspector/api/entries", get(inspector_api_entries))
-        .route("/__syathir/inspector/api/clear", delete(inspector_api_clear))
+        .route(
+            &mount,
+            get(move || {
+                let b = dash_base.clone();
+                async move { inspector_dashboard_at(&b).await }
+            }),
+        )
+        .route(&entries_path, get(inspector_api_entries))
+        .route(&clear_path, delete(inspector_api_clear))
         .with_state(inspector)
 }
 
@@ -442,6 +512,10 @@ mod tests {
                     ip: Some("127.0.0.1".to_string()),
                     memory_bytes: None,
                     headers: HashMap::new(),
+                    trace_id: None,
+                    user_id: None,
+                    tenant_scope: None,
+                    sql_queries: Vec::new(),
                 })
                 .await;
         }
@@ -477,6 +551,10 @@ mod tests {
                 ip: None,
                 memory_bytes: None,
                 headers: HashMap::new(),
+                trace_id: None,
+                user_id: None,
+                tenant_scope: None,
+                sql_queries: Vec::new(),
             })
             .await;
         assert_eq!(inspector.len().await, 0);

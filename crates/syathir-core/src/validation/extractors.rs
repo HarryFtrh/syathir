@@ -118,6 +118,68 @@ where
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidatedPath<T>(pub T);
 
+/// Validated positive integer path ID extractor (`>= 1`, returning 422 ProblemDetails otherwise).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PathId(pub i64);
+
+impl std::ops::Deref for PathId {
+    type Target = i64;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<PathId> for i64 {
+    fn from(id: PathId) -> Self {
+        id.0
+    }
+}
+
+impl std::fmt::Display for PathId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl<S> FromRequestParts<S> for PathId
+where
+    S: Send + Sync,
+{
+    type Rejection = ValidationRejection;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let axum::extract::Path(id) = axum::extract::Path::<i64>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| {
+                let mut errors = Map::new();
+                errors.insert(
+                    "id".to_string(),
+                    Value::Array(vec![Value::String(
+                        "must be a valid positive integer (>= 1)".into(),
+                    )]),
+                );
+                ValidationRejection {
+                    message: "The given data was invalid.".into(),
+                    errors,
+                }
+            })?;
+        if id < 1 {
+            let mut errors = Map::new();
+            errors.insert(
+                "id".to_string(),
+                Value::Array(vec![Value::String(
+                    "must be a positive integer (>= 1)".into(),
+                )]),
+            );
+            return Err(ValidationRejection {
+                message: "The given data was invalid.".into(),
+                errors,
+            });
+        }
+        Ok(PathId(id))
+    }
+}
+
 impl<T> std::ops::Deref for ValidatedPath<T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
@@ -186,7 +248,7 @@ impl IntoResponse for ValidationRejection {
         }
 
         let body = json!({
-            "type": "https://syathir.dev/problems/validation",
+            "type": crate::problem_type_uri("validation"),
             "title": "Unprocessable Content",
             "status": 422,
             "detail": self.message,
@@ -483,5 +545,56 @@ mod tests {
             .unwrap();
         let res_invalid = app.oneshot(req_invalid).await.unwrap();
         assert_eq!(res_invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn test_path_id_and_numeric_validators() {
+        use tower::ServiceExt;
+        let app = axum::Router::new().route(
+            "/items/{id}",
+            axum::routing::get(|PathId(id): PathId| async move {
+                axum::Json(json!({ "id": id }))
+            }),
+        );
+
+        let ok_res = app
+            .clone()
+            .oneshot(Request::builder().uri("/items/7").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(ok_res.status(), StatusCode::OK);
+
+        for bad in ["/items/0", "/items/-5", "/items/abc"] {
+            let bad_res = app
+                .clone()
+                .oneshot(Request::builder().uri(bad).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(bad_res.status(), StatusCode::UNPROCESSABLE_ENTITY, "expected 422 for {bad}");
+        }
+
+        let mut bag = ValidationBag::new();
+        bag.positive_id("customer_id", 0)
+            .range_i64("qty", 0, 1, 100)
+            .range_f64("discount", f64::NAN, 0.0, 100.0);
+        let err = bag.finish().unwrap_err();
+        assert!(err.errors.contains_key("customer_id"));
+        assert!(err.errors.contains_key("qty"));
+        assert!(err.errors.contains_key("discount"));
+
+        #[derive(Deserialize, Validate)]
+        struct CustomNumDto {
+            #[validate(custom(function = "crate::validation::validate_positive_id"))]
+            customer_id: i64,
+            #[validate(custom(function = "crate::validation::validate_finite_f64"))]
+            price: Option<f64>,
+        }
+        let dto_bad = CustomNumDto {
+            customer_id: 0,
+            price: Some(f64::INFINITY),
+        };
+        let dto_err = dto_bad.validate().unwrap_err();
+        assert!(dto_err.field_errors().contains_key("customer_id"));
+        assert!(dto_err.field_errors().contains_key("price"));
     }
 }

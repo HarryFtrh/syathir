@@ -1,27 +1,13 @@
 mod frontend;
+mod ui_kit;
 mod vue_kit;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
-fn to_snake(s: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if c.is_uppercase() {
-            if i > 0 {
-                out.push('_');
-            }
-            out.push(c.to_ascii_lowercase());
-        } else if c == '-' {
-            out.push('_');
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
+use crate::commands::runtime::to_snake;
 
-pub fn new_app(name: &str, parent: &Path, frontend: &str, _proxy: &str) -> Result<()> {
+pub fn new_app(name: &str, parent: &Path, frontend: &str) -> Result<()> {
     let slug = to_snake(name);
     let root = parent.join(&slug);
     if root.exists() {
@@ -33,7 +19,7 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str, _proxy: &str) -> Resul
 
     let is_api = frontend.eq_ignore_ascii_case("api") || frontend.eq_ignore_ascii_case("none");
 
-    let syathir_dep = {
+    let (syathir_dep, syathir_dev_dep) = {
         let mut cur = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let mut found = None;
         for _ in 0..5 {
@@ -50,10 +36,10 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str, _proxy: &str) -> Resul
             let abs = path.canonicalize().unwrap_or(path);
             let s = abs.to_string_lossy();
             let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
-            if is_api {
+            let main_dep = if is_api {
                 format!(
                     r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
-syathir = {{ path = "{clean}", default-features = false, features = ["http", "auth", "database-auth", "orm", "validation", "module", "resource", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
+syathir = {{ path = "{clean}", default-features = false, features = ["auth", "database-auth", "orm", "sqlite", "postgres", "validation", "module", "macros", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
 # Switch to full web stack when needed:
 # syathir = {{ path = "{clean}" }}"#
                 )
@@ -63,18 +49,39 @@ syathir = {{ path = "{clean}", default-features = false, features = ["http", "au
 # Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, OAuth) when needed:
 # syathir = {{ path = "{clean}", features = ["full"] }}"#
                 )
-            }
-        } else if is_api {
-            r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
-syathir = { version = "0.1", default-features = false, features = ["http", "auth", "database-auth", "orm", "validation", "module", "resource", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }
-# Switch to full web stack when needed:
-# syathir = "0.1""#
-                .to_string()
+            };
+            let dev_dep = if is_api {
+                format!(
+                    r#"syathir = {{ path = "{clean}", default-features = false, features = ["testing", "orm", "sqlite", "macros"] }}"#
+                )
+            } else {
+                format!(r#"syathir = {{ path = "{clean}", features = ["testing"] }}"#)
+            };
+            (main_dep, dev_dep)
         } else {
-            r#"syathir = "0.1"
+            let ver = env!("CARGO_PKG_VERSION");
+            let main_dep = if is_api {
+                format!(
+                    r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
+syathir = {{ version = "{ver}", default-features = false, features = ["auth", "database-auth", "orm", "sqlite", "postgres", "validation", "module", "macros", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
+# Switch to full web stack when needed:
+# syathir = "{ver}""#
+                )
+            } else {
+                format!(
+                    r#"syathir = "{ver}"
 # Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, OAuth) when needed:
-# syathir = { version = "0.1", features = ["full"] }"#
-                .to_string()
+# syathir = {{ version = "{ver}", features = ["full"] }}"#
+                )
+            };
+            let dev_dep = if is_api {
+                format!(
+                    r#"syathir = {{ version = "{ver}", default-features = false, features = ["testing", "orm", "sqlite", "macros"] }}"#
+                )
+            } else {
+                format!(r#"syathir = {{ version = "{ver}", features = ["testing"] }}"#)
+            };
+            (main_dep, dev_dep)
         }
     };
 
@@ -96,6 +103,9 @@ serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
 tokio = {{ version = "1", features = ["full"] }}
 validator = {{ version = "0.19", features = ["derive"] }}
+
+[dev-dependencies]
+{syathir_dev_dep}
 
 # Keep target/ directory small and link times fast
 [profile.dev]
@@ -139,9 +149,9 @@ APP_HOST=127.0.0.1
 APP_PORT=8000
 LOG_LEVEL=info,syathir=debug
 
-# Security & CORS (includes automatic Kiri `*.kiri.local` HTTPS domains)
+# Security & CORS
 # TODO: Replace with your actual frontend origins before deploying to production.
-CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173,https://*.kiri.local,http://*.kiri.local
+CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
 CSRF_COOKIE_NAME=_syathir_csrf
 CSRF_HEADER_NAME=X-CSRF-Token
 TRUST_PROXY_HEADERS=false
@@ -575,6 +585,31 @@ export default {
     fs::write(root.join("database/migrations/.gitkeep"), "")?;
     fs::create_dir_all(root.join("database/seeders"))?;
     fs::write(root.join("database/seeders/.gitkeep"), "")?;
+    fs::create_dir_all(root.join("tests"))?;
+    fs::write(
+        root.join("tests/integration_test.rs"),
+        r#"use syathir::prelude::*;
+use syathir::testing::TestClient;
+
+#[tokio::test]
+async fn http_health_and_csrf_cookie_middleware_smoke() {
+    let mut cfg = AppConfig::default();
+    cfg.database.url = Some("sqlite::memory:".to_string());
+
+    let app = App::boot_with_config(cfg)
+        .await
+        .expect("app boots with in-memory sqlite")
+        .get("/api/v1/smoke", || async { ok(json!({ "status": "ok" })) });
+
+    let client = TestClient::new(app.into_router());
+    client
+        .get("/api/v1/smoke")
+        .await
+        .assert_ok()
+        .assert_json_path("data.status", &json!("ok"));
+}
+"#,
+    )?;
     if !is_api {
         fs::create_dir_all(root.join("public"))?;
         fs::write(root.join("public/.gitkeep"), "")?;

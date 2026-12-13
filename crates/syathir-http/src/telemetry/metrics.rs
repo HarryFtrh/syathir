@@ -45,8 +45,38 @@ impl HistogramData {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug)]
+pub struct MetricsConfig {
+    pub sql_prefix: String,
+    pub buckets: Vec<f64>,
+    pub max_cardinality: usize,
+}
+
+impl Default for MetricsConfig {
+    fn default() -> Self {
+        Self {
+            sql_prefix: syathir_core::env_or("METRICS_SQL_PREFIX", "syathir"),
+            buckets: DEFAULT_BUCKETS.to_vec(),
+            max_cardinality: syathir_core::env_parse(
+                "METRICS_MAX_CARDINALITY",
+                DEFAULT_MAX_METRICS_CARDINALITY,
+            )
+            .unwrap_or(DEFAULT_MAX_METRICS_CARDINALITY)
+            .max(64),
+        }
+    }
+}
+
+impl MetricsConfig {
+    pub fn from_env() -> Self {
+        Self::default()
+    }
+}
+
+#[derive(Clone)]
 pub struct MetricsRegistry {
+    config: MetricsConfig,
+    start_time: std::time::Instant,
     requests_in_flight: Arc<AtomicI64>,
     request_counters: Arc<RwLock<HashMap<String, Arc<AtomicU64>>>>,
     histograms: Arc<RwLock<HashMap<String, Arc<HistogramData>>>>,
@@ -55,10 +85,33 @@ pub struct MetricsRegistry {
     custom_histograms: Arc<RwLock<HashMap<String, Arc<HistogramData>>>>,
 }
 
+impl Default for MetricsRegistry {
+    fn default() -> Self {
+        Self::with_config(MetricsConfig::default())
+    }
+}
+
 impl MetricsRegistry {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_config(config: MetricsConfig) -> Self {
+        Self {
+            config,
+            start_time: std::time::Instant::now(),
+            requests_in_flight: Arc::new(AtomicI64::new(0)),
+            request_counters: Arc::new(RwLock::new(HashMap::new())),
+            histograms: Arc::new(RwLock::new(HashMap::new())),
+            custom_counters: Arc::new(RwLock::new(HashMap::new())),
+            custom_gauges: Arc::new(RwLock::new(HashMap::new())),
+            custom_histograms: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    pub fn uptime_seconds(&self) -> f64 {
+        self.start_time.elapsed().as_secs_f64()
     }
 
     fn format_metric_key(name: &str, labels: &[(&str, &str)]) -> String {
@@ -140,7 +193,7 @@ impl MetricsRegistry {
             let mut write = self.custom_histograms.write().await;
             let entry = write
                 .entry(key)
-                .or_insert_with(|| Arc::new(HistogramData::new(DEFAULT_BUCKETS)));
+                .or_insert_with(|| Arc::new(HistogramData::new(&self.config.buckets)));
             entry.observe(value_secs);
         }
     }
@@ -177,7 +230,7 @@ impl MetricsRegistry {
             c.fetch_add(1, Ordering::Relaxed);
         } else {
             let mut write = self.request_counters.write().await;
-            if !write.contains_key(&label) && write.len() >= DEFAULT_MAX_METRICS_CARDINALITY {
+            if !write.contains_key(&label) && write.len() >= self.config.max_cardinality {
                 let overflow_label =
                     "http_requests_total{method=\"overflow\",path=\"overflow\",status=\"0\"}"
                         .to_string();
@@ -207,19 +260,58 @@ impl MetricsRegistry {
             h.observe(duration_secs);
         } else {
             let mut write = self.histograms.write().await;
-            if !write.contains_key(&label) && write.len() >= DEFAULT_MAX_METRICS_CARDINALITY {
+            if !write.contains_key(&label) && write.len() >= self.config.max_cardinality {
                 let overflow_label = "method=\"overflow\",path=\"overflow\"".to_string();
                 let entry = write
                     .entry(overflow_label)
-                    .or_insert_with(|| Arc::new(HistogramData::new(DEFAULT_BUCKETS)));
+                    .or_insert_with(|| Arc::new(HistogramData::new(&self.config.buckets)));
                 entry.observe(duration_secs);
                 return;
             }
             let entry = write
                 .entry(label)
-                .or_insert_with(|| Arc::new(HistogramData::new(DEFAULT_BUCKETS)));
+                .or_insert_with(|| Arc::new(HistogramData::new(&self.config.buckets)));
             entry.observe(duration_secs);
         }
+    }
+
+    pub fn install_sql_metrics_observer(self: &Arc<Self>) {
+        let reg = Arc::clone(self);
+        let prefix = self.config.sql_prefix.trim().trim_end_matches('_').to_string();
+        let total_name = if prefix.is_empty() {
+            "sql_queries_total".to_string()
+        } else {
+            format!("{prefix}_sql_queries_total")
+        };
+        let dur_name = if prefix.is_empty() {
+            "sql_query_duration_seconds".to_string()
+        } else {
+            format!("{prefix}_sql_query_duration_seconds")
+        };
+        syathir_core::register_sql_observer(Arc::new(move |obs| {
+            let reg = Arc::clone(&reg);
+            let backend = obs.backend.clone();
+            let total_name = total_name.clone();
+            let dur_name = dur_name.clone();
+            let ok_str = if obs.ok { "true" } else { "false" };
+            let duration_secs = obs.duration_ms / 1000.0;
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    reg.inc_counter(
+                        &total_name,
+                        &[("backend", &backend), ("ok", ok_str)],
+                        1,
+                    )
+                    .await;
+                    reg.observe_histogram(
+                        &dur_name,
+                        &[("backend", &backend)],
+                        duration_secs,
+                    )
+                    .await;
+                });
+            }
+        }));
     }
 
     pub async fn render_prometheus(&self) -> String {
@@ -292,10 +384,31 @@ impl MetricsRegistry {
             if !hists.is_empty() {
                 out.push('\n');
                 for (key, hist) in hists.iter() {
+                    let (metric_base, label_suffix) = match key.find('{') {
+                        Some(idx) => (&key[..idx], &key[idx..]),
+                        None => (key.as_str(), ""),
+                    };
+                    let inner_labels = label_suffix
+                        .strip_prefix('{')
+                        .and_then(|s| s.strip_suffix('}'))
+                        .unwrap_or("");
+                    for (i, bucket) in hist.buckets.iter().enumerate() {
+                        let count = hist.counts[i].load(Ordering::Relaxed);
+                        if inner_labels.is_empty() {
+                            out.push_str(&format!("{metric_base}_bucket{{le=\"{bucket}\"}} {count}\n"));
+                        } else {
+                            out.push_str(&format!("{metric_base}_bucket{{{inner_labels},le=\"{bucket}\"}} {count}\n"));
+                        }
+                    }
                     let total = hist.total_count.load(Ordering::Relaxed);
+                    if inner_labels.is_empty() {
+                        out.push_str(&format!("{metric_base}_bucket{{le=\"+Inf\"}} {total}\n"));
+                    } else {
+                        out.push_str(&format!("{metric_base}_bucket{{{inner_labels},le=\"+Inf\"}} {total}\n"));
+                    }
                     let sum_secs = hist.sum.load(Ordering::Relaxed) as f64 / 1_000_000.0;
-                    out.push_str(&format!("{}_sum {}\n", key, sum_secs));
-                    out.push_str(&format!("{}_count {}\n", key, total));
+                    out.push_str(&format!("{metric_base}_sum{label_suffix} {sum_secs}\n"));
+                    out.push_str(&format!("{metric_base}_count{label_suffix} {total}\n"));
                 }
             }
         }
@@ -332,6 +445,7 @@ mod tests {
         let prom = reg.render_prometheus().await;
         assert!(prom.contains("orders_created_total{tier=\"gold\",region=\"ap-southeast\"} 5"));
         assert!(prom.contains("active_connections{protocol=\"ws\"} 44"));
-        assert!(prom.contains("payment_processing_seconds{gateway=\"stripe\"}_count 1"));
+        assert!(prom.contains("payment_processing_seconds_count{gateway=\"stripe\"} 1"));
+        assert!(prom.contains("payment_processing_seconds_bucket{gateway=\"stripe\",le=\"+Inf\"} 1"));
     }
 }

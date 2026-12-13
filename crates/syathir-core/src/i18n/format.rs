@@ -21,7 +21,7 @@ fn group_digits(digits: &str, sep: char) -> String {
     }
     let mut out = String::with_capacity(len + len / 3);
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (len - i).is_multiple_of(3) {
+        if i > 0 && (len - i) % 3 == 0 {
             out.push(sep);
         }
         out.push(ch);
@@ -57,6 +57,34 @@ pub fn format_number(locale: &str, value: f64, decimals: usize) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrencySpec {
+    pub symbol: String,
+    pub decimals: usize,
+    pub space_after_symbol: bool,
+}
+
+impl CurrencySpec {
+    pub fn new(symbol: impl Into<String>, decimals: usize, space_after_symbol: bool) -> Self {
+        Self {
+            symbol: symbol.into(),
+            decimals,
+            space_after_symbol,
+        }
+    }
+}
+
+pub fn format_currency_with(locale: &str, amount: f64, spec: &CurrencySpec) -> String {
+    let neg = amount.is_sign_negative() && amount != 0.0;
+    let num = format_number(locale, amount.abs(), spec.decimals);
+    let sign = if neg { "-" } else { "" };
+    if spec.space_after_symbol {
+        format!("{sign}{} {num}", spec.symbol)
+    } else {
+        format!("{sign}{}{num}", spec.symbol)
+    }
+}
+
 pub fn format_currency(locale: &str, amount: f64, currency: &str) -> String {
     let code = currency.trim().to_ascii_uppercase();
     let (symbol, decimals, space) = match code.as_str() {
@@ -76,15 +104,8 @@ pub fn format_currency(locale: &str, amount: f64, currency: &str) -> String {
         "MYR" => ("RM", 2, true),
         _ => (code.as_str(), 2, true),
     };
-
-    let neg = amount.is_sign_negative() && amount != 0.0;
-    let num = format_number(locale, amount.abs(), decimals);
-    let sign = if neg { "-" } else { "" };
-    if space {
-        format!("{sign}{symbol} {num}")
-    } else {
-        format!("{sign}{symbol}{num}")
-    }
+    let spec = CurrencySpec::new(symbol, decimals, space);
+    format_currency_with(locale, amount, &spec)
 }
 
 #[cfg(test)]

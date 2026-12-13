@@ -1,4 +1,4 @@
-use super::super::codegen::sql::{generate_migration_sql, PostgresDialect, SqliteDialect};
+use super::super::codegen::sql::{generate_migration_sql, MySqlDialect, PostgresDialect, SqliteDialect};
 use super::super::parser::parse_str;
 use super::super::validate::validate_schema;
 
@@ -194,4 +194,47 @@ fn test_sql_pivot_singular_fk_and_down_drop() {
     assert!(sql.contains("product_id BIGINT NOT NULL"));
     assert!(!sql.contains("categorie_id"));
     assert!(sql.contains("DROP TABLE IF EXISTS categories_products;"));
+}
+
+#[test]
+fn test_sql_mysql_inline_indexes_avoid_create_index_if_not_exists() {
+    let source = r#"
+        model Invoice {
+            id id @primary @autoincrement
+            tenant_id bigint @index
+            code string(40)
+            status string(20)
+            @index(tenant_id, status)
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let sql = generate_migration_sql(&ir.models[0], &MySqlDialect);
+    assert!(sql.contains("id BIGINT AUTO_INCREMENT PRIMARY KEY"));
+    assert!(sql.contains("INDEX idx_invoices_tenant_id (tenant_id)"));
+    assert!(sql.contains("INDEX idx_invoices_tenant_id_status (tenant_id, status)"));
+    assert!(!sql.contains("CREATE INDEX IF NOT EXISTS"));
+}
+
+#[test]
+fn test_sql_non_id_primary_keys_emit_not_null_and_primary_key() {
+    let pg = PostgresDialect;
+    let sqlite = SqliteDialect;
+    let source = r#"
+        model ApiToken {
+            id uuid @primary
+        }
+        model Country {
+            code string(2) @primary
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let ir = validate_schema(&ast).unwrap();
+    let token_pg = generate_migration_sql(&ir.models[0], &pg);
+    let country_pg = generate_migration_sql(&ir.models[1], &pg);
+    let country_sqlite = generate_migration_sql(&ir.models[1], &sqlite);
+
+    assert!(token_pg.contains("id UUID NOT NULL PRIMARY KEY"));
+    assert!(country_pg.contains("code VARCHAR(2) NOT NULL PRIMARY KEY"));
+    assert!(country_sqlite.contains("code VARCHAR(2) NOT NULL PRIMARY KEY"));
 }

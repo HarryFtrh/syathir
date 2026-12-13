@@ -1,3 +1,7 @@
+#![cfg_attr(
+    not(any(feature = "sqlite", feature = "postgres", feature = "mysql")),
+    allow(unused_imports, unused_variables)
+)]
 use super::*;
 
 #[cfg(any(feature = "postgres", test))]

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use syathir_core::Result;
 
 use crate::queue::job::JobMetadata;
+use crate::retry::RetryPolicy;
 
 #[async_trait]
 pub trait Job: Send + Sync {
@@ -10,6 +11,18 @@ pub trait Job: Send + Sync {
 
     fn max_retries(&self) -> u32 {
         1
+    }
+
+    fn retry_policy(&self) -> Option<RetryPolicy> {
+        None
+    }
+
+    fn traceparent(&self) -> Option<&str> {
+        None
+    }
+
+    fn baggage(&self) -> Option<&str> {
+        None
     }
 
     fn job_name(&self) -> &str {
@@ -92,6 +105,14 @@ pub trait Queue: Send + Sync {
     }
 
     async fn fail(&self, _job_id: &str, _error: &str, _retry_delay_ms: Option<u64>) -> Result<()> {
+        Ok(())
+    }
+
+    async fn dead_letter(&self, job_id: &str, error: &str) -> Result<()> {
+        self.fail(job_id, error, None).await
+    }
+
+    async fn extend_lease(&self, _job_id: &str) -> Result<()> {
         Ok(())
     }
 

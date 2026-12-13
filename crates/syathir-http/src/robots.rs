@@ -159,13 +159,7 @@ impl SitemapUrl {
     }
 }
 
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
+use crate::security::xml_escape;
 
 pub fn render_sitemap_xml(urls: &[SitemapUrl]) -> String {
     let mut xml = String::with_capacity(1024);

@@ -13,9 +13,7 @@ pub use channels::{
     CustomChannel, DatabaseChannel, LogDatabase, LogWebhookChannel, MemoryDatabase,
     MemoryWebhookChannel, WebhookChannel,
 };
-pub use notification::{
-    Channel, DatabaseNotification, Notifiable, Notifiable as Recipient, Notification, RawMail,
-};
+pub use notification::{Channel, DatabaseNotification, Notifiable, Notification, RawMail};
 pub use notifier::Notifier;
 
 #[cfg(feature = "http")]

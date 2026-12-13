@@ -1,7 +1,5 @@
 pub mod bus;
 pub mod cloudevents;
-#[allow(clippy::module_inception)]
-pub mod event;
 pub mod fake;
 pub mod listener;
 pub mod outbox;
@@ -9,12 +7,12 @@ pub mod queued;
 
 pub use bus::EventBus;
 pub use cloudevents::{CloudEvent, CLOUDEVENTS_JSON_MEDIA_TYPE, CLOUDEVENTS_SPEC_VERSION};
-pub use event::Event;
 pub use fake::EventFake;
 pub use listener::Listener;
-pub use outbox::{OutboxDispatchReport, OutboxMessage};
+pub use outbox::{OutboxDispatchReport, OutboxMessage, OutboxRelayConfig};
+pub use syathir_core::contract::DomainEvent as Event;
 #[cfg(feature = "database-queue")]
-pub use outbox::{DatabaseOutbox, DEFAULT_OUTBOX_TABLE};
+pub use outbox::{DatabaseOutbox, OutboxRelay, DEFAULT_OUTBOX_TABLE};
 pub use queued::{
     register_event_jobs, set_queued_event_dispatcher, QueuedEventDispatcher, QueuedEventJob,
     ShouldQueue,

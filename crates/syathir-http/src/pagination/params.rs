@@ -35,14 +35,16 @@ fn default_page() -> u64 {
 }
 
 fn default_per_page() -> u64 {
-    15
+    syathir_core::env_parse("PAGINATION_DEFAULT_PER_PAGE", 15u64)
+        .unwrap_or(15)
+        .max(1)
 }
 
 impl Default for PaginationParams {
     fn default() -> Self {
         Self {
             page: 1,
-            per_page: 15,
+            per_page: default_per_page(),
             sort: None,
             direction: SortDirection::Asc,
             filter: HashMap::new(),
@@ -61,7 +63,10 @@ impl PaginationParams {
     }
 
     pub fn safe_limit(&self) -> u64 {
-        self.limit_capped(100)
+        let max = syathir_core::env_parse("PAGINATION_MAX_PER_PAGE", 100u64)
+            .unwrap_or(100)
+            .max(1);
+        self.limit_capped(max)
     }
 
     pub fn limit_capped(&self, max_limit: u64) -> u64 {
@@ -69,7 +74,10 @@ impl PaginationParams {
     }
 
     pub fn safe_offset(&self) -> u64 {
-        self.safe_offset_capped(100)
+        let max = syathir_core::env_parse("PAGINATION_MAX_PER_PAGE", 100u64)
+            .unwrap_or(100)
+            .max(1);
+        self.safe_offset_capped(max)
     }
 
     pub fn safe_offset_capped(&self, max_limit: u64) -> u64 {
@@ -114,8 +122,15 @@ where
     ) -> std::result::Result<Self, Self::Rejection> {
         let query_str = parts.uri.query().unwrap_or("");
 
+        let default_per_page = syathir_core::env_parse("PAGINATION_DEFAULT_PER_PAGE", 15u64)
+            .unwrap_or(15)
+            .max(1);
+        let max_per_page = syathir_core::env_parse("PAGINATION_MAX_PER_PAGE", 100u64)
+            .unwrap_or(100)
+            .max(1);
+
         let mut page = 1u64;
-        let mut per_page = 15u64;
+        let mut per_page = default_per_page.clamp(1, max_per_page);
         let mut sort = None;
         let mut direction = SortDirection::Asc;
         let mut filter = HashMap::new();
@@ -141,7 +156,7 @@ where
                 }
                 "per_page" | "limit" => {
                     if let Ok(pp) = val.parse::<u64>() {
-                        per_page = pp.clamp(1, 100);
+                        per_page = pp.clamp(1, max_per_page);
                     }
                 }
                 "sort" => {

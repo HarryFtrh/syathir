@@ -1,6 +1,6 @@
-#[cfg(feature = "http-mail")]
+#[cfg(any(feature = "http-mail", all(feature = "mail", feature = "http-client")))]
 pub mod http_driver;
-#[cfg(feature = "http-mail")]
+#[cfg(any(feature = "http-mail", all(feature = "mail", feature = "http-client")))]
 pub use http_driver::{HttpMailProvider, HttpMailer};
 
 use std::sync::Arc;
@@ -211,8 +211,6 @@ pub trait Mailable: Send + Sync {
     async fn envelope(&self) -> Result<Message>;
 }
 
-pub use Mailable as MailTemplate;
-
 #[async_trait]
 impl Mailable for Message {
     async fn envelope(&self) -> Result<Message> {
@@ -288,8 +286,6 @@ pub struct PendingMail<'a> {
     mail: &'a Mail,
     message: Message,
 }
-
-pub type MailDraft<'a> = PendingMail<'a>;
 
 impl<'a> PendingMail<'a> {
     pub fn and_to(mut self, addr: impl Into<String>) -> Self {
@@ -590,8 +586,34 @@ impl Mail {
             "smtp" => Err(syathir_core::SyathirError::Config(
                 "MAIL_DRIVER is set to 'smtp', but the 'smtp' Cargo feature is not enabled on syathir / syathir-mail".into(),
             )),
+            #[cfg(any(feature = "http-mail", feature = "http-client"))]
+            driver @ ("resend" | "postmark" | "mailgun" | "http") => {
+                let api_key = syathir_core::env_required("MAIL_API_KEY")?;
+                let from = if !config.from_address.trim().is_empty() {
+                    config.from_address.clone()
+                } else {
+                    syathir_core::env_required("MAIL_FROM_ADDRESS")?
+                };
+                let mailer = match driver {
+                    "resend" => crate::mail::http_driver::HttpMailer::resend(api_key, from)?,
+                    "postmark" => crate::mail::http_driver::HttpMailer::postmark(api_key, from)?,
+                    "mailgun" => {
+                        let domain = syathir_core::env_required("MAILGUN_DOMAIN")?;
+                        crate::mail::http_driver::HttpMailer::mailgun(domain, api_key, from)?
+                    }
+                    _ => {
+                        let endpoint = syathir_core::env_required("MAIL_HTTP_ENDPOINT")?;
+                        crate::mail::http_driver::HttpMailer::custom(endpoint, api_key, from)?
+                    }
+                };
+                Ok(Self::new(Arc::new(mailer)))
+            }
+            #[cfg(not(any(feature = "http-mail", feature = "http-client")))]
+            driver @ ("resend" | "postmark" | "mailgun" | "http") => Err(syathir_core::SyathirError::Config(format!(
+                "MAIL_DRIVER is set to '{driver}', but neither `http-mail` nor `http-client` feature is enabled"
+            ))),
             other => Err(syathir_core::SyathirError::Config(format!(
-                "Unknown mail driver '{}'. Supported drivers are 'log', 'memory', and 'smtp'.",
+                "Unknown mail driver '{}'. Supported drivers are 'log', 'memory', 'smtp', 'resend', 'postmark', 'mailgun', and 'http'.",
                 other
             ))),
         }
@@ -814,7 +836,7 @@ mod tests {
     fn test_smtp_config_builder() {
         let config = SmtpConfig::new("smtp.postmarkapp.com", 587)
             .with_credentials("api_token", "api_token")
-            .from_address("notifications@syathir.co.id")
+            .from_address("notifications@example.com")
             .starttls(true);
 
         assert_eq!(config.host, "smtp.postmarkapp.com");
@@ -823,7 +845,7 @@ mod tests {
         assert_eq!(config.password.as_deref(), Some("api_token"));
         assert_eq!(
             config.from_address.as_deref(),
-            Some("notifications@syathir.co.id")
+            Some("notifications@example.com")
         );
         assert!(config.starttls);
     }

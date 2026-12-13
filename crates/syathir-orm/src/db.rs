@@ -34,6 +34,9 @@ pub struct DbOptions {
     pub idle_timeout: Option<Duration>,
     pub max_lifetime: Option<Duration>,
     pub sqlx_logging: bool,
+    pub sqlite_foreign_keys: bool,
+    pub sqlite_busy_timeout: Duration,
+    pub sqlite_wal: bool,
 }
 
 pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = syathir_core::config::DEFAULT_DB_MAX_CONNECTIONS;
@@ -56,7 +59,20 @@ impl Default for DbOptions {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
             max_lifetime: Some(DEFAULT_MAX_LIFETIME),
-            sqlx_logging: false,
+            sqlx_logging: syathir_core::env_bool("DB_LOGGING", false),
+            sqlite_foreign_keys: syathir_core::env_bool("DB_SQLITE_FOREIGN_KEYS", true),
+            sqlite_busy_timeout: Duration::from_secs(
+                syathir_core::env_parse(
+                    "DB_SQLITE_BUSY_TIMEOUT_SECS",
+                    syathir_core::config::DEFAULT_SQLITE_BUSY_TIMEOUT_SECS,
+                )
+                .unwrap_or(syathir_core::config::DEFAULT_SQLITE_BUSY_TIMEOUT_SECS),
+            ),
+            sqlite_wal: !syathir_core::env_or(
+                "DB_SQLITE_JOURNAL_MODE",
+                syathir_core::config::DEFAULT_SQLITE_JOURNAL_MODE,
+            )
+            .eq_ignore_ascii_case("delete"),
         }
     }
 }
@@ -78,6 +94,31 @@ impl DbOptions {
 
     pub fn connect_timeout(mut self, d: Duration) -> Self {
         self.connect_timeout = d;
+        self
+    }
+
+    pub fn idle_timeout(mut self, d: Option<Duration>) -> Self {
+        self.idle_timeout = d;
+        self
+    }
+
+    pub fn max_lifetime(mut self, d: Option<Duration>) -> Self {
+        self.max_lifetime = d;
+        self
+    }
+
+    pub fn sqlite_foreign_keys(mut self, on: bool) -> Self {
+        self.sqlite_foreign_keys = on;
+        self
+    }
+
+    pub fn sqlite_busy_timeout(mut self, d: Duration) -> Self {
+        self.sqlite_busy_timeout = d;
+        self
+    }
+
+    pub fn sqlite_wal(mut self, on: bool) -> Self {
+        self.sqlite_wal = on;
         self
     }
 
@@ -107,10 +148,6 @@ impl Db {
 
         tracing::info!(backend = %Backend::from_url(url).as_str(), "database connected");
         Ok(Self { conn })
-    }
-
-    pub async fn connect_with_options(url: &str, opts: DbOptions) -> Result<Self> {
-        Self::connect_with(url, opts).await
     }
 
     #[cfg(feature = "sqlite")]
@@ -297,20 +334,7 @@ impl Db {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
-        for (scope_name, scope_val) in scopes {
-            let s_name = scope_name.trim();
-            let s_val = scope_val.trim();
-            if s_name.is_empty() || s_val.is_empty() {
-                return Err(SyathirError::Validation(format!(
-                    "Scope key or value cannot be empty (fail-closed scope enforcement): '{s_name}' = '{s_val}'"
-                )));
-            }
-            if !s_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                return Err(SyathirError::Validation(format!(
-                    "Invalid scope identifier name '{s_name}': only ASCII alphanumeric and underscore characters are allowed"
-                )));
-            }
-        }
+        let validated = validate_scope_pairs(scopes)?;
 
         let txn = self
             .conn
@@ -319,19 +343,7 @@ impl Db {
             .map_err(|e| SyathirError::Database(e.to_string()))?;
 
         if self.backend() == Backend::Postgres {
-            for (scope_name, scope_val) in scopes {
-                let s_name = scope_name.trim();
-                let s_val = scope_val.trim();
-                let config_key = format!("app.current_{s_name}_id");
-                let stmt = Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
-                    "SELECT set_config($1, $2, true)",
-                    [config_key.into(), (*s_val).into()],
-                );
-                txn.execute(stmt)
-                    .await
-                    .map_err(|e| SyathirError::Database(e.to_string()))?;
-            }
+            apply_postgres_rls_scopes(&txn, &validated).await?;
         }
 
         match f(&txn).await {
@@ -376,6 +388,47 @@ impl Db {
     }
 }
 
+pub(crate) fn validate_scope_pairs(scopes: &[(&str, &str)]) -> Result<Vec<(String, String)>> {
+    let mut validated = Vec::with_capacity(scopes.len());
+    for (scope_name, scope_val) in scopes {
+        let s_name = scope_name.trim();
+        let s_val = scope_val.trim();
+        if s_name.is_empty() || s_val.is_empty() {
+            return Err(SyathirError::Validation(format!(
+                "Scope key or value cannot be empty (fail-closed scope enforcement): '{s_name}' = '{s_val}'"
+            )));
+        }
+        if !s_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(SyathirError::Validation(format!(
+                "Invalid scope identifier name '{s_name}': only ASCII alphanumeric and underscore characters are allowed"
+            )));
+        }
+        validated.push((s_name.to_string(), s_val.to_string()));
+    }
+    Ok(validated)
+}
+
+pub(crate) async fn apply_postgres_rls_scopes(
+    txn: &DatabaseTransaction,
+    scopes: &[(String, String)],
+) -> Result<()> {
+    let prefix = syathir_core::env_or("RLS_SCOPE_GUC_PREFIX", "app.current_");
+    for (scope_name, scope_val) in scopes {
+        let s_name = scope_name.trim();
+        let s_val = scope_val.trim();
+        let config_key = format!("{prefix}{s_name}_id");
+        let stmt = Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT set_config($1, $2, true)",
+            [config_key.into(), s_val.to_string().into()],
+        );
+        txn.execute(stmt)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     Sqlite,
@@ -384,15 +437,32 @@ pub enum Backend {
 }
 
 impl Backend {
-    pub fn from_url(url: &str) -> Self {
+    pub fn try_from_url(url: &str) -> Result<Self> {
         let lower = url.trim().to_ascii_lowercase();
-        if lower.starts_with("postgres") {
-            Self::Postgres
-        } else if lower.starts_with("mysql") {
-            Self::MySql
+        if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
+            Ok(Self::Postgres)
+        } else if lower.starts_with("mysql://") || lower.starts_with("mariadb://") {
+            Ok(Self::MySql)
+        } else if lower.starts_with("sqlite:") || lower == ":memory:" {
+            Ok(Self::Sqlite)
         } else {
-            Self::Sqlite
+            Err(SyathirError::Config(format!(
+                "Unsupported database URL scheme in '{url}'. Expected postgres://, mysql://, or sqlite:"
+            )))
         }
+    }
+
+    pub fn from_url(url: &str) -> Self {
+        Self::try_from_url(url).unwrap_or_else(|_| {
+            let lower = url.trim().to_ascii_lowercase();
+            if lower.starts_with("postgres") {
+                Self::Postgres
+            } else if lower.starts_with("mysql") {
+                Self::MySql
+            } else {
+                Self::Sqlite
+            }
+        })
     }
 
     pub fn as_str(self) -> &'static str {
@@ -409,6 +479,24 @@ impl Backend {
             Self::Postgres => cfg!(feature = "postgres"),
             Self::MySql => cfg!(feature = "mysql"),
         }
+    }
+}
+
+impl From<DatabaseBackend> for Backend {
+    fn from(value: DatabaseBackend) -> Self {
+        match value {
+            DatabaseBackend::Postgres => Self::Postgres,
+            DatabaseBackend::MySql => Self::MySql,
+            DatabaseBackend::Sqlite => Self::Sqlite,
+        }
+    }
+}
+
+/// Format a 1-based positional SQL parameter placeholder for the target backend.
+pub fn sql_placeholder(backend: impl Into<Backend>, idx: usize) -> String {
+    match backend.into() {
+        Backend::Postgres => format!("${idx}"),
+        Backend::MySql | Backend::Sqlite => "?".to_string(),
     }
 }
 

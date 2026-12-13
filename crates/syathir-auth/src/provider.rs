@@ -51,6 +51,21 @@ pub trait UserProvider: Send + Sync {
         let _ = (email, new_password_hash);
         Ok(false)
     }
+
+    async fn create_user(
+        &self,
+        name: &str,
+        email: &str,
+        password_hash: &str,
+    ) -> Result<Option<User>> {
+        let _ = (name, email, password_hash);
+        Ok(None)
+    }
+
+    async fn mark_email_verified(&self, email: &str) -> Result<bool> {
+        let _ = email;
+        Ok(false)
+    }
 }
 
 pub fn constant_time_compare(a: &str, b: &str) -> bool {
@@ -133,6 +148,49 @@ impl UserProvider for MemoryUserProvider {
             Ok(false)
         }
     }
+
+    async fn create_user(
+        &self,
+        name: &str,
+        email: &str,
+        password_hash: &str,
+    ) -> Result<Option<User>> {
+        let key = email.trim().to_lowercase();
+        let mut by_email = self.by_email.write().await;
+        if by_email.contains_key(&key) {
+            return Err(syathir_core::SyathirError::Validation(
+                "Email is already registered".into(),
+            ));
+        }
+        let mut by_id = self.by_id.write().await;
+        let next_id = by_id.keys().copied().max().unwrap_or(0) + 1;
+        let user = User::new(next_id, key.clone(), name.trim());
+        by_id.insert(next_id, user.clone());
+        by_email.insert(
+            key,
+            UserRecord {
+                user: user.clone(),
+                password: password_hash.to_string(),
+            },
+        );
+        Ok(Some(user))
+    }
+
+    async fn mark_email_verified(&self, email: &str) -> Result<bool> {
+        let key = email.trim().to_lowercase();
+        let mut by_email = self.by_email.write().await;
+        if let Some(record) = by_email.get_mut(&key) {
+            let now = chrono::Utc::now();
+            record.user.email_verified_at = Some(now);
+            let uid = record.user.id;
+            if let Some(u) = self.by_id.write().await.get_mut(&uid) {
+                u.email_verified_at = Some(now);
+            }
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
 }
 
 #[cfg(feature = "database")]
@@ -149,6 +207,8 @@ pub struct DatabaseUserProvider {
     password_column: String,
     role_column: String,
     is_active_column: String,
+    default_role: String,
+    soft_delete_column: Option<String>,
 }
 
 #[cfg(feature = "database")]
@@ -164,11 +224,23 @@ impl DatabaseUserProvider {
             password_column: "password".to_string(),
             role_column: "role".to_string(),
             is_active_column: "is_active".to_string(),
+            default_role: "user".to_string(),
+            soft_delete_column: None,
         }
     }
 
     pub fn with_table(mut self, table_name: impl Into<String>) -> Self {
         self.table_name = table_name.into();
+        self
+    }
+
+    pub fn with_default_role(mut self, role: impl Into<String>) -> Self {
+        self.default_role = role.into();
+        self
+    }
+
+    pub fn with_soft_delete_column(mut self, col: impl Into<String>) -> Self {
+        self.soft_delete_column = Some(col.into());
         self
     }
 
@@ -204,6 +276,12 @@ impl DatabaseUserProvider {
         let password_col = syathir_orm::validate_sql_ident(&self.password_column)?;
         let role_col = syathir_orm::validate_sql_ident(&self.role_column)?;
         let is_active_col = syathir_orm::validate_sql_ident(&self.is_active_column)?;
+        let safe_default_role = self.default_role.trim().replace('\'', "''");
+        let default_role_sql = if safe_default_role.is_empty() {
+            "user".to_string()
+        } else {
+            safe_default_role
+        };
 
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
@@ -212,7 +290,7 @@ impl DatabaseUserProvider {
                     {email_col} VARCHAR(255) NOT NULL UNIQUE,
                     {name_col} VARCHAR(255) NOT NULL,
                     {password_col} VARCHAR(255) NOT NULL,
-                    {role_col} VARCHAR(64) NOT NULL DEFAULT 'user',
+                    {role_col} VARCHAR(64) NOT NULL DEFAULT '{default_role_sql}',
                     {is_active_col} BOOLEAN NOT NULL DEFAULT TRUE
                 )"
             ),
@@ -222,7 +300,7 @@ impl DatabaseUserProvider {
                     {email_col} VARCHAR(255) NOT NULL UNIQUE,
                     {name_col} VARCHAR(255) NOT NULL,
                     {password_col} VARCHAR(255) NOT NULL,
-                    {role_col} VARCHAR(64) NOT NULL DEFAULT 'user',
+                    {role_col} VARCHAR(64) NOT NULL DEFAULT '{default_role_sql}',
                     {is_active_col} BOOLEAN NOT NULL DEFAULT TRUE
                 )"
             ),
@@ -232,7 +310,7 @@ impl DatabaseUserProvider {
                     {email_col} TEXT NOT NULL UNIQUE,
                     {name_col} TEXT NOT NULL,
                     {password_col} TEXT NOT NULL,
-                    {role_col} TEXT NOT NULL DEFAULT 'user',
+                    {role_col} TEXT NOT NULL DEFAULT '{default_role_sql}',
                     {is_active_col} INTEGER NOT NULL DEFAULT 1
                 )"
             ),
@@ -277,15 +355,22 @@ impl UserProvider for DatabaseUserProvider {
         let password_col = syathir_orm::validate_sql_ident(&self.password_column)?;
         let role_col = syathir_orm::validate_sql_ident(&self.role_column)?;
         let is_active_col = syathir_orm::validate_sql_ident(&self.is_active_column)?;
+        let deleted_filter = match self.soft_delete_column.as_deref() {
+            Some(col) => {
+                let c = syathir_orm::validate_sql_ident(col)?;
+                format!(" AND {c} IS NULL")
+            }
+            None => String::new(),
+        };
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER($1) LIMIT 1"
+                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER($1){deleted_filter} LIMIT 1"
             )
         } else {
             format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER(?) LIMIT 1"
+                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER(?){deleted_filter} LIMIT 1"
             )
         };
 
@@ -316,8 +401,15 @@ impl UserProvider for DatabaseUserProvider {
             .try_get("", &self.password_column)
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         let role: String = row
-            .try_get("", &self.role_column)
-            .unwrap_or_default();
+            .try_get::<String>("", &self.role_column)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                row.try_get::<i64>("", &self.role_column)
+                    .ok()
+                    .map(|id| id.to_string())
+            })
+            .unwrap_or_else(|| self.default_role.clone());
 
         let is_active = decode_is_active(&row, &self.is_active_column);
 
@@ -338,15 +430,22 @@ impl UserProvider for DatabaseUserProvider {
         let name_col = syathir_orm::validate_sql_ident(&self.name_column)?;
         let role_col = syathir_orm::validate_sql_ident(&self.role_column)?;
         let is_active_col = syathir_orm::validate_sql_ident(&self.is_active_column)?;
+        let deleted_filter = match self.soft_delete_column.as_deref() {
+            Some(col) => {
+                let c = syathir_orm::validate_sql_ident(col)?;
+                format!(" AND {c} IS NULL")
+            }
+            None => String::new(),
+        };
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
         let sql = if pg {
             format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = $1 LIMIT 1"
+                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = $1{deleted_filter} LIMIT 1"
             )
         } else {
             format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = ? LIMIT 1"
+                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = ?{deleted_filter} LIMIT 1"
             )
         };
 
@@ -370,8 +469,15 @@ impl UserProvider for DatabaseUserProvider {
             .try_get("", &self.name_column)
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         let role: String = row
-            .try_get("", &self.role_column)
-            .unwrap_or_default();
+            .try_get::<String>("", &self.role_column)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                row.try_get::<i64>("", &self.role_column)
+                    .ok()
+                    .map(|id| id.to_string())
+            })
+            .unwrap_or_else(|| self.default_role.clone());
 
         let is_active = decode_is_active(&row, &self.is_active_column);
 
@@ -412,6 +518,83 @@ impl UserProvider for DatabaseUserProvider {
 
         Ok(res.rows_affected() > 0)
     }
+
+    async fn create_user(
+        &self,
+        name: &str,
+        email: &str,
+        password_hash: &str,
+    ) -> Result<Option<User>> {
+        use syathir_orm::{ConnectionTrait, Statement};
+        let clean_email = email.trim().to_lowercase();
+        if self.find_by_email(&clean_email).await?.is_some() {
+            return Err(syathir_core::SyathirError::Validation(
+                "Email is already registered".into(),
+            ));
+        }
+        let backend = self.db.get_database_backend();
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let email_col = syathir_orm::validate_sql_ident(&self.email_column)?;
+        let name_col = syathir_orm::validate_sql_ident(&self.name_column)?;
+        let password_col = syathir_orm::validate_sql_ident(&self.password_column)?;
+        let role_col = syathir_orm::validate_sql_ident(&self.role_column)?;
+        let pg = backend == syathir_orm::DatabaseBackend::Postgres;
+
+        let sql = if pg {
+            format!(
+                "INSERT INTO {table} ({email_col}, {name_col}, {password_col}, {role_col}) VALUES ($1, $2, $3, $4)"
+            )
+        } else {
+            format!(
+                "INSERT INTO {table} ({email_col}, {name_col}, {password_col}, {role_col}) VALUES (?, ?, ?, ?)"
+            )
+        };
+        self.db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [
+                    clean_email.clone().into(),
+                    name.trim().to_string().into(),
+                    password_hash.to_string().into(),
+                    self.default_role.clone().into(),
+                ],
+            ))
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(format!("Failed to create user: {e}")))?;
+
+        Ok(self.find_by_email(&clean_email).await?.map(|r| r.user))
+    }
+
+    async fn mark_email_verified(&self, email: &str) -> Result<bool> {
+        use syathir_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let email_col = syathir_orm::validate_sql_ident(&self.email_column)?;
+        let sql = match backend {
+            syathir_orm::DatabaseBackend::Postgres => format!(
+                "UPDATE {table} SET email_verified_at = CURRENT_TIMESTAMP WHERE LOWER({email_col}) = LOWER($1)"
+            ),
+            _ => format!(
+                "UPDATE {table} SET email_verified_at = CURRENT_TIMESTAMP WHERE LOWER({email_col}) = LOWER(?)"
+            ),
+        };
+        match self
+            .db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [email.trim().to_string().into()],
+            ))
+            .await
+        {
+            Ok(res) => Ok(res.rows_affected() > 0),
+            Err(e) => {
+                tracing::warn!(error = %e, "DatabaseUserProvider::mark_email_verified failed (ensure `email_verified_at` column exists)");
+                Ok(false)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -429,27 +612,27 @@ mod tests {
 
         db.execute(Statement::from_string(
             db.get_database_backend(),
-            "INSERT INTO users (email, name, password, role, is_active) VALUES ('dev@syathir.dev', 'Developer', 'hashed_pass_123', 'admin', 1)",
+            "INSERT INTO users (email, name, password, role, is_active) VALUES ('dev@example.localhost', 'Developer', 'hashed_pass_123', 'admin', 1)",
         ))
         .await
         .unwrap();
 
-        let record = provider.find_by_email("DEV@SYATHIR.DEV").await.unwrap().expect("User should exist");
-        assert_eq!(record.user.email, "dev@syathir.dev");
+        let record = provider.find_by_email("DEV@EXAMPLE.LOCALHOST").await.unwrap().expect("User should exist");
+        assert_eq!(record.user.email, "dev@example.localhost");
         assert_eq!(record.user.name, "Developer");
         assert_eq!(record.user.role, "admin");
         assert!(record.user.is_active);
         assert_eq!(record.password(), "hashed_pass_123");
 
         let user = provider.find_by_id(record.user.id).await.unwrap().expect("User should be found by id");
-        assert_eq!(user.email, "dev@syathir.dev");
+        assert_eq!(user.email, "dev@example.localhost");
 
-        let updated = provider.update_password("dev@syathir.dev", "new_hashed_secret").await.unwrap();
+        let updated = provider.update_password("dev@example.localhost", "new_hashed_secret").await.unwrap();
         assert!(updated);
-        let record_updated = provider.find_by_email("dev@syathir.dev").await.unwrap().unwrap();
+        let record_updated = provider.find_by_email("dev@example.localhost").await.unwrap().unwrap();
         assert_eq!(record_updated.password(), "new_hashed_secret");
 
-        assert!(provider.find_by_email("ghost@syathir.dev").await.unwrap().is_none());
+        assert!(provider.find_by_email("ghost@example.localhost").await.unwrap().is_none());
         assert!(provider.find_by_id(99999).await.unwrap().is_none());
     }
 }

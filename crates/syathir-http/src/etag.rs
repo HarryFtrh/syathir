@@ -70,13 +70,16 @@ pub async fn etag_middleware(req: Request, next: Next) -> Response {
             return response;
         }
     }
+    let max_etag_bytes = syathir_core::env_parse("ETAG_MAX_BYTES", DEFAULT_MAX_ETAG_BUFFER_BYTES)
+        .unwrap_or(DEFAULT_MAX_ETAG_BUFFER_BYTES)
+        .max(1024);
     if let Some(cl) = response
         .headers()
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<usize>().ok())
     {
-        if cl > DEFAULT_MAX_ETAG_BUFFER_BYTES {
+        if cl > max_etag_bytes {
             return response;
         }
     }
@@ -90,7 +93,7 @@ pub async fn etag_middleware(req: Request, next: Next) -> Response {
     while let Some(next_item) = stream.next().await {
         match next_item {
             Ok(chunk) => {
-                if total_len.saturating_add(chunk.len()) > DEFAULT_MAX_ETAG_BUFFER_BYTES {
+                if total_len.saturating_add(chunk.len()) > max_etag_bytes {
                     buffered_chunks.push(chunk);
                     let prefix = futures_util::stream::iter(
                         buffered_chunks

@@ -1,23 +1,40 @@
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::Router;
 use syathir_core::Result;
-use tracing::info;
+use tracing::{info, warn};
+
+use crate::drain::ConnectionDrainState;
 
 pub async fn serve_router(app_name: String, addr: SocketAddr, router: Router) -> Result<()> {
+    serve_router_with_drain(app_name, addr, router, None).await
+}
+
+pub async fn serve_router_with_drain(
+    app_name: String,
+    addr: SocketAddr,
+    router: Router,
+    drain_state: Option<ConnectionDrainState>,
+) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     info!("{app_name} listening on http://{addr}");
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
-    info!("{app_name} stopped");
-    Ok(())
+    run_graceful_server(app_name, listener, router, drain_state).await
 }
 
 pub async fn serve_router_on<A>(app_name: String, addr: A, router: Router) -> Result<()>
+where
+    A: tokio::net::ToSocketAddrs + std::fmt::Display,
+{
+    serve_router_on_with_drain(app_name, addr, router, None).await
+}
+
+pub async fn serve_router_on_with_drain<A>(
+    app_name: String,
+    addr: A,
+    router: Router,
+    drain_state: Option<ConnectionDrainState>,
+) -> Result<()>
 where
     A: tokio::net::ToSocketAddrs + std::fmt::Display,
 {
@@ -27,12 +44,52 @@ where
     } else {
         info!("{app_name} listening on http://{addr}");
     }
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    run_graceful_server(app_name, listener, router, drain_state).await
+}
+
+async fn run_graceful_server(
+    app_name: String,
+    listener: tokio::net::TcpListener,
+    router: Router,
+    drain_state: Option<ConnectionDrainState>,
+) -> Result<()> {
+    let drain_secs = syathir_core::env_parse("HTTP_DRAIN_TIMEOUT_SECS", 15u64).unwrap_or(15);
+    let drain_timeout = Duration::from_secs(drain_secs.max(1));
+    let (tx_done, rx_done) = tokio::sync::oneshot::channel::<()>();
+
+    let name_for_sig = app_name.clone();
+    let server_fut = std::future::IntoFuture::into_future(
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            if let Some(ref ds) = drain_state {
+                ds.start_draining();
+                info!(
+                    "{name_for_sig} entering connection drain state (timeout={}s)",
+                    drain_secs.max(1)
+                );
+            }
+            let _ = tx_done.send(());
+        }),
+    );
+
+    tokio::pin!(server_fut);
+    tokio::select! {
+        res = &mut server_fut => {
+            res?;
+        }
+        _ = rx_done => {
+            match tokio::time::timeout(drain_timeout, &mut server_fut).await {
+                Ok(res) => res?,
+                Err(_) => {
+                    warn!("{app_name} HTTP graceful drain timed out after {:?}; forcing shutdown", drain_timeout);
+                }
+            }
+        }
+    }
     info!("{app_name} stopped");
     Ok(())
 }
@@ -130,7 +187,11 @@ pub(super) async fn serve_spa_fallback(public_dir: &std::path::Path, uri: axum::
     use axum::response::{Html, IntoResponse};
 
     let raw_path = uri.path().trim_start_matches('/');
-    if raw_path.starts_with("api/") || raw_path == "api" {
+    let api_prefix = syathir_core::env_or("SPA_API_PREFIX", "api");
+    let api_prefix = api_prefix.trim_matches('/');
+    if !api_prefix.is_empty()
+        && (raw_path.starts_with(&format!("{api_prefix}/")) || raw_path == api_prefix)
+    {
         return crate::response::ApiError::not_found("API endpoint not found").into_response();
     }
     let lower = raw_path.to_ascii_lowercase();
@@ -163,38 +224,39 @@ pub(super) async fn serve_spa_fallback(public_dir: &std::path::Path, uri: axum::
             }
         }
     }
-    match tokio::fs::read_to_string(public_dir.join("index.html")).await {
+    let fallback_file = syathir_core::env_or("SPA_FALLBACK_FILE", "index.html");
+    match tokio::fs::read_to_string(public_dir.join(fallback_file.trim_start_matches('/'))).await {
         Ok(html) => Html(html).into_response(),
         Err(_) => (StatusCode::NOT_FOUND, "Not Found").into_response(),
     }
 }
 
 #[cfg(test)]
-mod kiri_cors_tests {
+mod wildcard_cors_tests {
     use super::*;
 
     #[test]
-    fn test_kiri_local_wildcard_origin_matching_enforces_dot_boundary() {
+    fn test_wildcard_origin_matching_enforces_dot_boundary() {
         assert!(origin_matches_pattern(
-            "https://myapp_web.kiri.local",
-            "https://*.kiri.local"
+            "https://web.example.test",
+            "https://*.example.test"
         ));
         assert!(origin_matches_pattern(
-            "https://api.myapp.kiri.local:8443",
-            "https://*.kiri.local"
+            "https://api.app.example.test:8443",
+            "https://*.example.test"
         ));
         assert!(!origin_matches_pattern(
-            "http://myapp.kiri.local",
-            "https://*.kiri.local"
+            "http://web.example.test",
+            "https://*.example.test"
         ));
 
         assert!(!origin_matches_pattern(
-            "https://evil-kiri.local",
-            "https://*.kiri.local"
+            "https://evil-example.test",
+            "https://*.example.test"
         ));
         assert!(!origin_matches_pattern(
-            "https://kiri.local",
-            "https://*.kiri.local"
+            "https://example.test",
+            "https://*.example.test"
         ));
     }
 }

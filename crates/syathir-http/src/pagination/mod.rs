@@ -13,7 +13,7 @@ mod tests {
     #[tokio::test]
     async fn test_pagination_params_parsing() {
         let req = Request::builder()
-            .uri("/api/orders?page=2&per_page=20&sort=-created_at&filter[status]=active&filter[customer]=PT+Maju")
+            .uri("/api/orders?page=2&per_page=20&sort=-created_at&filter[status]=active&filter[customer]=Acme+Corp")
             .body(())
             .unwrap();
         let (mut parts, _) = req.into_parts();
@@ -29,7 +29,7 @@ mod tests {
         assert_eq!(params.sort.as_deref(), Some("created_at"));
         assert_eq!(params.direction, SortDirection::Desc);
         assert_eq!(params.filter_val("status"), Some("active"));
-        assert_eq!(params.filter_val("customer"), Some("PT Maju"));
+        assert_eq!(params.filter_val("customer"), Some("Acme Corp"));
     }
 
     #[test]

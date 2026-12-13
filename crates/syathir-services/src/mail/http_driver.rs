@@ -75,6 +75,18 @@ impl HttpMailer {
         })
     }
 
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        if let Ok(client) = reqwest::Client::builder().timeout(timeout).build() {
+            self.client = client;
+        }
+        self
+    }
+
+    pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
+        self
+    }
+
     pub fn resend(api_key: impl Into<String>, default_from: impl Into<String>) -> Result<Self> {
         Self::build(HttpMailProvider::Resend, api_key, default_from)
     }
@@ -119,10 +131,15 @@ impl HttpMailer {
             return ov.clone();
         }
         match &self.provider {
-            HttpMailProvider::Resend => "https://api.resend.com/emails".to_string(),
-            HttpMailProvider::Postmark => "https://api.postmarkapp.com/email".to_string(),
+            HttpMailProvider::Resend => {
+                syathir_core::env_or("RESEND_API_URL", "https://api.resend.com/emails")
+            }
+            HttpMailProvider::Postmark => {
+                syathir_core::env_or("POSTMARK_API_URL", "https://api.postmarkapp.com/email")
+            }
             HttpMailProvider::Mailgun { domain } => {
-                format!("https://api.mailgun.net/v3/{domain}/messages")
+                let base = syathir_core::env_or("MAILGUN_API_BASE", "https://api.mailgun.net/v3");
+                format!("{}/{domain}/messages", base.trim_end_matches('/'))
             }
             HttpMailProvider::Custom { endpoint } => endpoint.clone(),
         }
@@ -226,6 +243,9 @@ impl HttpMailer {
                 if !msg.bcc.is_empty() {
                     body["bcc"] = json!(msg.bcc.join(", "));
                 }
+                if let Some(ref rt) = msg.reply_to {
+                    body["h:Reply-To"] = json!(rt);
+                }
                 body
             }
         }
@@ -255,6 +275,11 @@ impl Mailer for HttpMailer {
                 .header("Accept", "application/json")
                 .json(&self.build_payload(&msg)),
             HttpMailProvider::Mailgun { .. } => {
+                if !msg.attachments.is_empty() {
+                    return Err(SyathirError::Validation(
+                        "Mailgun form-urlencoded HttpMailer does not support file attachments; use Resend, Postmark, or SMTP".into(),
+                    ));
+                }
                 let from = msg
                     .from
                     .as_deref()
@@ -275,6 +300,9 @@ impl Mailer for HttpMailer {
                 }
                 if !msg.bcc.is_empty() {
                     form.push(("bcc", msg.bcc.join(", ")));
+                }
+                if let Some(ref rt) = msg.reply_to {
+                    form.push(("h:Reply-To", rt.clone()));
                 }
                 self.client
                     .post(&url)

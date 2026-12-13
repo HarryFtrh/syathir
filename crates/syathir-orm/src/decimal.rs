@@ -344,12 +344,6 @@ impl IntoParam for Decimal {
     }
 }
 
-impl IntoParam for Option<Decimal> {
-    fn into_param(self) -> Value {
-        Value::from(self)
-    }
-}
-
 impl TryGetable for Decimal {
     fn try_get_by_name(row: &QueryResult, col: &str) -> std::result::Result<Self, DbErr> {
         if let Ok(s) = String::try_get_by_name(row, col) {

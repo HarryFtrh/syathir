@@ -51,6 +51,8 @@ pub struct RelationSpec {
 #[derive(Debug, Clone, Default)]
 pub struct EagerSchema {
     relations: HashMap<(String, String), RelationSpec>,
+    soft_deletes: HashMap<String, String>,
+    table_scopes: HashMap<String, Vec<(String, Value)>>,
 }
 
 impl EagerSchema {
@@ -138,22 +140,25 @@ impl EagerSchema {
         );
         self
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn many_to_many(
-        mut self,
-        owner_table: impl Into<String>,
-        name: impl Into<String>,
-        target_table: impl Into<String>,
-        pivot_table: impl Into<String>,
-        self_fk: impl Into<String>,
-        target_fk: impl Into<String>,
-        target_pk: impl Into<String>,
-        owner_col: impl Into<String>,
-    ) -> Self {
-        let o = owner_table.into();
-        let n = name.into();
-        let t = target_table.into();
+#[derive(Debug, Clone)]
+pub struct ManyToManyConfig {
+    pub owner_table: String,
+    pub name: String,
+    pub target_table: String,
+    pub pivot_table: String,
+    pub self_fk: String,
+    pub target_fk: String,
+    pub target_pk: String,
+    pub owner_col: String,
+}
+
+impl EagerSchema {
+    pub fn many_to_many(mut self, cfg: ManyToManyConfig) -> Self {
+        let o = cfg.owner_table;
+        let n = cfg.name;
+        let t = cfg.target_table;
         self.relations.insert(
             (o.clone(), n.clone()),
             RelationSpec {
@@ -162,11 +167,11 @@ impl EagerSchema {
                 target_table: t.clone(),
                 kind: RelationKind::ManyToMany {
                     target_table: t,
-                    pivot_table: pivot_table.into(),
-                    self_fk: self_fk.into(),
-                    target_fk: target_fk.into(),
-                    target_pk: target_pk.into(),
-                    owner_col: owner_col.into(),
+                    pivot_table: cfg.pivot_table,
+                    self_fk: cfg.self_fk,
+                    target_fk: cfg.target_fk,
+                    target_pk: cfg.target_pk,
+                    owner_col: cfg.owner_col,
                 },
             },
         );
@@ -205,13 +210,80 @@ impl EagerSchema {
         self.relations
             .get(&(owner_table.to_string(), rel_name.to_string()))
     }
+
+    /// Excludes soft-deleted rows (`<col> IS NULL`) whenever `table` is eager-loaded.
+    pub fn with_soft_delete(
+        mut self,
+        table: impl Into<String>,
+        deleted_at_col: impl Into<String>,
+    ) -> Self {
+        self.soft_deletes
+            .insert(table.into(), deleted_at_col.into());
+        self
+    }
+
+    /// Excludes soft-deleted rows (`deleted_at IS NULL`) whenever `table` is eager-loaded.
+    pub fn with_soft_delete_default(self, table: impl Into<String>) -> Self {
+        self.with_soft_delete(table, "deleted_at")
+    }
+
+    /// Applies a fixed equality scope (e.g. `tenant_id = ?`) whenever `table` is eager-loaded.
+    pub fn with_scope(
+        mut self,
+        table: impl Into<String>,
+        col: impl Into<String>,
+        val: impl Into<Value>,
+    ) -> Self {
+        self.table_scopes
+            .entry(table.into())
+            .or_default()
+            .push((col.into(), val.into()));
+        self
+    }
+
+    fn apply_table_constraints<'a>(
+        &self,
+        table: &str,
+        mut qb: QueryBuilder<'a>,
+        table_prefix: Option<&str>,
+    ) -> Result<QueryBuilder<'a>> {
+        if let Some(del_col) = self.soft_deletes.get(table) {
+            let valid_col = validate_sql_ident(del_col)?;
+            let expr = match table_prefix {
+                Some(p) => format!("{p}.{valid_col}"),
+                None => valid_col.to_string(),
+            };
+            qb = qb.where_null(&expr);
+        }
+        if let Some(scopes) = self.table_scopes.get(table) {
+            for (col, val) in scopes {
+                let valid_col = validate_sql_ident(col)?;
+                let expr = match table_prefix {
+                    Some(p) => format!("{p}.{valid_col}"),
+                    None => valid_col.to_string(),
+                };
+                qb = qb.where_eq(&expr, val.clone());
+            }
+        }
+        Ok(qb)
+    }
 }
 
 fn col_to_param_and_key(row: &QueryResult, col: &str) -> Option<(Value, String)> {
     if let Ok(v) = row.try_get::<i64>("", col) {
+        if let Ok(s) = row.try_get::<String>("", col) {
+            if s != v.to_string() {
+                return Some((Value::String(Some(Box::new(s.clone()))), format!("s:{s}")));
+            }
+        }
         return Some((Value::BigInt(Some(v)), format!("i:{v}")));
     }
     if let Ok(v) = row.try_get::<i32>("", col) {
+        if let Ok(s) = row.try_get::<String>("", col) {
+            if s != v.to_string() {
+                return Some((Value::String(Some(Box::new(s.clone()))), format!("s:{s}")));
+            }
+        }
         return Some((Value::BigInt(Some(i64::from(v))), format!("i:{v}")));
     }
     if let Ok(v) = row.try_get::<String>("", col) {
@@ -226,26 +298,42 @@ fn row_to_json_map(row: &QueryResult) -> JsonValue {
         if col.starts_with("__syathir_pivot_") {
             continue;
         }
-        let val = if let Ok(v) = row.try_get::<Option<i64>>("", &col) {
-            match v {
-                Some(n) => JsonValue::from(n),
-                None => JsonValue::Null,
+        if row.is_null(&col) {
+            map.insert(col, JsonValue::Null);
+            continue;
+        }
+        let val = if let Ok(Some(n)) = row.try_get::<Option<i64>>("", &col) {
+            if let Ok(Some(s)) = row.try_get::<Option<String>>("", &col) {
+                if s != n.to_string() {
+                    JsonValue::from(s)
+                } else {
+                    JsonValue::from(n)
+                }
+            } else {
+                JsonValue::from(n)
             }
-        } else if let Ok(v) = row.try_get::<Option<f64>>("", &col) {
-            match v {
-                Some(n) => JsonValue::from(n),
-                None => JsonValue::Null,
+        } else if let Ok(Some(n)) = row.try_get::<Option<f64>>("", &col) {
+            if let Ok(Some(s)) = row.try_get::<Option<String>>("", &col) {
+                if s.starts_with('0') && !s.starts_with("0.") && s != "0" {
+                    JsonValue::from(s)
+                } else {
+                    JsonValue::from(n)
+                }
+            } else {
+                JsonValue::from(n)
             }
-        } else if let Ok(v) = row.try_get::<Option<bool>>("", &col) {
-            match v {
-                Some(b) => JsonValue::from(b),
-                None => JsonValue::Null,
-            }
-        } else if let Ok(v) = row.try_get::<Option<String>>("", &col) {
-            match v {
-                Some(s) => JsonValue::from(s),
-                None => JsonValue::Null,
-            }
+        } else if let Ok(Some(b)) = row.try_get::<Option<bool>>("", &col) {
+            JsonValue::from(b)
+        } else if let Ok(Some(dt)) = row.try_get::<Option<chrono::DateTime<chrono::Utc>>>("", &col) {
+            JsonValue::from(dt.to_rfc3339())
+        } else if let Ok(Some(dt)) = row.try_get::<Option<chrono::NaiveDateTime>>("", &col) {
+            JsonValue::from(dt.to_string())
+        } else if let Ok(Some(d)) = row.try_get::<Option<chrono::NaiveDate>>("", &col) {
+            JsonValue::from(d.to_string())
+        } else if let Ok(Some(s)) = row.try_get::<Option<String>>("", &col) {
+            JsonValue::from(s)
+        } else if let Ok(Some(j)) = row.try_get::<Option<JsonValue>>("", &col) {
+            j
         } else {
             JsonValue::Null
         };
@@ -327,8 +415,10 @@ fn resolve_level<'a, E: DbExec>(
                     let child_rows = if ids.is_empty() {
                         Vec::new()
                     } else {
-                        QueryBuilder::new_conn(exec.as_query_conn(), tt)
-                            .where_in(fk, ids)
+                        let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
+                            .where_in(fk, ids);
+                        schema
+                            .apply_table_constraints(tt, qb, None)?
                             .rows()
                             .await?
                     };
@@ -373,8 +463,10 @@ fn resolve_level<'a, E: DbExec>(
                     let child_rows = if ids.is_empty() {
                         Vec::new()
                     } else {
-                        QueryBuilder::new_conn(exec.as_query_conn(), tt)
-                            .where_in(fk, ids)
+                        let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
+                            .where_in(fk, ids);
+                        schema
+                            .apply_table_constraints(tt, qb, None)?
                             .rows()
                             .await?
                     };
@@ -419,8 +511,10 @@ fn resolve_level<'a, E: DbExec>(
                     let parent_rows = if ids.is_empty() {
                         Vec::new()
                     } else {
-                        QueryBuilder::new_conn(exec.as_query_conn(), tt)
-                            .where_in(tp, ids)
+                        let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
+                            .where_in(tp, ids);
+                        schema
+                            .apply_table_constraints(tt, qb, None)?
                             .rows()
                             .await?
                     };
@@ -476,10 +570,12 @@ fn resolve_level<'a, E: DbExec>(
                         let target_pk_expr = format!("{tt}.{tpk}");
                         let pivot_target_expr = format!("{pt}.{tfk}");
                         let pivot_self_expr = format!("{pt}.{sfk}");
-                        QueryBuilder::new_conn(exec.as_query_conn(), tt)
+                        let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
                             .select(&[&target_star, &owner_alias])
                             .join(pt, &target_pk_expr, &pivot_target_expr)
-                            .where_in(&pivot_self_expr, ids)
+                            .where_in(&pivot_self_expr, ids);
+                        schema
+                            .apply_table_constraints(tt, qb, Some(tt))?
                             .rows()
                             .await?
                     };
@@ -527,9 +623,11 @@ fn resolve_level<'a, E: DbExec>(
                     let child_rows = if ids.is_empty() {
                         Vec::new()
                     } else {
-                        QueryBuilder::new_conn(exec.as_query_conn(), tt)
+                        let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
                             .where_eq(&type_col, parent_type.clone())
-                            .where_in(&id_col, ids)
+                            .where_in(&id_col, ids);
+                        schema
+                            .apply_table_constraints(tt, qb, None)?
                             .rows()
                             .await?
                     };
@@ -556,4 +654,42 @@ fn resolve_level<'a, E: DbExec>(
 
         Ok(json_rows)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Db;
+
+    #[tokio::test]
+    async fn eager_schema_enforces_soft_delete_and_tenant_scope() {
+        use crate::driver::ConnectionTrait;
+        let db = Db::memory().await.unwrap();
+        db.conn
+            .execute_unprepared(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+                 CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, tenant_id INTEGER NOT NULL, title TEXT NOT NULL, deleted_at TEXT);
+                 INSERT INTO users (id, name) VALUES (1, 'Alice');
+                 INSERT INTO posts (id, user_id, tenant_id, title, deleted_at) VALUES
+                   (10, 1, 7, 'Active T7', NULL),
+                   (11, 1, 7, 'Deleted T7', '2026-01-01T00:00:00Z'),
+                   (12, 1, 9, 'Active T9', NULL);",
+            )
+            .await
+            .unwrap();
+
+        let schema = EagerSchema::new()
+            .has_many("users", "posts", "posts", "user_id", "id")
+            .with_soft_delete_default("posts")
+            .with_scope("posts", "tenant_id", 7i64);
+
+        let roots = QueryBuilder::new(&db.conn, "users").rows().await.unwrap();
+        let loaded = resolve_eager_relations(&db, &schema, "users", roots, &["posts".into()])
+            .await
+            .unwrap();
+        assert_eq!(loaded.len(), 1);
+        let posts = loaded[0]["posts"].as_array().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0]["title"], "Active T7");
+    }
 }

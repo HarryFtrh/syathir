@@ -53,25 +53,26 @@ impl DetectedKind {
 }
 
 pub fn detect_magic_kind(bytes: &[u8]) -> Option<DetectedKind> {
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some(DetectedKind::Webp);
+    match syathir_core::upload::detect_magic_bytes(bytes)? {
+        syathir_core::upload::MagicKind::Webp => Some(DetectedKind::Webp),
+        syathir_core::upload::MagicKind::Jpeg => Some(DetectedKind::Jpeg),
+        syathir_core::upload::MagicKind::Png => Some(DetectedKind::Png),
+        syathir_core::upload::MagicKind::Gif => Some(DetectedKind::Gif),
+        syathir_core::upload::MagicKind::Bmp => Some(DetectedKind::Bmp),
+        syathir_core::upload::MagicKind::Pdf => Some(DetectedKind::Pdf),
+        _ => None,
     }
-    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
-        return Some(DetectedKind::Jpeg);
+}
+
+fn core_magic_kind(kind: DetectedKind) -> syathir_core::upload::MagicKind {
+    match kind {
+        DetectedKind::Webp => syathir_core::upload::MagicKind::Webp,
+        DetectedKind::Jpeg => syathir_core::upload::MagicKind::Jpeg,
+        DetectedKind::Png => syathir_core::upload::MagicKind::Png,
+        DetectedKind::Gif => syathir_core::upload::MagicKind::Gif,
+        DetectedKind::Bmp => syathir_core::upload::MagicKind::Bmp,
+        DetectedKind::Pdf => syathir_core::upload::MagicKind::Pdf,
     }
-    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
-        return Some(DetectedKind::Png);
-    }
-    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
-        return Some(DetectedKind::Gif);
-    }
-    if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
-        return Some(DetectedKind::Bmp);
-    }
-    if bytes.len() >= 5 && &bytes[0..5] == b"%PDF-" {
-        return Some(DetectedKind::Pdf);
-    }
-    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +141,15 @@ impl SecureUpload {
             ));
         }
 
+        // Enforce structural container/image scanning (blocks polyglots, /JavaScript PDFs, oversized dims).
+        syathir_core::upload::validate_magic_structure(
+            bytes,
+            core_magic_kind(kind),
+            None,
+            syathir_core::upload::UploadScanOptions::default(),
+        )
+        .map_err(|msg| SyathirError::Validation(msg.to_string()))?;
+
         let (final_bytes, final_kind, converted) = if kind.is_image() && kind != DetectedKind::Webp {
             match self.webp_mode {
                 ImageWebpMode::StrictWebpOnly => {
@@ -179,7 +189,15 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::process::Command;
 
-    let mut child = Command::new("cwebp")
+    let cwebp_bin = syathir_core::env_or("CWEBP_BIN", "cwebp");
+    let cwebp_timeout_secs = syathir_core::env_parse("CWEBP_TIMEOUT_SECS", 15u64)
+        .unwrap_or(15)
+        .max(1);
+    let max_webp_out = syathir_core::env_parse("CWEBP_MAX_OUTPUT_BYTES", 25u64 * 1024 * 1024)
+        .unwrap_or(25 * 1024 * 1024)
+        .max(1024);
+
+    let mut child = Command::new(&cwebp_bin)
         .args(["-q", &quality.to_string(), "-metadata", "none", "-quiet", "-o", "-", "--", "-"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -188,7 +206,7 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
         .spawn()
         .map_err(|e| {
             SyathirError::Config(format!(
-                "AutoConvert WebP requires `cwebp` installed on PATH (e.g. `apt install webp`), or use `ImageWebpMode::StrictWebpOnly`: {e}"
+                "AutoConvert WebP requires `{cwebp_bin}` installed on PATH (e.g. `apt install webp`), or use `ImageWebpMode::StrictWebpOnly`: {e}"
             ))
         })?;
 
@@ -213,17 +231,16 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
             Ok::<(), SyathirError>(())
         };
         let stdout_fut = async {
-            const MAX_WEBP_OUT: u64 = 25 * 1024 * 1024;
             let mut buf = Vec::new();
             if let Some(out) = stdout.take() {
-                out.take(MAX_WEBP_OUT + 1)
+                out.take(max_webp_out + 1)
                     .read_to_end(&mut buf)
                     .await
                     .map_err(|e| SyathirError::Internal(format!("Failed reading cwebp stdout: {e}")))?;
             }
-            if buf.len() > MAX_WEBP_OUT as usize {
+            if buf.len() > max_webp_out as usize {
                 return Err(SyathirError::Validation(
-                    "Converted WebP image exceeds maximum 25 MiB output size".into(),
+                    "Converted WebP image exceeds maximum WebP output size".into(),
                 ));
             }
             Ok::<Vec<u8>, SyathirError>(buf)
@@ -249,9 +266,13 @@ async fn convert_to_webp_via_cwebp(input: &[u8], quality: u8) -> Result<Vec<u8>>
     };
 
     let (status, out_bytes, err_bytes) =
-        tokio::time::timeout(std::time::Duration::from_secs(15), run)
+        tokio::time::timeout(std::time::Duration::from_secs(cwebp_timeout_secs), run)
             .await
-            .map_err(|_| SyathirError::Internal("cwebp conversion timed out after 15s".into()))??;
+            .map_err(|_| {
+                SyathirError::Internal(format!(
+                    "cwebp conversion timed out after {cwebp_timeout_secs}s"
+                ))
+            })??;
 
     if !status.success() || detect_magic_kind(&out_bytes) != Some(DetectedKind::Webp) {
         let stderr = String::from_utf8_lossy(&err_bytes);
@@ -281,7 +302,7 @@ mod tests {
         let fake_png = b"\x89PNG\r\n\x1a\nrest-of-png";
         assert!(uploader.store(fake_png).await.is_err());
 
-        let fake_webp = b"RIFF\x24\x00\x00\x00WEBPVP8 payload-bytes";
+        let fake_webp = b"RIFF\x18\x00\x00\x00WEBPVP8 \x0c\x00\x00\x00\x00\x00\x00\x9d\x01\x2a\x01\x00\x01\x00\x00\x00";
         let stored = uploader.store(fake_webp).await.unwrap();
         assert!(stored.path.starts_with("avatars/"));
         assert!(stored.path.ends_with(".webp"));
@@ -291,9 +312,12 @@ mod tests {
         assert_ne!(raw_bytes, fake_webp);
         assert_eq!(enc.get(&stored.path).await.unwrap(), fake_webp);
 
-        let fake_pdf = b"%PDF-1.7\nbody";
-        let stored_pdf = uploader.store(fake_pdf).await.unwrap();
+        let evil_pdf = b"%PDF-1.7\n1 0 obj<< /OpenAction << /JS (app.alert(1)) >> >>endobj\n%%EOF";
+        assert!(uploader.store(evil_pdf).await.is_err());
+
+        let valid_pdf = b"%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF";
+        let stored_pdf = uploader.store(valid_pdf).await.unwrap();
         assert!(stored_pdf.path.ends_with(".pdf"));
-        assert_eq!(enc.get(&stored_pdf.path).await.unwrap(), fake_pdf);
+        assert_eq!(enc.get(&stored_pdf.path).await.unwrap(), valid_pdf);
     }
 }

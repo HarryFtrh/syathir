@@ -11,9 +11,13 @@ rust-version.workspace = true
 description = "Syathir CLI — app scaffolding and project tooling"
 default-run = "syathir"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "syathir"
 path = "src/main.rs"
+doc = false
 
 [[bin]]
 name = "cargo-syathir"
@@ -29,12 +33,13 @@ chrono = { workspace = true }
 dotenvy = { workspace = true }
 getrandom = { workspace = true }
 sha2 = { workspace = true }
-syathir-orm = { workspace = true }
-syathir-services = { workspace = true, default-features = false, features = ["queue", "database-queue", "schedule", "database-schedule", "search", "database-search", "meilisearch"] }
+syathir-core = { workspace = true }
+syathir-orm = { workspace = true, features = ["sqlite", "postgres", "clickhouse"] }
+syathir-services = { workspace = true, default-features = false, features = ["queue", "database-queue", "schedule", "database-schedule", "search", "database-search", "meilisearch", "elasticsearch"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+reqwest = { workspace = true }
 tokio = { workspace = true }
-uuid = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

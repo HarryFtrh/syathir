@@ -7,7 +7,11 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
+rust-version.workspace = true
 description = "Auth for Syathir — bearer tokens, extractors, Gate/Policy"
+
+[lints]
+workspace = true
 
 [features]
 default = []
@@ -27,7 +31,7 @@ hmac = { workspace = true }
 reqwest = { workspace = true, optional = true }
 redis = { workspace = true, optional = true }
 ring = "0.17"
-syathir-orm = { workspace = true, optional = true }
+syathir-orm = { workspace = true, default-features = false, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true }
@@ -40,7 +44,5 @@ urlencoding = "2"
 uuid = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
 tower = { workspace = true }
-syathir-http = { workspace = true }
-syathir-orm = { workspace = true }
+syathir-orm = { workspace = true, features = ["sqlite", "postgres", "http"] }

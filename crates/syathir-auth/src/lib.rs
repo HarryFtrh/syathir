@@ -20,9 +20,13 @@ pub mod user;
 pub use enterprise::{
     generate_email_verification_token, generate_magic_link_token, verify_email_verification_token,
     verify_magic_link_token, DeviceSession, ImpersonationAuditEvent, ImpersonationContext,
-    SessionRegistry,
+    MemorySessionRegistryStore, SessionRegistry, SessionRegistryStore,
 };
-pub use gate::{Ability, AccessPolicy, Authorizer, BeforeHook, Gate, Guard, GuestGuard, Policy};
+#[cfg(feature = "database")]
+pub use enterprise::{DatabaseSessionRegistryStore, DEFAULT_DEVICE_SESSIONS_TABLE};
+#[cfg(feature = "redis")]
+pub use enterprise::RedisSessionRegistryStore;
+pub use gate::{Ability, BeforeHook, Gate, Guard, GuestGuard, Policy};
 pub use user::{Authorizable, User};
 
 pub use extract::{
@@ -35,13 +39,16 @@ pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
 pub use jwks::{JwksKey, JwksSet};
 pub use passkey::{
     verify_webauthn_assertion, AllowedCredential, AuthenticatorSelection, CredParam,
-    PasskeyAuthenticationChallenge, PasskeyRegistrationChallenge, PasskeyUser, RelyingParty,
+    MemoryPasskeyStore, PasskeyAuthenticationChallenge, PasskeyRecord,
+    PasskeyRegistrationChallenge, PasskeyStore, PasskeyUser, RelyingParty,
     StoredPasskeyCredential,
 };
 pub use provider::{Credentials, MemoryUserProvider, UserProvider, UserRecord};
-pub use rbac::{AbacContext, AbacRule, CaslRule, RbacPolicy, RbacRegistry, RbacRouteRule};
+pub use rbac::{
+    AbacContext, AbacRule, CaslMappingConfig, CaslRule, RbacPolicy, RbacRegistry, RbacRouteRule,
+};
 #[cfg(feature = "database")]
-pub use rbac::{DatabaseRbacStore, EffectivePermissions};
+pub use rbac::{DatabaseRbacStore, EffectivePermissions, RbacTables};
 #[cfg(feature = "database")]
 pub use provider::{DatabaseUserProvider, DEFAULT_USER_TABLE};
 pub use reset::{
@@ -51,23 +58,32 @@ pub use reset::{
 pub use routes::{
     jwks_handler, oauth_metadata, router as auth_router, OAuthMetadata, ERR_CODE_ACCOUNT_SUSPENDED,
     ERR_CODE_HASHING_FAILED, ERR_CODE_INTERNAL_ERROR, ERR_CODE_INVALID_CREDENTIALS,
-    ERR_CODE_INVALID_RESET_TOKEN, ERR_CODE_PASSWORD_UPDATE_FAILED,
-    ERR_CODE_SESSION_REVOCATION_FAILED, ERR_CODE_TOO_MANY_REQUESTS,
+    ERR_CODE_INVALID_RESET_TOKEN, ERR_CODE_PASSWORD_TOO_LONG, ERR_CODE_PASSWORD_TOO_SHORT,
+    ERR_CODE_PASSWORD_UPDATE_FAILED, ERR_CODE_SESSION_REVOCATION_FAILED,
+    ERR_CODE_TOO_MANY_REQUESTS,
 };
 pub use session::{
-    build_clear_session_cookie, build_clear_session_hint_cookie, build_session_cookie,
-    build_session_hint_cookie, extract_session_token, SESSION_COOKIE_NAME,
+    build_clear_session_cookie, build_clear_session_cookie_with_config,
+    build_clear_session_hint_cookie, build_clear_session_hint_cookie_with_config,
+    build_session_cookie, build_session_cookie_with_config, build_session_hint_cookie,
+    build_session_hint_cookie_with_config, extract_session_token, SESSION_COOKIE_NAME,
 };
-pub use oauth::{SocialProvider, SocialUser, OAuth};
-pub use throttle::{LoginThrottler, ThrottleConfig};
-pub use token::{MemoryTokenStore, RefreshTokenStore, TokenPair, TokenStore};
+pub use oauth::{OAuthStateStore, SocialProvider, SocialUser, OAuth};
+pub use throttle::{LoginThrottler, MemoryThrottleStore, ThrottleConfig, ThrottleStore};
+#[cfg(feature = "database")]
+pub use throttle::{DatabaseThrottleStore, DEFAULT_THROTTLE_TABLE};
+#[cfg(feature = "redis")]
+pub use throttle::RedisThrottleStore;
+pub use token::{
+    try_generate_secure_token, MemoryTokenStore, RefreshTokenStore, TokenPair, TokenStore,
+};
 #[cfg(feature = "redis")]
 pub use token::RedisTokenStore;
 #[cfg(feature = "database")]
 pub use token::{DatabaseTokenStore, DEFAULT_TOKEN_TABLE};
 pub use totp::{
-    RecoveryCodeSet, Totp, DEFAULT_TOTP_DIGITS, DEFAULT_TOTP_STEP_SECS,
-    DEFAULT_TOTP_TOLERANCE_STEPS,
+    MemoryTotpStore, RecoveryCodeSet, Totp, TotpStore, UserTotpState, DEFAULT_TOTP_DIGITS,
+    DEFAULT_TOTP_STEP_SECS, DEFAULT_TOTP_TOLERANCE_STEPS,
 };
 
 use std::sync::Arc;
@@ -98,9 +114,19 @@ pub struct Auth {
     tokens: Arc<dyn TokenStore>,
     throttler: Arc<LoginThrottler>,
     secret: String,
+    previous_secrets: Vec<String>,
     cookie_name: String,
     config: syathir_core::config::AuthConfig,
+    identity_prefix: String,
     password_reset_sender: Option<Arc<dyn PasswordResetSender>>,
+    session_registry: Option<SessionRegistry>,
+}
+
+/// Collects rotated HKDF subkeys plus legacy raw secrets (pre-HKDF) accepted for verification.
+fn auth_previous_secrets(ring: &syathir_core::DomainKeyRing) -> Vec<String> {
+    let mut out: Vec<String> = ring.all_hex_keys().into_iter().skip(1).collect();
+    out.extend(ring.legacy_raw_secrets().map(str::to_string));
+    out
 }
 
 impl std::fmt::Debug for Auth {
@@ -110,6 +136,13 @@ impl std::fmt::Debug for Auth {
             .field("secret", &"[REDACTED]")
             .finish()
     }
+}
+
+pub(crate) fn default_identity_prefix() -> String {
+    std::env::var("AUTH_IDENTITY_PREFIX")
+        .ok()
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| "user:".to_string())
 }
 
 pub fn validate_app_key(secret: &str, is_prod: bool) -> Result<()> {
@@ -142,58 +175,39 @@ pub fn validate_app_key(secret: &str, is_prod: bool) -> Result<()> {
     Ok(())
 }
 
-pub const DEFAULT_REMEMBER_ME_TTL: std::time::Duration =
-    std::time::Duration::from_secs(syathir_core::config::DEFAULT_TOKEN_TTL_SECS);
-
-pub const DEFAULT_SESSION_TTL: std::time::Duration =
-    std::time::Duration::from_secs(syathir_core::config::DEFAULT_SESSION_TTL_SECS);
-
-pub const DEFAULT_REMEMBER_ME_MAX_AGE_SECS: u64 = syathir_core::config::DEFAULT_TOKEN_TTL_SECS;
-
-pub const DEFAULT_SESSION_MAX_AGE_SECS: u64 = syathir_core::config::DEFAULT_SESSION_TTL_SECS;
-
-pub const DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS: u64 =
-    syathir_core::config::DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS;
-
 impl Auth {
 
     pub fn new(users: Arc<dyn UserProvider>) -> Result<Self> {
-        Self::with_store(users, Arc::new(MemoryTokenStore::new()))
-    }
-
-    pub fn try_new(users: Arc<dyn UserProvider>) -> Result<Self> {
-        Self::new(users)
-    }
-
-    pub fn with_store(users: Arc<dyn UserProvider>, tokens: Arc<dyn TokenStore>) -> Result<Self> {
-        Self::try_with_store(users, tokens)
+        Self::try_with_store(users, Arc::new(MemoryTokenStore::new()))
     }
 
     pub fn try_with_store(
         users: Arc<dyn UserProvider>,
         tokens: Arc<dyn TokenStore>,
     ) -> Result<Self> {
-        let secret = match std::env::var("APP_KEY") {
-            Ok(k) if !k.trim().is_empty() => {
-                validate_app_key(&k, syathir_core::is_production())?;
-                k.trim().to_string()
-            }
-            _ => {
-                return Err(SyathirError::Config(
-                    "APP_KEY tidak dikonfigurasi. Pastikan APP_KEY diset minimal 32 byte di environment.".into(),
-                ));
-            }
-        };
+        let ring = syathir_core::DomainKeyRing::resolve_required(syathir_core::KeyDomain::Auth)
+            .map_err(|_| {
+                SyathirError::Config(
+                    "APP_KEY (or AUTH_SECRET) is not configured. Ensure it is set to at least 32 bytes in the environment.".into(),
+                )
+            })?;
+        validate_app_key(ring.raw_primary(), syathir_core::is_production())?;
+        let secret = ring.primary_hex();
+        let previous_secrets = auth_previous_secrets(&ring);
         let config = syathir_core::config::AuthConfig::default();
         let cookie_name = config.cookie_name.clone();
+        let identity_prefix = default_identity_prefix();
         Ok(Self {
             users,
             tokens,
             throttler: Arc::new(LoginThrottler::default()),
             secret,
+            previous_secrets,
             cookie_name,
             config,
+            identity_prefix,
             password_reset_sender: None,
+            session_registry: None,
         })
     }
 
@@ -205,15 +219,40 @@ impl Auth {
     ) -> Self {
         let config = syathir_core::config::AuthConfig::default();
         let cookie_name = config.cookie_name.clone();
+        let identity_prefix = default_identity_prefix();
         Self {
             users,
             tokens,
             throttler,
             secret: secret.into(),
+            previous_secrets: Vec::new(),
             cookie_name,
             config,
+            identity_prefix,
             password_reset_sender: None,
+            session_registry: None,
         }
+    }
+
+    pub fn with_identity_prefix(mut self, prefix: impl Into<String>) -> Self {
+        let p = prefix.into();
+        if !p.is_empty() {
+            self.identity_prefix = p;
+        }
+        self
+    }
+
+    pub fn identity_prefix(&self) -> &str {
+        &self.identity_prefix
+    }
+
+    pub fn with_session_registry(mut self, registry: SessionRegistry) -> Self {
+        self.session_registry = Some(registry);
+        self
+    }
+
+    pub fn session_registry(&self) -> Option<&SessionRegistry> {
+        self.session_registry.as_ref()
     }
 
     pub fn with_password_reset_sender(mut self, sender: Arc<dyn PasswordResetSender>) -> Self {
@@ -267,26 +306,41 @@ impl Auth {
     }
 
     #[cfg(feature = "database")]
-    fn resolve_database_secret() -> String {
-        let raw = std::env::var("APP_KEY")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+    fn resolve_database_ring() -> syathir_core::DomainKeyRing {
+        let ring = syathir_core::DomainKeyRing::resolve_with(
+            syathir_core::KeyDomain::Auth,
+            crate::token::generate_secure_token,
+        )
+        .unwrap_or_else(|_| {
+            panic!("Refusing to start Auth::database in production without APP_KEY or AUTH_SECRET configured");
+        });
         if syathir_core::is_production() {
-            match raw {
-                Some(ref key) => {
-                    if let Err(e) = validate_app_key(key, true) {
-                        panic!("Refusing to start Auth::database in production with weak APP_KEY: {e}");
-                    }
-                    key.clone()
-                }
-                None => {
-                    panic!("Refusing to start Auth::database in production without APP_KEY configured");
-                }
+            if let Err(e) = validate_app_key(ring.raw_primary(), true) {
+                panic!("Refusing to start Auth::database in production with weak APP_KEY/AUTH_SECRET: {e}");
             }
-        } else {
-            raw.unwrap_or_else(crate::token::generate_secure_token)
         }
+        ring
+    }
+
+    #[cfg(feature = "database")]
+    fn with_database_ring(
+        users: Arc<dyn UserProvider>,
+        tokens: Arc<dyn TokenStore>,
+    ) -> Self {
+        let ring = Self::resolve_database_ring();
+        let mut auth = Self::with_all(
+            users,
+            tokens,
+            Arc::new(LoginThrottler::default()),
+            ring.primary_hex(),
+        );
+        auth.previous_secrets = auth_previous_secrets(&ring);
+        auth
+    }
+
+    pub fn with_token_store(mut self, tokens: Arc<dyn TokenStore>) -> Self {
+        self.tokens = tokens;
+        self
     }
 
     #[cfg(feature = "database")]
@@ -294,24 +348,14 @@ impl Auth {
         db: Arc<syathir_orm::DatabaseConnection>,
         users: Arc<dyn UserProvider>,
     ) -> Self {
-        Self::with_all(
-            users,
-            Arc::new(DatabaseTokenStore::new(db)),
-            Arc::new(LoginThrottler::default()),
-            Self::resolve_database_secret(),
-        )
+        Self::with_database_ring(users, Arc::new(DatabaseTokenStore::new(db)))
     }
 
     #[cfg(feature = "database")]
     pub fn from_database(db: Arc<syathir_orm::DatabaseConnection>) -> Self {
         let users = Arc::new(DatabaseUserProvider::new((*db).clone()));
         let tokens = Arc::new(DatabaseTokenStore::new(db));
-        Self::with_all(
-            users,
-            tokens,
-            Arc::new(LoginThrottler::default()),
-            Self::resolve_database_secret(),
-        )
+        Self::with_database_ring(users, tokens)
     }
 
     #[cfg(feature = "database")]
@@ -319,25 +363,23 @@ impl Auth {
         let users = DatabaseUserProvider::new((*db).clone());
         users.ensure_table().await?;
 
-        let tokens = DatabaseTokenStore::new(db);
+        let tokens = DatabaseTokenStore::new(db.clone());
         tokens.ensure_table().await?;
 
-        Ok(Self::with_all(
+        let orm_db = syathir_orm::Db { conn: (*db).clone() };
+        let throttler = LoginThrottler::database_ready(&orm_db, ThrottleConfig::default()).await?;
+        let sessions = SessionRegistry::database_ready(&orm_db).await?;
+
+        let ring = Self::resolve_database_ring();
+        let mut auth = Self::with_all(
             Arc::new(users),
             Arc::new(tokens),
-            Arc::new(LoginThrottler::default()),
-            Self::resolve_database_secret(),
-        ))
-    }
-
-    #[cfg(feature = "database")]
-    pub fn from_db(db: &syathir_orm::Db) -> Self {
-        Self::from_database(Arc::new(db.conn.clone()))
-    }
-
-    #[cfg(feature = "database")]
-    pub async fn from_db_ready(db: &syathir_orm::Db) -> Result<Self> {
-        Self::from_database_ready(Arc::new(db.conn.clone())).await
+            Arc::new(throttler),
+            ring.primary_hex(),
+        )
+        .with_session_registry(sessions);
+        auth.previous_secrets = auth_previous_secrets(&ring);
+        Ok(auth)
     }
 
     pub fn tokens(&self) -> &dyn TokenStore {
@@ -361,6 +403,22 @@ impl Auth {
         self
     }
 
+    /// Adds a rotated/previous secret accepted when verifying stateless tokens
+    /// (password reset, email verification). New tokens always use [`Self::secret`].
+    pub fn with_previous_secret(mut self, secret: impl Into<String>) -> Self {
+        let s = secret.into();
+        if !s.trim().is_empty() {
+            self.previous_secrets.push(s);
+        }
+        self
+    }
+
+    /// Current secret first, followed by rotated and legacy secrets, for verification.
+    pub fn verification_secrets(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.secret.as_str())
+            .chain(self.previous_secrets.iter().map(String::as_str))
+    }
+
     pub fn with_throttler(mut self, throttler: Arc<LoginThrottler>) -> Self {
         self.throttler = throttler;
         self
@@ -375,6 +433,17 @@ impl Auth {
         creds: &Credentials,
         remember_me: bool,
     ) -> Result<(String, User)> {
+        self.attempt_with_session(creds, remember_me, None, None)
+            .await
+    }
+
+    pub async fn attempt_with_session(
+        &self,
+        creds: &Credentials,
+        remember_me: bool,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+    ) -> Result<(String, User)> {
         let email_key = creds.email.trim().to_lowercase();
 
         if let Err(retry_after) = self.throttler.check(&email_key).await {
@@ -382,11 +451,12 @@ impl Auth {
         }
 
         let Some(record) = self.users.find_by_email(&email_key).await? else {
-            static DUMMY_HASH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            static DUMMY_HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let dummy_hash = DUMMY_HASH.get_or_init(|| {
                 crate::hasher::hash_password("syathir_dummy_timing_equalization_password")
                     .unwrap_or_else(|_| "syathir_dummy_fallback".to_string())
             });
-            let dummy_record = UserRecord::new(User::default(), DUMMY_HASH.as_str());
+            let dummy_record = UserRecord::new(User::default(), dummy_hash.as_str());
             let _ = self.users.verify_password(&dummy_record, &creds.password).await;
             self.throttler.record_failure(&email_key).await;
             return Err(SyathirError::Unauthorized);
@@ -406,25 +476,45 @@ impl Auth {
 
         let user = record.user;
         let ttl = if remember_me {
-            Some(std::time::Duration::from_secs(
-                self.config.remember_me_max_age_secs,
-            ))
+            std::time::Duration::from_secs(self.config.remember_me_max_age_secs)
         } else {
-            Some(std::time::Duration::from_secs(
-                self.config.session_max_age_secs,
-            ))
+            std::time::Duration::from_secs(self.config.session_max_age_secs)
         };
 
-        let token = self.tokens.issue_with_ttl(&user.subject(), ttl).await?;
+        let token = self.tokens.issue_with_ttl(&user.subject(), Some(ttl)).await?;
+        if let Some(ref reg) = self.session_registry {
+            let sess_id = SessionRegistry::derive_session_id(&token);
+            let mut scopes: Vec<String> = user
+                .scopes
+                .iter()
+                .map(|(k, v)| format!("{k}:{v}"))
+                .collect();
+            scopes.sort();
+            if let Err(err) = reg
+                .register_async(sess_id, user.id, ip_address, user_agent, scopes, Some(ttl))
+                .await
+            {
+                tracing::warn!(error = %err, user_id = user.id, "Failed to record device session");
+            }
+        }
         Ok((token, user))
     }
 
     pub async fn logout(&self, token: &str) -> Result<()> {
-        self.tokens.revoke(token).await
+        self.tokens.revoke(token).await?;
+        if let Some(ref reg) = self.session_registry {
+            let sess_id = SessionRegistry::derive_session_id(token);
+            let _ = reg.revoke_async(&sess_id).await;
+        }
+        Ok(())
     }
 
     pub async fn logout_all(&self, user: &User) -> Result<usize> {
-        self.tokens.revoke_all_for_subject(&user.subject()).await
+        let count = self.tokens.revoke_all_for_subject(&user.subject()).await?;
+        if let Some(ref reg) = self.session_registry {
+            let _ = reg.revoke_all_for_user_async(user.id).await;
+        }
+        Ok(count)
     }
 
     pub async fn user_from_token(&self, token: &str) -> Result<Option<User>> {

@@ -6,7 +6,6 @@ pub struct WizardConfig {
     pub name: String,
     pub path: PathBuf,
     pub frontend: String,
-    pub proxy: String,
     pub flutter: bool,
 }
 
@@ -57,30 +56,12 @@ pub fn prompt_wizard(default_name: Option<&str>, default_path: &Path) -> Result<
     reader.read_line(&mut mobile_input)?;
     let flutter = mobile_input.trim() == "2";
 
-    println!("\n\x1b[1;32m? Select Production Reverse Proxy Manifest:\x1b[0m");
-    println!("  1) Cloudflare Pingora (Rust-native high-throughput proxy)");
-    println!("  2) Caddy 2 (Automatic Let's Encrypt HTTPS)");
-    println!("  3) Nginx");
-    println!("  4) Traefik");
-    print!("Choice [1]: ");
-    stdout.flush()?;
-    let mut proxy_input = String::new();
-    reader.read_line(&mut proxy_input)?;
-    let proxy = match proxy_input.trim() {
-        "2" => "caddy",
-        "3" => "nginx",
-        "4" => "traefik",
-        _ => "pingora",
-    }
-    .to_string();
-
-    println!("\n\x1b[1;34m--> Configuring `{final_name}` with {frontend} frontend, proxy: {proxy}...\x1b[0m\n");
+    println!("\n\x1b[1;34m--> Configuring `{final_name}` with {frontend} frontend...\x1b[0m\n");
 
     Ok(WizardConfig {
         name: final_name,
         path: default_path.to_path_buf(),
         frontend,
-        proxy,
         flutter,
     })
 }

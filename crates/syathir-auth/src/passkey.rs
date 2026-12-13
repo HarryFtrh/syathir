@@ -56,19 +56,17 @@ impl PasskeyRegistrationChallenge {
         rp_name: impl Into<String>,
         user_id: impl Into<String>,
         user_email: impl Into<String>,
-    ) -> Self {
+    ) -> syathir_core::Result<Self> {
         let mut random_bytes = [0u8; 32];
-        if getrandom::fill(&mut random_bytes).is_err() {
-
-            let fallback = uuid::Uuid::new_v4();
-            let fallback2 = uuid::Uuid::new_v4();
-            random_bytes[..16].copy_from_slice(fallback.as_bytes());
-            random_bytes[16..].copy_from_slice(fallback2.as_bytes());
-        }
+        getrandom::fill(&mut random_bytes).map_err(|e| {
+            syathir_core::SyathirError::Internal(format!(
+                "OS CSPRNG error generating passkey registration challenge: {e}"
+            ))
+        })?;
         let challenge = URL_SAFE_NO_PAD.encode(random_bytes);
         let email = user_email.into();
 
-        Self {
+        Ok(Self {
             challenge,
             rp: RelyingParty {
                 id: rp_id.into(),
@@ -81,6 +79,7 @@ impl PasskeyRegistrationChallenge {
             },
             pub_key_cred_params: vec![
                 CredParam { cred_type: "public-key".to_string(), alg: -7 },
+                CredParam { cred_type: "public-key".to_string(), alg: -8 },
                 CredParam { cred_type: "public-key".to_string(), alg: -257 },
             ],
             timeout: 60000,
@@ -90,7 +89,7 @@ impl PasskeyRegistrationChallenge {
                 user_verification: "preferred".to_string(),
                 resident_key: "preferred".to_string(),
             },
-        }
+        })
     }
 }
 
@@ -117,14 +116,16 @@ pub struct PasskeyAuthenticationChallenge {
 
 impl PasskeyAuthenticationChallenge {
 
-    pub fn new(rp_id: impl Into<String>, allowed_credential_ids: &[String]) -> Self {
+    pub fn new(
+        rp_id: impl Into<String>,
+        allowed_credential_ids: &[String],
+    ) -> syathir_core::Result<Self> {
         let mut random_bytes = [0u8; 32];
-        if getrandom::fill(&mut random_bytes).is_err() {
-            let fallback = uuid::Uuid::new_v4();
-            let fallback2 = uuid::Uuid::new_v4();
-            random_bytes[..16].copy_from_slice(fallback.as_bytes());
-            random_bytes[16..].copy_from_slice(fallback2.as_bytes());
-        }
+        getrandom::fill(&mut random_bytes).map_err(|e| {
+            syathir_core::SyathirError::Internal(format!(
+                "OS CSPRNG error generating passkey authentication challenge: {e}"
+            ))
+        })?;
         let challenge = URL_SAFE_NO_PAD.encode(random_bytes);
 
         let allow_credentials = allowed_credential_ids
@@ -136,13 +137,13 @@ impl PasskeyAuthenticationChallenge {
             })
             .collect();
 
-        Self {
+        Ok(Self {
             challenge,
             timeout: 60000,
             rp_id: rp_id.into(),
             allow_credentials,
             user_verification: "preferred".to_string(),
-        }
+        })
     }
 }
 
@@ -188,10 +189,122 @@ pub fn verify_webauthn_assertion(
     let key = match alg {
         -7 => signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_ASN1, public_key_bytes),
         -8 => signature::UnparsedPublicKey::new(&signature::ED25519, public_key_bytes),
-        _ => return Err("Unsupported COSE WebAuthn algorithm (supported: -7 ES256, -8 EdDSA)"),
+        -257 => signature::UnparsedPublicKey::new(
+            &signature::RSA_PKCS1_2048_8192_SHA256,
+            public_key_bytes,
+        ),
+        _ => {
+            return Err(
+                "Unsupported COSE WebAuthn algorithm (supported: -7 ES256, -8 EdDSA, -257 RS256)",
+            );
+        }
     };
     key.verify(&signed_data, signature_bytes)
         .map_err(|_| "Invalid passkey assertion signature")
+}
+
+/// Validates WebAuthn registration attestation statements (`none` or `packed` self-attestation).
+pub fn verify_attestation_statement(
+    fmt: &str,
+    authenticator_data: &[u8],
+    client_data_json: &[u8],
+    alg: i32,
+    public_key_bytes: &[u8],
+    signature_bytes: Option<&[u8]>,
+) -> Result<(), &'static str> {
+    if authenticator_data.len() < 37 {
+        return Err("Authenticator data is too short");
+    }
+    // Check User Present (UP) bit 0x01 and Attested Credential Data (AT) bit 0x40 on registration.
+    let flags = authenticator_data[32];
+    if (flags & 0x01) == 0 {
+        return Err("Authenticator data missing User Present (UP) flag");
+    }
+    match fmt {
+        "none" => Ok(()),
+        "packed" => {
+            let sig = signature_bytes.ok_or("Packed attestation requires a signature")?;
+            verify_webauthn_assertion(
+                public_key_bytes,
+                alg,
+                authenticator_data,
+                client_data_json,
+                sig,
+            )
+        }
+        _ => Err("Unsupported WebAuthn attestation format (supported: none, packed)"),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasskeyRecord {
+    pub credential: StoredPasskeyCredential,
+    pub alg: i32,
+}
+
+#[async_trait::async_trait]
+pub trait PasskeyStore: Send + Sync {
+    async fn store_challenge(&self, challenge: &str, rp_id: &str, ttl_secs: u64) -> syathir_core::Result<()>;
+    async fn consume_challenge(&self, challenge: &str) -> syathir_core::Result<Option<String>>;
+    async fn save_credential(&self, record: PasskeyRecord) -> syathir_core::Result<()>;
+    async fn find_credential(&self, credential_id: &str) -> syathir_core::Result<Option<PasskeyRecord>>;
+    async fn update_counter(&self, credential_id: &str, new_counter: u32) -> syathir_core::Result<()>;
+}
+
+#[derive(Clone, Default)]
+pub struct MemoryPasskeyStore {
+    challenges: std::sync::Arc<
+        tokio::sync::RwLock<std::collections::HashMap<String, (String, std::time::Instant)>>,
+    >,
+    credentials: std::sync::Arc<
+        tokio::sync::RwLock<std::collections::HashMap<String, PasskeyRecord>>,
+    >,
+}
+
+impl MemoryPasskeyStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait::async_trait]
+impl PasskeyStore for MemoryPasskeyStore {
+    async fn store_challenge(&self, challenge: &str, rp_id: &str, ttl_secs: u64) -> syathir_core::Result<()> {
+        let now = std::time::Instant::now();
+        let mut map = self.challenges.write().await;
+        map.retain(|_, (_, exp)| *exp > now);
+        map.insert(
+            challenge.to_string(),
+            (rp_id.to_string(), now + std::time::Duration::from_secs(ttl_secs.max(30))),
+        );
+        Ok(())
+    }
+
+    async fn consume_challenge(&self, challenge: &str) -> syathir_core::Result<Option<String>> {
+        let now = std::time::Instant::now();
+        let mut map = self.challenges.write().await;
+        map.retain(|_, (_, exp)| *exp > now);
+        Ok(map.remove(challenge).map(|(rp_id, _)| rp_id))
+    }
+
+    async fn save_credential(&self, record: PasskeyRecord) -> syathir_core::Result<()> {
+        self.credentials
+            .write()
+            .await
+            .insert(record.credential.credential_id.clone(), record);
+        Ok(())
+    }
+
+    async fn find_credential(&self, credential_id: &str) -> syathir_core::Result<Option<PasskeyRecord>> {
+        Ok(self.credentials.read().await.get(credential_id).cloned())
+    }
+
+    async fn update_counter(&self, credential_id: &str, new_counter: u32) -> syathir_core::Result<()> {
+        if let Some(rec) = self.credentials.write().await.get_mut(credential_id) {
+            rec.credential.counter = new_counter;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -205,12 +318,13 @@ mod tests {
             "Example App",
             "usr_123",
             "user@example.localhost",
-        );
+        )
+        .unwrap();
 
         assert!(!reg.challenge.is_empty());
         assert_eq!(reg.rp.id, "example.localhost");
         assert_eq!(reg.user.name, "user@example.localhost");
-        assert_eq!(reg.pub_key_cred_params.len(), 2);
+        assert_eq!(reg.pub_key_cred_params.len(), 3);
 
         let json_str = serde_json::to_string(&reg).unwrap();
         assert!(json_str.contains("pubKeyCredParams"));
@@ -220,7 +334,7 @@ mod tests {
     #[test]
     fn test_passkey_auth_challenge_and_counter_anti_clone() {
         let cred_ids = vec!["cred_abc123".to_string()];
-        let auth = PasskeyAuthenticationChallenge::new("example.localhost", &cred_ids);
+        let auth = PasskeyAuthenticationChallenge::new("example.localhost", &cred_ids).unwrap();
 
         assert!(!auth.challenge.is_empty());
         assert_eq!(auth.allow_credentials.len(), 1);

@@ -202,3 +202,28 @@ use super::*;
         assert!(!verify_temporary_upload_url("uploads/tampered.bin", up_expires, &up_sig, "unit-test-secret"));
         assert!(!verify_temporary_url("uploads/direct.bin", up_expires, &up_sig, "unit-test-secret"));
     }
+
+    #[tokio::test]
+    async fn test_storage_copy_move_and_list_local_and_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = Storage::with_local(dir.path());
+        local.put("docs/a.txt", b"alpha").await.unwrap();
+        local.copy("docs/a.txt", "docs/b.txt").await.unwrap();
+        assert_eq!(local.get("docs/b.txt").await.unwrap(), b"alpha");
+        local.move_file("docs/b.txt", "archive/b.txt").await.unwrap();
+        assert!(!local.exists("docs/b.txt").await.unwrap());
+        assert_eq!(local.get("archive/b.txt").await.unwrap(), b"alpha");
+        assert_eq!(local.list("docs").await.unwrap(), vec!["docs/a.txt"]);
+        assert_eq!(
+            local.list("").await.unwrap(),
+            vec!["archive/b.txt", "docs/a.txt"]
+        );
+
+        let mut mem = Storage::new();
+        mem.register(DEFAULT_STORAGE_DISK, Disk::new(Arc::new(MemoryDisk::default())));
+        mem.put("a/1.txt", b"one").await.unwrap();
+        mem.copy("a/1.txt", "a/2.txt").await.unwrap();
+        mem.move_file("a/2.txt", "b/2.txt").await.unwrap();
+        assert_eq!(mem.list("a").await.unwrap(), vec!["a/1.txt"]);
+        assert_eq!(mem.list("").await.unwrap(), vec!["a/1.txt", "b/2.txt"]);
+    }

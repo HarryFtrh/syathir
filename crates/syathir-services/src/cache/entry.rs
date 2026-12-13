@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct CacheEntry<T> {
@@ -16,10 +16,7 @@ pub struct CacheEntry<T> {
 impl<T> CacheEntry<T> {
 
     pub fn now_ms() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64
+        syathir_core::now_ms()
     }
 
     pub fn new(value: T, fresh_duration: Duration, stale_grace: Duration) -> Self {

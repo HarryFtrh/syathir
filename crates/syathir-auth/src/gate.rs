@@ -33,8 +33,6 @@ pub struct Gate {
     before_hook: Arc<RwLock<Option<BeforeHook>>>,
 }
 
-pub type Authorizer = Gate;
-
 impl Gate {
     pub fn new() -> Self {
         Self::default()
@@ -113,5 +111,3 @@ pub trait Policy<T: Send + Sync>: Send + Sync {
         false
     }
 }
-
-pub use Policy as AccessPolicy;

@@ -1,3 +1,6 @@
+#[cfg(any(feature = "inertia", feature = "queue", feature = "telemetry"))]
+use std::sync::Arc;
+
 use super::*;
 
 pub trait AppCoreExt {
@@ -25,8 +28,98 @@ pub trait AppAuthExt {
 #[cfg(feature = "auth")]
 impl AppAuthExt for App {
     fn with_auth(self, auth: Auth) -> Self {
+        use syathir_http::routing::RouteEntry;
+        let raw_prefix = std::env::var("AUTH_MOUNT_PREFIX")
+            .or_else(|_| std::env::var("AUTH_PREFIX"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| auth.config().mount_prefix.clone());
+        let trimmed = raw_prefix.trim().trim_end_matches('/');
+        let prefix = if trimmed.is_empty() || trimmed == "/" {
+            syathir_core::config::DEFAULT_AUTH_MOUNT_PREFIX.to_string()
+        } else if trimmed.starts_with('/') {
+            trimmed.to_string()
+        } else {
+            format!("/{trimmed}")
+        };
+        let auth_routes = vec![
+            RouteEntry {
+                method: "post".into(),
+                path: format!("{prefix}/login"),
+                summary: Some("Authenticate user and issue bearer token + session cookie".into()),
+                tags: vec!["Auth".into()],
+            },
+            RouteEntry {
+                method: "get".into(),
+                path: format!("{prefix}/me"),
+                summary: Some("Get currently authenticated user profile".into()),
+                tags: vec!["Auth".into()],
+            },
+            RouteEntry {
+                method: "get".into(),
+                path: format!("{prefix}/sessions"),
+                summary: Some("List active persistent device sessions".into()),
+                tags: vec!["Auth".into()],
+            },
+            RouteEntry {
+                method: "delete".into(),
+                path: format!("{prefix}/sessions/{{session_id}}"),
+                summary: Some("Revoke a specific device session".into()),
+                tags: vec!["Auth".into()],
+            },
+            RouteEntry {
+                method: "post".into(),
+                path: format!("{prefix}/sessions/revoke-others"),
+                summary: Some("Revoke all other device sessions".into()),
+                tags: vec!["Auth".into()],
+            },
+            RouteEntry {
+                method: "post".into(),
+                path: format!("{prefix}/logout"),
+                summary: Some("Revoke current session/token".into()),
+                tags: vec!["Auth".into()],
+            },
+            RouteEntry {
+                method: "post".into(),
+                path: format!("{prefix}/logout-all"),
+                summary: Some("Revoke all sessions for authenticated user".into()),
+                tags: vec!["Auth".into()],
+            },
+        ];
+
         self.set_service(auth.clone())
-            .nest("/auth", auth_router())
+            .nest(&prefix, auth_router())
+            .public_route("post", &format!("{prefix}/login"))
+            .with_openapi_entries(auth_routes)
+            .with_openapi_schema(
+                "LoginRequest",
+                serde_json::json!({
+                    "type": "object",
+                    "required": ["email", "password"],
+                    "properties": {
+                        "email": { "type": "string", "format": "email" },
+                        "password": { "type": "string" },
+                        "remember_me": { "type": "boolean" }
+                    }
+                }),
+            )
+            .with_openapi_schema(
+                "AuthUserResponse",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "integer", "format": "int64" },
+                        "email": { "type": "string", "format": "email" },
+                        "name": { "type": "string" },
+                        "role": { "type": "string" },
+                        "roles": { "type": "array", "items": { "type": "string" } },
+                        "permissions": { "type": "array", "items": { "type": "string" } },
+                        "is_active": { "type": "boolean" }
+                    }
+                }),
+            )
+            .with_route_schemas("post", &format!("{prefix}/login"), Some("LoginRequest"), None)
+            .with_route_schemas("get", &format!("{prefix}/me"), None, Some("AuthUserResponse"))
             .route(
                 "/.well-known/oauth-authorization-server",
                 axum::routing::get(syathir_auth::oauth_metadata),
@@ -51,6 +144,7 @@ pub trait AppDatabaseExt {
 
     fn with_replicated_database(self, db: ReplicatedDb) -> Self;
 
+    #[cfg(feature = "clickhouse")]
     fn with_clickhouse(self, ch: syathir_orm::ClickHouseClient) -> Self;
 }
 
@@ -62,12 +156,18 @@ impl AppDatabaseExt for App {
 
     fn with_replicated_database(self, db: ReplicatedDb) -> Self {
         let primary = db.write().clone();
+        let primary_for_close = primary.clone();
         let db_for_probe = db.clone();
         let config_is_prod = self.app_config().server.env.is_production();
         self.set_service(primary.clone())
             .with_extension(primary)
             .with_extension(db)
-            .with_readiness_probe(move || {
+            .on_shutdown(move || async move {
+                if let Err(err) = primary_for_close.conn.close().await {
+                    tracing::warn!(error = %err, "Failed to close primary database pool on shutdown");
+                }
+            })
+            .with_named_readiness_probe("database", move || {
                 let db = db_for_probe.clone();
                 async move {
                     db.ping().await.map_err(|e| {
@@ -82,6 +182,7 @@ impl AppDatabaseExt for App {
             })
     }
 
+    #[cfg(feature = "clickhouse")]
     fn with_clickhouse(self, ch: syathir_orm::ClickHouseClient) -> Self {
         let ch_for_probe = ch.clone();
         let ch_for_shutdown = ch.clone();
@@ -97,7 +198,7 @@ impl AppDatabaseExt for App {
                     }
                 }
             })
-            .with_readiness_probe(move || {
+            .with_named_readiness_probe("clickhouse", move || {
                 let ch = ch_for_probe.clone();
                 async move {
                     ch.ping().await.map_err(|e| {
@@ -282,9 +383,15 @@ impl AppTelemetryExt for App {
     fn with_telemetry(self, registry: Arc<MetricsRegistry>) -> Self {
         let reg_for_handler = registry.clone();
         let config_is_prod = self.app_config().server.env.is_production();
+        let metrics_raw = syathir_core::env_or("METRICS_PATH", "/metrics");
+        let metrics_path = if metrics_raw.trim().starts_with('/') {
+            metrics_raw.trim().to_string()
+        } else {
+            format!("/{}", metrics_raw.trim())
+        };
         self.with_extension(registry.clone())
             .route(
-                "/metrics",
+                &metrics_path,
                 axum::routing::get(move |headers: axum::http::HeaderMap| {
                     let r = reg_for_handler.clone();
                     async move {
@@ -338,12 +445,7 @@ impl AppTelemetryExt for App {
     }
 }
 
-pub trait AppFramework: AppCoreExt + Sized {}
-
-impl AppFramework for App {}
-
-
-#[cfg(all(feature = "http", feature = "orm"))]
+#[cfg(feature = "orm")]
 #[derive(serde::Deserialize)]
 struct AutoCrudQuery {
     #[serde(default = "auto_crud_default_page")]
@@ -354,17 +456,17 @@ struct AutoCrudQuery {
     q: Option<String>,
 }
 
-#[cfg(all(feature = "http", feature = "orm"))]
+#[cfg(feature = "orm")]
 fn auto_crud_default_page() -> u64 {
     1
 }
 
-#[cfg(all(feature = "http", feature = "orm"))]
+#[cfg(feature = "orm")]
 fn auto_crud_default_per_page() -> u64 {
     20
 }
 
-#[cfg(all(feature = "http", feature = "orm"))]
+#[cfg(feature = "orm")]
 pub trait RouteGroupAutoCrudExt {
     fn auto_crud<M>(self, prefix: &str) -> Self
     where
@@ -375,13 +477,84 @@ pub trait RouteGroupAutoCrudExt {
         M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static;
 }
 
-#[cfg(all(feature = "http", feature = "orm"))]
+#[cfg(feature = "orm")]
+mod auto_crud_handlers {
+    use syathir_http::{created, ok, ApiError, ApiResult, CreatedResult, Json, Path};
+    use syathir_orm::Db;
+
+    fn auto_crud_pk_value(raw: &str) -> syathir_orm::Value {
+        if let Ok(n) = raw.parse::<i64>() {
+            n.into()
+        } else {
+            raw.to_string().into()
+        }
+    }
+
+    pub(super) async fn show<M: syathir_orm::Record + serde::Serialize + 'static>(
+        db: Db,
+        Path(id): Path<String>,
+    ) -> ApiResult {
+        let pk = auto_crud_pk_value(&id);
+        let item = M::query(&db)
+            .where_eq(M::PK, pk)
+            .first()
+            .await?
+            .ok_or_else(|| ApiError::not_found(format!("{} not found", M::TABLE)))?;
+        ok(serde_json::to_value(item).map_err(|e| ApiError::internal(e.to_string()))?)
+    }
+
+    pub(super) async fn store<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
+        db: Db,
+        Json(body): Json<M>,
+    ) -> CreatedResult {
+        let id = body.insert(&db).await?;
+        let mut obj = serde_json::Map::new();
+        obj.insert(M::PK.to_string(), serde_json::json!(id));
+        if M::PK != "id" {
+            obj.insert("id".to_string(), serde_json::json!(id));
+        }
+        created(serde_json::Value::Object(obj))
+    }
+
+    pub(super) async fn update<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
+        db: Db,
+        Path(id): Path<String>,
+        Json(body): Json<M>,
+    ) -> ApiResult {
+        let pk = auto_crud_pk_value(&id);
+        let fields = body.update_fields();
+        let pairs: Vec<(&str, syathir_orm::Value)> = fields.into_iter().collect();
+        let updated = db
+            .table(M::TABLE)
+            .where_eq(M::PK, pk)
+            .update(&pairs)
+            .await?;
+        if updated == 0 {
+            return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
+        }
+        ok(serde_json::json!({ "updated": updated }))
+    }
+
+    pub(super) async fn destroy<M: syathir_orm::Record + 'static>(
+        db: Db,
+        Path(id): Path<String>,
+    ) -> ApiResult {
+        let pk = auto_crud_pk_value(&id);
+        let deleted = db.table(M::TABLE).where_eq(M::PK, pk).delete().await?;
+        if deleted == 0 {
+            return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
+        }
+        ok(serde_json::json!({ "deleted": deleted }))
+    }
+}
+
+#[cfg(feature = "orm")]
 impl RouteGroupAutoCrudExt for syathir_http::RouteGroup {
     fn auto_crud<M>(self, prefix: &str) -> Self
     where
         M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static,
     {
-        use syathir_http::{created, ok, ApiError, ApiResult, CreatedResult, Json, Path, Query};
+        use syathir_http::{ok, ApiError, ApiResult, Query};
         use syathir_orm::Db;
 
         async fn index<M: syathir_orm::Record + serde::Serialize + 'static>(
@@ -395,59 +568,21 @@ impl RouteGroupAutoCrudExt for syathir_http::RouteGroup {
             ok(serde_json::to_value(page).map_err(|e| ApiError::internal(e.to_string()))?)
         }
 
-        async fn show<M: syathir_orm::Record + serde::Serialize + 'static>(
-            db: Db,
-            Path(id): Path<i64>,
-        ) -> ApiResult {
-            let item = M::find_or_fail(&db, id).await?;
-            ok(serde_json::to_value(item).map_err(|e| ApiError::internal(e.to_string()))?)
-        }
-
-        async fn store<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
-            db: Db,
-            Json(body): Json<M>,
-        ) -> CreatedResult {
-            let id = body.insert(&db).await?;
-            created(serde_json::json!({ "id": id }))
-        }
-
-        async fn update<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
-            db: Db,
-            Path(id): Path<i64>,
-            Json(body): Json<M>,
-        ) -> ApiResult {
-            let fields = body.update_fields();
-            let pairs: Vec<(&str, syathir_orm::Value)> = fields.into_iter().collect();
-            let updated = db
-                .table(M::TABLE)
-                .where_eq(M::PK, id)
-                .update(&pairs)
-                .await?;
-            if updated == 0 {
-                return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
-            }
-            ok(serde_json::json!({ "updated": updated }))
-        }
-
-        async fn destroy<M: syathir_orm::Record + 'static>(
-            db: Db,
-            Path(id): Path<i64>,
-        ) -> ApiResult {
-            let deleted = M::delete_by_id(&db, id).await?;
-            if deleted == 0 {
-                return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
-            }
-            ok(serde_json::json!({ "deleted": deleted }))
-        }
-
-        self.crud(prefix, index::<M>, store::<M>, show::<M>, update::<M>, destroy::<M>)
+        self.crud(
+            prefix,
+            index::<M>,
+            auto_crud_handlers::store::<M>,
+            auto_crud_handlers::show::<M>,
+            auto_crud_handlers::update::<M>,
+            auto_crud_handlers::destroy::<M>,
+        )
     }
 
     fn auto_crud_searchable<M>(self, prefix: &str, search_cols: &'static [&'static str]) -> Self
     where
         M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static,
     {
-        use syathir_http::{created, ok, ApiError, ApiResult, CreatedResult, Json, Path, Query};
+        use syathir_http::{ok, ApiError, Query};
         use syathir_orm::Db;
 
         let index = move |db: Db, Query(q): Query<AutoCrudQuery>| async move {
@@ -459,51 +594,13 @@ impl RouteGroupAutoCrudExt for syathir_http::RouteGroup {
             ok(serde_json::to_value(page).map_err(|e| ApiError::internal(e.to_string()))?)
         };
 
-        async fn show<M: syathir_orm::Record + serde::Serialize + 'static>(
-            db: Db,
-            Path(id): Path<i64>,
-        ) -> ApiResult {
-            let item = M::find_or_fail(&db, id).await?;
-            ok(serde_json::to_value(item).map_err(|e| ApiError::internal(e.to_string()))?)
-        }
-
-        async fn store<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
-            db: Db,
-            Json(body): Json<M>,
-        ) -> CreatedResult {
-            let id = body.insert(&db).await?;
-            created(serde_json::json!({ "id": id }))
-        }
-
-        async fn update<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
-            db: Db,
-            Path(id): Path<i64>,
-            Json(body): Json<M>,
-        ) -> ApiResult {
-            let fields = body.update_fields();
-            let pairs: Vec<(&str, syathir_orm::Value)> = fields.into_iter().collect();
-            let updated = db
-                .table(M::TABLE)
-                .where_eq(M::PK, id)
-                .update(&pairs)
-                .await?;
-            if updated == 0 {
-                return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
-            }
-            ok(serde_json::json!({ "updated": updated }))
-        }
-
-        async fn destroy<M: syathir_orm::Record + 'static>(
-            db: Db,
-            Path(id): Path<i64>,
-        ) -> ApiResult {
-            let deleted = M::delete_by_id(&db, id).await?;
-            if deleted == 0 {
-                return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
-            }
-            ok(serde_json::json!({ "deleted": deleted }))
-        }
-
-        self.crud(prefix, index, store::<M>, show::<M>, update::<M>, destroy::<M>)
+        self.crud(
+            prefix,
+            index,
+            auto_crud_handlers::store::<M>,
+            auto_crud_handlers::show::<M>,
+            auto_crud_handlers::update::<M>,
+            auto_crud_handlers::destroy::<M>,
+        )
     }
 }

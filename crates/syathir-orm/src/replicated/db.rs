@@ -147,18 +147,6 @@ impl ReplicatedDb {
         self.primary.with_isolation_transaction(isolation, f).await
     }
 
-    pub async fn with_tenant_transaction<F, T>(&self, tenant_id: &str, f: F) -> Result<T>
-    where
-        F: for<'c> FnOnce(
-            &'c DatabaseTransaction,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
-        >,
-    {
-        self.mark_written();
-        self.primary.with_tenant_transaction(tenant_id, f).await
-    }
-
     pub async fn begin(&self) -> Result<crate::Tx> {
         self.mark_written();
         self.primary.begin().await
@@ -215,5 +203,11 @@ impl ReplicatedDb {
     {
         self.mark_written();
         self.primary.with_scope_transaction(scopes, f).await
+    }
+}
+
+impl crate::query_builder::DbExec for ReplicatedDb {
+    fn as_query_conn(&self) -> crate::query_builder::QueryConn<'_> {
+        crate::query_builder::QueryConn::Db(&self.primary.conn)
     }
 }

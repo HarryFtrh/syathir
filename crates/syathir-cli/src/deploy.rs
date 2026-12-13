@@ -69,8 +69,15 @@ impl DeployConfig {
         let mut binary_name = String::new();
         let mut remote_dir = String::new();
         let mut service_name = String::new();
-        let mut health_url = "http://127.0.0.1:8000/readyz".to_string();
-        let mut build_cmd = "cargo build --release".to_string();
+        let default_port = std::env::var("APP_PORT")
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(8000);
+        let mut health_url = std::env::var("HEALTH_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("http://127.0.0.1:{default_port}/readyz"));
+        let mut build_cmd = "cargo build --release --locked".to_string();
 
         for raw_line in content.lines() {
             let line = raw_line.trim();
@@ -204,7 +211,7 @@ binary_name = "{app_name}"
 remote_dir = "/opt/{app_name}"
 service_name = "{app_name}"
 health_url = "http://127.0.0.1:8000/readyz"
-build_cmd = "cargo build --release"
+build_cmd = "cargo build --release --locked"
 "#
     );
     fs::write(&dest, template)?;

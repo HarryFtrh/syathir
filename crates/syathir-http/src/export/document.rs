@@ -328,13 +328,7 @@ fn neutralize_formula(s: &str) -> String {
     }
 }
 
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
+use crate::security::xml_escape;
 
 fn col_index_to_letters(mut idx: usize) -> String {
     let mut chars = Vec::new();
@@ -348,18 +342,6 @@ fn col_index_to_letters(mut idx: usize) -> String {
     chars.into_iter().rev().collect()
 }
 
-fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
 fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
@@ -367,7 +349,7 @@ fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     for (name, data) in entries {
         let offset = out.len() as u32;
         let name_bytes = name.as_bytes();
-        let crc = crc32_ieee(data);
+        let crc = syathir_core::crc32_ieee(data);
         let size = data.len() as u32;
 
         out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
@@ -428,7 +410,7 @@ mod tests {
     fn xlsx_builder_produces_valid_zip_with_formula_protection() {
         let mut wb = XlsxBuilder::new("Sales 2026").headers(["SKU", "Qty", "Notes"]);
         wb.typed_row([
-            XlsxCell::from("LKB-48"),
+            XlsxCell::from("SKU-101"),
             XlsxCell::from(25_i64),
             XlsxCell::from("=CMD|' /C calc'!A0"),
         ]);
@@ -454,12 +436,12 @@ mod tests {
             .page_size(PageSize::Thermal80mm)
             .meta("Customer", "<script>alert(1)</script>")
             .headers(["Item", "Total"])
-            .row(["Widget 48mm", "Rp 75.000"])
-            .footer("Terima kasih");
+            .row(["Widget 48mm", "$75.00"])
+            .footer("Thank you");
         let html = doc.render_html();
         assert!(html.contains("80mm"));
         assert!(!html.contains("<script>"));
         assert!(html.contains("&lt;script&gt;"));
-        assert!(html.contains("Rp 75.000"));
+        assert!(html.contains("$75.00"));
     }
 }

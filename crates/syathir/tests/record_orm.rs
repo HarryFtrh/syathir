@@ -57,7 +57,7 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
 
     let p1 = Product {
         id: 0,
-        sku: "LKB-48".into(),
+        sku: "SKU-101".into(),
         name: "Widget Clear 48mm".into(),
         price: 7000,
         notes: Some("Best seller".into()),
@@ -68,7 +68,7 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
 
     let p2 = Product {
         id: 0,
-        sku: "PEF-05".into(),
+        sku: "SKU-102".into(),
         name: "PE Foam 5mm".into(),
         price: 690000,
         notes: None,
@@ -79,7 +79,7 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
 
     let p3 = Product {
         id: 0,
-        sku: "BBL-12".into(),
+        sku: "SKU-103".into(),
         name: "Bubble Wrap 125cm".into(),
         price: 150000,
         notes: Some("Roll 50m".into()),
@@ -90,7 +90,7 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
 
     assert_eq!(Product::count(&db).await.unwrap(), 3);
     let mut found = Product::find_or_fail(&db, id1).await.unwrap();
-    assert_eq!(found.sku, "LKB-48");
+    assert_eq!(found.sku, "SKU-101");
     assert_eq!(found.notes.as_deref(), Some("Best seller"));
 
     let found_none = Product::find_or_fail(&db, id2).await.unwrap();
@@ -114,10 +114,10 @@ async fn native_record_crud_query_and_pagination_without_sea_orm() {
     assert_eq!(active_page.total, 2);
     assert_eq!(active_page.last_page, 2);
     assert_eq!(active_page.items.len(), 1);
-    assert_eq!(active_page.items[0].sku, "LKB-48");
+    assert_eq!(active_page.items[0].sku, "SKU-101");
 
     let matched = Product::query(&db)
-        .where_in("sku", ["LKB-48", "BBL-12"])
+        .where_in("sku", ["SKU-101", "SKU-103"])
         .where_like("name", "%Bubble%")
         .get()
         .await
@@ -209,7 +209,7 @@ async fn record_transactions_relations_and_batch_preload_without_sea_orm() {
     OrderItem {
         id: 0,
         order_id: order1_id,
-        sku: "LKB-48".into(),
+        sku: "SKU-101".into(),
         qty: 10,
     }
     .insert(&tx)
@@ -219,7 +219,7 @@ async fn record_transactions_relations_and_batch_preload_without_sea_orm() {
     OrderItem {
         id: 0,
         order_id: order1_id,
-        sku: "PEF-05".into(),
+        sku: "SKU-102".into(),
         qty: 2,
     }
     .insert(&tx)
@@ -346,7 +346,7 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
         InventoryItem {
             id: 0,
             tenant_id: 1,
-            sku: "LKB-48".into(),
+            sku: "SKU-101".into(),
             name: "Widget Clear".into(),
             price: 7000,
             stock: 20,
@@ -357,7 +357,7 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
         InventoryItem {
             id: 0,
             tenant_id: 1,
-            sku: "BBL-12".into(),
+            sku: "SKU-103".into(),
             name: "Bubble Wrap".into(),
             price: 150000,
             stock: 10,
@@ -368,7 +368,7 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
         InventoryItem {
             id: 0,
             tenant_id: 2,
-            sku: "LKB-99".into(),
+            sku: "SKU-199".into(),
             name: "Widget Other Tenant".into(),
             price: 9000,
             stock: 50,
@@ -382,7 +382,7 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
 
     let t1_search = InventoryItem::query(&db)
         .where_eq("tenant_id", 1_i64)
-        .where_group(|g| g.where_like("sku", "%LKB%").or_where_like("name", "%Bubble%"))
+        .where_group(|g| g.where_like("sku", "%SKU-101%").or_where_like("name", "%Bubble%"))
         .order_asc("price")
         .get()
         .await
@@ -394,7 +394,7 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
 
     let tx = db.begin().await.unwrap();
     let locked = InventoryItem::query(&tx)
-        .where_eq("sku", "LKB-48")
+        .where_eq("sku", "SKU-101")
         .for_update()
         .first_or_fail()
         .await
@@ -419,7 +419,7 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
         .upsert(
             &[
                 ("tenant_id", 1_i64.into_param()),
-                ("sku", "LKB-48".into_param()),
+                ("sku", "SKU-101".into_param()),
                 ("name", "Widget Clear Premium".into_param()),
                 ("price", 8000_i64.into_param()),
                 ("stock", 40_i64.into_param()),
@@ -433,7 +433,7 @@ async fn complete_orm_v2_1_grouped_where_bulk_upsert_aggregates_locks_chrono_and
         .await
         .unwrap();
     let upserted = InventoryItem::query(&db)
-        .where_eq("sku", "LKB-48")
+        .where_eq("sku", "SKU-101")
         .first_or_fail()
         .await
         .unwrap();
@@ -921,4 +921,106 @@ async fn complete_orm_v2_5_jsonb_optimistic_locking_native_uuid_cte_and_union() 
         .filter_map(|r| r.str("title"))
         .collect();
     assert_eq!(combined_titles.len(), 2);
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, Record)]
+#[table("scoped_orders")]
+#[soft_delete]
+struct ScopedOrder {
+    #[pk]
+    id: i64,
+    #[tenant]
+    tenant_id: i64,
+    code: String,
+    #[skip_insert]
+    #[skip_update]
+    deleted_at: Option<String>,
+}
+
+#[tokio::test]
+async fn scoped_db_and_tx_enforce_fail_closed_tenant_isolation_and_typed_columns() {
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE scoped_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id INTEGER NOT NULL,
+            code TEXT NOT NULL,
+            deleted_at TEXT
+        )",
+        (),
+    )
+    .await
+    .unwrap();
+
+    // Fail-closed: unscoped `&Db` query/create on `@tenant` Record must be rejected
+    let unscoped_err = ScopedOrder::query(&db).get().await.unwrap_err();
+    assert!(matches!(unscoped_err, SyathirError::Forbidden));
+    let unscoped_create_err = ScopedOrder::create(
+        &db,
+        &[(ScopedOrder::COL_CODE, "BAD-001".into_param())],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(unscoped_create_err, SyathirError::Forbidden));
+
+    // Scoped create + typed Column queries for Tenant 7
+    let t7 = db.for_tenant("7").unwrap();
+    let created_7 = ScopedOrder::create(
+        &t7,
+        &[(ScopedOrder::COL_CODE, "SO-701".into_param())],
+    )
+    .await
+    .unwrap();
+    assert_eq!(created_7.tenant_id, 7);
+
+    // Cross-tenant write attempt inside Tenant 7 is blocked
+    let cross_write = ScopedOrder::create(
+        &t7,
+        &[
+            (ScopedOrder::COL_TENANT_ID, 9_i64.into_param()),
+            (ScopedOrder::COL_CODE, "SO-HACK".into_param()),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(cross_write, SyathirError::Forbidden));
+
+    // Scoped transaction isolates Tenant 8 cleanly across all operations
+    let t8 = db.for_tenant("8").unwrap();
+    t8.transaction(|tx| {
+        Box::pin(async move {
+            let mut order = ScopedOrder {
+                id: 0,
+                tenant_id: 0, // placeholder auto-filled by active scope
+                code: "SO-801".to_string(),
+                deleted_at: None,
+            };
+            let inserted = order.insert_returning(tx).await?;
+            assert_eq!(inserted.tenant_id, 8);
+
+            let rows = ScopedOrder::query(tx)
+                .where_col_eq(ScopedOrder::C_CODE, "SO-801")
+                .order_col_desc(ScopedOrder::C_ID)
+                .get()
+                .await?;
+            assert_eq!(rows.len(), 1);
+            assert!(ScopedOrder::find(tx, created_7.id).await?.is_none());
+            Ok(())
+        })
+    })
+    .await
+    .unwrap();
+
+    // Tenant 7 cannot see or delete Tenant 8's rows
+    let rows_t7 = ScopedOrder::query(&t7)
+        .order_col_asc(ScopedOrder::C_ID)
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(rows_t7.len(), 1);
+    assert_eq!(rows_t7[0].code, "SO-701");
+
+    // Explicit `unscoped_query` sees both tenants for system tasks
+    let all_rows = ScopedOrder::unscoped_query(&db).get().await.unwrap();
+    assert_eq!(all_rows.len(), 2);
 }

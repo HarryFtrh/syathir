@@ -30,21 +30,12 @@ impl Parser {
             }
         }
 
-        if models.iter().any(|m| m.is_tenant_scoped) {
-            if !scopes.iter().any(|s| s.name == "tenant") {
-                scopes.push(ScopeDef {
-                    name: "tenant".to_string(),
-                    parent: None,
-                    span: Span::dummy(),
-                });
-            }
-            if !scopes.iter().any(|s| s.name == "location") {
-                scopes.push(ScopeDef {
-                    name: "location".to_string(),
-                    parent: Some("tenant".to_string()),
-                    span: Span::dummy(),
-                });
-            }
+        if models.iter().any(|m| m.is_tenant_scoped) && !scopes.iter().any(|s| s.name == "tenant") {
+            scopes.push(ScopeDef {
+                name: "tenant".to_string(),
+                parent: None,
+                span: Span::dummy(),
+            });
         }
 
         Ok(Schema {

@@ -6,8 +6,11 @@ use async_trait::async_trait;
 use syathir_core::Result;
 use tokio::sync::Mutex;
 
-use crate::queue::job::{calculate_backoff_ms, current_timestamp_ms, JobMetadata, JOB_COUNTER};
+use crate::queue::job::{
+    calculate_backoff_ms, current_timestamp_ms, resolve_push_trace, JobMetadata, JOB_COUNTER,
+};
 use crate::queue::traits::{FailedJob, Job, Queue, QueueStats, DEFAULT_MAX_DLQ_CAPACITY};
+use crate::retry::RetryPolicy;
 
 #[derive(Clone)]
 struct JobEnvelope {
@@ -27,7 +30,19 @@ impl Job for LeasedMemoryJob {
     }
 
     fn max_retries(&self) -> u32 {
-        self.job.max_retries()
+        self.metadata.max_attempts
+    }
+
+    fn retry_policy(&self) -> Option<RetryPolicy> {
+        self.metadata.retry_policy.clone()
+    }
+
+    fn traceparent(&self) -> Option<&str> {
+        self.metadata.traceparent.as_deref()
+    }
+
+    fn baggage(&self) -> Option<&str> {
+        self.metadata.baggage.as_deref()
     }
 
     fn job_name(&self) -> &str {
@@ -173,25 +188,7 @@ impl MemoryQueue {
                             error = %err_msg,
                             "job failed permanently after retries, moving to dead-letter queue"
                         );
-                        let mut dlq_guard = self.dlq.lock().await;
-                        if dlq_guard.len() >= self.max_dlq_capacity && !dlq_guard.is_empty() {
-                            dlq_guard.pop_front();
-                        }
-                        let payload = envelope
-                            .job
-                            .serialize_payload()
-                            .ok()
-                            .filter(|s| !s.is_empty());
-                        dlq_guard.push_back(FailedEnvelope {
-                            failed_job: FailedJob {
-                                job_name: name,
-                                attempts: envelope.metadata.attempts,
-                                error: err_msg,
-                                payload,
-                                metadata: envelope.metadata.clone(),
-                            },
-                            job: envelope.job,
-                        });
+                        self.push_to_dlq(envelope, &err_msg).await;
                     }
                 }
             }
@@ -214,6 +211,33 @@ impl MemoryQueue {
 
     pub async fn clear_dlq(&self) {
         self.dlq.lock().await.clear();
+    }
+
+    async fn push_to_dlq(&self, mut envelope: JobEnvelope, error: &str) {
+        if let Some(uid) = envelope.job.unique_id() {
+            self.unique_locks.lock().await.remove(&uid);
+        }
+        envelope.metadata.failed_at_ms = Some(current_timestamp_ms());
+        envelope.metadata.last_error = Some(error.to_string());
+        let mut dlq_guard = self.dlq.lock().await;
+        if dlq_guard.len() >= self.max_dlq_capacity && !dlq_guard.is_empty() {
+            dlq_guard.pop_front();
+        }
+        let payload = envelope
+            .job
+            .serialize_payload()
+            .ok()
+            .filter(|s| !s.is_empty());
+        dlq_guard.push_back(FailedEnvelope {
+            failed_job: FailedJob {
+                job_name: envelope.metadata.job_name.clone(),
+                attempts: envelope.metadata.attempts,
+                error: error.to_string(),
+                payload,
+                metadata: envelope.metadata.clone(),
+            },
+            job: envelope.job,
+        });
     }
 
     pub async fn prune_dlq(&self, keep: usize) {
@@ -252,7 +276,12 @@ impl Queue for MemoryQueue {
         let job_id = format!("job-{}", JOB_COUNTER.fetch_add(1, Ordering::SeqCst));
         let job_name = job.job_name().to_string();
         let queue_name = job.queue_name().to_string();
-        let max_retries = job.max_retries();
+        let retry_policy = job.retry_policy();
+        let max_retries = retry_policy
+            .as_ref()
+            .map(|p| p.max_attempts.max(1))
+            .unwrap_or_else(|| job.max_retries());
+        let (traceparent, baggage) = resolve_push_trace(&*job);
 
         let delay_ms = job.delay_ms();
         let available_at_ms = current_timestamp_ms().saturating_add(delay_ms);
@@ -266,8 +295,9 @@ impl Queue for MemoryQueue {
             available_at_ms,
             failed_at_ms: None,
             last_error: None,
-            traceparent: None,
-            baggage: None,
+            traceparent,
+            baggage,
+            retry_policy,
         };
 
         tracing::debug!(job_id = %metadata.job_id, job = %job_name, delay_ms, "queue push");
@@ -288,7 +318,12 @@ impl Queue for MemoryQueue {
             let job_id = format!("job-{}", JOB_COUNTER.fetch_add(1, Ordering::SeqCst));
             let job_name = job.job_name().to_string();
             let queue_name = job.queue_name().to_string();
-            let max_retries = job.max_retries();
+            let retry_policy = job.retry_policy();
+            let max_retries = retry_policy
+                .as_ref()
+                .map(|p| p.max_attempts.max(1))
+                .unwrap_or_else(|| job.max_retries());
+            let (traceparent, baggage) = resolve_push_trace(&*job);
             let delay_ms = job.delay_ms();
             let available_at_ms = now.saturating_add(delay_ms);
             envelopes.push(JobEnvelope {
@@ -302,8 +337,9 @@ impl Queue for MemoryQueue {
                     available_at_ms,
                     failed_at_ms: None,
                     last_error: None,
-                    traceparent: None,
-                    baggage: None,
+                    traceparent,
+                    baggage,
+                    retry_policy,
                 },
             });
         }
@@ -371,7 +407,6 @@ impl Queue for MemoryQueue {
             return Ok(());
         };
         envelope.metadata.last_error = Some(error.to_string());
-        let name = envelope.metadata.job_name.clone();
         let max_attempts = envelope.metadata.max_attempts;
 
         if envelope.metadata.attempts < max_attempts {
@@ -381,30 +416,16 @@ impl Queue for MemoryQueue {
             envelope.metadata.available_at_ms = current_timestamp_ms() + delay_ms;
             self.inner.lock().await.push_back(envelope);
         } else {
-            if let Some(uid) = envelope.job.unique_id() {
-                self.unique_locks.lock().await.remove(&uid);
-            }
-            envelope.metadata.failed_at_ms = Some(current_timestamp_ms());
-            let mut dlq_guard = self.dlq.lock().await;
-            if dlq_guard.len() >= self.max_dlq_capacity && !dlq_guard.is_empty() {
-                dlq_guard.pop_front();
-            }
-            let payload = envelope
-                .job
-                .serialize_payload()
-                .ok()
-                .filter(|s| !s.is_empty());
-            dlq_guard.push_back(FailedEnvelope {
-                failed_job: FailedJob {
-                    job_name: name,
-                    attempts: envelope.metadata.attempts,
-                    error: error.to_string(),
-                    payload,
-                    metadata: envelope.metadata.clone(),
-                },
-                job: envelope.job,
-            });
+            self.push_to_dlq(envelope, error).await;
         }
+        Ok(())
+    }
+
+    async fn dead_letter(&self, job_id: &str, error: &str) -> Result<()> {
+        let Some(envelope) = self.in_flight.lock().await.remove(job_id) else {
+            return Ok(());
+        };
+        self.push_to_dlq(envelope, error).await;
         Ok(())
     }
 

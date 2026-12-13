@@ -111,10 +111,17 @@ impl Driver for S3Driver {
 
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
         let clean = validate_relative_path(path)?;
-        self.bucket
+        let resp = self
+            .bucket
             .put_object(clean, bytes)
             .await
             .map_err(|e| SyathirError::Internal(format!("S3 put error on '{clean}': {e}")))?;
+        if !(200..=299).contains(&resp.status_code()) {
+            return Err(SyathirError::Internal(format!(
+                "S3 put_object unexpected status {} on '{clean}'",
+                resp.status_code()
+            )));
+        }
         Ok(())
     }
 
@@ -141,10 +148,17 @@ impl Driver for S3Driver {
 
     async fn delete(&self, path: &str) -> Result<()> {
         let clean = validate_relative_path(path)?;
-        self.bucket
+        let resp = self
+            .bucket
             .delete_object(clean)
             .await
             .map_err(|e| SyathirError::Internal(format!("S3 delete error on '{clean}': {e}")))?;
+        if !(200..=299).contains(&resp.status_code()) && resp.status_code() != 404 {
+            return Err(SyathirError::Internal(format!(
+                "S3 delete_object unexpected status {} on '{clean}'",
+                resp.status_code()
+            )));
+        }
         Ok(())
     }
 

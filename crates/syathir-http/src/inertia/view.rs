@@ -111,8 +111,14 @@ impl Default for ViewEngine {
         engine.register("login", include_str!("templates/login.html"));
         engine.register("auth/login", include_str!("templates/login.html"));
         engine.register("auth.login", include_str!("templates/login.html"));
-        engine.load_directory("views");
-        engine.load_directory("resources/views");
+        if let Ok(raw) = std::env::var("VIEW_DIRS") {
+            for dir in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                engine.load_directory(dir);
+            }
+        } else {
+            engine.load_directory("views");
+            engine.load_directory("resources/views");
+        }
         engine
     }
 }
@@ -398,11 +404,12 @@ fn expand_includes(
     Ok(out)
 }
 
-static DEFAULT_ENGINE: std::sync::LazyLock<ViewEngine> =
-    std::sync::LazyLock::new(ViewEngine::default);
+static DEFAULT_ENGINE: std::sync::OnceLock<ViewEngine> = std::sync::OnceLock::new();
 
 pub fn render<T: Serialize>(name: &str, data: &T) -> Result<String> {
-    DEFAULT_ENGINE.render(name, data)
+    DEFAULT_ENGINE
+        .get_or_init(ViewEngine::default)
+        .render(name, data)
 }
 
 pub fn view<T: Serialize>(name: &str, data: &T) -> Result<axum::response::Html<String>> {
@@ -411,11 +418,7 @@ pub fn view<T: Serialize>(name: &str, data: &T) -> Result<axum::response::Html<S
 }
 
 pub fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
+    crate::security::escape_html(s)
 }
 
 fn get_json_value<'a>(data: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
@@ -496,18 +499,82 @@ fn resolve_operand(expr: &str, data: &serde_json::Value) -> Option<serde_json::V
     get_json_value(data, trimmed).cloned()
 }
 
+fn split_outside_quotes<'a>(s: &'a str, sep: &str) -> Option<(&'a str, &'a str)> {
+    let mut in_quote: Option<char> = None;
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = s[i..].chars().next()?;
+        if let Some(q) = in_quote {
+            if ch == q {
+                in_quote = None;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            in_quote = Some(ch);
+            i += 1;
+            continue;
+        }
+        if s[i..].starts_with(sep) {
+            return Some((&s[..i], &s[i + sep.len()..]));
+        }
+        i += ch.len_utf8();
+    }
+    None
+}
+
+fn compare_values(
+    lhs: &Option<serde_json::Value>,
+    rhs: &Option<serde_json::Value>,
+) -> Option<std::cmp::Ordering> {
+    let (Some(lhs), Some(rhs)) = (lhs.as_ref(), rhs.as_ref()) else {
+        return None;
+    };
+    if let (Some(a), Some(b)) = (lhs.as_f64(), rhs.as_f64()) {
+        return a.partial_cmp(&b);
+    }
+    if let (Some(a), Some(b)) = (lhs.as_str(), rhs.as_str()) {
+        return Some(a.cmp(b));
+    }
+    None
+}
+
 fn eval_condition(expr: &str, data: &serde_json::Value) -> bool {
     let trimmed = expr.trim();
+    if let Some((lhs, rhs)) = split_outside_quotes(trimmed, "||") {
+        return eval_condition(lhs, data) || eval_condition(rhs, data);
+    }
+    if let Some((lhs, rhs)) = split_outside_quotes(trimmed, "&&") {
+        return eval_condition(lhs, data) && eval_condition(rhs, data);
+    }
     if let Some(inner) = trimmed.strip_prefix('!') {
         if !inner.starts_with('=') {
             return !eval_condition(inner, data);
         }
     }
-    if let Some((lhs, rhs)) = trimmed.split_once("==") {
+    if let Some((lhs, rhs)) = split_outside_quotes(trimmed, "==") {
         return resolve_operand(lhs, data) == resolve_operand(rhs, data);
     }
-    if let Some((lhs, rhs)) = trimmed.split_once("!=") {
+    if let Some((lhs, rhs)) = split_outside_quotes(trimmed, "!=") {
         return resolve_operand(lhs, data) != resolve_operand(rhs, data);
+    }
+    if let Some((lhs, rhs)) = split_outside_quotes(trimmed, "<=") {
+        return compare_values(&resolve_operand(lhs, data), &resolve_operand(rhs, data))
+            .is_some_and(|o| o != std::cmp::Ordering::Greater);
+    }
+    if let Some((lhs, rhs)) = split_outside_quotes(trimmed, ">=") {
+        return compare_values(&resolve_operand(lhs, data), &resolve_operand(rhs, data))
+            .is_some_and(|o| o != std::cmp::Ordering::Less);
+    }
+    if let Some((lhs, rhs)) = split_outside_quotes(trimmed, "<") {
+        return compare_values(&resolve_operand(lhs, data), &resolve_operand(rhs, data))
+            == Some(std::cmp::Ordering::Less);
+    }
+    if let Some((lhs, rhs)) = split_outside_quotes(trimmed, ">") {
+        return compare_values(&resolve_operand(lhs, data), &resolve_operand(rhs, data))
+            == Some(std::cmp::Ordering::Greater);
     }
     is_truthy(get_json_value(data, trimmed))
 }
@@ -595,6 +662,29 @@ fn find_balanced_foreach_end(body: &str) -> Option<(Option<usize>, usize)> {
     None
 }
 
+fn find_balanced_unless_end(s: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut i = 0;
+    while i < s.len() {
+        let rem = &s[i..];
+        if rem.starts_with("@unless(") {
+            depth += 1;
+            i += 8;
+            continue;
+        }
+        if rem.starts_with("@endunless") && is_directive_boundary(&rem[10..]) {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+            i += 10;
+            continue;
+        }
+        i += rem.chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
 fn is_directive_boundary(after: &str) -> bool {
     match after.chars().next() {
         None => true,
@@ -644,7 +734,7 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
             if let Some(close_paren) = find_matching_paren(&remainder[7..]) {
                 let cond_expr = &remainder[8..7 + close_paren];
                 let after_header = &remainder[7 + close_paren + 1..];
-                if let Some(end_idx) = after_header.find("@endunless") {
+                if let Some(end_idx) = find_balanced_unless_end(after_header) {
                     if !eval_condition(cond_expr, data) {
                         let branch = &after_header[..end_idx];
                         out.push_str(&render_scoped(branch, data, depth + 1));
@@ -661,7 +751,10 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
                 let after_header = &remainder[8 + close_paren + 1..];
                 if let Some((list_expr, item_var)) = header_expr.split_once(" as ") {
                     let list_path = list_expr.trim();
-                    let item_name = item_var.trim();
+                    let (key_name, item_name) = match item_var.split_once("=>") {
+                        Some((k, v)) => (Some(k.trim()), v.trim()),
+                        None => (None, item_var.trim()),
+                    };
                     if !list_path.is_empty() && !item_name.is_empty() {
                         if let Some((empty_idx, end_idx)) = find_balanced_foreach_end(after_header) {
                             let loop_body = match empty_idx {
@@ -670,12 +763,45 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
                             };
                             let empty_body = empty_idx.map(|e_idx| &after_header[e_idx + 6..end_idx]);
 
-                            match get_json_value(data, list_path).and_then(|v| v.as_array()) {
-                                Some(arr) if !arr.is_empty() => {
+                            match get_json_value(data, list_path) {
+                                Some(serde_json::Value::Array(arr)) if !arr.is_empty() => {
                                     let count = arr.len();
                                     let base_map = data.as_object().cloned().unwrap_or_default();
                                     for (idx, elem) in arr.iter().enumerate() {
                                         let mut child_map = base_map.clone();
+                                        if let Some(k) = key_name {
+                                            if !k.is_empty() {
+                                                child_map.insert(k.to_string(), serde_json::json!(idx));
+                                            }
+                                        }
+                                        child_map.insert(item_name.to_string(), elem.clone());
+                                        child_map.insert(
+                                            "loop".to_string(),
+                                            serde_json::json!({
+                                                "index": idx,
+                                                "iteration": idx + 1,
+                                                "first": idx == 0,
+                                                "last": idx + 1 == count,
+                                                "count": count,
+                                            }),
+                                        );
+                                        let child_val = serde_json::Value::Object(child_map);
+                                        out.push_str(&render_scoped(loop_body, &child_val, depth + 1));
+                                    }
+                                }
+                                Some(serde_json::Value::Object(obj)) if !obj.is_empty() => {
+                                    let count = obj.len();
+                                    let base_map = data.as_object().cloned().unwrap_or_default();
+                                    for (idx, (k_str, elem)) in obj.iter().enumerate() {
+                                        let mut child_map = base_map.clone();
+                                        if let Some(k) = key_name {
+                                            if !k.is_empty() {
+                                                child_map.insert(
+                                                    k.to_string(),
+                                                    serde_json::Value::String(k_str.clone()),
+                                                );
+                                            }
+                                        }
                                         child_map.insert(item_name.to_string(), elem.clone());
                                         child_map.insert(
                                             "loop".to_string(),
@@ -1020,5 +1146,41 @@ mod tests {
             res.headers().get(header::CONTENT_TYPE).unwrap(),
             "text/plain; charset=utf-8"
         );
+    }
+
+    #[test]
+    fn test_view_nested_unless_balanced() {
+        let tpl = "@unless(a)outer-@unless(b)inner@endunless-after@endunless|done";
+        assert_eq!(
+            render_template(tpl, &json!({"a": false, "b": false})),
+            "outer-inner-after|done"
+        );
+        assert_eq!(
+            render_template(tpl, &json!({"a": true, "b": false})),
+            "|done"
+        );
+    }
+
+    #[test]
+    fn test_view_compound_conditions_and_key_value_foreach() {
+        let tpl = "@if(role == 'admin' && level >= 5)OK@else\nNO@endif|@if(a || count < 3)YES@endif";
+        assert_eq!(
+            render_template(tpl, &json!({"role": "admin", "level": 5, "a": false, "count": 2})),
+            "OK|YES"
+        );
+        assert_eq!(
+            render_template(tpl, &json!({"role": "user", "level": 5, "a": false, "count": 9})),
+            "\nNO|"
+        );
+
+        let arr_tpl = "@foreach(items as idx => val){{idx}}:{{val}};@endforeach";
+        assert_eq!(
+            render_template(arr_tpl, &json!({"items": ["x", "y"]})),
+            "0:x;1:y;"
+        );
+
+        let obj_tpl = "@foreach(meta as k => v){{k}}={{v}};@endforeach";
+        let rendered = render_template(obj_tpl, &json!({"meta": {"env": "prod"}}));
+        assert_eq!(rendered, "env=prod;");
     }
 }

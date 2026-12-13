@@ -6,6 +6,8 @@ use axum::routing::{get, post};
 use axum::Router;
 use serde_json::json;
 use crate::queue::{FailedJob, PoolSnapshot, Queue, QueueStats, SupervisorRegistry};
+#[cfg(feature = "schedule")]
+use crate::schedule::ScheduleStore;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ThroughputPoint {
@@ -20,6 +22,10 @@ pub struct QueueDashboardState {
     pub app_name: String,
     pub supervisor: Option<SupervisorRegistry>,
     pub history: Arc<std::sync::RwLock<Vec<ThroughputPoint>>>,
+    #[cfg(feature = "schedule")]
+    pub schedule_store: Option<Arc<dyn ScheduleStore>>,
+    pub runs_limit: u64,
+    pub dead_letters_limit: u64,
 }
 
 impl QueueDashboardState {
@@ -29,7 +35,23 @@ impl QueueDashboardState {
             app_name: app_name.into(),
             supervisor: None,
             history: Arc::new(std::sync::RwLock::new(Vec::new())),
+            #[cfg(feature = "schedule")]
+            schedule_store: None,
+            runs_limit: 100,
+            dead_letters_limit: 100,
         }
+    }
+
+    pub fn with_limits(mut self, runs_limit: u64, dead_letters_limit: u64) -> Self {
+        self.runs_limit = runs_limit.max(1);
+        self.dead_letters_limit = dead_letters_limit.max(1);
+        self
+    }
+
+    #[cfg(feature = "schedule")]
+    pub fn with_schedule_store(mut self, store: Arc<dyn ScheduleStore>) -> Self {
+        self.schedule_store = Some(store);
+        self
     }
 
     pub fn with_supervisor(mut self, registry: SupervisorRegistry) -> Self {
@@ -52,13 +74,22 @@ impl QueueDashboardState {
 }
 
 pub fn queue_dashboard_routes(state: QueueDashboardState) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/dashboard", get(dashboard_html_handler))
         .route("/api/stats", get(api_stats_handler))
         .route("/api/pools", get(api_pools_handler))
         .route("/api/failed", get(api_failed_list_handler).delete(api_failed_flush_handler))
-        .route("/api/retry/{id}", post(api_retry_handler))
-        .with_state(state)
+        .route("/api/retry/{id}", post(api_retry_handler));
+
+    #[cfg(feature = "schedule")]
+    let router = router
+        .route("/api/schedule/runs", get(api_schedule_runs_handler))
+        .route(
+            "/api/schedule/failed",
+            get(api_schedule_failed_list_handler).delete(api_schedule_failed_purge_handler),
+        );
+
+    router.with_state(state)
 }
 
 fn queue_ui_prod_guard(headers: &axum::http::HeaderMap) -> Option<Response> {
@@ -169,6 +200,69 @@ async fn api_stats_handler(
     }
 }
 
+#[cfg(feature = "schedule")]
+async fn api_schedule_runs_handler(
+    headers: axum::http::HeaderMap,
+    State(state): State<QueueDashboardState>,
+) -> Response {
+    if let Some(resp) = queue_ui_prod_guard(&headers) {
+        return resp;
+    }
+    let Some(ref store) = state.schedule_store else {
+        return Json(json!({ "status": "ok", "runs": [] })).into_response();
+    };
+    match store.list_runs(None, state.runs_limit).await {
+        Ok(runs) => Json(json!({ "status": "ok", "runs": runs })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": safe_queue_err(e) })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(feature = "schedule")]
+async fn api_schedule_failed_list_handler(
+    headers: axum::http::HeaderMap,
+    State(state): State<QueueDashboardState>,
+) -> Response {
+    if let Some(resp) = queue_ui_prod_guard(&headers) {
+        return resp;
+    }
+    let Some(ref store) = state.schedule_store else {
+        return Json(json!({ "status": "ok", "failed_tasks": [] })).into_response();
+    };
+    match store.list_dead_letters(state.dead_letters_limit).await {
+        Ok(failed) => Json(json!({ "status": "ok", "failed_tasks": failed })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": safe_queue_err(e) })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(feature = "schedule")]
+async fn api_schedule_failed_purge_handler(
+    headers: axum::http::HeaderMap,
+    State(state): State<QueueDashboardState>,
+) -> Response {
+    if let Some(resp) = queue_ui_prod_guard(&headers) {
+        return resp;
+    }
+    let Some(ref store) = state.schedule_store else {
+        return Json(json!({ "status": "ok", "purged": 0 })).into_response();
+    };
+    match store.purge_dead_letters(None).await {
+        Ok(purged) => Json(json!({ "status": "ok", "purged": purged })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": safe_queue_err(e) })),
+        )
+            .into_response(),
+    }
+}
+
 async fn api_failed_list_handler(
     headers: axum::http::HeaderMap,
     State(state): State<QueueDashboardState>,
@@ -232,14 +326,6 @@ async fn api_retry_handler(
     }
 }
 
-pub fn render_queue_dashboard_html(
-    app_name: &str,
-    stats: &QueueStats,
-    failed_jobs: &[FailedJob],
-) -> String {
-    render_queue_dashboard_html_with_pools(app_name, stats, failed_jobs, &[])
-}
-
 pub fn render_throughput_sparkline_svg(points: &[ThroughputPoint]) -> String {
     if points.is_empty() {
         return String::new();
@@ -279,15 +365,6 @@ pub fn render_throughput_sparkline_svg(points: &[ThroughputPoint]) -> String {
         proc_pts.join(" "),
         fail_pts.join(" ")
     )
-}
-
-pub fn render_queue_dashboard_html_with_pools(
-    app_name: &str,
-    stats: &QueueStats,
-    failed_jobs: &[FailedJob],
-    pools: &[PoolSnapshot],
-) -> String {
-    render_queue_dashboard_html_full(app_name, stats, failed_jobs, pools, &[])
 }
 
 pub fn render_queue_dashboard_html_full(
@@ -365,8 +442,29 @@ pub fn render_queue_dashboard_html_full(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{app_name} — Syathir Queue Monitor</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <title>{app_name} — Queue Monitor</title>
+  <style>
+    *,*::before,*::after{{box-sizing:border-box}}
+    html,body{{margin:0;min-height:100%;background:#020617;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}}
+    header{{border-bottom:1px solid #1e293b;background:rgba(15,23,42,.8);backdrop-filter:blur(8px);position:sticky;top:0;z-index:10;padding:1rem 1.5rem;display:flex;align-items:center;justify-content:space-between}}
+    main{{flex:1;max-width:80rem;width:100%;margin:0 auto;padding:1.5rem;display:flex;flex-direction:column;gap:1.5rem}}
+    .flex{{display:flex}}.items-center{{align-items:center}}.justify-between{{justify-content:space-between}}.space-x-3>*+*{{margin-left:.75rem}}.space-x-4>*+*{{margin-left:1rem}}.space-x-2>*+*{{margin-left:.5rem}}
+    .grid{{display:grid;gap:1.5rem}}.grid-cols-1{{grid-template-columns:1fr}}
+    @media(min-width:768px){{.md\:grid-cols-3{{grid-template-columns:repeat(3,minmax(0,1fr))}}}}
+    .bg-slate-900\/80,.bg-slate-900{{background:rgba(15,23,42,.85)}}.bg-slate-950\/50,.bg-slate-950\/60{{background:rgba(2,6,23,.55)}}
+    .border{{border-width:1px;border-style:solid}}.border-b{{border-bottom:1px solid #1e293b}}.border-slate-800{{border-color:#1e293b}}
+    .rounded-xl{{border-radius:.75rem}}.rounded-lg{{border-radius:.5rem}}.rounded-md{{border-radius:.375rem}}.rounded-full{{border-radius:9999px}}
+    .p-5{{padding:1.25rem}}.p-6{{padding:1.5rem}}.px-6{{padding-left:1.5rem;padding-right:1.5rem}}.py-3{{padding-top:.75rem;padding-bottom:.75rem}}.py-4{{padding-top:1rem;padding-bottom:1rem}}.py-8{{padding-top:2rem;padding-bottom:2rem}}.px-3{{padding-left:.75rem;padding-right:.75rem}}.py-1{{padding-top:.25rem;padding-bottom:.25rem}}.py-1\.5{{padding-top:.375rem;padding-bottom:.375rem}}.px-2{{padding-left:.5rem;padding-right:.5rem}}.py-0\.5{{padding-top:.125rem;padding-bottom:.125rem}}.px-2\.5{{padding-left:.625rem;padding-right:.625rem}}
+    .mt-1{{margin-top:.25rem}}.mt-2{{margin-top:.5rem}}.mb-8{{margin-bottom:2rem}}.h-8{{height:2rem}}.w-8{{width:2rem}}.w-full,.min-w-full{{width:100%}}.max-w-xs{{max-width:20rem}}
+    .overflow-hidden{{overflow:hidden}}.overflow-x-auto{{overflow-x:auto}}.text-left{{text-align:left}}.text-right{{text-align:right}}.text-center{{text-align:center}}
+    .font-bold{{font-weight:700}}.font-black{{font-weight:900}}.font-semibold{{font-weight:600}}.font-medium{{font-weight:500}}.font-mono{{font-family:ui-monospace,SFMono-Regular,monospace}}.uppercase{{text-transform:uppercase}}.truncate{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+    .text-xs{{font-size:.75rem;line-height:1rem}}.text-sm{{font-size:.875rem;line-height:1.25rem}}.text-lg{{font-size:1.125rem;line-height:1.75rem}}.text-3xl{{font-size:1.875rem;line-height:2.25rem}}
+    .text-slate-100,.text-white{{color:#f1f5f9}}.text-slate-200{{color:#e2e8f0}}.text-slate-300{{color:#cbd5e1}}.text-slate-400{{color:#94a3b8}}.text-slate-500{{color:#64748b}}
+    .text-indigo-400,.text-indigo-300{{color:#818cf8}}.text-rose-400,.text-rose-300{{color:#fb7185}}.text-amber-400{{color:#fbbf24}}.text-emerald-400{{color:#34d399}}
+    .bg-slate-800{{background:#1e293b}}.bg-emerald-950{{background:#022c22}}.border-emerald-800{{border-color:#065f46}}.bg-rose-950\/40{{background:rgba(76,5,25,.4)}}.border-rose-800\/80{{border-color:rgba(159,18,57,.8)}}.bg-indigo-600{{background:#4f46e5}}
+    .bg-gradient-to-tr{{background:linear-gradient(to top right,#f43f5e,#4f46e5)}}
+    button{{cursor:pointer;border:none;background:transparent}}table{{border-collapse:collapse}}
+  </style>
 </head>
 <body class="min-h-full flex flex-col antialiased">
   <header class="border-b border-slate-800 bg-slate-900/60 backdrop-blur sticky top-0 z-10 px-6 py-4 flex items-center justify-between">
@@ -375,7 +473,7 @@ pub fn render_queue_dashboard_html_full(
         Q
       </div>
       <div>
-        <h1 class="font-bold text-slate-100 tracking-tight text-lg">Syathir Queue Monitor</h1>
+        <h1 class="font-bold text-slate-100 tracking-tight text-lg">{app_name} Queue Monitor</h1>
         <p class="text-xs text-slate-400">Background Worker &amp; DLQ Runtime</p>
       </div>
     </div>
@@ -519,8 +617,9 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
         let body_str = String::from_utf8(body.to_vec()).unwrap();
-        assert!(body_str.contains("Syathir Queue Monitor"));
-        assert!(body_str.contains("TestApp — Syathir Queue Monitor"));
+        assert!(!body_str.contains("https://cdn.tailwindcss.com"));
+        assert!(body_str.contains("TestApp Queue Monitor"));
+        assert!(body_str.contains("TestApp — Queue Monitor"));
         assert!(body_str.contains("Pending Jobs"));
 
         let stats_res = app

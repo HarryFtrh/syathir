@@ -23,6 +23,108 @@ pub struct OutboxDispatchReport {
     pub failed_permanently: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct OutboxRelayConfig {
+    pub poll_interval: std::time::Duration,
+    pub batch_size: u32,
+    pub base_backoff_ms: i64,
+    pub max_backoff_ms: i64,
+}
+
+impl Default for OutboxRelayConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval: std::time::Duration::from_millis(500),
+            batch_size: 50,
+            base_backoff_ms: 1_000,
+            max_backoff_ms: 60_000,
+        }
+    }
+}
+
+#[cfg(feature = "database-queue")]
+#[derive(Clone)]
+pub struct OutboxRelay {
+    outbox: DatabaseOutbox,
+    config: OutboxRelayConfig,
+}
+
+#[cfg(feature = "database-queue")]
+impl OutboxRelay {
+    pub fn new(outbox: DatabaseOutbox) -> Self {
+        Self {
+            outbox,
+            config: OutboxRelayConfig::default(),
+        }
+    }
+
+    pub fn with_config(mut self, config: OutboxRelayConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    pub fn poll_interval(mut self, interval: std::time::Duration) -> Self {
+        self.config.poll_interval = interval.max(std::time::Duration::from_millis(10));
+        self
+    }
+
+    pub fn batch_size(mut self, batch_size: u32) -> Self {
+        self.config.batch_size = batch_size.max(1);
+        self
+    }
+
+    /// Runs the outbox relay worker loop until `shutdown` resolves, returning
+    /// cumulative dispatch/retry/dead-letter statistics.
+    pub async fn run_until<F, Fut, S>(
+        self,
+        mut handler: F,
+        shutdown: S,
+    ) -> Result<OutboxDispatchReport>
+    where
+        F: FnMut(OutboxMessage) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+        S: std::future::Future<Output = ()>,
+    {
+        let mut total = OutboxDispatchReport::default();
+        tokio::pin!(shutdown);
+        loop {
+            match self
+                .outbox
+                .poll_and_dispatch_with_backoff(
+                    self.config.batch_size,
+                    self.config.base_backoff_ms,
+                    self.config.max_backoff_ms,
+                    &mut handler,
+                )
+                .await
+            {
+                Ok(rep) => {
+                    total.dispatched += rep.dispatched;
+                    total.retried += rep.retried;
+                    total.failed_permanently += rep.failed_permanently;
+                    if rep.dispatched > 0 || rep.retried > 0 || rep.failed_permanently > 0 {
+                        // Drain immediately if batch was active, checking shutdown non-blockingly.
+                        tokio::select! {
+                            biased;
+                            _ = &mut shutdown => break,
+                            _ = tokio::task::yield_now() => continue,
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::error!(error = %err, "OutboxRelay poll cycle failed");
+                }
+            }
+            tokio::select! {
+                biased;
+                _ = &mut shutdown => break,
+                _ = tokio::time::sleep(self.config.poll_interval) => {}
+            }
+        }
+        Ok(total)
+    }
+}
+
 #[cfg(feature = "database-queue")]
 #[derive(Clone)]
 pub struct DatabaseOutbox {
@@ -48,37 +150,65 @@ impl DatabaseOutbox {
         Ok(self)
     }
 
+    fn ph(backend: syathir_orm::DatabaseBackend, idx: usize) -> String {
+        match backend {
+            syathir_orm::DatabaseBackend::Postgres | syathir_orm::DatabaseBackend::Sqlite => {
+                format!("${idx}")
+            }
+            syathir_orm::DatabaseBackend::MySql => "?".to_string(),
+        }
+    }
+
     pub fn max_attempts(mut self, max_attempts: i32) -> Self {
         self.max_attempts = max_attempts.max(1);
         self
     }
 
     pub async fn ensure_table(&self) -> Result<()> {
-        use syathir_orm::SqlExt;
+        use syathir_orm::{Backend, SqlExt};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
-        let ddl = format!(
-            "CREATE TABLE IF NOT EXISTS {table} (\
-                id VARCHAR(64) PRIMARY KEY, \
-                topic VARCHAR(191) NOT NULL, \
-                payload_json TEXT NOT NULL, \
-                attempts INTEGER NOT NULL DEFAULT 0, \
-                max_attempts INTEGER NOT NULL DEFAULT 5, \
-                available_at_ms BIGINT NOT NULL, \
-                dispatched_at_ms BIGINT, \
-                last_error TEXT\
-            )"
-        );
+        let backend = self.db.backend();
+        let ddl = if backend == Backend::MySql {
+            format!(
+                "CREATE TABLE IF NOT EXISTS {table} (\
+                    id VARCHAR(64) PRIMARY KEY, \
+                    topic VARCHAR(191) NOT NULL, \
+                    payload_json TEXT NOT NULL, \
+                    attempts INTEGER NOT NULL DEFAULT 0, \
+                    max_attempts INTEGER NOT NULL DEFAULT 5, \
+                    available_at_ms BIGINT NOT NULL, \
+                    dispatched_at_ms BIGINT, \
+                    last_error TEXT, \
+                    INDEX idx_{table}_pending (dispatched_at_ms, available_at_ms)\
+                )"
+            )
+        } else {
+            format!(
+                "CREATE TABLE IF NOT EXISTS {table} (\
+                    id VARCHAR(64) PRIMARY KEY, \
+                    topic VARCHAR(191) NOT NULL, \
+                    payload_json TEXT NOT NULL, \
+                    attempts INTEGER NOT NULL DEFAULT 0, \
+                    max_attempts INTEGER NOT NULL DEFAULT 5, \
+                    available_at_ms BIGINT NOT NULL, \
+                    dispatched_at_ms BIGINT, \
+                    last_error TEXT\
+                )"
+            )
+        };
         self.db
             .exec(&ddl, syathir_orm::params![])
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
-        let idx = format!(
-            "CREATE INDEX IF NOT EXISTS idx_{table}_pending ON {table} (dispatched_at_ms, available_at_ms)"
-        );
-        self.db
-            .exec(&idx, syathir_orm::params![])
-            .await
-            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        if backend != Backend::MySql {
+            let idx = format!(
+                "CREATE INDEX IF NOT EXISTS idx_{table}_pending ON {table} (dispatched_at_ms, available_at_ms)"
+            );
+            self.db
+                .exec(&idx, syathir_orm::params![])
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+        }
         Ok(())
     }
 
@@ -88,16 +218,25 @@ impl DatabaseOutbox {
         topic: &str,
         payload: &P,
     ) -> Result<String> {
-        use syathir_orm::SqlExt;
+        use syathir_orm::{ConnectionTrait, SqlExt};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let id = syathir_core::UuidV7::new().to_string();
         let json = serde_json::to_string(payload)
             .map_err(|e| SyathirError::Validation(format!("Outbox serialize failed: {e}")))?;
         let now_ms = syathir_core::current_timestamp_ms();
-        let sql = format!(
-            "INSERT INTO {table} (id, topic, payload_json, attempts, max_attempts, available_at_ms) \
-             VALUES ($1, $2, $3, 0, $4, $5)"
-        );
+        let b = self.db.conn.get_database_backend();
+        let insert_sql = |b| {
+            format!(
+                "INSERT INTO {table} (id, topic, payload_json, attempts, max_attempts, available_at_ms) \
+                 VALUES ({}, {}, {}, 0, {}, {})",
+                Self::ph(b, 1),
+                Self::ph(b, 2),
+                Self::ph(b, 3),
+                Self::ph(b, 4),
+                Self::ph(b, 5),
+            )
+        };
+        let sql = insert_sql(b);
         tx.exec(
             &sql,
             syathir_orm::params![id.clone(), topic.to_string(), json, self.max_attempts, now_ms],
@@ -108,15 +247,21 @@ impl DatabaseOutbox {
     }
 
     pub async fn record<P: Serialize>(&self, topic: &str, payload: &P) -> Result<String> {
-        use syathir_orm::SqlExt;
+        use syathir_orm::{ConnectionTrait, SqlExt};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let id = syathir_core::UuidV7::new().to_string();
         let json = serde_json::to_string(payload)
             .map_err(|e| SyathirError::Validation(format!("Outbox serialize failed: {e}")))?;
         let now_ms = syathir_core::current_timestamp_ms();
+        let b = self.db.conn.get_database_backend();
         let sql = format!(
             "INSERT INTO {table} (id, topic, payload_json, attempts, max_attempts, available_at_ms) \
-             VALUES ($1, $2, $3, 0, $4, $5)"
+             VALUES ({}, {}, {}, 0, {}, {})",
+            Self::ph(b, 1),
+            Self::ph(b, 2),
+            Self::ph(b, 3),
+            Self::ph(b, 4),
+            Self::ph(b, 5),
         );
         self.db
             .exec(
@@ -145,27 +290,73 @@ impl DatabaseOutbox {
     pub async fn poll_and_dispatch<F, Fut>(
         &self,
         limit: u32,
+        handler: F,
+    ) -> Result<OutboxDispatchReport>
+    where
+        F: FnMut(OutboxMessage) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
+        self.poll_and_dispatch_with_backoff(limit, 1_000, 64_000, handler)
+            .await
+    }
+
+    pub async fn poll_and_dispatch_with_backoff<F, Fut>(
+        &self,
+        limit: u32,
+        base_backoff_ms: i64,
+        max_backoff_ms: i64,
         mut handler: F,
     ) -> Result<OutboxDispatchReport>
     where
         F: FnMut(OutboxMessage) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
-        use syathir_orm::{RowExt, SqlExt};
+        use syathir_orm::{ConnectionTrait, RowExt, SqlExt};
         let table = syathir_orm::validate_sql_ident(&self.table)?;
+        let b = self.db.conn.get_database_backend();
         let now_ms = syathir_core::current_timestamp_ms();
+        let lease_until_ms = now_ms.saturating_add(30_000);
+        let tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let lock_clause = match b {
+            syathir_orm::DatabaseBackend::Postgres | syathir_orm::DatabaseBackend::MySql => {
+                " FOR UPDATE SKIP LOCKED"
+            }
+            _ => "",
+        };
         let fetch_sql = format!(
             "SELECT id, topic, payload_json, attempts, max_attempts, available_at_ms, dispatched_at_ms, last_error \
              FROM {table} \
-             WHERE dispatched_at_ms IS NULL AND attempts < max_attempts AND available_at_ms <= $1 \
-             ORDER BY available_at_ms ASC LIMIT $2"
+             WHERE dispatched_at_ms IS NULL AND attempts < max_attempts AND available_at_ms <= {} \
+             ORDER BY available_at_ms ASC LIMIT {}{lock_clause}",
+            Self::ph(b, 1),
+            Self::ph(b, 2),
         );
-        let rows = self
-            .db
+        let rows = tx
             .query_all(&fetch_sql, syathir_orm::params![now_ms, i64::from(limit.max(1))])
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let claim_sql = format!(
+            "UPDATE {table} SET available_at_ms = {} WHERE id = {}",
+            Self::ph(b, 1),
+            Self::ph(b, 2),
+        );
+        for row in &rows {
+            if let Some(id) = row.str("id") {
+                tx.exec(&claim_sql, syathir_orm::params![lease_until_ms, id])
+                    .await
+                    .map_err(|e| SyathirError::Database(e.to_string()))?;
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
 
+        let base = base_backoff_ms.max(10);
+        let cap = max_backoff_ms.max(base);
         let mut report = OutboxDispatchReport::default();
         for row in rows {
             let msg = OutboxMessage {
@@ -182,7 +373,9 @@ impl DatabaseOutbox {
             match handler(msg.clone()).await {
                 Ok(()) => {
                     let done_sql = format!(
-                        "UPDATE {table} SET dispatched_at_ms = $1 WHERE id = $2"
+                        "UPDATE {table} SET dispatched_at_ms = {} WHERE id = {}",
+                        Self::ph(b, 1),
+                        Self::ph(b, 2),
                     );
                     self.db
                         .exec(&done_sql, syathir_orm::params![syathir_core::current_timestamp_ms(), msg.id])
@@ -192,10 +385,15 @@ impl DatabaseOutbox {
                 }
                 Err(err) => {
                     let next_attempts = msg.attempts + 1;
-                    let backoff_ms = 1_000i64.saturating_mul(1i64 << (next_attempts as u32).min(6));
+                    let exp = 1i64 << (next_attempts as u32).min(10);
+                    let backoff_ms = base.saturating_mul(exp).min(cap);
                     let next_avail = syathir_core::current_timestamp_ms().saturating_add(backoff_ms);
                     let fail_sql = format!(
-                        "UPDATE {table} SET attempts = $1, available_at_ms = $2, last_error = $3 WHERE id = $4"
+                        "UPDATE {table} SET attempts = {}, available_at_ms = {}, last_error = {} WHERE id = {}",
+                        Self::ph(b, 1),
+                        Self::ph(b, 2),
+                        Self::ph(b, 3),
+                        Self::ph(b, 4),
                     );
                     self.db
                         .exec(
@@ -218,6 +416,78 @@ impl DatabaseOutbox {
             }
         }
         Ok(report)
+    }
+
+    /// Lists dead-lettered outbox messages (`attempts >= max_attempts` and never dispatched).
+    pub async fn dead_letter_messages(&self, limit: u32) -> Result<Vec<OutboxMessage>> {
+        use syathir_orm::{ConnectionTrait, RowExt, SqlExt};
+        let table = syathir_orm::validate_sql_ident(&self.table)?;
+        let b = self.db.conn.get_database_backend();
+        let sql = format!(
+            "SELECT id, topic, payload_json, attempts, max_attempts, available_at_ms, dispatched_at_ms, last_error \
+             FROM {table} \
+             WHERE dispatched_at_ms IS NULL AND attempts >= max_attempts \
+             ORDER BY available_at_ms DESC LIMIT {}",
+            Self::ph(b, 1),
+        );
+        let rows = self
+            .db
+            .query_all(&sql, syathir_orm::params![i64::from(limit.max(1))])
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| OutboxMessage {
+                id: row.str("id").unwrap_or_default(),
+                topic: row.str("topic").unwrap_or_default(),
+                payload_json: row.str("payload_json").unwrap_or_default(),
+                attempts: row.i64("attempts").unwrap_or(0) as i32,
+                max_attempts: row.i64("max_attempts").unwrap_or(5) as i32,
+                available_at_ms: row.i64("available_at_ms").unwrap_or(0),
+                dispatched_at_ms: row.i64("dispatched_at_ms"),
+                last_error: row.str("last_error"),
+            })
+            .collect())
+    }
+
+    /// Requeues a dead-lettered outbox message for immediate retry.
+    pub async fn retry_dead_letter(&self, id: &str) -> Result<bool> {
+        use syathir_orm::{ConnectionTrait, SqlExt};
+        let table = syathir_orm::validate_sql_ident(&self.table)?;
+        let b = self.db.conn.get_database_backend();
+        let now_ms = syathir_core::current_timestamp_ms();
+        let sql = format!(
+            "UPDATE {table} SET attempts = 0, available_at_ms = {}, last_error = NULL \
+             WHERE id = {} AND dispatched_at_ms IS NULL AND attempts >= max_attempts",
+            Self::ph(b, 1),
+            Self::ph(b, 2),
+        );
+        let affected = self
+            .db
+            .exec(&sql, syathir_orm::params![now_ms, id.to_string()])
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(affected > 0)
+    }
+
+    /// Deletes dispatched outbox records older than `older_than_ms`.
+    pub async fn purge_dispatched(&self, older_than_ms: i64) -> Result<u64> {
+        use syathir_orm::{ConnectionTrait, SqlExt};
+        let table = syathir_orm::validate_sql_ident(&self.table)?;
+        let b = self.db.conn.get_database_backend();
+        let sql = format!(
+            "DELETE FROM {table} WHERE dispatched_at_ms IS NOT NULL AND dispatched_at_ms <= {}",
+            Self::ph(b, 1),
+        );
+        self.db
+            .exec(&sql, syathir_orm::params![older_than_ms])
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))
+    }
+
+    /// Creates a background [`OutboxRelay`] daemon bound to this outbox.
+    pub fn relay(&self) -> OutboxRelay {
+        OutboxRelay::new(self.clone())
     }
 }
 
@@ -269,5 +539,55 @@ mod tests {
         assert_eq!(report.dispatched, 1);
         assert_eq!(outbox.pending_count().await.unwrap(), 0);
         assert_eq!(seen[0].0, "order.paid");
+    }
+
+    #[tokio::test]
+    async fn outbox_relay_daemon_handles_dlq_retry_and_graceful_shutdown() {
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let outbox = DatabaseOutbox::from_db(&db).max_attempts(1);
+        outbox.ensure_table().await.unwrap();
+
+        let id = outbox
+            .record("invoice.sync", &json!({ "inv": 7 }))
+            .await
+            .unwrap();
+
+        // Fail once -> moves straight to dead-letter since max_attempts = 1
+        let rep = outbox
+            .poll_and_dispatch(10, |_msg| async {
+                Err(SyathirError::Internal("downstream down".into()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(rep.failed_permanently, 1);
+        let dlq = outbox.dead_letter_messages(10).await.unwrap();
+        assert_eq!(dlq.len(), 1);
+        assert_eq!(dlq[0].id, id);
+
+        // Retry dead-letter and let OutboxRelay daemon process it then shut down
+        assert!(outbox.retry_dead_letter(&id).await.unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let tx_cell = std::sync::Arc::new(tokio::sync::Mutex::new(Some(tx)));
+        let total = outbox
+            .relay()
+            .poll_interval(std::time::Duration::from_millis(15))
+            .run_until(
+                move |_msg| {
+                    let tx_cell = tx_cell.clone();
+                    async move {
+                        if let Some(done) = tx_cell.lock().await.take() {
+                            let _ = done.send(());
+                        }
+                        Ok(())
+                    }
+                },
+                async {
+                    let _ = rx.await;
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(total.dispatched, 1);
+        assert!(outbox.dead_letter_messages(10).await.unwrap().is_empty());
     }
 }

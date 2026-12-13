@@ -53,7 +53,30 @@ impl Search {
         Self::new(Arc::new(ElasticsearchEngine::new(host, auth)))
     }
 
+    #[cfg(feature = "database-search")]
+    pub fn from_config_with_db(
+        config: &syathir_core::config::SearchConfig,
+        db: Option<&syathir_orm::Db>,
+    ) -> Self {
+        if config.driver.eq_ignore_ascii_case("database") {
+            if let Some(db) = db {
+                return Self::from_db(db);
+            }
+            tracing::warn!(
+                "SEARCH_DRIVER is configured as 'database' without a DatabaseConnection; falling back to in-memory search."
+            );
+            return Self::memory();
+        }
+        Self::from_config(config)
+    }
+
     pub fn from_config(config: &syathir_core::config::SearchConfig) -> Self {
+        if config.driver.eq_ignore_ascii_case("database") {
+            tracing::warn!(
+                "SEARCH_DRIVER is configured as 'database'; call `Search::from_config_with_db(..., Some(&db))` or `Search::from_db(&db)`. Falling back to in-memory search."
+            );
+        }
+
         #[cfg(feature = "meilisearch")]
         if config.driver.eq_ignore_ascii_case("meilisearch") {
             return Self::meilisearch(&config.meilisearch_host, config.meilisearch_api_key.clone());

@@ -5,13 +5,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use syathir_core::{Result, SyathirError};
-use tracing::warn;
 
 use crate::cache::driver::CacheDriver;
 use crate::cache::entry::CacheEntry;
 use crate::cache::singleflight::SingleFlight;
 
-const TAG_VERSION_TTL: Duration = Duration::from_secs(365 * 86_400);
+fn tag_version_ttl() -> Duration {
+    Duration::from_secs(
+        syathir_core::env_parse("CACHE_TAG_VERSION_TTL_SECS", 365 * 86_400)
+            .unwrap_or(365 * 86_400),
+    )
+}
 
 #[derive(Clone)]
 pub struct TaggedCache {
@@ -57,7 +61,8 @@ impl TaggedCache {
             .unwrap_or_default()
             .as_millis();
         let initial_ver = now_ms.to_string();
-        if self.driver.add(&v_key, &initial_ver, TAG_VERSION_TTL).await? {
+        let ttl = tag_version_ttl();
+        if self.driver.add(&v_key, &initial_ver, ttl).await? {
             return Ok(initial_ver);
         }
 
@@ -65,7 +70,7 @@ impl TaggedCache {
             return Ok(existing_ver);
         }
 
-        self.driver.set(&v_key, &initial_ver, TAG_VERSION_TTL).await?;
+        self.driver.set(&v_key, &initial_ver, ttl).await?;
         Ok(initial_ver)
     }
 
@@ -158,74 +163,15 @@ impl TaggedCache {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<T>> + Send + 'static,
     {
-        let [fresh_ttl, stale_grace] = window;
-        let total_ttl = fresh_ttl + stale_grace;
         let full_key = self.build_composite_key(key).await?;
-
-        if let Some(json) = self.driver.get(&full_key).await? {
-            if let Ok(entry) = serde_json::from_str::<CacheEntry<T>>(&json) {
-                if entry.is_fresh() {
-                    return Ok(entry.value);
-                }
-
-                if entry.is_stale_allowed() {
-                    let stale_val = entry.value.clone();
-                    let driver = self.driver.clone();
-                    let sf = self.singleflight.clone();
-                    let fk = full_key.clone();
-
-                    tokio::spawn(async move {
-                        let fk_target = fk.clone();
-                        let _ = sf
-                            .execute(&fk, move || async move {
-                                match fetcher().await {
-                                    Ok(fresh) => {
-                                        let new_entry =
-                                            CacheEntry::new(&fresh, fresh_ttl, stale_grace);
-                                        let new_json =
-                                            serde_json::to_string(&new_entry).map_err(|e| {
-                                                SyathirError::Internal(format!(
-                                                    "Cache serialize error: {e}"
-                                                ))
-                                            })?;
-                                        if let Err(err) =
-                                            driver.set(&fk_target, &new_json, total_ttl).await
-                                        {
-                                            warn!("SWR background cache write failed for '{fk_target}': {err}");
-                                        }
-                                        Ok(new_json)
-                                    }
-                                    Err(err) => {
-                                        warn!("SWR background revalidation failed for '{fk_target}': {err}");
-                                        Err(err)
-                                    }
-                                }
-                            })
-                            .await;
-                    });
-
-                    return Ok(stale_val);
-                }
-            }
-        }
-
-        let driver = self.driver.clone();
-        let fk = full_key.clone();
-        let res_json = self
-            .singleflight
-            .execute(&full_key, move || async move {
-                let fresh = fetcher().await?;
-                let entry = CacheEntry::new(&fresh, fresh_ttl, stale_grace);
-                let json = serde_json::to_string(&entry)
-                    .map_err(|e| SyathirError::Internal(format!("Cache serialize error: {e}")))?;
-                driver.set(&fk, &json, total_ttl).await?;
-                Ok(json)
-            })
-            .await?;
-
-        let entry: CacheEntry<T> = serde_json::from_str(&res_json)
-            .map_err(|e| SyathirError::Internal(format!("Cache deserialize error: {e}")))?;
-        Ok(entry.value)
+        crate::cache::manager::flexible_with_key(
+            &self.driver,
+            &self.singleflight,
+            full_key,
+            window,
+            fetcher,
+        )
+        .await
     }
 
     pub async fn forget(&self, key: &str) -> Result<bool> {
@@ -240,11 +186,12 @@ impl TaggedCache {
             .unwrap_or_default()
             .as_millis();
 
+        let ttl = tag_version_ttl();
         for (i, tag) in self.tags.iter().enumerate() {
             let v_key = self.tag_version_key(tag);
             let counter = FLUSH_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let new_ver = format!("{now_ms}_{counter}_{i}");
-            self.driver.set(&v_key, &new_ver, TAG_VERSION_TTL).await?;
+            self.driver.set(&v_key, &new_ver, ttl).await?;
         }
         Ok(())
     }

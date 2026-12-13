@@ -3,9 +3,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 
 use super::context::ScopeContext;
-use super::marker::{
-    BranchScope, LocationScope, OrganizationScope, ScopeMarker, TenantScope, WorkspaceScope,
-};
+use super::marker::ScopeMarker;
 use syathir_core::scope::IsolationScopes;
 
 pub struct ServiceMeshScope;
@@ -17,27 +15,7 @@ impl ServiceMeshScope {
         next: Next,
         header_name: &'static str,
     ) -> Response {
-        let peer_ip = req
-            .extensions()
-            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-            .map(|ci| ci.0.ip());
-
-        let default_proxies = syathir_core::default_trusted_proxies();
-        let app_proxies = req
-            .extensions()
-            .get::<std::sync::Arc<syathir_core::AppState>>()
-            .map(|s| s.config.trusted_proxies.clone());
-
-        let trusted_proxies = app_proxies
-            .as_deref()
-            .unwrap_or(&default_proxies);
-
-        let is_peer_trusted = peer_ip
-            .as_ref()
-            .map(|ip| syathir_core::is_trusted_proxy(ip, trusted_proxies))
-            .unwrap_or_else(|| !syathir_core::is_production());
-
-        if !is_peer_trusted {
+        if !super::is_trusted_scope_peer(&req, None) {
             return next.run(req).await;
         }
 
@@ -99,16 +77,6 @@ impl TrustedScopeHeaders {
             trusted_proxies: None,
         }
     }
-
-    pub fn default_gateway_headers() -> Self {
-        Self::from_pairs(&[
-            ("X-Tenant-ID", "tenant"),
-            ("X-Location-ID", "location"),
-            ("X-Organization-ID", "organization"),
-            ("X-Branch-ID", "branch"),
-            ("X-Workspace-ID", "workspace"),
-        ])
-    }
 }
 
 pub async fn trusted_headers_scope_middleware(
@@ -116,30 +84,7 @@ pub async fn trusted_headers_scope_middleware(
     next: Next,
     config: TrustedScopeHeaders,
 ) -> Response {
-    let peer_ip = req
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0.ip());
-
-    let default_proxies = syathir_core::default_trusted_proxies();
-    let app_proxies = req
-        .extensions()
-        .get::<std::sync::Arc<syathir_core::AppState>>()
-        .map(|s| s.config.trusted_proxies.clone());
-
-    let trusted_proxies = config
-        .trusted_proxies
-        .as_ref()
-        .or(app_proxies.as_ref())
-        .map(|p| p.as_slice())
-        .unwrap_or(&default_proxies);
-
-    let is_peer_trusted = peer_ip
-        .as_ref()
-        .map(|ip| syathir_core::is_trusted_proxy(ip, trusted_proxies))
-        .unwrap_or_else(|| !syathir_core::is_production());
-
-    if !is_peer_trusted {
+    if !super::is_trusted_scope_peer(&req, config.trusted_proxies.as_deref()) {
         return next.run(req).await;
     }
 
@@ -164,30 +109,7 @@ pub async fn trusted_headers_scope_middleware(
 
     for (scope_name, val) in &matched {
         iso.push(scope_name, val);
-
-        match scope_name.as_str() {
-            TenantScope::SCOPE_NAME => {
-                req.extensions_mut()
-                    .insert(ScopeContext::<TenantScope>::new(val));
-            }
-            LocationScope::SCOPE_NAME => {
-                req.extensions_mut()
-                    .insert(ScopeContext::<LocationScope>::new(val));
-            }
-            OrganizationScope::SCOPE_NAME => {
-                req.extensions_mut()
-                    .insert(ScopeContext::<OrganizationScope>::new(val));
-            }
-            BranchScope::SCOPE_NAME => {
-                req.extensions_mut()
-                    .insert(ScopeContext::<BranchScope>::new(val));
-            }
-            WorkspaceScope::SCOPE_NAME => {
-                req.extensions_mut()
-                    .insert(ScopeContext::<WorkspaceScope>::new(val));
-            }
-            _ => {}
-        }
+        super::insert_typed_scope_context(&mut req, scope_name.as_str(), val);
     }
 
     req.extensions_mut().insert(iso);

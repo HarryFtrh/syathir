@@ -5,7 +5,7 @@ use crate::row_ext::RowExt;
 use crate::sql::IntoParam;
 use syathir_core::{Result, SyathirError};
 
-use super::{validate_ident, KeysetPage, Page, QueryBuilder, SimplePage, MAX_PER_PAGE};
+use super::{validate_ident, KeysetPage, Page, QueryBuilder, SimplePage};
 
 impl<'a> QueryBuilder<'a> {
 
@@ -61,7 +61,7 @@ impl<'a> QueryBuilder<'a> {
         per_page: u64,
     ) -> Result<Page<T>> {
         let safe_page = page.max(1);
-        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        let safe_per_page = per_page.clamp(1, super::types::max_per_page_limit());
         let total = self.count_ref().await?;
         self.limit_val = Some(safe_per_page);
         self.offset_val = Some(safe_page.saturating_sub(1).saturating_mul(safe_per_page));
@@ -171,6 +171,7 @@ impl<'a> QueryBuilder<'a> {
                 limit_val: Some(batch_size),
                 offset_val: None,
                 lock_mode: self.lock_mode,
+                scope_error: self.scope_error.clone(),
             };
             if let Some(cursor) = last_id {
                 batch_qb = batch_qb.where_gt(id_col, cursor);
@@ -229,7 +230,7 @@ impl<'a> QueryBuilder<'a> {
         per_page: u64,
     ) -> Result<Page<T>> {
         let safe_page = page.max(1);
-        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        let safe_per_page = per_page.clamp(1, super::types::max_per_page_limit());
         let total = self.count_ref().await?;
         self.limit_val = Some(safe_per_page);
         self.offset_val = Some(safe_page.saturating_sub(1).saturating_mul(safe_per_page));
@@ -247,7 +248,7 @@ impl<'a> QueryBuilder<'a> {
         per_page: u64,
     ) -> Result<SimplePage<T>> {
         let safe_page = page.max(1);
-        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        let safe_per_page = per_page.clamp(1, super::types::max_per_page_limit());
         self.limit_val = Some(safe_per_page + 1);
         self.offset_val = Some(safe_page.saturating_sub(1).saturating_mul(safe_per_page));
         let mut items = self.get::<T>().await?;
@@ -275,7 +276,7 @@ impl<'a> QueryBuilder<'a> {
         K: IntoParam + Clone,
         F: Fn(&T) -> K,
     {
-        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        let safe_per_page = per_page.clamp(1, super::types::max_per_page_limit());
         if let Some(cur) = after {
             self = self.where_lt(cursor_col, cur);
         }
@@ -310,7 +311,7 @@ impl<'a> QueryBuilder<'a> {
         K: IntoParam + Clone,
         F: Fn(&T) -> K,
     {
-        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        let safe_per_page = per_page.clamp(1, super::types::max_per_page_limit());
         if let Some(cur) = after {
             self = self.where_gt(cursor_col, cur);
         }
@@ -426,6 +427,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn insert_many(self, columns: &[&str], rows: &[Vec<Value>]) -> Result<u64> {
+        self.check_scope_error()?;
         if rows.is_empty() {
             return Ok(0);
         }
@@ -477,6 +479,7 @@ impl<'a> QueryBuilder<'a> {
         conflict_cols: &[&str],
         update_cols: &[&str],
     ) -> Result<u64> {
+        self.check_scope_error()?;
         if fields.is_empty() {
             return Err(SyathirError::Validation("Upsert requires at least 1 field".into()));
         }
@@ -555,6 +558,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn insert(self, fields: &[(&str, Value)]) -> Result<u64> {
+        self.check_scope_error()?;
         if fields.is_empty() {
             return Err(SyathirError::Validation("Insert requires at least 1 field".into()));
         }
@@ -585,6 +589,7 @@ impl<'a> QueryBuilder<'a> {
         fields: &[(&str, Value)],
         pk_col: &str,
     ) -> Result<i64> {
+        self.check_scope_error()?;
         if fields.is_empty() {
             return Err(SyathirError::Validation("Insert requires at least 1 field".into()));
         }
@@ -629,6 +634,17 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn insert_returning_row(self, fields: &[(&str, Value)]) -> Result<QueryResult> {
+        self.insert_returning_row_with_pk(fields, "id").await
+    }
+
+    /// Inserts a row and returns the inserted record, using `pk_col` to re-fetch
+    /// on backends without `RETURNING *` (e.g. MySQL with a custom primary key column).
+    pub async fn insert_returning_row_with_pk(
+        self,
+        fields: &[(&str, Value)],
+        pk_col: &str,
+    ) -> Result<QueryResult> {
+        self.check_scope_error()?;
         if fields.is_empty() {
             return Err(SyathirError::Validation(
                 "Insert requires at least 1 field".into(),
@@ -636,6 +652,7 @@ impl<'a> QueryBuilder<'a> {
         }
         let backend = self.conn.backend();
         let table = validate_ident(&self.table)?;
+        let pk = validate_ident(pk_col)?;
         let mut cols = Vec::with_capacity(fields.len());
         let mut phs = Vec::with_capacity(fields.len());
         let mut vals = Vec::with_capacity(fields.len());
@@ -643,6 +660,53 @@ impl<'a> QueryBuilder<'a> {
             cols.push(validate_ident(col)?);
             phs.push(Self::ph(backend, i + 1));
             vals.push(val.clone());
+        }
+        if backend == DatabaseBackend::MySql {
+            let sql = format!(
+                "INSERT INTO {table} ({}) VALUES ({})",
+                cols.join(", "),
+                phs.join(", ")
+            );
+            let res = self
+                .conn
+                .execute(Statement::from_sql_and_values(backend, sql, vals.clone()))
+                .await?;
+            let last_id = res.last_insert_id();
+            if last_id > 0 {
+                let fetch_sql = format!("SELECT * FROM {table} WHERE {pk} = ? LIMIT 1");
+                if let Some(row) = self
+                    .conn
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        fetch_sql,
+                        vec![(last_id as i64).into_param()],
+                    ))
+                    .await?
+                {
+                    return Ok(row);
+                }
+            }
+            let mut conds = Vec::new();
+            let mut fetch_vals = Vec::new();
+            for (col_ident, (_, val)) in cols.iter().zip(fields.iter()) {
+                if val.is_null() {
+                    conds.push(format!("{col_ident} IS NULL"));
+                } else {
+                    conds.push(format!("{col_ident} = ?"));
+                    fetch_vals.push(val.clone());
+                }
+            }
+            let fetch_sql = format!(
+                "SELECT * FROM {table} WHERE {} LIMIT 1",
+                conds.join(" AND ")
+            );
+            return self
+                .conn
+                .query_one(Statement::from_sql_and_values(backend, fetch_sql, fetch_vals))
+                .await?
+                .ok_or_else(|| {
+                    SyathirError::Database("MySQL insert could not re-select inserted row".into())
+                });
         }
         let sql = format!(
             "INSERT INTO {table} ({}) VALUES ({}) RETURNING *",
@@ -661,6 +725,7 @@ impl<'a> QueryBuilder<'a> {
         conflict_cols: &[&str],
         update_cols: &[&str],
     ) -> Result<Option<QueryResult>> {
+        self.check_scope_error()?;
         if fields.is_empty() {
             return Err(SyathirError::Validation(
                 "Upsert requires at least 1 field".into(),
@@ -684,6 +749,78 @@ impl<'a> QueryBuilder<'a> {
         let mut ccols = Vec::with_capacity(conflict_cols.len());
         for c in conflict_cols {
             ccols.push(validate_ident(c)?);
+        }
+        if backend == DatabaseBackend::MySql {
+            let res = if update_cols.is_empty() {
+                let sql = format!(
+                    "INSERT IGNORE INTO {table} ({}) VALUES ({})",
+                    cols.join(", "),
+                    phs.join(", ")
+                );
+                let res = self
+                    .conn
+                    .execute(Statement::from_sql_and_values(backend, sql, vals))
+                    .await?;
+                if res.rows_affected() == 0 {
+                    return Ok(None);
+                }
+                res
+            } else {
+                let mut sets = Vec::with_capacity(update_cols.len());
+                for u in update_cols {
+                    let uc = validate_ident(u)?;
+                    sets.push(format!("{uc} = VALUES({uc})"));
+                }
+                let sql = format!(
+                    "INSERT INTO {table} ({}) VALUES ({}) ON DUPLICATE KEY UPDATE {}",
+                    cols.join(", "),
+                    phs.join(", "),
+                    sets.join(", ")
+                );
+                self.conn
+                    .execute(Statement::from_sql_and_values(backend, sql, vals))
+                    .await?
+            };
+
+            let mut conds = Vec::new();
+            let mut fetch_vals = Vec::new();
+            for c in conflict_cols {
+                let c_ident = validate_ident(c)?;
+                if let Some((_, val)) = fields.iter().find(|(col_name, _)| *col_name == *c) {
+                    if val.is_null() {
+                        conds.push(format!("{c_ident} IS NULL"));
+                    } else {
+                        conds.push(format!("{c_ident} = ?"));
+                        fetch_vals.push(val.clone());
+                    }
+                }
+            }
+            if !conds.is_empty() {
+                let fetch_sql = format!(
+                    "SELECT * FROM {table} WHERE {} LIMIT 1",
+                    conds.join(" AND ")
+                );
+                if let Some(row) = self
+                    .conn
+                    .query_one(Statement::from_sql_and_values(backend, fetch_sql, fetch_vals))
+                    .await?
+                {
+                    return Ok(Some(row));
+                }
+            }
+            let last_id = res.last_insert_id();
+            if last_id > 0 {
+                let fetch_sql = format!("SELECT * FROM {table} WHERE id = ? LIMIT 1");
+                return self
+                    .conn
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        fetch_sql,
+                        vec![(last_id as i64).into_param()],
+                    ))
+                    .await;
+            }
+            return Ok(None);
         }
         let sql = if update_cols.is_empty() {
             format!(
@@ -760,6 +897,36 @@ impl<'a> QueryBuilder<'a> {
         }
         let (where_sql, where_vals) = self.build_where(backend, fields.len() + 1)?;
         vals.extend(where_vals);
+        if backend == DatabaseBackend::MySql {
+            let pre_rows = self.rows_ref().await?;
+            if pre_rows.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut ids = Vec::with_capacity(pre_rows.len());
+            for r in &pre_rows {
+                let id_val = if let Ok(id) = r.try_get::<i64>("", "id") {
+                    id.into_param()
+                } else if let Ok(id) = r.try_get::<String>("", "id") {
+                    id.into_param()
+                } else {
+                    return Err(SyathirError::Database(
+                        "update_returning_rows on MySQL requires an `id` column (integer or string)"
+                            .into(),
+                    ));
+                };
+                ids.push(id_val);
+            }
+            let sql = format!("UPDATE {table} SET {}{where_sql}", sets.join(", "));
+            self.conn
+                .execute(Statement::from_sql_and_values(backend, sql, vals))
+                .await?;
+            let id_phs: Vec<&str> = std::iter::repeat("?").take(ids.len()).collect();
+            let fetch_sql = format!("SELECT * FROM {table} WHERE id IN ({})", id_phs.join(", "));
+            return self
+                .conn
+                .query_all(Statement::from_sql_and_values(backend, fetch_sql, ids))
+                .await;
+        }
         let sql = format!(
             "UPDATE {table} SET {}{where_sql} RETURNING *",
             sets.join(", ")

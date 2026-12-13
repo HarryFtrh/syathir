@@ -25,6 +25,7 @@ impl ClickHouseMigration {
 
 pub struct ClickHouseMigrator {
     migrations: Vec<ClickHouseMigration>,
+    table_name: String,
 }
 
 impl Default for ClickHouseMigrator {
@@ -42,7 +43,13 @@ impl ClickHouseMigrator {
     pub fn new() -> Self {
         Self {
             migrations: Vec::new(),
+            table_name: "_syathir_ch_migrations".to_string(),
         }
+    }
+
+    pub fn with_table(mut self, table: impl Into<String>) -> Self {
+        self.table_name = table.into();
+        self
     }
 
     pub fn register(mut self, migration: ClickHouseMigration) -> Self {
@@ -50,23 +57,31 @@ impl ClickHouseMigrator {
         self
     }
 
+    fn validated_table(&self) -> syathir_core::Result<String> {
+        Ok(crate::validate_sql_ident(&self.table_name)?.to_string())
+    }
+
     pub async fn ensure_table(&self, client: &ClickHouseClient) -> syathir_core::Result<()> {
-        let ddl = "CREATE TABLE IF NOT EXISTS _syathir_ch_migrations (\n\
+        let table = self.validated_table()?;
+        let ddl = format!(
+            "CREATE TABLE IF NOT EXISTS {table} (\n\
             version String,\n\
             name String,\n\
             applied_at DateTime DEFAULT now()\n\
-        ) ENGINE = MergeTree() ORDER BY version";
-        client.execute(ddl, &[]).await
+        ) ENGINE = MergeTree() ORDER BY version"
+        );
+        client.execute(&ddl, &[]).await
     }
 
     pub async fn applied_versions(
         &self,
         client: &ClickHouseClient,
     ) -> syathir_core::Result<Vec<String>> {
+        let table = self.validated_table()?;
         self.ensure_table(client).await?;
         let rows: Vec<AppliedVersionRow> = client
             .query(
-                "SELECT version FROM _syathir_ch_migrations ORDER BY version ASC",
+                &format!("SELECT version FROM {table} ORDER BY version ASC"),
                 &[],
             )
             .await?;
@@ -74,6 +89,7 @@ impl ClickHouseMigrator {
     }
 
     pub async fn up(&self, client: &ClickHouseClient) -> syathir_core::Result<Vec<String>> {
+        let table = self.validated_table()?;
         let applied = self.applied_versions(client).await?;
         let mut ran = Vec::new();
         for m in &self.migrations {
@@ -83,7 +99,7 @@ impl ClickHouseMigrator {
             client.execute(&m.sql, &[]).await?;
             client
                 .execute(
-                    "INSERT INTO _syathir_ch_migrations (version, name) VALUES ({version:String}, {name:String})",
+                    &format!("INSERT INTO {table} (version, name) VALUES ({{version:String}}, {{name:String}})"),
                     &[("version", m.version.as_str()), ("name", m.name.as_str())],
                 )
                 .await?;

@@ -16,7 +16,7 @@ fn now_millis() -> u64 {
 #[derive(Clone)]
 pub struct RedisLimiter {
     client: redis::Client,
-    conn: std::sync::Arc<tokio::sync::OnceCell<MultiplexedConnection>>,
+    conn: std::sync::Arc<tokio::sync::Mutex<Option<MultiplexedConnection>>>,
     prefix: String,
 }
 
@@ -30,7 +30,7 @@ impl RedisLimiter {
         let prefix = syathir_core::env_or("RATE_LIMIT_REDIS_PREFIX", DEFAULT_REDIS_LIMITER_PREFIX);
         Ok(Self {
             client,
-            conn: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+            conn: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
             prefix,
         })
     }
@@ -41,16 +41,21 @@ impl RedisLimiter {
     }
 
     async fn get_conn(&self) -> Result<MultiplexedConnection> {
-        let c = self
-            .conn
-            .get_or_try_init(|| async {
-                self.client
-                    .get_multiplexed_async_connection()
-                    .await
-                    .map_err(|e| SyathirError::Internal(format!("Redis connection failed: {e}")))
-            })
-            .await?;
-        Ok(c.clone())
+        let mut guard = self.conn.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let fresh = self
+            .client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis connection failed: {e}")))?;
+        *guard = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    async fn reset_conn(&self) {
+        *self.conn.lock().await = None;
     }
 }
 
@@ -92,18 +97,26 @@ impl LimiterDriver for RedisLimiter {
             end
         "#;
 
-        let result: Vec<i64> = redis::cmd("EVAL")
-            .arg(lua_script)
+        let mut cmd = redis::cmd("EVAL");
+        cmd.arg(lua_script)
             .arg(1)
             .arg(&redis_key)
             .arg(now)
             .arg(window_start)
             .arg(limit)
             .arg(expire_secs)
-            .arg(member)
-            .query_async(&mut conn)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis script failed: {e}")))?;
+            .arg(&member);
+        let result: Vec<i64> = match cmd.query_async(&mut conn).await {
+            Ok(v) => v,
+            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                self.reset_conn().await;
+                let mut fresh = self.get_conn().await?;
+                cmd.query_async(&mut fresh)
+                    .await
+                    .map_err(|err| SyathirError::Internal(format!("Redis script failed: {err}")))?
+            }
+            Err(e) => return Err(SyathirError::Internal(format!("Redis script failed: {e}"))),
+        };
 
         if result.len() < 3 {
             tracing::warn!(

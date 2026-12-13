@@ -52,6 +52,39 @@ impl TelemetryConfig {
         }
     }
 
+    pub fn from_env() -> Self {
+        let is_prod = syathir_core::is_production();
+        let format_str = syathir_core::env_or("LOG_FORMAT", if is_prod { "json" } else { "pretty" });
+        let format = match format_str.trim().to_ascii_lowercase().as_str() {
+            "json" => LogFormat::Json,
+            "compact" => LogFormat::Compact,
+            _ => LogFormat::Pretty,
+        };
+        let default_filter = syathir_core::env_or("LOG_LEVEL", syathir_core::DEFAULT_LOG_LEVEL);
+        Self {
+            format,
+            default_filter,
+            otlp: OtlpConfig::from_env(),
+        }
+    }
+
+    pub fn from_app_config(cfg: &syathir_core::AppConfig) -> Self {
+        let format_str = syathir_core::env_or(
+            "LOG_FORMAT",
+            if cfg.server.env.is_production() { "json" } else { "pretty" },
+        );
+        let format = match format_str.trim().to_ascii_lowercase().as_str() {
+            "json" => LogFormat::Json,
+            "compact" => LogFormat::Compact,
+            _ => LogFormat::Pretty,
+        };
+        Self {
+            format,
+            default_filter: cfg.server.log_level.clone(),
+            otlp: OtlpConfig::from_env(),
+        }
+    }
+
     pub fn with_otlp(mut self, otlp: OtlpConfig) -> Self {
         self.otlp = Some(otlp);
         self
@@ -62,6 +95,7 @@ pub fn init_subscriber(config: TelemetryConfig) -> bool {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(&config.default_filter));
 
+    #[cfg(feature = "otlp")]
     let otlp_layer = config.otlp.and_then(|otlp_cfg| {
         if tokio::runtime::Handle::try_current().is_ok() {
             let (layer, _handle) = OtlpLayer::spawn_exporter(otlp_cfg);
@@ -70,6 +104,13 @@ pub fn init_subscriber(config: TelemetryConfig) -> bool {
             None
         }
     });
+    #[cfg(not(feature = "otlp"))]
+    let otlp_layer: Option<OtlpLayer> = {
+        if config.otlp.is_some() {
+            tracing::debug!("OTLP config detected, but `otlp` Cargo feature is not enabled; skipping HTTP exporter");
+        }
+        None
+    };
 
     match config.format {
         LogFormat::Json => {

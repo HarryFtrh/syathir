@@ -12,6 +12,15 @@ pub mod middleware;
 pub mod traits;
 pub mod worker;
 
+pub use crate::alerts::{
+    AlertEvent, AlertKind, AlertSeverity, AlertSource, CallbackAlertSink, InMemoryAlertSink,
+    ScheduleAlertSink, TracingAlertSink,
+};
+#[cfg(feature = "http-client")]
+pub use crate::alerts::WebhookAlertSink;
+#[cfg(feature = "notify")]
+pub use crate::alerts::NotifierAlertSink;
+pub use crate::retry::{BackoffStrategy, RetryCondition, RetryPolicy};
 pub use batch::*;
 pub use crypto::{
     decrypt_payload_or_plain, decrypt_payload_with_secret, encrypt_payload,

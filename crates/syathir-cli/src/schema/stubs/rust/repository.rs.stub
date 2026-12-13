@@ -1,0 +1,60 @@
+//! `{{ RepositoryName }}` — migration-aware repository backed by `Record`, `ModelQuery`, and `DbExec`.
+
+use syathir::orm::{DbExec, IntoParam, Record, Value};
+use syathir::prelude::*;
+{{ ModelImport }}
+{{ CreateRequestImport }}
+{{ UpdateRequestImport }}
+
+pub struct {{ RepositoryName }};
+
+impl {{ RepositoryName }} {
+    /// List up to `limit` records (clamped to `1..=100`, fail-closed on active scope).
+    pub async fn list<E: DbExec>(exec: &E, limit: u64) -> Result<Vec<{{ ModelName }}>> {
+        {{ ModelName }}::query(exec)
+            .order_col_desc({{ ModelName }}::C_{{ PkConst }})
+            .limit(limit.clamp(1, 100))
+            .get()
+            .await
+    }
+
+    /// Fetch a single record by primary key (respecting soft deletes & active scope).
+    pub async fn find<E: DbExec>(exec: &E, id: {{ PkType }}) -> Result<{{ ModelName }}> {
+        {{ ModelName }}::find_or_fail(exec, id).await
+    }
+
+    /// Insert a validated record (automatically enforces active scopes & timestamps).
+    pub async fn create<E: DbExec>(
+        exec: &E,
+        payload: Create{{ ModelName }}Request,
+    ) -> Result<{{ ModelName }}> {
+        let mut fields: Vec<(&'static str, Value)> = Vec::new();
+{{ RepoInsertFields }}
+        {{ ModelName }}::create(exec, &fields).await
+    }
+
+    /// Partially update a record by primary key (fail-closed on active scope).
+    pub async fn update<E: DbExec>(
+        exec: &E,
+        id: {{ PkType }},
+        payload: Update{{ ModelName }}Request,
+    ) -> Result<{{ ModelName }}> {
+        let mut fields: Vec<(&'static str, Value)> = Vec::new();
+{{ RepoUpdateFields }}
+        if fields.is_empty() {
+            return Err(SyathirError::Validation("No fields provided for update".into()));
+        }
+        let mut updated = {{ ModelName }}::query(exec)
+            .where_col_eq({{ ModelName }}::C_{{ PkConst }}, id)
+            .update_returning(&fields)
+            .await?;
+        updated
+            .pop()
+            .ok_or_else(|| SyathirError::NotFound(format!("{} not found", {{ ModelName }}::TABLE)))
+    }
+
+    /// Soft-delete (if `@soft_deletes`) or delete a record by primary key.
+    pub async fn delete<E: DbExec>(exec: &E, id: {{ PkType }}) -> Result<u64> {
+        {{ ModelName }}::delete_by_id(exec, id).await
+    }
+}

@@ -387,13 +387,29 @@ impl ClickHouseDdl {
         partition_by: Option<&str>,
     ) -> String {
         let safe_table = sanitize_identifier(table_name);
-        let mut ddl = format!("CREATE TABLE IF NOT EXISTS {safe_table} (\n");
-        for (col_name, col_type) in columns {
-            let safe_col = sanitize_identifier(col_name);
-            let safe_type = sanitize_column_type(col_type);
-            ddl.push_str(&format!("    {safe_col} {safe_type},\n"));
+        let has_created_at = columns
+            .iter()
+            .any(|(col_name, _)| sanitize_identifier(col_name) == "created_at");
+        let needs_created_at = !has_created_at
+            && (order_by.is_empty()
+                || partition_by.is_some_and(|part| part.contains("created_at")));
+
+        let mut col_defs: Vec<String> = columns
+            .iter()
+            .map(|(col_name, col_type)| {
+                let safe_col = sanitize_identifier(col_name);
+                let safe_type = sanitize_column_type(col_type);
+                format!("    {safe_col} {safe_type}")
+            })
+            .collect();
+        if needs_created_at {
+            col_defs.push("    created_at DateTime DEFAULT now()".to_string());
         }
-        ddl.push_str("    created_at DateTime DEFAULT now()\n) ENGINE = ReplacingMergeTree()\n");
+
+        let mut ddl = format!(
+            "CREATE TABLE IF NOT EXISTS {safe_table} (\n{}\n) ENGINE = ReplacingMergeTree()\n",
+            col_defs.join(",\n")
+        );
 
         if let Some(part) = partition_by {
             let safe_part = sanitize_partition_expr(part);
@@ -401,7 +417,13 @@ impl ClickHouseDdl {
         }
 
         if order_by.is_empty() {
-            ddl.push_str("ORDER BY (created_at);");
+            if has_created_at || needs_created_at {
+                ddl.push_str("ORDER BY (created_at);");
+            } else if let Some((first_col, _)) = columns.first() {
+                ddl.push_str(&format!("ORDER BY ({});", sanitize_identifier(first_col)));
+            } else {
+                ddl.push_str("ORDER BY tuple();");
+            }
         } else {
             let safe_order: Vec<String> = order_by
                 .iter()

@@ -18,8 +18,11 @@ pub struct SsrResponse {
 fn ssr_http_client() -> &'static reqwest::Client {
     static SSR_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     SSR_CLIENT.get_or_init(|| {
+        let timeout_ms = syathir_core::env_parse("INERTIA_SSR_TIMEOUT_MS", 2000u64)
+            .unwrap_or(2000)
+            .max(50);
         reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(2000))
+            .timeout(std::time::Duration::from_millis(timeout_ms))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
@@ -186,6 +189,7 @@ impl Inertia {
         component: &str,
         props: T,
     ) -> Result<InertiaResponse, InertiaError> {
+        #[cfg_attr(not(feature = "ssr"), allow(unused_mut))]
         let mut res = self.render(component, props)?;
         if !res.is_inertia && self.config.ssr_enabled {
             #[cfg(feature = "ssr")]
@@ -276,7 +280,7 @@ impl IntoResponse for InertiaResponse {
 
             let app_element = format!(
                 r#"<div id="app" data-page='{}'></div>"#,
-                escape_html_attribute(&json_str)
+                crate::security::escape_html(&json_str)
             );
             let mut html_content = if self.root_template.contains("@vite") {
                 self.root_template
@@ -293,11 +297,4 @@ impl IntoResponse for InertiaResponse {
             Html(html_content).into_response()
         }
     }
-}
-
-fn escape_html_attribute(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('\'', "&#x27;")
 }

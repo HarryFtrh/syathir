@@ -79,12 +79,6 @@ impl<T: Serialize> IntoResponse for ApiResponse<T> {
     }
 }
 
-#[derive(Serialize)]
-pub struct ApiErrorBody {
-    pub success: bool,
-    pub message: String,
-}
-
 #[derive(Debug, Clone)]
 pub struct ApiError {
     pub status: StatusCode,
@@ -411,15 +405,15 @@ mod tests {
         let uniq: HttpResult<()> = Err::<(), _>(
             "database error: duplicate key value violates unique constraint \"customers_code_key\"",
         )
-        .or_db_error("Simpan customer");
+        .or_db_error("Save customer");
         let uniq_err = uniq.unwrap_err();
         assert_eq!(uniq_err.status, StatusCode::CONFLICT);
-        assert!(uniq_err.message.contains("duplikat"));
+        assert!(uniq_err.message.contains("duplicate record"));
 
         let chk: HttpResult<()> = Err::<(), _>(
-            "database error: new row violates check constraint \"sales_activities_activity_type_check\"",
+            "database error: new row violates check constraint \"records_type_check\"",
         )
-        .or_db_error("Simpan aktivitas");
+        .or_db_error("Save record");
         assert_eq!(chk.unwrap_err().status, StatusCode::UNPROCESSABLE_ENTITY);
     }
 

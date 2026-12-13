@@ -51,67 +51,79 @@ pub fn build_clear_session_cookie_with_config(config: &syathir_core::config::Aut
     parts.join("; ")
 }
 
-pub fn build_session_cookie_with_name(
-    cookie_name: &str,
-    token: &str,
-    max_age_secs: Option<u64>,
-    secure: bool,
-) -> String {
-    let config = syathir_core::config::AuthConfig {
-        cookie_name: cookie_name.to_string(),
-        ..Default::default()
-    };
+pub fn build_session_cookie(token: &str, max_age_secs: Option<u64>, secure: bool) -> String {
+    let config = syathir_core::config::AuthConfig::default();
     build_session_cookie_with_config(&config, token, max_age_secs, secure)
 }
 
-pub fn build_session_cookie(token: &str, max_age_secs: Option<u64>, secure: bool) -> String {
-    build_session_cookie_with_name(SESSION_COOKIE_NAME, token, max_age_secs, secure)
-}
-
-pub fn build_clear_session_cookie_with_name(cookie_name: &str) -> String {
-    let config = syathir_core::config::AuthConfig {
-        cookie_name: cookie_name.to_string(),
-        ..Default::default()
-    };
-    build_clear_session_cookie_with_config(&config)
-}
-
 pub fn build_clear_session_cookie() -> String {
-    build_clear_session_cookie_with_name(SESSION_COOKIE_NAME)
+    let config = syathir_core::config::AuthConfig::default();
+    build_clear_session_cookie_with_config(&config)
 }
 
 /// Non-HttpOnly session-hint cookie (`<name>=1`) so SPAs know whether to call `/auth/me`
 /// on cold boot without triggering noisy unauthenticated `401` requests.
-pub fn build_session_hint_cookie(
+pub fn build_session_hint_cookie_with_config(
+    config: &syathir_core::config::AuthConfig,
     cookie_name: &str,
     max_age_secs: Option<u64>,
     secure: bool,
 ) -> String {
     let mut parts = vec![
         format!("{cookie_name}=1"),
-        "Path=/".to_string(),
-        "SameSite=Lax".to_string(),
+        format!("Path={}", config.cookie_path),
+        format!("SameSite={}", config.cookie_same_site),
     ];
+    if let Some(domain) = &config.cookie_domain {
+        parts.push(format!("Domain={domain}"));
+    }
     if let Some(max_age) = max_age_secs {
         parts.push(format!("Max-Age={max_age}"));
     }
-    if secure || syathir_core::is_production() {
+    if secure || syathir_core::is_production() || config.cookie_same_site.eq_ignore_ascii_case("none")
+    {
         parts.push("Secure".to_string());
     }
     parts.join("; ")
 }
 
-pub fn build_clear_session_hint_cookie(cookie_name: &str) -> String {
+pub fn build_clear_session_hint_cookie_with_config(
+    config: &syathir_core::config::AuthConfig,
+    cookie_name: &str,
+) -> String {
     let mut parts = vec![
         format!("{cookie_name}="),
-        "Path=/".to_string(),
-        "SameSite=Lax".to_string(),
+        format!("Path={}", config.cookie_path),
+        format!("SameSite={}", config.cookie_same_site),
         "Max-Age=0".to_string(),
     ];
-    if syathir_core::is_production() {
+    if let Some(domain) = &config.cookie_domain {
+        parts.push(format!("Domain={domain}"));
+    }
+    if syathir_core::is_production() || config.cookie_same_site.eq_ignore_ascii_case("none") {
         parts.push("Secure".to_string());
     }
     parts.join("; ")
+}
+
+pub fn build_session_hint_cookie(
+    cookie_name: &str,
+    max_age_secs: Option<u64>,
+    secure: bool,
+) -> String {
+    build_session_hint_cookie_with_config(
+        &syathir_core::config::AuthConfig::default(),
+        cookie_name,
+        max_age_secs,
+        secure,
+    )
+}
+
+pub fn build_clear_session_hint_cookie(cookie_name: &str) -> String {
+    build_clear_session_hint_cookie_with_config(
+        &syathir_core::config::AuthConfig::default(),
+        cookie_name,
+    )
 }
 
 pub fn extract_session_token_with_name(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
@@ -135,7 +147,8 @@ pub fn extract_session_token_with_name(headers: &HeaderMap, cookie_name: &str) -
 }
 
 pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
-    extract_session_token_with_name(headers, SESSION_COOKIE_NAME)
+    let cookie_name = syathir_core::config::AuthConfig::default().cookie_name;
+    extract_session_token_with_name(headers, &cookie_name)
 }
 
 #[cfg(test)]
@@ -173,5 +186,30 @@ mod tests {
             extract_session_token(&headers).as_deref(),
             Some("token_abc")
         );
+    }
+
+    #[test]
+    fn hint_cookie_honors_auth_config() {
+        let cfg = syathir_core::config::AuthConfig {
+            cookie_name: "custom_sess".to_string(),
+            cookie_path: "/admin".to_string(),
+            cookie_same_site: "Strict".to_string(),
+            cookie_domain: Some("app.example.test".to_string()),
+            ..Default::default()
+        };
+        let hint = build_session_hint_cookie_with_config(&cfg, "custom_hint", Some(3600), true);
+        assert!(hint.contains("custom_hint=1"));
+        assert!(hint.contains("Path=/admin"));
+        assert!(hint.contains("SameSite=Strict"));
+        assert!(hint.contains("Domain=app.example.test"));
+        assert!(hint.contains("Max-Age=3600"));
+        assert!(hint.contains("Secure"));
+        assert!(!hint.contains("HttpOnly"));
+
+        let cleared = build_clear_session_hint_cookie_with_config(&cfg, "custom_hint");
+        assert!(cleared.contains("custom_hint="));
+        assert!(cleared.contains("Path=/admin"));
+        assert!(cleared.contains("Domain=app.example.test"));
+        assert!(cleared.contains("Max-Age=0"));
     }
 }

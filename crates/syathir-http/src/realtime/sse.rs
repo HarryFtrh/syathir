@@ -233,7 +233,8 @@ pub struct SseReplayBuffer {
 
 impl Default for SseReplayBuffer {
     fn default() -> Self {
-        Self::new(256)
+        let cap = syathir_core::env_parse("SSE_REPLAY_CAPACITY", 256usize).unwrap_or(256);
+        Self::new(cap)
     }
 }
 
@@ -253,6 +254,11 @@ impl SseReplayBuffer {
             event.id = Some(id_str);
         }
         let mut map = self.channels.write().await;
+        if map.len() >= 4096 && !map.contains_key(channel) {
+            if let Some(evict_key) = map.keys().next().cloned() {
+                map.remove(&evict_key);
+            }
+        }
         let buf = map.entry(channel.to_string()).or_default();
         if buf.len() >= self.max_per_channel {
             buf.pop_front();
@@ -291,6 +297,47 @@ where
     let missed = buffer.replay_since(channel, last_id).await;
     let combined = futures_util::stream::iter(missed).chain(live);
     sse(combined)
+}
+
+/// Builds an SSE [`Response`] from a Tokio `mpsc::Receiver<SseEvent>` with optional keep-alive pings.
+pub fn mpsc_sse_response(
+    rx: tokio::sync::mpsc::Receiver<SseEvent>,
+    keep_alive: Option<Duration>,
+) -> Response {
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|ev| (Ok::<_, Infallible>(ev), rx))
+    });
+    let mut sse_stream = SseStream::new(stream);
+    if let Some(iv) = keep_alive {
+        sse_stream = sse_stream.keep_alive(iv);
+    }
+    sse_stream.into_response()
+}
+
+/// Collects streaming SSE chunks up to `max_bytes` or `timeout` without hanging on infinite streams.
+pub async fn collect_sse_bytes(
+    body: Body,
+    max_bytes: usize,
+    timeout: Duration,
+) -> axum::body::Bytes {
+    let mut stream = body.into_data_stream();
+    let mut buf = Vec::new();
+    let deadline = tokio::time::Instant::now() + timeout;
+    while buf.len() < max_bytes {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let rem = deadline - now;
+        match tokio::time::timeout(rem, stream.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                let take = (max_bytes - buf.len()).min(chunk.len());
+                buf.extend_from_slice(&chunk[..take]);
+            }
+            Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
+        }
+    }
+    axum::body::Bytes::from(buf)
 }
 
 #[cfg(test)]

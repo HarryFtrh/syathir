@@ -4,21 +4,42 @@ use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 use syathir_core::{Result, SyathirError};
 
-use crate::storage::{resolve_storage_secret, Driver};
+use crate::storage::{resolve_storage_ring, Driver};
 
 const ENC_MAGIC: &[u8; 6] = b"SYENC1";
 const NONCE_LEN: usize = 12;
+
+fn derive_legacy_storage_key(secret: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"syathir-storage-aes256gcm-v1:");
+    hasher.update(secret.trim().as_bytes());
+    let digest = hasher.finalize();
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&digest);
+    key
+}
 
 #[derive(Clone)]
 pub struct EncryptedDisk<D: Driver> {
     inner: D,
     key: [u8; 32],
+    previous_keys: Vec<[u8; 32]>,
 }
 
 impl<D: Driver> EncryptedDisk<D> {
 
     pub fn new(inner: D, key: [u8; 32]) -> Self {
-        Self { inner, key }
+        Self {
+            inner,
+            key,
+            previous_keys: Vec::new(),
+        }
+    }
+
+    /// Registers an additional decryption key (e.g. rotated previous key) used as fallback on `get`.
+    pub fn with_previous_key(mut self, key: [u8; 32]) -> Self {
+        self.previous_keys.push(key);
+        self
     }
 
     pub fn from_secret(inner: D, secret: &str) -> Result<Self> {
@@ -28,18 +49,26 @@ impl<D: Driver> EncryptedDisk<D> {
                 "EncryptedDisk secret cannot be empty".into(),
             ));
         }
-        let mut hasher = Sha256::new();
-        hasher.update(b"syathir-storage-aes256gcm-v1:");
-        hasher.update(trimmed.as_bytes());
-        let digest = hasher.finalize();
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&digest);
-        Ok(Self { inner, key })
+        let key = syathir_core::derive_domain_key(trimmed, syathir_core::KeyDomain::Storage);
+        let legacy = derive_legacy_storage_key(trimmed);
+        Ok(Self {
+            inner,
+            key,
+            previous_keys: vec![legacy],
+        })
     }
 
     pub fn from_app_key(inner: D) -> Result<Self> {
-        let secret = resolve_storage_secret()?;
-        Self::from_secret(inner, &secret)
+        let ring = resolve_storage_ring()?;
+        let mut previous_keys: Vec<[u8; 32]> = ring.all_keys().skip(1).copied().collect();
+        for legacy_raw in ring.legacy_raw_secrets() {
+            previous_keys.push(derive_legacy_storage_key(legacy_raw));
+        }
+        Ok(Self {
+            inner,
+            key: *ring.primary_bytes(),
+            previous_keys,
+        })
     }
 
     pub fn inner(&self) -> &D {
@@ -79,15 +108,20 @@ impl<D: Driver> EncryptedDisk<D> {
         let nonce_start = ENC_MAGIC.len();
         let ct_start = nonce_start + NONCE_LEN;
         let nonce = Nonce::from_slice(&blob[nonce_start..ct_start]);
-        let cipher = Aes256Gcm::new_from_slice(&self.key)
-            .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
-        let payload = aes_gcm::aead::Payload {
-            msg: &blob[ct_start..],
-            aad: path.as_bytes(),
-        };
-        cipher
-            .decrypt(nonce, payload)
-            .map_err(|_| SyathirError::Internal("Storage decryption/authentication failed (wrong key, wrong path, or tampered data)".into()))
+        for candidate in std::iter::once(&self.key).chain(self.previous_keys.iter()) {
+            let cipher = Aes256Gcm::new_from_slice(candidate)
+                .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
+            let payload = aes_gcm::aead::Payload {
+                msg: &blob[ct_start..],
+                aad: path.as_bytes(),
+            };
+            if let Ok(plaintext) = cipher.decrypt(nonce, payload) {
+                return Ok(plaintext);
+            }
+        }
+        Err(SyathirError::Internal(
+            "Storage decryption/authentication failed (wrong key, wrong path, or tampered data)".into(),
+        ))
     }
 }
 
@@ -111,6 +145,10 @@ impl<D: Driver> Driver for EncryptedDisk<D> {
         self.inner.exists(path).await
     }
 
+    async fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        self.inner.list(prefix).await
+    }
+
     async fn size(&self, path: &str) -> Result<u64> {
         const ENVELOPE_OVERHEAD: u64 = (ENC_MAGIC.len() + NONCE_LEN + 16) as u64;
         let raw_size = self.inner.size(path).await?;
@@ -125,16 +163,20 @@ impl<D: Driver> Driver for EncryptedDisk<D> {
         self.inner.url(path)
     }
 
-    async fn temporary_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
-        self.inner.temporary_url(path, expires_in).await
+    async fn temporary_url(&self, _path: &str, _expires_in: std::time::Duration) -> Result<String> {
+        Err(SyathirError::Config(
+            "Presigned temporary_url is disabled on EncryptedDisk because it would serve raw ciphertext".into(),
+        ))
     }
 
     async fn temporary_upload_url(
         &self,
-        path: &str,
-        expires_in: std::time::Duration,
+        _path: &str,
+        _expires_in: std::time::Duration,
     ) -> Result<String> {
-        self.inner.temporary_upload_url(path, expires_in).await
+        Err(SyathirError::Config(
+            "Presigned temporary_upload_url is disabled on EncryptedDisk because it would bypass encryption".into(),
+        ))
     }
 }
 
@@ -166,5 +208,27 @@ mod tests {
         tampered[last] ^= 0xFF;
         disk.inner().put("invoices/inv-01.pdf", &tampered).await.unwrap();
         assert!(disk.get("invoices/inv-01.pdf").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn encrypted_disk_rotates_keys_with_previous_key_fallback() {
+        let mem = MemoryDisk::default();
+        let old_key = syathir_core::derive_domain_key(
+            "old-storage-key-32-bytes-long!!",
+            syathir_core::KeyDomain::Storage,
+        );
+        let new_key = syathir_core::derive_domain_key(
+            "new-storage-key-32-bytes-long!!",
+            syathir_core::KeyDomain::Storage,
+        );
+
+        let old_disk = EncryptedDisk::new(mem, old_key);
+        old_disk.put("docs/secret.txt", b"top-secret").await.unwrap();
+        let raw_blob = old_disk.inner().get("docs/secret.txt").await.unwrap();
+
+        let mem2 = MemoryDisk::default();
+        mem2.put("docs/secret.txt", &raw_blob).await.unwrap();
+        let rotated_disk = EncryptedDisk::new(mem2, new_key).with_previous_key(old_key);
+        assert_eq!(rotated_disk.get("docs/secret.txt").await.unwrap(), b"top-secret");
     }
 }

@@ -7,11 +7,16 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
+rust-version.workspace = true
 description = "Pluggable application services for Syathir — storage, cache, queue, schedule, mail, notify, search, feature, limiter, event"
+
+[lints]
+workspace = true
 
 [features]
 default = [
     "http",
+    "audit-sink",
     "storage",
     "cache",
     "queue",
@@ -35,12 +40,13 @@ default = [
     "database-search",
 ]
 http = ["dep:axum"]
-storage = ["dep:aes-gcm", "dep:tempfile"]
-s3 = ["storage", "dep:rust-s3", "dep:tokio-stream"]
+audit-sink = []
+storage = ["dep:aes-gcm", "dep:getrandom"]
+s3 = ["storage", "dep:rust-s3", "dep:tokio-stream", "dep:bytes"]
 cache = []
 database-cache = ["cache", "dep:syathir-orm"]
 redis-cache = ["cache", "dep:redis"]
-queue = ["dep:aes-gcm"]
+queue = ["dep:aes-gcm", "dep:getrandom"]
 database-queue = ["queue", "dep:syathir-orm"]
 redis-queue = ["queue", "dep:redis"]
 schedule = ["dep:cron", "dep:chrono"]
@@ -68,17 +74,17 @@ event = ["queue"]
 
 [dependencies]
 syathir-core = { workspace = true }
-syathir-orm = { workspace = true, optional = true }
-syathir-http = { workspace = true, optional = true }
+syathir-orm = { workspace = true, default-features = false, optional = true }
+syathir-http = { workspace = true, default-features = false, optional = true }
 
 aes-gcm = { version = "0.10", optional = true }
 async-trait = { workspace = true }
 axum = { workspace = true, optional = true }
 base64 = { workspace = true }
-bytes = { workspace = true }
+bytes = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 cron = { version = "0.15", optional = true }
-getrandom = { workspace = true }
+getrandom = { workspace = true, optional = true }
 hex = { workspace = true }
 hmac = { workspace = true }
 lettre = { workspace = true, optional = true }
@@ -88,8 +94,6 @@ rust-s3 = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-tempfile = { workspace = true, optional = true }
-thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { version = "0.1", optional = true }
 tracing = { workspace = true }

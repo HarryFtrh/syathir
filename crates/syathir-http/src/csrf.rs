@@ -94,23 +94,7 @@ impl CsrfProtection {
     }
 
     fn extract_cookie_token(&self, headers: &HeaderMap) -> Option<String> {
-        for cookie_header in headers.get_all(axum::http::header::COOKIE) {
-            let Ok(cookie_str) = cookie_header.to_str() else {
-                continue;
-            };
-            for pair in cookie_str.split(';') {
-                let mut parts = pair.trim().splitn(2, '=');
-                if let (Some(name), Some(val)) = (parts.next(), parts.next()) {
-                    if name.trim() == self.config.cookie_name {
-                        let val = val.trim();
-                        if !val.is_empty() {
-                            return Some(val.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        None
+        crate::security::extract_cookie_value(headers, &self.config.cookie_name)
     }
 
     fn extract_header_token(&self, headers: &HeaderMap) -> Option<String> {
@@ -120,10 +104,16 @@ impl CsrfProtection {
             }
         }
 
-        for candidate in &["csrf-token", "xsrf-token", "x-xsrf-token", "x-csrf-token"] {
-            if let Some(val) = headers.get(*candidate) {
-                if let Ok(s) = val.to_str() {
-                    return Some(s.trim().to_string());
+        if self
+            .config
+            .header_name
+            .eq_ignore_ascii_case(DEFAULT_CSRF_HEADER_NAME)
+        {
+            for candidate in &["csrf-token", "xsrf-token", "x-xsrf-token", "x-csrf-token"] {
+                if let Some(val) = headers.get(*candidate) {
+                    if let Ok(s) = val.to_str() {
+                        return Some(s.trim().to_string());
+                    }
                 }
             }
         }
@@ -232,8 +222,9 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
             Some(tok) if !tok.is_empty() => tok,
             _ => {
                 return crate::problem::ProblemDetails::new(StatusCode::FORBIDDEN, "Forbidden")
-                    .r#type("https://syathir.dev/problems/csrf-missing-cookie")
+                    .r#type(syathir_core::problem_type_uri("csrf-missing-cookie"))
                     .detail("CSRF cookie missing or invalid")
+                    .with_api_envelope()
                     .extension("error", serde_json::json!("CSRF cookie missing or invalid"))
                     .into_response();
             }
@@ -243,17 +234,22 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
             Some(tok) if !tok.is_empty() => tok,
             _ => {
                 return crate::problem::ProblemDetails::new(StatusCode::FORBIDDEN, "Forbidden")
-                    .r#type("https://syathir.dev/problems/csrf-missing-token")
+                    .r#type(syathir_core::problem_type_uri("csrf-missing-token"))
                     .detail("CSRF token missing from request header")
+                    .with_api_envelope()
                     .extension("error", serde_json::json!("CSRF token missing from request header"))
                     .into_response();
             }
         };
 
-        if !constant_time_eq(cookie_token.as_bytes(), submitted_token.as_bytes()) {
+        if !syathir_core::proxy::constant_time_eq_bytes(
+            cookie_token.as_bytes(),
+            submitted_token.as_bytes(),
+        ) {
             return crate::problem::ProblemDetails::new(StatusCode::FORBIDDEN, "Forbidden")
-                .r#type("https://syathir.dev/problems/csrf-mismatch")
+                .r#type(syathir_core::problem_type_uri("csrf-mismatch"))
                 .detail("CSRF token mismatch")
+                .with_api_envelope()
                 .extension("error", serde_json::json!("CSRF token mismatch"))
                 .into_response();
         }
@@ -261,11 +257,6 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
         req.extensions_mut().insert(CsrfToken(cookie_token));
         next.run(req).await
     }
-}
-
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    use subtle::ConstantTimeEq;
-    bool::from(a.ct_eq(b))
 }
 
 #[cfg(test)]

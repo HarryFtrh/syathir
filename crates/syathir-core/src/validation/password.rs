@@ -14,7 +14,7 @@ pub struct Password {
 impl Default for Password {
     fn default() -> Self {
         Self {
-            min_length: 8,
+            min_length: crate::config::DEFAULT_AUTH_MIN_PASSWORD_LENGTH,
             max_length: None,
             require_uppercase: false,
             require_lowercase: false,
@@ -28,6 +28,14 @@ impl Password {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn from_env() -> Self {
+        let min_length = crate::config::AuthConfig::default().min_password_length;
+        Self {
+            min_length,
+            ..Self::default()
+        }
     }
 
     pub fn min(mut self, min: usize) -> Self {

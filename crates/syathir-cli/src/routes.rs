@@ -63,7 +63,7 @@ pub fn scan_routes(app_root: &Path) -> Result<Vec<RouteEntry>> {
     let modules_dir = src.join("modules");
 
     let mut files = Vec::new();
-    collect_rs_files(&src, Some(&modules_dir), &mut files);
+    crate::check::collect_rs_files_excluding(&src, Some(&modules_dir), &mut files);
     files.sort();
     for file in &files {
         if let Ok(content) = fs::read_to_string(file) {
@@ -90,7 +90,7 @@ pub fn scan_routes(app_root: &Path) -> Result<Vec<RouteEntry>> {
                 .to_string_lossy()
                 .to_string();
             let mut mod_files = Vec::new();
-            collect_rs_files(&mod_path, None, &mut mod_files);
+            crate::check::collect_rs_files_excluding(&mod_path, None, &mut mod_files);
             mod_files.sort();
 
             let sources: Vec<String> = mod_files
@@ -126,23 +126,6 @@ pub fn scan_routes(app_root: &Path) -> Result<Vec<RouteEntry>> {
     }
 
     Ok(routes)
-}
-
-fn collect_rs_files(dir: &Path, exclude: Option<&Path>, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if exclude.is_some_and(|ex| path == ex) {
-            continue;
-        }
-        if path.is_dir() {
-            collect_rs_files(&path, exclude, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            out.push(path);
-        }
-    }
 }
 
 fn extract_module_prefix(content: &str) -> Option<String> {

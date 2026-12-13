@@ -57,16 +57,26 @@ impl Totp {
         })
     }
 
+    pub fn try_generate_secret() -> Result<String> {
+        Self::try_generate_secret_with_bytes(20)
+    }
+
+    pub fn try_generate_secret_with_bytes(num_bytes: usize) -> Result<String> {
+        let target_len = num_bytes.max(20);
+        let mut bytes = vec![0u8; target_len];
+        getrandom::fill(&mut bytes).map_err(|e| {
+            SyathirError::Internal(format!("Failed to sample OS CSPRNG entropy for TOTP secret: {e}"))
+        })?;
+        Ok(base32_encode(&bytes))
+    }
+
     pub fn generate_secret() -> String {
-        Self::generate_secret_with_bytes(20)
+        Self::try_generate_secret().expect("Failed to sample OS CSPRNG entropy for TOTP secret")
     }
 
     pub fn generate_secret_with_bytes(num_bytes: usize) -> String {
-        let target_len = num_bytes.max(20);
-        let mut bytes = vec![0u8; target_len];
-        getrandom::fill(&mut bytes)
-            .expect("Failed to sample OS CSPRNG entropy for TOTP secret");
-        base32_encode(&bytes)
+        Self::try_generate_secret_with_bytes(num_bytes)
+            .expect("Failed to sample OS CSPRNG entropy for TOTP secret")
     }
 
     pub fn with_step(mut self, step_secs: u64) -> Self {
@@ -238,34 +248,39 @@ fn base32_encode(data: &[u8]) -> String {
     out
 }
 
+fn fill_csprng(buf: &mut [u8], context: &str) -> Result<()> {
+    getrandom::fill(buf).map_err(|err| {
+        SyathirError::Internal(format!(
+            "Failed to sample OS CSPRNG entropy for {context}: {err}"
+        ))
+    })
+}
+
 pub struct RecoveryCodeSet;
 
 impl RecoveryCodeSet {
-    pub fn generate(count: usize) -> (Vec<String>, Vec<String>) {
+    pub fn generate(count: usize) -> Result<(Vec<String>, Vec<String>)> {
         let n = count.clamp(1, 32);
         let mut plain = Vec::with_capacity(n);
         let mut hashed = Vec::with_capacity(n);
         for _ in 0..n {
             let mut raw = [0u8; 6];
-            if getrandom::fill(&mut raw).is_err() {
-                let u = uuid::Uuid::new_v4();
-                raw.copy_from_slice(&u.as_bytes()[..6]);
-            }
+            fill_csprng(&mut raw, "recovery code")?;
             let code_hex = hex::encode_upper(raw);
             let formatted = format!("{}-{}-{}", &code_hex[0..4], &code_hex[4..8], &code_hex[8..12]);
-            let hash_entry = Self::hash_code(&formatted);
+            let hash_entry = Self::hash_code(&formatted)?;
             plain.push(formatted);
             hashed.push(hash_entry);
         }
-        (plain, hashed)
+        Ok((plain, hashed))
     }
 
-    pub fn hash_code(code: &str) -> String {
+    pub fn hash_code(code: &str) -> Result<String> {
         let mut salt = [0u8; 8];
-        let _ = getrandom::fill(&mut salt);
+        fill_csprng(&mut salt, "recovery code salt")?;
         let salt_hex = hex::encode(salt);
         let digest = Self::digest_with_salt(&salt_hex, code);
-        format!("sha256${salt_hex}${digest}")
+        Ok(format!("sha256${salt_hex}${digest}"))
     }
 
     fn digest_with_salt(salt_hex: &str, code: &str) -> String {
@@ -333,6 +348,47 @@ fn base32_decode(s: &str) -> Option<Vec<u8>> {
     }
 
     Some(out)
+}
+
+#[derive(Debug, Clone)]
+pub struct UserTotpState {
+    pub secret_base32: String,
+    pub enabled: bool,
+    pub recovery_codes: Vec<String>,
+}
+
+#[async_trait::async_trait]
+pub trait TotpStore: Send + Sync {
+    async fn save(&self, user_id: i64, state: UserTotpState) -> Result<()>;
+    async fn load(&self, user_id: i64) -> Result<Option<UserTotpState>>;
+    async fn delete(&self, user_id: i64) -> Result<bool>;
+}
+
+#[derive(Clone, Default)]
+pub struct MemoryTotpStore {
+    entries: std::sync::Arc<tokio::sync::RwLock<std::collections::HashMap<i64, UserTotpState>>>,
+}
+
+impl MemoryTotpStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait::async_trait]
+impl TotpStore for MemoryTotpStore {
+    async fn save(&self, user_id: i64, state: UserTotpState) -> Result<()> {
+        self.entries.write().await.insert(user_id, state);
+        Ok(())
+    }
+
+    async fn load(&self, user_id: i64) -> Result<Option<UserTotpState>> {
+        Ok(self.entries.read().await.get(&user_id).cloned())
+    }
+
+    async fn delete(&self, user_id: i64) -> Result<bool> {
+        Ok(self.entries.write().await.remove(&user_id).is_some())
+    }
 }
 
 #[cfg(test)]
@@ -418,10 +474,14 @@ mod tests {
 
     #[test]
     fn test_totp_recovery_codes_single_use_and_constant_time() {
-        let (plain, mut hashed) = RecoveryCodeSet::generate(8);
+        let (plain, mut hashed) = RecoveryCodeSet::generate(8).unwrap();
         assert_eq!(plain.len(), 8);
         assert_eq!(hashed.len(), 8);
         assert!(hashed[0].starts_with("sha256$"));
+
+        let h1 = RecoveryCodeSet::hash_code("ABCD-1234-EF56").unwrap();
+        let h2 = RecoveryCodeSet::hash_code("ABCD-1234-EF56").unwrap();
+        assert_ne!(h1, h2, "per-code random CSPRNG salt must differ across hashes");
 
         let code = plain[0].replace('-', "").to_ascii_lowercase();
         assert!(RecoveryCodeSet::verify_and_consume(&mut hashed, &code));

@@ -86,6 +86,10 @@ pub trait Record: Sized + Send + Sync {
 
     const SELECT_COLS: &'static [&'static str] = &["*"];
 
+    fn select_cols_for_backend(_backend: crate::db::Backend) -> Vec<&'static str> {
+        Self::SELECT_COLS.to_vec()
+    }
+
     const SOFT_DELETE_COL: Option<&'static str> = None;
 
     const CREATED_AT_COL: Option<&'static str> = None;
@@ -93,6 +97,9 @@ pub trait Record: Sized + Send + Sync {
     const UPDATED_AT_COL: Option<&'static str> = None;
 
     const VERSION_COL: Option<&'static str> = None;
+
+    /// Required `(scope_name, column_name)` pairs enforced fail-closed on queries and writes.
+    const SCOPE_COLS: &'static [(&'static str, &'static str)] = &[];
 
     fn from_row(row: &Row) -> Result<Self>;
 
@@ -126,6 +133,29 @@ pub trait Record: Sized + Send + Sync {
         Ok(())
     }
 
+    fn unscoped_query<E: DbExec>(exec: &E) -> ModelQuery<'_, Self> {
+        let mut q = Self::unscoped_query_with_trashed(exec);
+        if let Some(col) = Self::SOFT_DELETE_COL {
+            q = q.with_global_scope_null(col);
+        }
+        q
+    }
+
+    fn unscoped_query_with_trashed<E: DbExec>(exec: &E) -> ModelQuery<'_, Self> {
+        let conn = exec.as_query_conn();
+        let backend = match conn.backend() {
+            crate::DatabaseBackend::Postgres => crate::db::Backend::Postgres,
+            crate::DatabaseBackend::MySql => crate::db::Backend::MySql,
+            crate::DatabaseBackend::Sqlite => crate::db::Backend::Sqlite,
+        };
+        let mut qb = QueryBuilder::new_conn(conn, Self::TABLE);
+        let cols = Self::select_cols_for_backend(backend);
+        if cols.as_slice() != ["*"] {
+            qb = qb.select(&cols);
+        }
+        ModelQuery::new(qb)
+    }
+
     fn query<E: DbExec>(exec: &E) -> ModelQuery<'_, Self> {
         let mut q = Self::query_with_trashed(exec);
         if let Some(col) = Self::SOFT_DELETE_COL {
@@ -135,10 +165,18 @@ pub trait Record: Sized + Send + Sync {
     }
 
     fn query_with_trashed<E: DbExec>(exec: &E) -> ModelQuery<'_, Self> {
-        let mut qb = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE);
-        if Self::SELECT_COLS != ["*"] {
-            qb = qb.select(Self::SELECT_COLS);
+        let conn = exec.as_query_conn();
+        let backend = match conn.backend() {
+            crate::DatabaseBackend::Postgres => crate::db::Backend::Postgres,
+            crate::DatabaseBackend::MySql => crate::db::Backend::MySql,
+            crate::DatabaseBackend::Sqlite => crate::db::Backend::Sqlite,
+        };
+        let mut qb = QueryBuilder::new_conn(conn, Self::TABLE);
+        let cols = Self::select_cols_for_backend(backend);
+        if cols.as_slice() != ["*"] {
+            qb = qb.select(&cols);
         }
+        qb = bind_scopes_to_qb(exec, qb, Self::SCOPE_COLS, Self::TABLE, false);
         ModelQuery::new(qb)
     }
 
@@ -189,6 +227,7 @@ pub trait Record: Sized + Send + Sync {
 
     async fn create<E: DbExec>(exec: &E, fields: &[(&str, Value)]) -> Result<Self> {
         let mut pairs: Vec<(&str, Value)> = fields.to_vec();
+        enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
         let now = chrono::Utc::now().to_rfc3339();
         if let Some(col) = Self::CREATED_AT_COL {
             if !pairs.iter().any(|(c, _)| *c == col) {
@@ -210,7 +249,8 @@ pub trait Record: Sized + Send + Sync {
 
     async fn insert<E: DbExec>(&self, exec: &E) -> Result<i64> {
         let fields = self.insert_fields();
-        let pairs: Vec<(&str, Value)> = fields.into_iter().collect();
+        let mut pairs: Vec<(&str, Value)> = fields.into_iter().collect();
+        enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
         QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
             .insert_returning_id(&pairs, Self::PK)
             .await
@@ -219,6 +259,7 @@ pub trait Record: Sized + Send + Sync {
     async fn insert_returning<E: DbExec>(&mut self, exec: &E) -> Result<Self> {
         self.before_create(exec).await?;
         let mut pairs: Vec<(&str, Value)> = self.insert_fields().into_iter().collect();
+        enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
         let now = chrono::Utc::now().to_rfc3339();
         if let Some(col) = Self::CREATED_AT_COL {
             if !pairs.iter().any(|(c, _)| *c == col) {
@@ -241,6 +282,7 @@ pub trait Record: Sized + Send + Sync {
     async fn save<E: DbExec>(&mut self, exec: &E) -> Result<Self> {
         self.before_create(exec).await?;
         let mut pairs: Vec<(&str, Value)> = self.insert_fields().into_iter().collect();
+        enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
         if !pairs.iter().any(|(c, _)| *c == Self::PK) {
             pairs.insert(0, (Self::PK, self.pk_value()));
         }
@@ -257,10 +299,39 @@ pub trait Record: Sized + Send + Sync {
                 pairs.push((col, now.into_param()));
             }
         }
+        let scope_pairs = resolve_scope_pairs(exec, Self::SCOPE_COLS, Self::TABLE)?;
+        if !scope_pairs.is_empty() {
+            let existing = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+                .where_eq(Self::PK, self.pk_value())
+                .limit(1)
+                .rows()
+                .await?
+                .into_iter()
+                .next();
+            if let Some(existing_row) = existing {
+                for (scol, sval) in &scope_pairs {
+                    let row_matches = match sval {
+                        Value::BigInt(Some(n)) => existing_row.try_get::<i64>("", scol).ok() == Some(*n),
+                        Value::Int(Some(n)) => existing_row.try_get::<i64>("", scol).ok() == Some(i64::from(*n)),
+                        Value::String(Some(s)) => {
+                            existing_row.try_get::<String>("", scol).ok().as_deref() == Some(s.as_str())
+                        }
+                        _ => false,
+                    };
+                    if !row_matches {
+                        return Err(SyathirError::Forbidden);
+                    }
+                }
+            }
+        }
         let update_cols: Vec<&str> = pairs
             .iter()
             .map(|(c, _)| *c)
-            .filter(|c| *c != Self::PK && Self::CREATED_AT_COL != Some(*c))
+            .filter(|c| {
+                *c != Self::PK
+                    && Self::CREATED_AT_COL != Some(*c)
+                    && !Self::SCOPE_COLS.iter().any(|(_, col)| col == c)
+            })
             .collect();
         let row = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
             .upsert_returning_row(&pairs, &[Self::PK], &update_cols)
@@ -277,8 +348,10 @@ pub trait Record: Sized + Send + Sync {
         conflict_cols: &[&str],
         update_cols: &[&str],
     ) -> Result<u64> {
+        let mut pairs: Vec<(&str, Value)> = fields.to_vec();
+        enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
         QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
-            .upsert(fields, conflict_cols, update_cols)
+            .upsert(&pairs, conflict_cols, update_cols)
             .await
     }
 
@@ -301,7 +374,20 @@ pub trait Record: Sized + Send + Sync {
                 all_fields.push((*col, val.clone()));
             }
         }
-        Self::create(exec, &all_fields).await
+        match Self::create(exec, &all_fields).await {
+            Ok(created) => Ok(created),
+            Err(err) => {
+                let mut retry = Self::query(exec);
+                for (col, val) in match_fields {
+                    retry = retry.where_eq(col, val.clone());
+                }
+                if let Some(found) = retry.first().await? {
+                    Ok(found)
+                } else {
+                    Err(err)
+                }
+            }
+        }
     }
 
     async fn update_or_create<E: DbExec>(
@@ -329,19 +415,41 @@ pub trait Record: Sized + Send + Sync {
                 all_fields.push((*col, val.clone()));
             }
         }
-        Self::create(exec, &all_fields).await
+        match Self::create(exec, &all_fields).await {
+            Ok(created) => Ok(created),
+            Err(err) => {
+                let mut retry = Self::query(exec);
+                for (col, val) in match_fields {
+                    retry = retry.where_eq(col, val.clone());
+                }
+                if let Some(existing) = retry.first().await? {
+                    let mut updated = Self::query(exec)
+                        .where_eq(Self::PK, existing.pk_value())
+                        .update_returning(update_fields)
+                        .await?;
+                    Ok(updated.pop().unwrap_or(existing))
+                } else {
+                    Err(err)
+                }
+            }
+        }
     }
 
     async fn insert_many<E: DbExec>(exec: &E, records: &[Self]) -> Result<u64> {
+        let scope_pairs = resolve_scope_pairs(exec, Self::SCOPE_COLS, Self::TABLE)?;
         if records.is_empty() {
             return Ok(0);
         }
         let first_fields = records[0].insert_fields();
         let cols: Vec<&str> = first_fields.iter().map(|(c, _)| *c).collect();
         let mut rows = Vec::with_capacity(records.len());
-        rows.push(first_fields.into_iter().map(|(_, v)| v).collect());
+        let mut first_owned = first_fields;
+        enforce_write_scopes_with_resolved(&scope_pairs, Self::TABLE, &mut first_owned)?;
+        rows.push(first_owned.into_iter().map(|(_, v)| v).collect());
         for rec in &records[1..] {
-            rows.push(rec.insert_fields().into_iter().map(|(_, v)| v).collect());
+            let mut rec_fields = rec.insert_fields();
+            enforce_write_scopes_with_resolved(&scope_pairs, Self::TABLE, &mut rec_fields)?;
+            rows.push(rec_fields.into_iter().map(|(_, v)| v).collect());
         }
         QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
             .insert_many(&cols, &rows)
@@ -350,6 +458,7 @@ pub trait Record: Sized + Send + Sync {
 
     async fn update<E: DbExec>(&self, exec: &E) -> Result<u64> {
         let mut pairs: Vec<(&str, Value)> = self.update_fields().into_iter().collect();
+        enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
         if let Some(col) = Self::UPDATED_AT_COL {
             let now = chrono::Utc::now().to_rfc3339();
             if let Some(slot) = pairs.iter_mut().find(|(c, _)| *c == col) {
@@ -360,6 +469,7 @@ pub trait Record: Sized + Send + Sync {
         }
         let mut qb = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
             .where_eq(Self::PK, self.pk_value());
+        qb = bind_scopes_to_qb(exec, qb, Self::SCOPE_COLS, Self::TABLE, false);
         if let (Some(vcol), Some(cur_ver)) = (Self::VERSION_COL, self.version_value()) {
             pairs.push((vcol, (cur_ver + 1).into_param()));
             qb = qb.where_eq(vcol, cur_ver);
@@ -386,6 +496,7 @@ pub trait Record: Sized + Send + Sync {
         self.before_delete(exec).await?;
         let qb = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
             .where_eq(Self::PK, self.pk_value());
+        let qb = bind_scopes_to_qb(exec, qb, Self::SCOPE_COLS, Self::TABLE, false);
         if let Some(col) = Self::SOFT_DELETE_COL {
             qb.soft_delete(col).await
         } else {
@@ -395,8 +506,9 @@ pub trait Record: Sized + Send + Sync {
 
     async fn force_delete<E: DbExec>(&self, exec: &E) -> Result<u64> {
         self.before_delete(exec).await?;
-        QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
-            .where_eq(Self::PK, self.pk_value())
+        let qb = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+            .where_eq(Self::PK, self.pk_value());
+        bind_scopes_to_qb(exec, qb, Self::SCOPE_COLS, Self::TABLE, false)
             .delete()
             .await
     }
@@ -405,8 +517,9 @@ pub trait Record: Sized + Send + Sync {
         let Some(col) = Self::SOFT_DELETE_COL else {
             return Ok(0);
         };
-        QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
-            .where_eq(Self::PK, self.pk_value())
+        let qb = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+            .where_eq(Self::PK, self.pk_value());
+        bind_scopes_to_qb(exec, qb, Self::SCOPE_COLS, Self::TABLE, false)
             .restore(col)
             .await
     }
@@ -557,6 +670,7 @@ where
         .select(&[&target_star, &owner_alias])
         .join(pivot_table, &target_pk, &pivot_target)
         .where_in(&pivot_self, unique);
+    qb = bind_scopes_to_qb(exec, qb, T::SCOPE_COLS, T::TABLE, true);
     if let Some(sd_col) = T::SOFT_DELETE_COL {
         qb = qb.with_global_scope_null(&format!("{}.{sd_col}", T::TABLE));
     }
@@ -608,7 +722,105 @@ where
     Ok(map)
 }
 
+fn parse_scope_param(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if let Ok(n) = trimmed.parse::<i64>() {
+        n.into_param()
+    } else {
+        trimmed.to_string().into_param()
+    }
+}
+
+fn resolve_scope_pairs<E: DbExec>(
+    exec: &E,
+    scope_cols: &[(&'static str, &'static str)],
+    table: &str,
+) -> Result<Vec<(&'static str, Value)>> {
+    if scope_cols.is_empty() {
+        return Ok(Vec::new());
+    }
+    let active = exec.active_scopes();
+    let mut resolved = Vec::with_capacity(scope_cols.len());
+    for &(scope_name, col_name) in scope_cols {
+        let Some((_, val)) = active.iter().find(|(k, _)| k == scope_name) else {
+            tracing::warn!(
+                scope = %scope_name,
+                table = %table,
+                "Missing required scope for `{table}` — use `ScopedDb`/`ScopedTx` or explicit `unscoped_query`"
+            );
+            return Err(SyathirError::Forbidden);
+        };
+        if val.trim().is_empty() {
+            tracing::warn!(scope = %scope_name, table = %table, "Empty scope value");
+            return Err(SyathirError::Forbidden);
+        }
+        resolved.push((col_name, parse_scope_param(val)));
+    }
+    Ok(resolved)
+}
+
+fn bind_scopes_to_qb<'a, E: DbExec>(
+    exec: &E,
+    mut qb: QueryBuilder<'a>,
+    scope_cols: &[(&'static str, &'static str)],
+    table: &str,
+    qualify_table: bool,
+) -> QueryBuilder<'a> {
+    match resolve_scope_pairs(exec, scope_cols, table) {
+        Ok(pairs) => {
+            for (col, val) in pairs {
+                let target_col = if qualify_table {
+                    format!("{table}.{col}")
+                } else {
+                    col.to_string()
+                };
+                qb = qb.with_global_scope(crate::query_builder::GlobalScope::eq(target_col, val));
+            }
+            qb
+        }
+        Err(err) => qb.with_scope_error(err.to_string()),
+    }
+}
+
+fn is_empty_scope_placeholder(v: &Value) -> bool {
+    matches!(v, Value::BigInt(Some(0)) | Value::BigInt(None) | Value::Int(Some(0)) | Value::Int(None))
+        || matches!(v, Value::String(Some(s)) if s.is_empty())
+        || matches!(v, Value::String(None))
+}
+
+fn enforce_write_scopes_with_resolved(
+    resolved: &[(&'static str, Value)],
+    table: &str,
+    pairs: &mut Vec<(&str, Value)>,
+) -> Result<()> {
+    for &(col_name, ref expected_val) in resolved {
+        if let Some(slot) = pairs.iter_mut().find(|(c, _)| *c == col_name) {
+            if is_empty_scope_placeholder(&slot.1) {
+                slot.1 = expected_val.clone();
+            } else if &slot.1 != expected_val {
+                tracing::warn!(table = %table, col = %col_name, "Cross-scope write rejected");
+                return Err(SyathirError::Forbidden);
+            }
+        } else {
+            pairs.push((col_name, expected_val.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn enforce_write_scopes_dyn<E: DbExec>(
+    exec: &E,
+    scope_cols: &[(&'static str, &'static str)],
+    table: &str,
+    pairs: &mut Vec<(&str, Value)>,
+) -> Result<()> {
+    let resolved = resolve_scope_pairs(exec, scope_cols, table)?;
+    enforce_write_scopes_with_resolved(&resolved, table, pairs)
+}
+
+mod column;
 pub mod eager;
 mod model_query;
+pub use column::{Column, CompatibleParam};
 pub use eager::{resolve_eager_relations, EagerSchema, RelationKind, RelationSpec};
 pub use model_query::ModelQuery;

@@ -1,86 +1,16 @@
-use super::super::ir::{Enum, Field, Model, ResolvedType, Schema};
+use super::super::ir::{Enum, Model, ResolvedType};
 use super::sql::to_snake_plural;
+use super::{field_to_ts_type, is_editable_field, resolve_pk_name, to_title};
 
-fn to_title(s: &str) -> String {
-    let mut words = Vec::new();
-    for part in s.split('_') {
-        let mut chars = part.chars();
-        if let Some(first) = chars.next() {
-            let capitalized = first.to_uppercase().collect::<String>() + chars.as_str();
-            words.push(capitalized);
-        }
-    }
-    words.join(" ")
-}
-
-fn is_editable_field(f: &Field) -> bool {
-    !f.is_primary
-        && f.name != "created_at"
-        && f.name != "updated_at"
-        && f.name != "deleted_at"
-        && f.scope.is_none()
-        && f.name != "tenant_id"
-        && f.name != "location_id"
-}
-
-fn field_to_ts_type(field: &Field) -> String {
-    let base = match &field.field_type {
-        ResolvedType::Id
-        | ResolvedType::Int
-        | ResolvedType::BigInt
-        | ResolvedType::Decimal(_)
-        | ResolvedType::Double => "number".to_string(),
-        ResolvedType::String(_)
-        | ResolvedType::Text
-        | ResolvedType::DateTime
-        | ResolvedType::Uuid => "string".to_string(),
-        ResolvedType::Boolean => "boolean".to_string(),
-        ResolvedType::Json => "Record<string, unknown>".to_string(),
-        ResolvedType::Bytes => "number[]".to_string(),
-        ResolvedType::Enum { variants, .. } => {
-            if variants.is_empty() {
-                "string".to_string()
-            } else {
-                variants
-                    .iter()
-                    .map(|v| format!("'{v}'"))
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            }
-        }
-    };
-    if field.optional {
-        format!("{base} | null")
-    } else {
-        base
-    }
-}
-
-#[allow(dead_code)]
-pub fn generate_pages(ir: &Schema) -> Vec<(String, String)> {
-    let mut pages = Vec::new();
-    for model in &ir.models {
-        let name = &model.name;
-        pages.push((
-            format!("resources/js/Pages/{name}/Index.tsx"),
-            generate_react_index(model),
-        ));
-        pages.push((
-            format!("resources/js/Pages/{name}/Show.tsx"),
-            generate_react_show(model),
-        ));
-        pages.push((
-            format!("resources/js/Pages/{name}/Form.tsx"),
-            generate_react_form(model, &ir.enums),
-        ));
-    }
-    pages
+fn resolve_react_pk_name(model: &Model) -> String {
+    resolve_pk_name(model)
 }
 
 pub fn generate_react_index(model: &Model) -> String {
     let name = &model.name;
     let plural = to_snake_plural(name);
     let title_plural = to_title(&plural);
+    let pk_name = resolve_react_pk_name(model);
 
     let mut headers = Vec::new();
     let mut cells = Vec::new();
@@ -88,7 +18,7 @@ pub fn generate_react_index(model: &Model) -> String {
 
     for f in &model.fields {
         let opt = if f.optional { "?" } else { "" };
-        interface_fields.push(format!("  {}{}: {};", f.name, opt, field_to_ts_type(f)));
+        interface_fields.push(format!("  {}{}: {};", f.name, opt, field_to_ts_type(f, false)));
 
         if f.name == "deleted_at" || f.scope.is_some() {
             continue;
@@ -170,14 +100,14 @@ export default function Index({{ {plural}, items = [], search = '' }}: IndexProp
           </thead>
           <tbody className="bg-white divide-y divide-gray-200">
             {{rows.map((item) => (
-              <tr key={{String(item.id)}}>
+              <tr key={{String(item.{pk_name})}}>
 {cells}
                 <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
-                  <Link href={{`/{plural}/${{item.id}}`}} className="text-indigo-600 hover:text-indigo-900">View</Link>
-                  <Link href={{`/{plural}/${{item.id}}/edit`}} className="text-amber-600 hover:text-amber-900">Edit</Link>
+                  <Link href={{`/{plural}/${{item.{pk_name}}}`}} className="text-indigo-600 hover:text-indigo-900">View</Link>
+                  <Link href={{`/{plural}/${{item.{pk_name}}}/edit`}} className="text-amber-600 hover:text-amber-900">Edit</Link>
                   <button
                     type="button"
-                    onClick={{() => handleDelete(item.id)}}
+                    onClick={{() => handleDelete(item.{pk_name})}}
                     className="text-red-600 hover:text-red-900"
                   >
                     Delete
@@ -195,6 +125,7 @@ export default function Index({{ {plural}, items = [], search = '' }}: IndexProp
         name = name,
         plural = plural,
         title_plural = title_plural,
+        pk_name = pk_name,
         interface_fields = interface_fields.join("\n"),
         headers = headers.join("\n"),
         cells = cells.join("\n"),
@@ -209,7 +140,7 @@ pub fn generate_react_show(model: &Model) -> String {
     let mut interface_fields = Vec::new();
     for f in &model.fields {
         let opt = if f.optional { "?" } else { "" };
-        interface_fields.push(format!("  {}{}: {};", f.name, opt, field_to_ts_type(f)));
+        interface_fields.push(format!("  {}{}: {};", f.name, opt, field_to_ts_type(f, false)));
 
         if f.name == "deleted_at" || f.scope.is_some() {
             continue;
@@ -263,6 +194,7 @@ export default function Show({{ item }}: ShowProps) {{
 pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
     let name = &model.name;
     let plural = to_snake_plural(name);
+    let pk_name = resolve_react_pk_name(model);
 
     let mut form_inits = Vec::new();
     let mut inputs = Vec::new();
@@ -270,7 +202,7 @@ pub fn generate_react_form(model: &Model, enums: &[Enum]) -> String {
 
     for f in &model.fields {
         let opt = if f.optional { "?" } else { "" };
-        interface_fields.push(format!("  {}{}: {};", f.name, opt, field_to_ts_type(f)));
+        interface_fields.push(format!("  {}{}: {};", f.name, opt, field_to_ts_type(f, false)));
 
         if !is_editable_field(f) {
             continue;
@@ -426,8 +358,8 @@ export default function Form({{ item = null }}: FormProps) {{
 
   const handleSubmit = (e: React.FormEvent) => {{
     e.preventDefault();
-    if (item?.id) {{
-      put(`/{plural}/${{item.id}}`);
+    if (item?.{pk_name}) {{
+      put(`/{plural}/${{item.{pk_name}}}`);
     }} else {{
       post('/{plural}');
     }}
@@ -435,7 +367,7 @@ export default function Form({{ item = null }}: FormProps) {{
 
   return (
     <div className="max-w-3xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
-      <h1 className="text-2xl font-bold text-gray-900 mb-6">{{item?.id ? 'Edit' : 'Create'}} {name}</h1>
+      <h1 className="text-2xl font-bold text-gray-900 mb-6">{{item?.{pk_name} ? 'Edit' : 'Create'}} {name}</h1>
       <form onSubmit={{handleSubmit}} className="space-y-6 bg-white shadow sm:rounded-lg p-6">
 {inputs}
         <div className="flex justify-end gap-3">
@@ -460,6 +392,7 @@ export default function Form({{ item = null }}: FormProps) {{
 "#,
         name = name,
         plural = plural,
+        pk_name = pk_name,
         interface_fields = interface_fields.join("\n"),
         form_inits = form_inits.join("\n"),
         inputs = inputs.join("\n"),
@@ -490,18 +423,15 @@ mod tests {
         let ast = parser::parse_str(src).unwrap();
         let ir = validate::validate_schema(&ast).unwrap();
 
-        let pages = generate_pages(&ir);
-        assert_eq!(pages.len(), 3);
-        assert!(pages.iter().any(|(p, _)| p.ends_with("Index.tsx")));
-        assert!(pages.iter().any(|(p, _)| p.ends_with("Show.tsx")));
-        assert!(pages.iter().any(|(p, _)| p.ends_with("Form.tsx")));
-
-        let (_, index_tsx) = pages.iter().find(|(p, _)| p.ends_with("Index.tsx")).unwrap();
+        let model = &ir.models[0];
+        let index_tsx = generate_react_index(model);
+        let show_tsx = generate_react_show(model);
+        let form_tsx = generate_react_form(model, &ir.enums);
         assert!(index_tsx.contains("@inertiajs/react"));
         assert!(index_tsx.contains("export interface Order"));
         assert!(index_tsx.contains("orders?: Order[]"));
+        assert!(show_tsx.contains("Order Details"));
 
-        let (_, form_tsx) = pages.iter().find(|(p, _)| p.ends_with("Form.tsx")).unwrap();
         assert!(form_tsx.contains("useForm("));
         assert!(form_tsx.contains("<select"));
         assert!(form_tsx.contains("<option value=\"Pending\">Pending</option>"));

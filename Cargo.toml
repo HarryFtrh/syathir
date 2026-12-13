@@ -43,8 +43,8 @@ all = "warn"
 [workspace.dependencies]
 syathir = { version = "2.5.0", path = "crates/syathir" }
 syathir-core = { version = "2.5.0", path = "crates/syathir-core" }
-syathir-http = { version = "2.5.0", path = "crates/syathir-http" }
-syathir-orm = { version = "2.5.0", path = "crates/syathir-orm" }
+syathir-http = { version = "2.5.0", path = "crates/syathir-http", default-features = false }
+syathir-orm = { version = "2.5.0", path = "crates/syathir-orm", default-features = false }
 syathir-auth = { version = "2.5.0", path = "crates/syathir-auth" }
 syathir-services = { version = "2.5.0", path = "crates/syathir-services", default-features = false }
 syathir-macros = { version = "2.5.0", path = "crates/syathir-macros" }

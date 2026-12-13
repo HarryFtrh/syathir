@@ -22,10 +22,10 @@ pub struct MaintenancePayload {
 
 #[derive(Clone, Debug)]
 pub struct MaintenanceConfig {
-
     pub down_file: PathBuf,
-
     pub bypass_cookie_name: String,
+    pub bypass_headers: Vec<String>,
+    pub bypass_paths: Vec<String>,
 }
 
 impl Default for MaintenanceConfig {
@@ -33,16 +33,43 @@ impl Default for MaintenanceConfig {
         Self {
             down_file: PathBuf::from("storage/down.json"),
             bypass_cookie_name: "syathir_maintenance_bypass".to_string(),
+            bypass_headers: vec!["Syathir-Bypass".to_string(), "X-Syathir-Bypass".to_string()],
+            bypass_paths: vec![
+                "/health".to_string(),
+                "/healthz".to_string(),
+                "/live".to_string(),
+                "/health/live".to_string(),
+                "/ready".to_string(),
+                "/readyz".to_string(),
+                "/health/ready".to_string(),
+            ],
         }
     }
 }
 
 impl MaintenanceConfig {
+    pub fn from_env() -> Self {
+        let mut cfg = Self::default();
+        if let Ok(p) = std::env::var("MAINTENANCE_DOWN_FILE") {
+            let trimmed = p.trim();
+            if !trimmed.is_empty() {
+                cfg.down_file = PathBuf::from(trimmed);
+                return cfg;
+            }
+        }
+        if let Ok(root) = std::env::var("STORAGE_ROOT") {
+            let trimmed = root.trim();
+            if !trimmed.is_empty() {
+                cfg.down_file = PathBuf::from(trimmed).join("down.json");
+            }
+        }
+        cfg
+    }
 
     pub fn new(down_file: impl Into<PathBuf>) -> Self {
         Self {
             down_file: down_file.into(),
-            bypass_cookie_name: "syathir_maintenance_bypass".to_string(),
+            ..Self::default()
         }
     }
 
@@ -50,26 +77,33 @@ impl MaintenanceConfig {
         self.bypass_cookie_name = name.into();
         self
     }
-}
 
-fn ct_eq(a: &str, b: &str) -> bool {
-    let a = a.as_bytes();
-    let b = b.as_bytes();
-    if a.len() != b.len() {
-        return false;
+    pub fn with_bypass_headers<I, S>(mut self, headers: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.bypass_headers = headers.into_iter().map(Into::into).collect();
+        self
     }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+
+    pub fn with_bypass_paths<I, S>(mut self, paths: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.bypass_paths = paths.into_iter().map(Into::into).collect();
+        self
     }
-    diff == 0
 }
 
 fn cookie_matches_secret(cookie_header: &str, cookie_name: &str, secret: &str) -> bool {
     for part in cookie_header.split(';') {
         let part = part.trim();
         if let Some((name, val)) = part.split_once('=') {
-            if name.trim() == cookie_name && ct_eq(val.trim(), secret) {
+            if name.trim() == cookie_name
+                && syathir_core::proxy::constant_time_eq_bytes(val.trim().as_bytes(), secret.as_bytes())
+            {
                 return true;
             }
         }
@@ -83,7 +117,8 @@ pub async fn maintenance_middleware(
     next: Next,
 ) -> Response {
 
-    if matches!(req.uri().path(), "/healthz" | "/health/live") {
+    let path = req.uri().path();
+    if config.bypass_paths.iter().any(|p| p == path) {
         return next.run(req).await;
     }
 
@@ -101,7 +136,10 @@ pub async fn maintenance_middleware(
             if !secret.is_empty() {
 
                 let current_path = req.uri().path().trim_start_matches('/');
-                if ct_eq(current_path, secret) {
+                if syathir_core::proxy::constant_time_eq_bytes(
+                    current_path.as_bytes(),
+                    secret.as_bytes(),
+                ) {
                     let secure_attr = if syathir_core::is_production() {
                         "; Secure"
                     } else {
@@ -125,13 +163,16 @@ pub async fn maintenance_middleware(
                     }
                 }
 
-                if let Some(hdr_val) = req
-                    .headers()
-                    .get("Syathir-Bypass")
-                    .or_else(|| req.headers().get("X-Syathir-Bypass"))
+                if let Some(hdr_val) = config
+                    .bypass_headers
+                    .iter()
+                    .find_map(|hdr| req.headers().get(hdr.as_str()))
                     .and_then(|v| v.to_str().ok())
                 {
-                    if ct_eq(hdr_val, secret) {
+                    if syathir_core::proxy::constant_time_eq_bytes(
+                        hdr_val.as_bytes(),
+                        secret.as_bytes(),
+                    ) {
                         return next.run(req).await;
                     }
                 }
@@ -168,12 +209,7 @@ pub async fn maintenance_middleware(
                 .unwrap_or_else(|_| (StatusCode::SERVICE_UNAVAILABLE, "Under Maintenance").into_response())
         } else {
             builder = builder.header(header::CONTENT_TYPE, "text/html; charset=utf-8");
-            let safe_msg = msg
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-                .replace('\'', "&#39;");
+            let safe_msg = crate::security::escape_html(msg);
             let html = format!(
                 r#"<!DOCTYPE html>
 <html lang="en">

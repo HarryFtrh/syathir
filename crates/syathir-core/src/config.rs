@@ -1,6 +1,5 @@
 use std::env;
 use std::net::SocketAddr;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -28,9 +27,28 @@ impl Env {
         }
     }
 
+    pub fn from_env() -> Self {
+        match env::var("APP_ENV") {
+            Ok(v) => Self::parse(&v),
+            Err(_) => Self::Local,
+        }
+    }
+
     pub fn is_production(self) -> bool {
         matches!(self, Self::Production)
     }
+}
+
+pub const DEFAULT_PROBLEM_BASE_URI: &str = "https://syathir.dev/problems";
+
+pub const DEFAULT_SQL_TRACE_MAX_ENTRIES: usize = 100;
+pub const MIN_SQL_TRACE_MAX_ENTRIES: usize = 10;
+pub const MAX_SQL_TRACE_MAX_ENTRIES: usize = 5000;
+
+pub fn sql_trace_max_entries() -> usize {
+    env_parse("SQL_TRACE_MAX_ENTRIES", DEFAULT_SQL_TRACE_MAX_ENTRIES)
+        .unwrap_or(DEFAULT_SQL_TRACE_MAX_ENTRIES)
+        .clamp(MIN_SQL_TRACE_MAX_ENTRIES, MAX_SQL_TRACE_MAX_ENTRIES)
 }
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
@@ -77,7 +95,7 @@ pub const DEFAULT_REFERRER_POLICY: &str = "strict-origin-when-cross-origin";
 
 pub const DEFAULT_FRAME_OPTIONS: &str = "SAMEORIGIN";
 
-pub const DEFAULT_REMEMBER_ME_MAX_AGE_SECS: u64 = 30 * 86_400;
+pub const DEFAULT_REMEMBER_ME_MAX_AGE_SECS: u64 = DEFAULT_TOKEN_TTL_SECS;
 
 pub const DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS: u64 = 3_600;
 
@@ -86,6 +104,8 @@ pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 = 86_400;
 pub const DEFAULT_RATE_LIMIT_MAX: u32 = 60;
 
 pub const DEFAULT_RATE_LIMIT_WINDOW_SECS: u64 = 60;
+
+pub const DEFAULT_RATE_LIMIT_KEY_BY: &str = "identity";
 
 pub const DEFAULT_RATE_LIMIT_FALLBACK_KEY: &str = "unknown_client";
 
@@ -149,35 +169,6 @@ pub const DEFAULT_MEILISEARCH_HOST: &str = "http://localhost:7700";
 
 pub const DEFAULT_ELASTICSEARCH_URL: &str = "http://localhost:9200";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Config {
-    pub app_name: String,
-    pub env: Env,
-    pub debug: bool,
-    pub host: String,
-    pub port: u16,
-    pub log_level: String,
-    pub database_url: Option<String>,
-    pub trusted_proxies: Vec<String>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            app_name: env_or("APP_NAME", DEFAULT_APP_NAME),
-            env: Env::Local,
-            debug: true,
-            host: env_or("APP_HOST", DEFAULT_HOST),
-            port: env_parse("APP_PORT", DEFAULT_PORT).unwrap_or(DEFAULT_PORT),
-            log_level: env_or("LOG_LEVEL", DEFAULT_LOG_LEVEL),
-            database_url: env::var("DATABASE_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty()),
-            trusted_proxies: parse_trusted_proxies_from_env(),
-        }
-    }
-}
-
 pub fn parse_trusted_proxies_from_env() -> Vec<String> {
     if let Ok(raw) = env::var("TRUSTED_PROXIES").or_else(|_| env::var("APP_TRUSTED_PROXIES")) {
         let list: Vec<String> = raw
@@ -190,70 +181,6 @@ pub fn parse_trusted_proxies_from_env() -> Vec<String> {
         }
     }
     crate::proxy::default_trusted_proxies()
-}
-
-impl Config {
-
-    pub fn from_env() -> Result<Self> {
-        let _ = dotenvy::dotenv();
-        Self::from_process_env()
-    }
-
-    pub fn from_env_file(path: impl AsRef<Path>) -> Result<Self> {
-        dotenvy::from_path(path.as_ref()).map_err(|e| SyathirError::Config(e.to_string()))?;
-        Self::from_process_env()
-    }
-
-    fn from_process_env() -> Result<Self> {
-        let app_name = env_or("APP_NAME", DEFAULT_APP_NAME);
-        let env_type = env::var("APP_ENV")
-            .map(|v| Env::parse(&v))
-            .unwrap_or(Env::Local);
-        let raw_debug = env::var("APP_DEBUG")
-            .map(|v| parse_bool(&v))
-            .unwrap_or(true);
-        let debug = if env_type.is_production() {
-            false
-        } else {
-            raw_debug
-        };
-        let host = env_or("APP_HOST", DEFAULT_HOST);
-        let port = match env::var("APP_PORT") {
-            Ok(v) => v
-                .parse()
-                .map_err(|_| SyathirError::Config(format!("invalid APP_PORT: {v}")))?,
-            Err(_) => DEFAULT_PORT,
-        };
-        let log_level = env_or("LOG_LEVEL", DEFAULT_LOG_LEVEL);
-        let database_url = env::var("DATABASE_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty());
-        let trusted_proxies = parse_trusted_proxies_from_env();
-
-        Ok(Config {
-            app_name,
-            env: env_type,
-            debug,
-            host,
-            port,
-            log_level,
-            database_url,
-            trusted_proxies,
-        })
-    }
-
-    pub fn try_listen_addr(&self) -> Result<SocketAddr> {
-        let ip: std::net::IpAddr = self
-            .host
-            .parse()
-            .map_err(|e| SyathirError::Config(format!("Invalid APP_HOST `{}`: {e}", self.host)))?;
-        Ok(SocketAddr::from((ip, self.port)))
-    }
-
-    pub fn listen_addr(&self) -> SocketAddr {
-        self.try_listen_addr()
-            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], self.port)))
-    }
 }
 
 fn parse_bool(v: &str) -> bool {
@@ -296,6 +223,32 @@ pub fn env_bool(key: &str, default: bool) -> bool {
     }
 }
 
+/// Resolve `APP_KEY` from the environment, failing closed in production if missing or blank,
+/// or calling `dev_fallback` in non-production environments.
+pub fn resolve_app_secret_with<F>(purpose: &str, dev_fallback: F) -> Result<String>
+where
+    F: FnOnce() -> String,
+{
+    if let Ok(key) = env::var("APP_KEY") {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    if crate::is_production() {
+        return Err(SyathirError::Config(format!(
+            "APP_KEY must be set in production for {purpose}"
+        )));
+    }
+    Ok(dev_fallback())
+}
+
+/// Resolve `APP_KEY` from the environment, failing closed in production if missing or blank,
+/// or returning `dev_fallback` in non-production environments.
+pub fn resolve_app_secret(purpose: &str, dev_fallback: &str) -> Result<String> {
+    resolve_app_secret_with(purpose, || dev_fallback.to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub name: String,
@@ -307,12 +260,43 @@ pub struct ServerConfig {
     pub trusted_proxies: Vec<String>,
 }
 
+impl ServerConfig {
+    pub fn try_listen_addr(&self) -> Result<SocketAddr> {
+        let ip: std::net::IpAddr = self
+            .host
+            .parse()
+            .map_err(|e| SyathirError::Config(format!("Invalid APP_HOST `{}`: {e}", self.host)))?;
+        Ok(SocketAddr::from((ip, self.port)))
+    }
+
+    pub fn listen_addr(&self) -> SocketAddr {
+        let fallback_ip = DEFAULT_HOST
+            .parse::<std::net::IpAddr>()
+            .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        self.try_listen_addr()
+            .unwrap_or_else(|_| SocketAddr::from((fallback_ip, self.port)))
+    }
+
+    pub fn is_debug(&self) -> bool {
+        self.debug && !self.env.is_production()
+    }
+}
+
+fn resolve_server_debug(env_type: Env) -> bool {
+    if env_type.is_production() {
+        false
+    } else {
+        env_bool("APP_DEBUG", true)
+    }
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
+        let env = Env::from_env();
         Self {
             name: env_or("APP_NAME", DEFAULT_APP_NAME),
-            env: Env::Local,
-            debug: true,
+            env,
+            debug: resolve_server_debug(env),
             host: env_or("APP_HOST", DEFAULT_HOST),
             port: env_parse("APP_PORT", DEFAULT_PORT).unwrap_or(DEFAULT_PORT),
             log_level: env_or("LOG_LEVEL", DEFAULT_LOG_LEVEL),
@@ -321,6 +305,9 @@ impl Default for ServerConfig {
     }
 }
 
+pub const DEFAULT_SQLITE_BUSY_TIMEOUT_SECS: u64 = 5;
+pub const DEFAULT_SQLITE_JOURNAL_MODE: &str = "wal";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatabaseConfig {
     pub url: Option<String>,
@@ -328,7 +315,13 @@ pub struct DatabaseConfig {
     pub max_connections: u32,
     pub min_connections: u32,
     pub connect_timeout_secs: u64,
+    pub idle_timeout_secs: u64,
+    pub max_lifetime_secs: u64,
     pub sqlx_logging: bool,
+    pub sqlite_foreign_keys: bool,
+    pub sqlite_busy_timeout_secs: u64,
+    pub sqlite_journal_mode: String,
+    pub sqlite_filename: String,
 }
 
 fn resolve_replica_url_from_env() -> Option<String> {
@@ -351,13 +344,69 @@ impl Default for DatabaseConfig {
                 .unwrap_or(DEFAULT_DB_MIN_CONNECTIONS),
             connect_timeout_secs: env_parse("DB_CONNECT_TIMEOUT", DEFAULT_DB_CONNECT_TIMEOUT_SECS)
                 .unwrap_or(DEFAULT_DB_CONNECT_TIMEOUT_SECS),
+            idle_timeout_secs: env_parse("DB_IDLE_TIMEOUT_SECS", DEFAULT_DB_IDLE_TIMEOUT_SECS)
+                .unwrap_or(DEFAULT_DB_IDLE_TIMEOUT_SECS),
+            max_lifetime_secs: env_parse("DB_MAX_LIFETIME_SECS", DEFAULT_DB_MAX_LIFETIME_SECS)
+                .unwrap_or(DEFAULT_DB_MAX_LIFETIME_SECS),
             sqlx_logging: env_bool("DB_LOGGING", false),
+            sqlite_foreign_keys: env_bool("DB_SQLITE_FOREIGN_KEYS", true),
+            sqlite_busy_timeout_secs: env_parse(
+                "DB_SQLITE_BUSY_TIMEOUT_SECS",
+                DEFAULT_SQLITE_BUSY_TIMEOUT_SECS,
+            )
+            .unwrap_or(DEFAULT_SQLITE_BUSY_TIMEOUT_SECS),
+            sqlite_journal_mode: env_or("DB_SQLITE_JOURNAL_MODE", DEFAULT_SQLITE_JOURNAL_MODE),
+            sqlite_filename: env_or("SQLITE_FILENAME", DEFAULT_SQLITE_FILENAME),
         }
+    }
+}
+
+impl DatabaseConfig {
+    /// Resolve the SQLite database file path relative to `app_root` using [`Self::sqlite_filename`].
+    pub fn sqlite_file_path(&self, app_root: impl AsRef<std::path::Path>) -> std::path::PathBuf {
+        let filename = self.sqlite_filename.trim();
+        let name = if filename.is_empty() {
+            DEFAULT_SQLITE_FILENAME
+        } else {
+            filename
+        };
+        app_root.as_ref().join(DEFAULT_DATABASE_DIR).join(name)
     }
 }
 
 pub const DEFAULT_AUTH_COOKIE_PATH: &str = "/";
 pub const DEFAULT_AUTH_COOKIE_SAME_SITE: &str = "Lax";
+pub const DEFAULT_AUTH_MIN_PASSWORD_LENGTH: usize = 8;
+pub const DEFAULT_AUTH_MOUNT_PREFIX: &str = "/auth";
+pub const DEFAULT_AUTH_INTROSPECT_SCOPE: &str = "read write";
+
+pub const DEFAULT_INTROSPECT_ROLES: &[&str] = &["admin", "super_admin", "service", "introspect"];
+pub const DEFAULT_INTROSPECT_PERMISSIONS: &[&str] = &["auth.introspect", "*"];
+
+fn default_introspect_roles() -> Vec<String> {
+    DEFAULT_INTROSPECT_ROLES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+fn default_introspect_permissions() -> Vec<String> {
+    DEFAULT_INTROSPECT_PERMISSIONS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+fn parse_csv_env_or(key: &str, default_fn: fn() -> Vec<String>) -> Vec<String> {
+    match env::var(key) {
+        Ok(raw) => raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Err(_) => default_fn(),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthConfig {
@@ -369,6 +418,11 @@ pub struct AuthConfig {
     pub cookie_path: String,
     pub cookie_same_site: String,
     pub cookie_domain: Option<String>,
+    pub min_password_length: usize,
+    pub introspect_roles: Vec<String>,
+    pub introspect_permissions: Vec<String>,
+    pub introspect_scope: String,
+    pub mount_prefix: String,
 }
 
 impl Default for AuthConfig {
@@ -388,16 +442,26 @@ impl Default for AuthConfig {
             cookie_path: env_or("AUTH_COOKIE_PATH", DEFAULT_AUTH_COOKIE_PATH),
             cookie_same_site: env_or("AUTH_COOKIE_SAME_SITE", DEFAULT_AUTH_COOKIE_SAME_SITE),
             cookie_domain: env::var("AUTH_COOKIE_DOMAIN").ok().filter(|d| !d.trim().is_empty()),
+            min_password_length: env_parse("AUTH_MIN_PASSWORD_LENGTH", DEFAULT_AUTH_MIN_PASSWORD_LENGTH)
+                .unwrap_or(DEFAULT_AUTH_MIN_PASSWORD_LENGTH)
+                .max(1),
+            introspect_roles: parse_csv_env_or("AUTH_INTROSPECT_ROLES", default_introspect_roles),
+            introspect_permissions: parse_csv_env_or(
+                "AUTH_INTROSPECT_PERMISSIONS",
+                default_introspect_permissions,
+            ),
+            introspect_scope: env_or("AUTH_INTROSPECT_SCOPE", DEFAULT_AUTH_INTROSPECT_SCOPE),
+            mount_prefix: env_or("AUTH_MOUNT_PREFIX", DEFAULT_AUTH_MOUNT_PREFIX),
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueueConfig {
-
     pub driver: String,
-
     pub default_queue: String,
+    pub table_name: String,
+    pub prefix: String,
     pub max_retries: u32,
     pub base_backoff_ms: u64,
 }
@@ -427,6 +491,8 @@ impl Default for QueueConfig {
         Self {
             driver: resolve_queue_driver_from_env(),
             default_queue: resolve_queue_name_from_env(),
+            table_name: env_or("QUEUE_TABLE", DEFAULT_QUEUE_TABLE_NAME),
+            prefix: env_or("QUEUE_PREFIX", DEFAULT_QUEUE_PREFIX),
             max_retries: env_parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)
                 .unwrap_or(DEFAULT_QUEUE_MAX_RETRIES),
             base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", DEFAULT_QUEUE_BACKOFF_MS)
@@ -491,6 +557,12 @@ impl Default for CacheConfig {
 pub struct LimiterConfig {
     pub max: u32,
     pub window_secs: u64,
+    #[serde(default = "default_limiter_key_by")]
+    pub key_by: String,
+}
+
+fn default_limiter_key_by() -> String {
+    DEFAULT_RATE_LIMIT_KEY_BY.to_string()
 }
 
 fn resolve_limiter_max_from_env() -> Result<u32> {
@@ -509,12 +581,29 @@ fn resolve_limiter_window_from_env() -> Result<u64> {
     }
 }
 
+fn resolve_limiter_key_by_from_env() -> String {
+    if let Ok(v) = env::var("LIMITER_KEY") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(v) = env::var("RATE_LIMIT_KEY") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    default_limiter_key_by()
+}
+
 impl Default for LimiterConfig {
     fn default() -> Self {
         Self {
             max: resolve_limiter_max_from_env().unwrap_or(DEFAULT_RATE_LIMIT_MAX),
             window_secs: resolve_limiter_window_from_env()
                 .unwrap_or(DEFAULT_RATE_LIMIT_WINDOW_SECS),
+            key_by: resolve_limiter_key_by_from_env(),
         }
     }
 }
@@ -680,11 +769,42 @@ impl Default for SecurityConfig {
             frame_options: env_or("SECURITY_FRAME_OPTIONS", DEFAULT_FRAME_OPTIONS),
             referrer_policy: env_or("SECURITY_REFERRER_POLICY", DEFAULT_REFERRER_POLICY),
             permissions_policy: env_or("SECURITY_PERMISSIONS_POLICY", DEFAULT_PERMISSIONS_POLICY),
-            coop: std::env::var("SECURITY_COOP").ok().or_else(|| Some(DEFAULT_COOP.to_string())),
-            coep: std::env::var("SECURITY_COEP").ok(),
-            corp: std::env::var("SECURITY_CORP").ok().or_else(|| Some(DEFAULT_CORP.to_string())),
-            alt_svc: std::env::var("SECURITY_ALT_SVC").ok().or_else(|| Some(DEFAULT_ALT_SVC.to_string())),
+            coop: match std::env::var("SECURITY_COOP") {
+                Ok(v) => {
+                    let t = v.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                }
+                Err(_) => Some(DEFAULT_COOP.to_string()),
+            },
+            coep: std::env::var("SECURITY_COEP").ok().filter(|s| !s.trim().is_empty()),
+            corp: match std::env::var("SECURITY_CORP") {
+                Ok(v) => {
+                    let t = v.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                }
+                Err(_) => Some(DEFAULT_CORP.to_string()),
+            },
+            alt_svc: match std::env::var("SECURITY_ALT_SVC") {
+                Ok(v) => {
+                    let t = v.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                }
+                Err(_) => Some(DEFAULT_ALT_SVC.to_string()),
+            },
             csp: std::env::var("SECURITY_CSP").ok().filter(|s| !s.trim().is_empty()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationsConfig {
+    pub table_name: String,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            table_name: env_or("NOTIFICATIONS_TABLE", DEFAULT_NOTIFICATIONS_TABLE_NAME),
         }
     }
 }
@@ -703,9 +823,17 @@ pub struct AppConfig {
     pub cors: CorsConfig,
     pub search: SearchConfig,
     pub security: SecurityConfig,
+    pub notifications: NotificationsConfig,
 }
 
 impl AppConfig {
+    pub fn try_listen_addr(&self) -> Result<SocketAddr> {
+        self.server.try_listen_addr()
+    }
+
+    pub fn listen_addr(&self) -> SocketAddr {
+        self.server.listen_addr()
+    }
 
     pub fn from_env() -> Result<Self> {
         let _ = dotenvy::dotenv();
@@ -713,21 +841,12 @@ impl AppConfig {
     }
 
     pub fn from_process_env() -> Result<Self> {
-        let env_type = match env::var("APP_ENV") {
-            Ok(v) => Env::parse(&v),
-            Err(_) => Env::Local,
-        };
-
-        let is_prod = env_type.is_production();
+        let env_type = Env::from_env();
 
         let server = ServerConfig {
             name: env_or("APP_NAME", DEFAULT_APP_NAME),
             env: env_type,
-            debug: if is_prod {
-                false
-            } else {
-                env_bool("APP_DEBUG", true)
-            },
+            debug: resolve_server_debug(env_type),
             host: env_or("APP_HOST", DEFAULT_HOST),
             port: env_parse("APP_PORT", DEFAULT_PORT)?,
             log_level: env_or("LOG_LEVEL", DEFAULT_LOG_LEVEL),
@@ -742,7 +861,16 @@ impl AppConfig {
             max_connections: env_parse("DB_MAX_CONNECTIONS", DEFAULT_DB_MAX_CONNECTIONS)?,
             min_connections: env_parse("DB_MIN_CONNECTIONS", DEFAULT_DB_MIN_CONNECTIONS)?,
             connect_timeout_secs: env_parse("DB_CONNECT_TIMEOUT", DEFAULT_DB_CONNECT_TIMEOUT_SECS)?,
+            idle_timeout_secs: env_parse("DB_IDLE_TIMEOUT_SECS", DEFAULT_DB_IDLE_TIMEOUT_SECS)?,
+            max_lifetime_secs: env_parse("DB_MAX_LIFETIME_SECS", DEFAULT_DB_MAX_LIFETIME_SECS)?,
             sqlx_logging: env_bool("DB_LOGGING", false),
+            sqlite_foreign_keys: env_bool("DB_SQLITE_FOREIGN_KEYS", true),
+            sqlite_busy_timeout_secs: env_parse(
+                "DB_SQLITE_BUSY_TIMEOUT_SECS",
+                DEFAULT_SQLITE_BUSY_TIMEOUT_SECS,
+            )?,
+            sqlite_journal_mode: env_or("DB_SQLITE_JOURNAL_MODE", DEFAULT_SQLITE_JOURNAL_MODE),
+            sqlite_filename: env_or("SQLITE_FILENAME", DEFAULT_SQLITE_FILENAME),
         };
 
         let auth = AuthConfig {
@@ -762,11 +890,25 @@ impl AppConfig {
             cookie_domain: env::var("AUTH_COOKIE_DOMAIN")
                 .ok()
                 .filter(|d| !d.trim().is_empty()),
+            min_password_length: env_parse(
+                "AUTH_MIN_PASSWORD_LENGTH",
+                DEFAULT_AUTH_MIN_PASSWORD_LENGTH,
+            )?
+            .max(1),
+            introspect_roles: parse_csv_env_or("AUTH_INTROSPECT_ROLES", default_introspect_roles),
+            introspect_permissions: parse_csv_env_or(
+                "AUTH_INTROSPECT_PERMISSIONS",
+                default_introspect_permissions,
+            ),
+            introspect_scope: env_or("AUTH_INTROSPECT_SCOPE", DEFAULT_AUTH_INTROSPECT_SCOPE),
+            mount_prefix: env_or("AUTH_MOUNT_PREFIX", DEFAULT_AUTH_MOUNT_PREFIX),
         };
 
         let queue = QueueConfig {
             driver: resolve_queue_driver_from_env(),
             default_queue: resolve_queue_name_from_env(),
+            table_name: env_or("QUEUE_TABLE", DEFAULT_QUEUE_TABLE_NAME),
+            prefix: env_or("QUEUE_PREFIX", DEFAULT_QUEUE_PREFIX),
             max_retries: env_parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)?,
             base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", DEFAULT_QUEUE_BACKOFF_MS)?,
         };
@@ -791,10 +933,12 @@ impl AppConfig {
         let limiter = LimiterConfig {
             max: resolve_limiter_max_from_env()?,
             window_secs: resolve_limiter_window_from_env()?,
+            key_by: resolve_limiter_key_by_from_env(),
         };
         let i18n = I18nConfig::default();
         let cors = CorsConfig::from_env();
         let search = SearchConfig::default();
+        let notifications = NotificationsConfig::default();
         let security = SecurityConfig {
             body_limit_bytes: env_parse("APP_BODY_LIMIT_BYTES", DEFAULT_BODY_LIMIT_BYTES)?,
             hsts_max_age_secs: env_parse("SECURITY_HSTS_MAX_AGE", DEFAULT_HSTS_MAX_AGE_SECS)?,
@@ -814,43 +958,8 @@ impl AppConfig {
             cors,
             search,
             security,
+            notifications,
         })
-    }
-}
-
-impl From<AppConfig> for Config {
-    fn from(app: AppConfig) -> Self {
-        Self {
-            app_name: app.server.name,
-            env: app.server.env,
-            debug: app.server.debug,
-            host: app.server.host,
-            port: app.server.port,
-            log_level: app.server.log_level,
-            database_url: app.database.url,
-            trusted_proxies: app.server.trusted_proxies,
-        }
-    }
-}
-
-impl From<Config> for AppConfig {
-    fn from(cfg: Config) -> Self {
-        Self {
-            server: ServerConfig {
-                name: cfg.app_name,
-                env: cfg.env,
-                debug: cfg.debug,
-                host: cfg.host,
-                port: cfg.port,
-                log_level: cfg.log_level,
-                trusted_proxies: cfg.trusted_proxies,
-            },
-            database: DatabaseConfig {
-                url: cfg.database_url,
-                ..Default::default()
-            },
-            ..Default::default()
-        }
     }
 }
 
@@ -878,20 +987,8 @@ mod tests {
     }
 
     #[test]
-    fn test_config_roundtrip_conversion() {
-        let app = AppConfig::default();
-        let legacy: Config = app.clone().into();
-        assert_eq!(legacy.app_name, app.server.name);
-        assert_eq!(legacy.port, app.server.port);
-
-        let roundtrip: AppConfig = legacy.into();
-        assert_eq!(roundtrip.server.name, app.server.name);
-        assert_eq!(roundtrip.server.port, app.server.port);
-    }
-
-    #[test]
     fn test_try_listen_addr_fail_fast() {
-        let valid_cfg = Config {
+        let valid_cfg = ServerConfig {
             host: "192.168.1.100".to_string(),
             port: 8080,
             ..Default::default()
@@ -899,7 +996,7 @@ mod tests {
         let addr = valid_cfg.try_listen_addr().unwrap();
         assert_eq!(addr.to_string(), "192.168.1.100:8080");
 
-        let invalid_cfg = Config {
+        let invalid_cfg = ServerConfig {
             host: "invalid-ip-string".to_string(),
             port: 8080,
             ..Default::default()
@@ -908,5 +1005,22 @@ mod tests {
 
         let fallback = invalid_cfg.listen_addr();
         assert_eq!(fallback.to_string(), "127.0.0.1:8080");
+    }
+
+    #[test]
+    fn test_server_config_is_debug_respects_env() {
+        let local_debug = ServerConfig {
+            env: Env::Local,
+            debug: true,
+            ..Default::default()
+        };
+        assert!(local_debug.is_debug());
+
+        let prod_override = ServerConfig {
+            env: Env::Production,
+            debug: true,
+            ..Default::default()
+        };
+        assert!(!prod_override.is_debug());
     }
 }

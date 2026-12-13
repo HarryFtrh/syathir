@@ -616,6 +616,11 @@ impl SchemaStatement {
                 from,
                 to,
             } => {
+                if backend != DatabaseBackend::Postgres {
+                    return Err(SyathirError::Database(
+                        "CreateRangePartition is only supported on PostgreSQL".into(),
+                    ));
+                }
                 let p = validate_sql_ident(parent)?;
                 let part = validate_sql_ident(partition)?;
                 let f = from.replace('\'', "''");
@@ -625,17 +630,32 @@ impl SchemaStatement {
                 )])
             }
             SchemaOp::CreateMaterializedView { name, select_sql } => {
+                if backend != DatabaseBackend::Postgres {
+                    return Err(SyathirError::Database(
+                        "CreateMaterializedView is only supported on PostgreSQL".into(),
+                    ));
+                }
                 let v = validate_sql_ident(name)?;
                 Ok(vec![format!(
                     "CREATE MATERIALIZED VIEW IF NOT EXISTS {v} AS {select_sql}"
                 )])
             }
             SchemaOp::RefreshMaterializedView { name, concurrently } => {
+                if backend != DatabaseBackend::Postgres {
+                    return Err(SyathirError::Database(
+                        "RefreshMaterializedView is only supported on PostgreSQL".into(),
+                    ));
+                }
                 let v = validate_sql_ident(name)?;
                 let conc = if *concurrently { "CONCURRENTLY " } else { "" };
                 Ok(vec![format!("REFRESH MATERIALIZED VIEW {conc}{v}")])
             }
             SchemaOp::DropMaterializedView { name, if_exists } => {
+                if backend != DatabaseBackend::Postgres {
+                    return Err(SyathirError::Database(
+                        "DropMaterializedView is only supported on PostgreSQL".into(),
+                    ));
+                }
                 let v = validate_sql_ident(name)?;
                 let ie = if *if_exists { "IF EXISTS " } else { "" };
                 Ok(vec![format!("DROP MATERIALIZED VIEW {ie}{v}")])
@@ -682,8 +702,9 @@ impl SchemaStatement {
                     .map(|c| format!("coalesce({c}, '')"))
                     .collect::<Vec<_>>()
                     .join(" || ' ' || ");
+                let fts_lang = crate::query_builder::types::configured_fts_language();
                 Ok(Some(format!(
-                    "CREATE INDEX IF NOT EXISTS {idx_name} ON {table} USING gin(to_tsvector('simple', {expr}))"
+                    "CREATE INDEX IF NOT EXISTS {idx_name} ON {table} USING gin(to_tsvector('{fts_lang}', {expr}))"
                 )))
             }
             DatabaseBackend::MySql => Ok(Some(format!(
@@ -714,8 +735,6 @@ impl SchemaStatement {
 }
 
 pub struct Schema;
-
-pub type TableBuilder = Blueprint;
 
 impl Schema {
 
@@ -830,7 +849,7 @@ impl Schema {
                 vec![tbl.to_string().into()],
             ),
             DatabaseBackend::Postgres => (
-                "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1 LIMIT 1",
+                "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1 LIMIT 1",
                 vec![tbl.to_string().into()],
             ),
             DatabaseBackend::MySql => (
@@ -858,14 +877,28 @@ pub trait Migration: Send + Sync {
     async fn down(&self, db: &Db) -> Result<()>;
 }
 
-#[derive(Default)]
 pub struct RustMigrator {
     migrations: Vec<Box<dyn Migration>>,
+    table_name: String,
+}
+
+impl Default for RustMigrator {
+    fn default() -> Self {
+        Self {
+            migrations: Vec::new(),
+            table_name: "_syathir_migrations".to_string(),
+        }
+    }
 }
 
 impl RustMigrator {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_table(mut self, table: impl Into<String>) -> Self {
+        self.table_name = table.into();
+        self
     }
 
     #[allow(clippy::should_implement_trait)]
@@ -874,13 +907,20 @@ impl RustMigrator {
         self
     }
 
-    async fn ensure_tracking_table(db: &Db) -> Result<()> {
+    fn validated_table(&self) -> Result<String> {
+        Ok(validate_sql_ident(&self.table_name)?.to_string())
+    }
+
+    async fn ensure_tracking_table(&self, db: &Db) -> Result<()> {
+        let table = self.validated_table()?;
         let backend = db.conn.get_database_backend();
-        let sql = "CREATE TABLE IF NOT EXISTS _syathir_migrations (
-            name VARCHAR(255) PRIMARY KEY,
-            batch INTEGER NOT NULL,
-            applied_at VARCHAR(64) NOT NULL
-        )";
+        let sql = format!(
+            "CREATE TABLE IF NOT EXISTS {table} (
+                name VARCHAR(255) PRIMARY KEY,
+                batch INTEGER NOT NULL,
+                applied_at VARCHAR(64) NOT NULL
+            )"
+        );
         db.conn
             .execute(Statement::from_string(backend, sql))
             .await
@@ -889,13 +929,14 @@ impl RustMigrator {
     }
 
     pub async fn up(&self, db: &Db) -> Result<Vec<String>> {
-        Self::ensure_tracking_table(db).await?;
+        self.ensure_tracking_table(db).await?;
+        let table = self.validated_table()?;
         let backend = db.conn.get_database_backend();
         let rows = db
             .conn
             .query_all(Statement::from_string(
                 backend,
-                "SELECT name, batch FROM _syathir_migrations",
+                format!("SELECT name, batch FROM {table}"),
             ))
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
@@ -919,14 +960,14 @@ impl RustMigrator {
             }
             m.up(db).await?;
             let ins_sql = if backend == DatabaseBackend::Postgres {
-                "INSERT INTO _syathir_migrations (name, batch, applied_at) VALUES ($1, $2, $3)"
+                format!("INSERT INTO {table} (name, batch, applied_at) VALUES ($1, $2, $3)")
             } else {
-                "INSERT INTO _syathir_migrations (name, batch, applied_at) VALUES (?, ?, ?)"
+                format!("INSERT INTO {table} (name, batch, applied_at) VALUES (?, ?, ?)")
             };
             db.conn
                 .execute(Statement::from_sql_and_values(
                     backend,
-                    ins_sql,
+                    &ins_sql,
                     [
                         m.name().to_string().into(),
                         next_batch.into(),
@@ -941,7 +982,8 @@ impl RustMigrator {
     }
 
     pub async fn down(&self, db: &Db, steps: u32) -> Result<Vec<String>> {
-        Self::ensure_tracking_table(db).await?;
+        self.ensure_tracking_table(db).await?;
+        let table = self.validated_table()?;
         let backend = db.conn.get_database_backend();
         let mut rolled = Vec::new();
 
@@ -950,7 +992,7 @@ impl RustMigrator {
                 .conn
                 .query_one(Statement::from_string(
                     backend,
-                    "SELECT MAX(batch) AS max_batch FROM _syathir_migrations",
+                    format!("SELECT MAX(batch) AS max_batch FROM {table}"),
                 ))
                 .await
                 .map_err(|e| SyathirError::Database(e.to_string()))?;
@@ -959,15 +1001,15 @@ impl RustMigrator {
             };
 
             let sel_sql = if backend == DatabaseBackend::Postgres {
-                "SELECT name FROM _syathir_migrations WHERE batch = $1"
+                format!("SELECT name FROM {table} WHERE batch = $1")
             } else {
-                "SELECT name FROM _syathir_migrations WHERE batch = ?"
+                format!("SELECT name FROM {table} WHERE batch = ?")
             };
             let rows = db
                 .conn
                 .query_all(Statement::from_sql_and_values(
                     backend,
-                    sel_sql,
+                    &sel_sql,
                     [batch.into()],
                 ))
                 .await
@@ -981,14 +1023,14 @@ impl RustMigrator {
                 }
                 m.down(db).await?;
                 let del_sql = if backend == DatabaseBackend::Postgres {
-                    "DELETE FROM _syathir_migrations WHERE name = $1"
+                    format!("DELETE FROM {table} WHERE name = $1")
                 } else {
-                    "DELETE FROM _syathir_migrations WHERE name = ?"
+                    format!("DELETE FROM {table} WHERE name = ?")
                 };
                 db.conn
                     .execute(Statement::from_sql_and_values(
                         backend,
-                        del_sql,
+                        &del_sql,
                         [m.name().to_string().into()],
                     ))
                     .await

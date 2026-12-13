@@ -9,7 +9,7 @@ use syathir::auth::reset::{generate_reset_token_bound, verify_reset_token_bound}
 use syathir::auth::totp::Totp;
 use syathir::http::export::csv::CsvBuilder;
 use syathir::http::range::ByteRange;
-use syathir::http::security::LoginThrottle;
+use syathir::auth::{LoginThrottler, ThrottleConfig};
 use syathir::http::structured_fields::SfParser;
 use syathir::orm::{
     blind_index, decrypt_field, encrypt_field, CursorQuery, DatabaseBackend, Db, GlobalScope,
@@ -177,10 +177,10 @@ fn orm_schema_default_str_escapes_backslash_for_mysql() {
 
 #[test]
 fn auth_passkey_challenge_must_use_csprng_not_predictable_time() {
-    let c1 = PasskeyRegistrationChallenge::new("example.com", "Example", "u1", "alice");
-    let c2 = PasskeyRegistrationChallenge::new("example.com", "Example", "u1", "alice");
-    let a1 = PasskeyAuthenticationChallenge::new("example.com", &[]);
-    let a2 = PasskeyAuthenticationChallenge::new("example.com", &[]);
+    let c1 = PasskeyRegistrationChallenge::new("example.com", "Example", "u1", "alice").unwrap();
+    let c2 = PasskeyRegistrationChallenge::new("example.com", "Example", "u1", "alice").unwrap();
+    let a1 = PasskeyAuthenticationChallenge::new("example.com", &[]).unwrap();
+    let a2 = PasskeyAuthenticationChallenge::new("example.com", &[]).unwrap();
 
     fn tail(s: &str) -> &str {
         &s[s.len().saturating_sub(10)..]
@@ -329,18 +329,22 @@ fn http_structured_fields_rfc8941_duplicate_key_and_trailing_garbage() {
     );
 }
 
-#[test]
-fn http_login_throttle_is_throttled_must_not_insert_on_read() {
-    let throttle = LoginThrottle::new(5, Duration::from_secs(60));
+#[tokio::test]
+async fn auth_login_throttler_is_checked_without_mutating_state_on_read() {
+    let throttler = LoginThrottler::new(ThrottleConfig {
+        max_attempts: 5,
+        window: Duration::from_secs(60),
+        lockout: Duration::from_secs(60),
+    });
 
     for i in 0..500 {
-        assert!(!throttle.is_throttled(&format!("probe-{i}@evil.test")));
+        assert!(throttler.check(&format!("probe-{i}@evil.test")).await.is_ok());
     }
 
     for _ in 0..5 {
-        throttle.record_failure("victim@example.com");
+        throttler.record_failure("victim@example.com").await;
     }
-    assert!(throttle.is_throttled("victim@example.com"));
+    assert!(throttler.check("victim@example.com").await.is_err());
 }
 
 #[cfg(unix)]
@@ -450,4 +454,60 @@ fn storage_validate_relative_path_blocks_traversal_and_curdir() {
             res.ok()
         );
     }
+}
+
+#[tokio::test]
+async fn rate_limiter_must_not_be_bypassed_by_forged_bearer_tokens() {
+    use syathir::auth::{Auth, Credentials};
+    use syathir::limiter::Limiter;
+    use syathir::prelude::*;
+    use tower::ServiceExt;
+
+    let auth = Auth::memory_user("alice@example.com", "Alice", "secret123");
+    let (valid_token, _) = auth
+        .attempt(&Credentials {
+            email: "alice@example.com".into(),
+            password: "secret123".into(),
+        })
+        .await
+        .expect("login succeeds");
+
+    // Outer `with_auth` runs before inner `with_limiter`
+    let app = App::with_app_config(AppConfig::default())
+        .route("/ping", get(|| async { "pong" }))
+        .with_limiter(Limiter::new(2, Duration::from_secs(60)))
+        .with_auth(auth);
+
+    let router = app.into_router();
+
+    // Forged Bearer tokens must all collapse into `"anonymous"` and trigger 429 on the 3rd attempt
+    for (idx, expected) in [
+        (1, StatusCode::OK),
+        (2, StatusCode::OK),
+        (3, StatusCode::TOO_MANY_REQUESTS),
+    ] {
+        let req = Request::builder()
+            .uri("/ping")
+            .method("GET")
+            .header("authorization", format!("Bearer forged-token-{idx}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            router.clone().oneshot(req).await.unwrap().status(),
+            expected,
+            "forged token #{idx} should not bypass rate limit"
+        );
+    }
+
+    // Verified legitimate user keeps their own isolated `user:<id>` bucket
+    let req_valid = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("authorization", format!("Bearer {valid_token}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.oneshot(req_valid).await.unwrap().status(),
+        StatusCode::OK
+    );
 }

@@ -75,87 +75,91 @@ pub trait Driver: Send + Sync {
         let signature = compute_hmac_upload_signature(clean, expires, &secret);
         Ok(format!("/storage/upload/{clean}?expires={expires}&signature={signature}"))
     }
+
+    /// Copies an object from `from` to `to`.
+    async fn copy(&self, from: &str, to: &str) -> Result<()> {
+        let bytes = self.get(from).await?;
+        self.put(to, &bytes).await
+    }
+
+    /// Moves/renames an object from `from` to `to`.
+    async fn move_file(&self, from: &str, to: &str) -> Result<()> {
+        self.copy(from, to).await?;
+        self.delete(from).await
+    }
+
+    /// Lists stored object paths under `prefix` (empty string lists all).
+    async fn list(&self, _prefix: &str) -> Result<Vec<String>> {
+        Err(SyathirError::Internal(
+            "list() is not supported by this storage driver".into(),
+        ))
+    }
+}
+
+pub fn resolve_storage_ring() -> Result<syathir_core::DomainKeyRing> {
+    syathir_core::DomainKeyRing::resolve(
+        syathir_core::KeyDomain::Storage,
+        "syathir-dev-storage-secret",
+    )
 }
 
 pub fn resolve_storage_secret() -> Result<String> {
-    if let Ok(key) = std::env::var("APP_KEY") {
-        let trimmed = key.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
-        }
+    Ok(resolve_storage_ring()?.primary_hex())
+}
+
+fn compute_hmac_url_sig(purpose: &str, path: &str, expires: u64, secret: &str) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+
+    let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
+        Ok(m) => m,
+        Err(_) => return String::new(),
+    };
+    mac.update(format!("{purpose}:{path}:{expires}").as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+fn verify_hmac_url_sig(
+    purpose: &str,
+    path: &str,
+    expires: u64,
+    signature: &str,
+    secret: &str,
+) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if now > expires {
+        return false;
     }
-    if syathir_core::is_production() {
-        return Err(SyathirError::Config(
-            "APP_KEY must be set in production for signed storage URLs and EncryptedDisk".into(),
-        ));
-    }
-    Ok("syathir-dev-storage-secret".to_string())
+    use hmac::{Hmac, Mac};
+    let Ok(sig_bytes) = hex::decode(signature) else {
+        return false;
+    };
+    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else {
+        return false;
+    };
+    mac.update(format!("{purpose}:{path}:{expires}").as_bytes());
+
+    mac.verify_slice(&sig_bytes).is_ok()
 }
 
 pub fn compute_hmac_signature(path: &str, expires: u64, secret: &str) -> String {
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
-    type HmacSha256 = Hmac<Sha256>;
-
-    let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
-        Ok(m) => m,
-        Err(_) => return String::new(),
-    };
-    mac.update(format!("download:{path}:{expires}").as_bytes());
-    hex::encode(mac.finalize().into_bytes())
+    compute_hmac_url_sig("download", path, expires, secret)
 }
 
 pub fn compute_hmac_upload_signature(path: &str, expires: u64, secret: &str) -> String {
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
-    type HmacSha256 = Hmac<Sha256>;
-
-    let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
-        Ok(m) => m,
-        Err(_) => return String::new(),
-    };
-    mac.update(format!("upload:{path}:{expires}").as_bytes());
-    hex::encode(mac.finalize().into_bytes())
+    compute_hmac_url_sig("upload", path, expires, secret)
 }
 
 pub fn verify_temporary_url(path: &str, expires: u64, signature: &str, secret: &str) -> bool {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    if now > expires {
-        return false;
-    }
-    use hmac::{Hmac, Mac};
-    let Ok(sig_bytes) = hex::decode(signature) else {
-        return false;
-    };
-    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else {
-        return false;
-    };
-    mac.update(format!("download:{path}:{expires}").as_bytes());
-
-    mac.verify_slice(&sig_bytes).is_ok()
+    verify_hmac_url_sig("download", path, expires, signature, secret)
 }
 
 pub fn verify_temporary_upload_url(path: &str, expires: u64, signature: &str, secret: &str) -> bool {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    if now > expires {
-        return false;
-    }
-    use hmac::{Hmac, Mac};
-    let Ok(sig_bytes) = hex::decode(signature) else {
-        return false;
-    };
-    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else {
-        return false;
-    };
-    mac.update(format!("upload:{path}:{expires}").as_bytes());
-
-    mac.verify_slice(&sig_bytes).is_ok()
+    verify_hmac_url_sig("upload", path, expires, signature, secret)
 }
 
 fn validate_relative_path(path: &str) -> Result<&str> {
@@ -217,9 +221,12 @@ pub struct LocalDisk {
 
 impl LocalDisk {
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        let base_url = syathir_core::env_or("STORAGE_BASE_URL", "/storage")
+            .trim_end_matches('/')
+            .to_string();
         Self {
             root: root.into(),
-            base_url: "/storage".to_string(),
+            base_url: if base_url.is_empty() { "/storage".to_string() } else { base_url },
             secret_key: None,
         }
     }
@@ -411,6 +418,52 @@ impl Driver for LocalDisk {
         let signature = compute_hmac_upload_signature(clean, expires, &secret);
         Ok(format!("{}/upload/{}?expires={expires}&signature={signature}", self.base_url, clean))
     }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        let trimmed = prefix.trim_matches('/');
+        let start_dir = if trimmed.is_empty() {
+            self.root.clone()
+        } else {
+            let full = self.resolve(trimmed)?;
+            if !full.exists() {
+                return Ok(Vec::new());
+            }
+            self.ensure_within_root(&full).await?;
+            full
+        };
+        if !start_dir.exists() {
+            return Ok(Vec::new());
+        }
+        let canon_root = fs::canonicalize(&self.root).await?;
+        let mut results = Vec::new();
+        let mut stack = vec![start_dir];
+        while let Some(dir) = stack.pop() {
+            let mut entries = match fs::read_dir(&dir).await {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path).await else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.is_dir() {
+                    stack.push(path);
+                } else if meta.is_file() {
+                    if let Ok(canon) = fs::canonicalize(&path).await {
+                        if let Ok(rel) = canon.strip_prefix(&canon_root) {
+                            results.push(rel.to_string_lossy().replace('\\', "/"));
+                        }
+                    }
+                }
+            }
+        }
+        results.sort();
+        Ok(results)
+    }
 }
 
 #[derive(Default)]
@@ -457,6 +510,25 @@ impl Driver for MemoryDisk {
             Some(data) => Ok(data.len() as u64),
             None => Err(SyathirError::NotFound(format!("File not found: '{path}'"))),
         }
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        let trimmed = prefix.trim_matches('/');
+        if !trimmed.is_empty() {
+            validate_relative_path(trimmed)?;
+        }
+        let files = self.files.read().await;
+        let mut matched: Vec<String> = files
+            .keys()
+            .filter(|k| {
+                trimmed.is_empty()
+                    || *k == trimmed
+                    || k.starts_with(&format!("{trimmed}/"))
+            })
+            .cloned()
+            .collect();
+        matched.sort();
+        Ok(matched)
     }
 }
 
@@ -579,6 +651,18 @@ impl Disk {
     ) -> Result<()> {
         self.driver.put_stream(path, reader).await
     }
+
+    pub async fn copy(&self, from: &str, to: &str) -> Result<()> {
+        self.driver.copy(from, to).await
+    }
+
+    pub async fn move_file(&self, from: &str, to: &str) -> Result<()> {
+        self.driver.move_file(from, to).await
+    }
+
+    pub async fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        self.driver.list(prefix).await
+    }
 }
 
 pub const DEFAULT_STORAGE_DISK: &str = syathir_core::config::DEFAULT_STORAGE_DISK;
@@ -678,6 +762,18 @@ impl Storage {
 
     pub async fn temporary_upload_url(&self, path: &str, expires_in: std::time::Duration) -> Result<String> {
         self.default_disk()?.temporary_upload_url(path, expires_in).await
+    }
+
+    pub async fn copy(&self, from: &str, to: &str) -> Result<()> {
+        self.default_disk()?.copy(from, to).await
+    }
+
+    pub async fn move_file(&self, from: &str, to: &str) -> Result<()> {
+        self.default_disk()?.move_file(from, to).await
+    }
+
+    pub async fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        self.default_disk()?.list(prefix).await
     }
 
     pub fn mime_type(&self, path: &str) -> &'static str {

@@ -75,7 +75,7 @@ impl CacheStatus {
 
     pub fn to_header_value(&self) -> HeaderValue {
         HeaderValue::from_str(&self.to_string())
-            .unwrap_or_else(|_| HeaderValue::from_static("syathir; hit"))
+            .unwrap_or_else(|_| HeaderValue::from_static("cache; hit"))
     }
 }
 

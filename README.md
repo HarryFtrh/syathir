@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.3.1-blue.svg" alt="Version 2.3.1" />
+  <img src="https://img.shields.io/badge/version-2.5.0-blue.svg" alt="Version 2.5.0" />
   <img src="https://img.shields.io/badge/rust-1.75%2B-orange.svg" alt="Rust Version" />
   <img src="https://img.shields.io/badge/engine-axum--0.8%20%7C%20sqlx--0.8-blueviolet.svg" alt="Axum 0.8 + SQLx 0.8" />
   <img src="https://img.shields.io/badge/database-PostgreSQL%20%7C%20SQLite%20%7C%20MySQL-blue.svg" alt="Database Support" />
@@ -31,7 +31,7 @@
 
 > **Personal-First, Open for Everyone (MIT)** — Syathir is primarily built and dogfooded for my own personal/internal production applications (including full ERP & web systems), so every API is shaped by real-world usage. It is shared openly under the **[MIT License](LICENSE)** — anyone is welcome to use, fork, learn from, or build production software with it!
 
-With Syathir `v2.3.1`, you get a unified developer experience:
+With Syathir `v2.5.0`, you get a unified developer experience:
 - **Built on Axum 0.8, Tokio & Pure `sqlx 0.8`**: Native ActiveRecord ORM (`#[derive(Record)]`, `ModelQuery`, `QueryBuilder`, `DbExec` unified for `&Db` and `&Tx`, `has_many`/`has_one`/`belongs_to`/`belongs_to_many`, N+1-free `preload_*`, `insert_many`, cross-backend `upsert`, `for_update`, `increment`/`decrement`, `sum`/`avg`/`min`/`max`/`having`, `where_group`, `where_date_range`, `simple_paginate`, O(1) `cursor_paginate` with `MAX_PER_PAGE = 100` hard cap, `.search()`, `.where_starts_with()`, `.where_fulltext()` + `ts_rank`, concise `RowExt` accessors `row.s`/`row.i`/`row.f`/`row.b`, and fluent `Schema::create` / `RustMigrator`).
 - **Zero-Boilerplate Routing & Handlers**: `RouteGroup::prefix("/api/v1")`, `define_module!`, compile-time `define_routes!`, `#[syathir::controller("/products")]`, 1-line `.auto_crud::<T>("/tags")` & `.auto_crud_searchable::<T>("/catalog", &["sku", "name"])`, 3-line `syathir::run(routes)`, and direct handler extractors (`db: Db`, `cache: Cache`, `auth: Auth`, `Authorized<P>`, `mail: Mail`, `storage: Storage`, `events: EventBus`, `search: Search`, `notifier: Notifier`, `features: FeatureManager`, `locale: Locale`, `req_id: RequestId`).
 - **Modular Monolith by Default**: Single binary deployment with modular domain contexts and optional service extraction tooling (`syathir split`).
@@ -89,8 +89,8 @@ syathir = { path = "../syathir/crates/syathir" }
 # Slim API preset (no View/Inertia/reqwest/TLS — fastest compile):
 # syathir = { path = "../syathir/crates/syathir", default-features = false, features = ["api-slim"] }
 
-# Minimal build (HTTP only, omitting DB, Mail, and Queue):
-# syathir = { path = "../syathir/crates/syathir", default-features = false, features = ["http"] }
+# Minimal build (ORM + PostgreSQL/SQLite + Macros + Validation + Module):
+# syathir = { path = "../syathir/crates/syathir", default-features = false, features = ["minimal"] }
 ```
 
 ### Application Code Example (`src/main.rs`)
@@ -147,7 +147,7 @@ This framework is maintained primarily for personal/internal production projects
 
 > **Dibuat untuk Pemakaian Pribadi, Terbuka untuk Siapa Saja (MIT)** — Syathir dikembangkan dan dipakai langsung di aplikasi produksi pribadi/internal saya (termasuk sistem ERP & aplikasi web), sehingga desain API-nya fokus pada kebutuhan nyata di lapangan. Proyek ini dibuka penuh dengan lisensi **[MIT](LICENSE)** — siapa pun bebas memakai, belajar, mem-fork, maupun membangun aplikasi produksi dengannya!
 
-Keunggulan utama Syathir `v2.3.1`:
+Keunggulan utama Syathir `v2.5.0`:
 - **Axum 0.8, Tokio & Pure `sqlx 0.8` Native ORM**: ActiveRecord `#[derive(Record)]`, `ModelQuery`, `QueryBuilder`, `DbExec` menyatu untuk `&Db` & `&Tx`, relasi (`has_many`/`has_one`/`belongs_to`/`belongs_to_many`), `preload_*` anti N+1, `insert_many`, `upsert`, `for_update`, `increment`/`decrement`, `sum`/`avg`/`min`/`max`/`having`, `where_group`, `where_date_range`, `simple_paginate`, `cursor_paginate` O(1) dengan hard-cap `MAX_PER_PAGE = 100`, `.search()`, `.where_starts_with()`, `.where_fulltext()` + `ts_rank`, accessor ringkas `RowExt` (`row.s`/`row.i`/`row.f`/`row.b`), serta migrasi Rust `Schema::create` & `RustMigrator`.
 - **Routing & Handler Ringkas**: `RouteGroup::prefix("/api/v1")`, `define_module!`, `define_routes!` compile-time, `#[syathir::controller("/products")]`, 1-baris `.auto_crud::<T>` & `.auto_crud_searchable::<T>`, `syathir::run(routes)` 3 baris, dan extractor langsung di handler (`db: Db`, `cache: Cache`, `auth: Auth`, `Authorized<P>`, `mail: Mail`, `storage: Storage`, `events: EventBus`, `search: Search`, `notifier: Notifier`, `features: FeatureManager`, `locale: Locale`, `req_id: RequestId`).
 - **Monolit Modular Default**: Deployment satu file binary dengan batasan domain yang modular dan utilitas ekstraksi service (`syathir split`).
@@ -205,8 +205,8 @@ syathir = { path = "../syathir/crates/syathir" }
 # Preset API ramping (tanpa View/Inertia/reqwest/TLS — compile paling cepat):
 # syathir = { path = "../syathir/crates/syathir", default-features = false, features = ["api-slim"] }
 
-# Build minimalis (hanya HTTP tanpa DB, Mail, dan Queue):
-# syathir = { path = "../syathir/crates/syathir", default-features = false, features = ["http"] }
+# Build minimalis (ORM + PostgreSQL/SQLite + Macros + Validation + Module):
+# syathir = { path = "../syathir/crates/syathir", default-features = false, features = ["minimal"] }
 ```
 
 ### Contoh Kode Aplikasi (`src/main.rs`)

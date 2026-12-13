@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use axum::body::{Body, Bytes};
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Extension;
@@ -13,6 +16,7 @@ pub struct TestClient {
     acting_as: Option<User>,
     bearer: Option<String>,
     headers: Vec<(String, String)>,
+    cookies: BTreeMap<String, String>,
 }
 
 impl TestClient {
@@ -22,6 +26,7 @@ impl TestClient {
             acting_as: None,
             bearer: None,
             headers: Vec::new(),
+            cookies: BTreeMap::new(),
         }
     }
 
@@ -34,6 +39,7 @@ impl TestClient {
         self.acting_as = None;
         self.bearer = None;
         self.headers.clear();
+        self.cookies.clear();
         self
     }
 
@@ -43,13 +49,45 @@ impl TestClient {
     }
 
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers.push((name.into(), value.into()));
+        let key = name.into();
+        let val = value.into();
+        self.headers.retain(|(k, _)| !k.eq_ignore_ascii_case(&key));
+        self.headers.push((key, val));
         self
     }
 
-    pub fn with_cookie(self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        let cookie_val = format!("{}={}", name.into(), value.into());
-        self.with_header("cookie", cookie_val)
+    pub fn with_cookie(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.cookies.insert(name.into(), value.into());
+        self
+    }
+
+    /// Captures all `Set-Cookie` values from a prior [`TestResponse`] into this client's cookie jar.
+    pub fn with_cookies_from(mut self, resp: &TestResponse) -> Self {
+        for (k, v) in resp.cookies() {
+            self.cookies.insert(k, v);
+        }
+        self
+    }
+
+    /// Attaches matching default CSRF double-submit cookie and header.
+    pub fn with_csrf(self, token: impl Into<String>) -> Self {
+        self.with_csrf_named(
+            syathir_core::config::DEFAULT_CSRF_COOKIE_NAME,
+            syathir_core::config::DEFAULT_CSRF_HEADER_NAME,
+            token,
+        )
+    }
+
+    /// Attaches matching custom-named CSRF double-submit cookie and header.
+    pub fn with_csrf_named(
+        self,
+        cookie_name: impl Into<String>,
+        header_name: impl Into<String>,
+        token: impl Into<String>,
+    ) -> Self {
+        let t = token.into();
+        self.with_cookie(cookie_name, t.clone())
+            .with_header(header_name, t)
     }
 
     fn router_with_auth(&self) -> Router {
@@ -94,7 +132,35 @@ impl TestClient {
         self.request(Method::DELETE, path, None).await
     }
 
-    async fn request(&self, method: Method, path: &str, body: Option<Vec<u8>>) -> TestResponse {
+    /// Reads streaming SSE frames up to `max_bytes` or `timeout` without hanging on infinite streams.
+    pub async fn get_sse(&self, path: &str, max_bytes: usize, timeout: Duration) -> TestResponse {
+        let req = self.build_request(Method::GET, path, None);
+        let response = self
+            .router_with_auth()
+            .oneshot(req)
+            .await
+            .expect("router oneshot");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = syathir_http::realtime::sse::collect_sse_bytes(
+            response.into_body(),
+            max_bytes,
+            timeout,
+        )
+        .await;
+        TestResponse {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    fn build_request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Request<Body> {
         let mut builder = Request::builder().method(method).uri(path);
         if body.is_some() {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -102,12 +168,25 @@ impl TestClient {
         if let Some(token) = &self.bearer {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
+        if !self.cookies.is_empty() {
+            let cookie_header = self
+                .cookies
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            builder = builder.header(header::COOKIE, cookie_header);
+        }
         for (name, val) in &self.headers {
             builder = builder.header(name.as_str(), val.as_str());
         }
-        let req = builder
+        builder
             .body(Body::from(body.unwrap_or_default()))
-            .expect("build request");
+            .expect("build request")
+    }
+
+    async fn request(&self, method: Method, path: &str, body: Option<Vec<u8>>) -> TestResponse {
+        let req = self.build_request(method, path, body);
 
         let response = self
             .router_with_auth()
@@ -142,6 +221,24 @@ impl TestResponse {
 
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    /// Extracts all `Set-Cookie` name/value pairs returned in this response.
+    pub fn cookies(&self) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::new();
+        for val in self.headers.get_all(header::SET_COOKIE) {
+            if let Ok(raw) = val.to_str() {
+                let first_pair = raw.split(';').next().unwrap_or("").trim();
+                if let Some((k, v)) = first_pair.split_once('=') {
+                    map.insert(k.trim().to_string(), v.trim().to_string());
+                }
+            }
+        }
+        map
+    }
+
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.cookies().remove(name)
     }
 
     pub fn json(&self) -> Value {
@@ -291,35 +388,6 @@ impl TestResponse {
     }
 }
 
-#[cfg(feature = "orm")]
-pub struct DatabaseTransactions;
-
-#[cfg(feature = "orm")]
-impl DatabaseTransactions {
-
-    pub async fn run<F, Fut, T>(db: &syathir_orm::DatabaseConnection, test_fn: F) -> T
-    where
-        F: FnOnce(syathir_orm::DatabaseTransaction) -> Fut,
-        Fut: std::future::Future<Output = T>,
-    {
-        use syathir_orm::TransactionTrait;
-        let tx = db
-            .begin()
-            .await
-            .expect("Failed to begin isolated test database transaction");
-        let result = test_fn(tx).await;
-
-        result
-    }
-
-    pub async fn in_memory_db() -> syathir_orm::DatabaseConnection {
-        syathir_orm::Db::memory()
-            .await
-            .expect("Failed to connect isolated in-memory SQLite test database")
-            .conn
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,9 +531,75 @@ mod tests {
 
         client
             .with_cookie("session_id", "xyz123")
+            .with_cookie("pref", "dark")
             .get("/cookie-check")
             .await
             .assert_ok()
-            .assert_json_path("cookie", &json!("session_id=xyz123"));
+            .assert_json_path("cookie", &json!("pref=dark; session_id=xyz123"));
+    }
+
+    #[tokio::test]
+    async fn test_cookie_jar_csrf_and_sse_stream_helpers() {
+        let router = Router::new()
+            .route(
+                "/set-cookies",
+                get(|| async {
+                    let mut resp = axum::response::Response::new(Body::from("ok"));
+                    resp.headers_mut().append(
+                        header::SET_COOKIE,
+                        "session=tok_abc; HttpOnly; Path=/".parse().unwrap(),
+                    );
+                    resp.headers_mut().append(
+                        header::SET_COOKIE,
+                        "_syathir_csrf=csrf_999; Path=/".parse().unwrap(),
+                    );
+                    resp
+                }),
+            )
+            .route(
+                "/check-csrf",
+                post(|headers: axum::http::HeaderMap| async move {
+                    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
+                    let csrf = headers.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+                    Json(json!({ "cookie": cookie, "csrf": csrf }))
+                }),
+            )
+            .route(
+                "/events",
+                get(|| async {
+                    let (tx, rx) = tokio::sync::mpsc::channel(4);
+                    tokio::spawn(async move {
+                        let _ = tx
+                            .send(syathir_http::realtime::SseEvent::new("hello").event("ping"))
+                            .await;
+                        // Keep sender alive beyond collect timeout to ensure get_sse never hangs.
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                    });
+                    syathir_http::realtime::sse::mpsc_sse_response(
+                        rx,
+                        Some(Duration::from_secs(5)),
+                    )
+                }),
+            );
+
+        let base = TestClient::new(router);
+        let init_resp = base.get("/set-cookies").await;
+        assert_eq!(init_resp.cookie("session").as_deref(), Some("tok_abc"));
+        assert_eq!(init_resp.cookie("_syathir_csrf").as_deref(), Some("csrf_999"));
+
+        let authed = base
+            .clone()
+            .with_cookies_from(&init_resp)
+            .with_csrf("csrf_999");
+        authed
+            .post("/check-csrf")
+            .await
+            .assert_ok()
+            .assert_json_path("csrf", &json!("csrf_999"));
+
+        let sse_resp = base
+            .get_sse("/events", 1024, Duration::from_millis(80))
+            .await;
+        sse_resp.assert_ok().assert_see("event: ping").assert_see("data: hello");
     }
 }

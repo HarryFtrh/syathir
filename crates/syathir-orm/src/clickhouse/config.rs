@@ -25,30 +25,51 @@ pub const DEFAULT_CLICKHOUSE_MAX_RETRIES: u32 = 3;
 
 impl Default for ClickHouseConfig {
     fn default() -> Self {
-        let url =
-            std::env::var("CLICKHOUSE_URL").unwrap_or_else(|_| DEFAULT_CLICKHOUSE_URL.to_string());
+        Self::from_env_with_url(
+            std::env::var("CLICKHOUSE_URL").unwrap_or_else(|_| DEFAULT_CLICKHOUSE_URL.to_string()),
+        )
+    }
+}
+
+impl ClickHouseConfig {
+    fn from_env_with_url(url: String) -> Self {
         let database =
             std::env::var("CLICKHOUSE_DB").unwrap_or_else(|_| DEFAULT_CLICKHOUSE_DB.to_string());
         let user = std::env::var("CLICKHOUSE_USER")
             .ok()
             .or_else(|| Some(DEFAULT_CLICKHOUSE_USER.to_string()));
         let password = std::env::var("CLICKHOUSE_PASSWORD").ok();
+        let batch_size =
+            syathir_core::env_parse("CLICKHOUSE_BATCH_SIZE", DEFAULT_CLICKHOUSE_BATCH_SIZE)
+                .unwrap_or(DEFAULT_CLICKHOUSE_BATCH_SIZE);
+        let flush_secs = syathir_core::env_parse(
+            "CLICKHOUSE_FLUSH_SECS",
+            DEFAULT_CLICKHOUSE_FLUSH_INTERVAL.as_secs(),
+        )
+        .unwrap_or(DEFAULT_CLICKHOUSE_FLUSH_INTERVAL.as_secs());
+        let timeout_secs =
+            syathir_core::env_parse("CLICKHOUSE_TIMEOUT_SECS", DEFAULT_CLICKHOUSE_TIMEOUT.as_secs())
+                .unwrap_or(DEFAULT_CLICKHOUSE_TIMEOUT.as_secs());
+        let max_retries =
+            syathir_core::env_parse("CLICKHOUSE_MAX_RETRIES", DEFAULT_CLICKHOUSE_MAX_RETRIES)
+                .unwrap_or(DEFAULT_CLICKHOUSE_MAX_RETRIES);
+        let async_insert = syathir_core::env_bool("CLICKHOUSE_ASYNC_INSERT", false);
+        let wait_for_async_insert =
+            syathir_core::env_bool("CLICKHOUSE_WAIT_FOR_ASYNC_INSERT", true);
+
         Self {
             url,
             database,
             user,
             password,
-            batch_size: DEFAULT_CLICKHOUSE_BATCH_SIZE,
-            flush_interval: DEFAULT_CLICKHOUSE_FLUSH_INTERVAL,
-            timeout: DEFAULT_CLICKHOUSE_TIMEOUT,
-            max_retries: DEFAULT_CLICKHOUSE_MAX_RETRIES,
-            async_insert: false,
-            wait_for_async_insert: true,
+            batch_size,
+            flush_interval: Duration::from_secs(flush_secs),
+            timeout: Duration::from_secs(timeout_secs),
+            max_retries,
+            async_insert,
+            wait_for_async_insert,
         }
     }
-}
-
-impl ClickHouseConfig {
 
     pub fn try_from_env() -> syathir_core::Result<Self> {
         let url = std::env::var("CLICKHOUSE_URL").map_err(|_| {
@@ -61,36 +82,7 @@ impl ClickHouseConfig {
                 "CLICKHOUSE_URL cannot be empty".into(),
             ));
         }
-        let database =
-            std::env::var("CLICKHOUSE_DB").unwrap_or_else(|_| DEFAULT_CLICKHOUSE_DB.to_string());
-        let user = std::env::var("CLICKHOUSE_USER")
-            .ok()
-            .or_else(|| Some(DEFAULT_CLICKHOUSE_USER.to_string()));
-        let password = std::env::var("CLICKHOUSE_PASSWORD").ok();
-        let batch_size =
-            syathir_core::env_parse("CLICKHOUSE_BATCH_SIZE", DEFAULT_CLICKHOUSE_BATCH_SIZE)
-                .unwrap_or(DEFAULT_CLICKHOUSE_BATCH_SIZE);
-        let flush_secs = syathir_core::env_parse("CLICKHOUSE_FLUSH_SECS", 2).unwrap_or(2);
-        let timeout_secs = syathir_core::env_parse("CLICKHOUSE_TIMEOUT_SECS", 15).unwrap_or(15);
-        let max_retries =
-            syathir_core::env_parse("CLICKHOUSE_MAX_RETRIES", DEFAULT_CLICKHOUSE_MAX_RETRIES)
-                .unwrap_or(DEFAULT_CLICKHOUSE_MAX_RETRIES);
-        let async_insert = syathir_core::env_bool("CLICKHOUSE_ASYNC_INSERT", false);
-        let wait_for_async_insert =
-            syathir_core::env_bool("CLICKHOUSE_WAIT_FOR_ASYNC_INSERT", true);
-
-        Ok(Self {
-            url,
-            database,
-            user,
-            password,
-            batch_size,
-            flush_interval: Duration::from_secs(flush_secs),
-            timeout: Duration::from_secs(timeout_secs),
-            max_retries,
-            async_insert,
-            wait_for_async_insert,
-        })
+        Ok(Self::from_env_with_url(url))
     }
 
     pub fn optional_from_env() -> Option<Self> {

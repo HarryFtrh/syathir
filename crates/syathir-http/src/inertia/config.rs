@@ -127,19 +127,21 @@ pub fn render_tags_from_manifest(manifest_json: &str) -> Option<String> {
 }
 
 pub fn default_root_template() -> String {
-    r#"<!DOCTYPE html>
+    let app_name = crate::security::escape_html(&syathir_core::ServerConfig::default().name);
+    format!(
+        r#"<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Syathir App</title>
+    <title>{app_name}</title>
     @vite
 </head>
 <body class="font-sans antialiased bg-slate-950 text-slate-100">
     @inertia
 </body>
 </html>"#
-        .to_string()
+    )
 }
 
 #[cfg(test)]

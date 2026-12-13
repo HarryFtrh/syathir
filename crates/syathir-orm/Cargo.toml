@@ -7,16 +7,21 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
+rust-version.workspace = true
 description = "Native Syathir ORM on pure sqlx — Record, QueryBuilder, SqlExt, Migrator, Factory, Seeder"
 
+[lints]
+workspace = true
+
 [features]
-default = ["sqlite", "postgres", "http"]
+default = ["sqlite", "postgres", "http", "clickhouse"]
 sqlite = ["sqlx/sqlite"]
 postgres = ["sqlx/postgres"]
 mysql = ["sqlx/mysql"]
 http = ["dep:axum"]
+clickhouse = ["dep:reqwest"]
 # All SQL backends (heavier compile).
-full = ["sqlite", "postgres", "mysql", "http"]
+full = ["sqlite", "postgres", "mysql", "http", "clickhouse"]
 
 [dependencies]
 aes-gcm = "0.10"
@@ -29,7 +34,7 @@ futures-util = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -41,6 +46,4 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
-serde_json = { workspace = true }
 tempfile = { workspace = true }

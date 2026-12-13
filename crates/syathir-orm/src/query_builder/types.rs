@@ -188,6 +188,22 @@ pub const MAX_SEARCH_CHARS: usize = 200;
 
 pub const MAX_SEARCH_TOKENS: usize = 8;
 
+pub fn max_per_page_limit() -> u64 {
+    syathir_core::env_parse("ORM_MAX_PER_PAGE", MAX_PER_PAGE)
+        .unwrap_or(MAX_PER_PAGE)
+        .max(1)
+}
+
+pub(crate) fn configured_fts_language() -> String {
+    let raw = syathir_core::env_or("ORM_FTS_LANGUAGE", "simple");
+    let clean = raw.trim().to_ascii_lowercase();
+    if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        clean
+    } else {
+        "simple".to_string()
+    }
+}
+
 pub(super) fn escape_like_literal(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('%', "\\%")
@@ -218,7 +234,11 @@ pub struct Page<T> {
 
 impl<T> Page<T> {
     pub fn new(items: Vec<T>, total: i64, page: u64, per_page: u64) -> Self {
-        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        Self::new_with_max(items, total, page, per_page, max_per_page_limit())
+    }
+
+    pub fn new_with_max(items: Vec<T>, total: i64, page: u64, per_page: u64, max_per_page: u64) -> Self {
+        let safe_per_page = per_page.clamp(1, max_per_page.max(1));
         let total_u64 = total.max(0) as u64;
         let last_page = if total_u64 == 0 {
             1

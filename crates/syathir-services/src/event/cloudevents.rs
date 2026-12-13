@@ -38,8 +38,8 @@ fn default_datacontenttype() -> String {
 impl<T> CloudEvent<T> {
 
     pub fn new(source: impl Into<String>, event_type: impl Into<String>, data: T) -> Self {
-        let now_rfc3339 = chrono_like_rfc3339();
-        let id = format!("{:032x}", uuid_fast());
+        let now_rfc3339 = current_rfc3339_utc();
+        let id = uuid::Uuid::new_v4().simple().to_string();
 
         Self {
             specversion: CLOUDEVENTS_SPEC_VERSION.to_string(),
@@ -77,54 +77,41 @@ impl<T> CloudEvent<T> {
     }
 }
 
-fn uuid_fast() -> u128 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let rand_extra = (now as u64).rotate_left(13) ^ 0x517cc1b727220a95;
-    (now & 0xFFFFFFFFFFFFFFFF) | ((rand_extra as u128) << 64)
+fn is_leap_year(year: u64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
-fn chrono_like_rfc3339() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let duration = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let secs = duration.as_secs();
-
+fn current_rfc3339_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let s = secs % 60;
     let m = (secs / 60) % 60;
     let h = (secs / 3600) % 24;
-    let days = secs / 86400;
-
-    let mut year = 1970;
-    let mut remaining_days = days;
-
+    let mut days = secs / 86400;
+    let mut year = 1970u64;
     loop {
-        let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-        let days_in_year = if leap { 366 } else { 365 };
-        if remaining_days >= days_in_year {
-            remaining_days -= days_in_year;
+        let dim = if is_leap_year(year) { 366 } else { 365 };
+        if days >= dim {
+            days -= dim;
             year += 1;
         } else {
             break;
         }
     }
-
-    let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    let days_in_months = [
-        31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31,
-    ];
-
-    let mut month = 1;
-    for &dim in &days_in_months {
-        if remaining_days >= dim {
-            remaining_days -= dim;
+    let leap = is_leap_year(year);
+    let months = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut month = 1u64;
+    for dim in months {
+        if days >= dim {
+            days -= dim;
             month += 1;
         } else {
             break;
         }
     }
-    let day = remaining_days + 1;
-
-    format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}Z")
+    format!("{year:04}-{month:02}-{:02}T{h:02}:{m:02}:{s:02}Z", days + 1)
 }
 
 #[cfg(test)]

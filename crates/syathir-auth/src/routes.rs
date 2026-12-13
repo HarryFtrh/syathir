@@ -1,7 +1,7 @@
-use axum::extract::ConnectInfo;
+use axum::extract::{ConnectInfo, Path};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -19,14 +19,23 @@ use crate::{Auth, AuthUser, Credentials, User};
 pub fn router() -> Router {
     Router::new()
         .route("/login", post(login))
+        .route("/register", post(register))
+        .route("/change-password", post(change_password))
         .route("/refresh", post(refresh_token))
         .route("/verify-email", post(verify_email))
+        .route("/2fa/setup", post(totp_setup))
+        .route("/2fa/verify", post(totp_verify))
+        .route("/2fa/disable", post(totp_disable))
         .route("/oauth/authorize", get(oauth_authorize))
         .route("/oauth/callback", post(oauth_callback))
         .route("/passkeys/register/start", post(passkey_register_start))
+        .route("/passkeys/register/finish", post(passkey_register_finish))
         .route("/passkeys/login/start", post(passkey_login_start))
         .route("/passkeys/login/finish", post(passkey_login_finish))
         .route("/me", get(me))
+        .route("/sessions", get(list_sessions))
+        .route("/sessions/{session_id}", delete(revoke_session))
+        .route("/sessions/revoke-others", post(revoke_other_sessions))
         .route("/logout", post(logout))
         .route("/logout-all", post(logout_all))
         .route("/forgot-password", post(forgot_password))
@@ -60,13 +69,17 @@ pub async fn jwks_handler(jwks: Option<Extension<Arc<JwksSet>>>) -> Json<JwksSet
     }
 }
 
-pub async fn oauth_metadata(headers: HeaderMap) -> Json<OAuthMetadata> {
+pub async fn oauth_metadata(
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+) -> Json<OAuthMetadata> {
     let clean_base = if let Ok(app_url) = std::env::var("APP_URL") {
         let trimmed = app_url.trim().trim_end_matches('/');
         if !trimmed.is_empty() && (trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
             trimmed.to_string()
         } else {
-            "https://syathir.dev".to_string()
+            let server = syathir_core::ServerConfig::default();
+            format!("http://{}:{}", server.host, server.port)
         }
     } else {
         let host = headers
@@ -82,18 +95,41 @@ pub async fn oauth_metadata(headers: HeaderMap) -> Json<OAuthMetadata> {
             });
         match host {
             Some(h) => format!("https://{h}"),
-            None => "https://syathir.dev".to_string(),
+            None => {
+                let server = syathir_core::ServerConfig::default();
+                format!("http://{}:{}", server.host, server.port)
+            }
         }
     };
     let clean_base = clean_base.trim_end_matches('/');
+    let raw_prefix = auth
+        .as_ref()
+        .map(|Extension(a)| a.config().mount_prefix.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            std::env::var("AUTH_MOUNT_PREFIX")
+                .or_else(|_| std::env::var("AUTH_PREFIX"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| syathir_core::config::DEFAULT_AUTH_MOUNT_PREFIX.to_string())
+        });
+    let prefix = raw_prefix.trim().trim_end_matches('/');
+    let mount = if prefix.is_empty() || prefix == "/" {
+        String::new()
+    } else if prefix.starts_with('/') {
+        prefix.to_string()
+    } else {
+        format!("/{prefix}")
+    };
 
     Json(OAuthMetadata {
         issuer: clean_base.to_string(),
-        token_endpoint: format!("{clean_base}/auth/login"),
+        token_endpoint: format!("{clean_base}{mount}/login"),
         jwks_uri: Some(format!("{clean_base}/.well-known/jwks.json")),
-        introspection_endpoint: format!("{clean_base}/auth/introspect"),
-        revocation_endpoint: format!("{clean_base}/auth/logout"),
-        userinfo_endpoint: format!("{clean_base}/auth/me"),
+        introspection_endpoint: format!("{clean_base}{mount}/introspect"),
+        revocation_endpoint: format!("{clean_base}{mount}/logout"),
+        userinfo_endpoint: format!("{clean_base}{mount}/me"),
         response_types_supported: vec!["token".to_string()],
         grant_types_supported: vec!["password".to_string(), "bearer".to_string()],
         token_endpoint_auth_methods_supported: vec!["bearer".to_string(), "client_secret_post".to_string()],
@@ -131,6 +167,8 @@ pub const ERR_CODE_ACCOUNT_SUSPENDED: &str = "AUTH_ACCOUNT_SUSPENDED";
 pub const ERR_CODE_INVALID_CREDENTIALS: &str = "AUTH_INVALID_CREDENTIALS";
 pub const ERR_CODE_SESSION_REVOCATION_FAILED: &str = "AUTH_SESSION_REVOCATION_FAILED";
 pub const ERR_CODE_INVALID_RESET_TOKEN: &str = "AUTH_INVALID_RESET_TOKEN";
+pub const ERR_CODE_PASSWORD_TOO_SHORT: &str = "PASSWORD_TOO_SHORT";
+pub const ERR_CODE_PASSWORD_TOO_LONG: &str = "PASSWORD_TOO_LONG";
 pub const ERR_CODE_HASHING_FAILED: &str = "AUTH_HASHING_FAILED";
 pub const ERR_CODE_PASSWORD_UPDATE_FAILED: &str = "AUTH_PASSWORD_UPDATE_FAILED";
 pub const ERR_CODE_INTERNAL_ERROR: &str = "AUTH_INTERNAL_ERROR";
@@ -160,7 +198,7 @@ fn resolve_client_ip(
     let x_real = headers.get("x-real-ip").and_then(|v| v.to_str().ok());
     let peer_ip = connect_info.map(|Extension(ci)| ci.0.ip());
     let trusted_proxies = app_state
-        .map(|Extension(state)| state.config.trusted_proxies.clone())
+        .map(|Extension(state)| state.app_config.server.trusted_proxies.clone())
         .unwrap_or_else(syathir_core::default_trusted_proxies);
     let ip = syathir_core::extract_client_ip_from_headers(
         peer_ip,
@@ -205,8 +243,16 @@ pub async fn login(
         email: body.email,
         password: body.password,
     };
+    let ip_opt = if has_known_ip { Some(client_ip) } else { None };
+    let ua_opt = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.chars().take(255).collect::<String>());
 
-    match auth.attempt_with_remember(&creds, body.remember_me).await {
+    match auth
+        .attempt_with_session(&creds, body.remember_me, ip_opt, ua_opt)
+        .await
+    {
         Ok((token, user)) => {
             if has_known_ip {
                 auth.throttler().clear(&ip_key).await;
@@ -257,7 +303,7 @@ pub async fn login(
                     HeaderValue::from_static("application/problem+json"),
                 )],
                 Json(json!({
-                    "type": "https://syathir.dev/problems/account-suspended",
+                    "type": syathir_core::problem_type_uri("account-suspended"),
                     "title": "Forbidden",
                     "status": 403,
                     "detail": "Account is inactive or suspended",
@@ -279,7 +325,7 @@ pub async fn login(
                     HeaderValue::from_static("application/problem+json"),
                 )],
                 Json(json!({
-                    "type": "https://syathir.dev/problems/invalid-credentials",
+                    "type": syathir_core::problem_type_uri("invalid-credentials"),
                     "title": "Unauthorized",
                     "status": 401,
                     "detail": "Invalid email or password",
@@ -297,6 +343,134 @@ pub async fn me(AuthUser(user): AuthUser) -> Json<User> {
     Json(user)
 }
 
+fn extract_bearer_or_cookie(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
+        .map(|s| s.trim().to_string())
+        .or_else(|| extract_session_token_with_name(headers, cookie_name))
+}
+
+pub async fn list_sessions(
+    AuthUser(user): AuthUser,
+    Extension(auth): Extension<Auth>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(reg) = auth.session_registry() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "success": false, "error": "Session registry is not configured" })),
+        )
+            .into_response();
+    };
+    let current_id = extract_bearer_or_cookie(&headers, auth.cookie_name())
+        .map(|tok| crate::enterprise::SessionRegistry::derive_session_id(&tok));
+    match reg.list_for_user_async(user.id).await {
+        Ok(sessions) => (
+            StatusCode::OK,
+            Json(json!({
+                "success": true,
+                "current_session_id": current_id,
+                "sessions": sessions,
+            })),
+        )
+            .into_response(),
+        Err(err) => {
+            tracing::error!(error = %err, user_id = user.id, "Failed to list user device sessions");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "success": false, "error": "Failed to load sessions" })),
+            )
+                .into_response()
+        }
+    }
+}
+
+pub async fn revoke_session(
+    AuthUser(user): AuthUser,
+    Extension(auth): Extension<Auth>,
+    Path(session_id): Path<String>,
+) -> Response {
+    let Some(reg) = auth.session_registry() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "success": false, "error": "Session registry is not configured" })),
+        )
+            .into_response();
+    };
+    let Ok(user_sessions) = reg.list_for_user_async(user.id).await else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "success": false, "error": "Failed to verify session ownership" })),
+        )
+            .into_response();
+    };
+    if !user_sessions.iter().any(|s| s.session_id == session_id) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "error": "Session not found" })),
+        )
+            .into_response();
+    }
+    match reg.revoke_async(&session_id).await {
+        Ok(true) => (StatusCode::OK, Json(json!({ "success": true, "revoked": true }))).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "error": "Session not found" })),
+        )
+            .into_response(),
+        Err(err) => {
+            tracing::error!(error = %err, session_id = %session_id, "Failed to revoke session");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "success": false, "error": "Failed to revoke session" })),
+            )
+                .into_response()
+        }
+    }
+}
+
+pub async fn revoke_other_sessions(
+    AuthUser(user): AuthUser,
+    Extension(auth): Extension<Auth>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(reg) = auth.session_registry() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "success": false, "error": "Session registry is not configured" })),
+        )
+            .into_response();
+    };
+    let Some(token) = extract_bearer_or_cookie(&headers, auth.cookie_name()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "success": false, "error": "Active token/cookie required to identify current session" })),
+        )
+            .into_response();
+    };
+    let keep_id = crate::enterprise::SessionRegistry::derive_session_id(&token);
+    match reg.revoke_others_async(user.id, &keep_id).await {
+        Ok(revoked) => (
+            StatusCode::OK,
+            Json(json!({ "success": true, "revoked_count": revoked })),
+        )
+            .into_response(),
+        Err(err) => {
+            tracing::error!(error = %err, user_id = user.id, "Failed to revoke other sessions");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "success": false, "error": "Failed to revoke other sessions" })),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub async fn introspect(
     AuthUser(caller): AuthUser,
     Extension(auth): Extension<Auth>,
@@ -306,18 +480,23 @@ pub async fn introspect(
     if token.is_empty() {
         return (StatusCode::OK, Json(json!({ "active": false }))).into_response();
     }
+    if let Some(ref hint) = body.token_type_hint {
+        let norm = hint.trim().to_ascii_lowercase();
+        if !matches!(norm.as_str(), "" | "access_token" | "refresh_token" | "bearer") {
+            return (StatusCode::OK, Json(json!({ "active": false }))).into_response();
+        }
+    }
 
-    let is_privileged = matches!(
-        caller.role.as_str(),
-        "admin" | "super_admin" | "service" | "introspect"
-    ) || caller
-        .roles
-        .iter()
-        .any(|r| matches!(r.as_str(), "admin" | "super_admin" | "service" | "introspect"))
+    let cfg = auth.config();
+    let is_privileged = cfg.introspect_roles.iter().any(|r| r == &caller.role)
+        || caller
+            .roles
+            .iter()
+            .any(|r| cfg.introspect_roles.iter().any(|ir| ir == r))
         || caller
             .permissions
             .iter()
-            .any(|p| p == "auth.introspect" || p == "*");
+            .any(|p| cfg.introspect_permissions.iter().any(|ip| ip == p));
 
     match auth.user_from_token(token).await {
         Ok(Some(user)) if is_privileged || user.id == caller.id => (
@@ -329,7 +508,7 @@ pub async fn introspect(
                 "email": user.email,
                 "name": user.name,
                 "token_type": "Bearer",
-                "scope": "read write"
+                "scope": cfg.introspect_scope
             })),
         )
             .into_response(),
@@ -360,10 +539,12 @@ pub async fn logout(Extension(auth): Extension<Auth>, req: axum::extract::Reques
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }
 
-    res.headers_mut().insert(
-        axum::http::header::HeaderName::from_static("clear-site-data"),
-        HeaderValue::from_static("\"cache\", \"cookies\", \"storage\""),
-    );
+    if syathir_core::env_bool("AUTH_CLEAR_SITE_DATA", true) {
+        res.headers_mut().insert(
+            axum::http::header::HeaderName::from_static("clear-site-data"),
+            HeaderValue::from_static("\"cache\", \"cookies\", \"storage\""),
+        );
+    }
     res
 }
 
@@ -396,10 +577,12 @@ pub async fn logout_all(AuthUser(user): AuthUser, Extension(auth): Extension<Aut
         res.headers_mut().append(header::SET_COOKIE, clear_cookie);
     }
 
-    res.headers_mut().insert(
-        axum::http::header::HeaderName::from_static("clear-site-data"),
-        HeaderValue::from_static("\"cache\", \"cookies\", \"storage\""),
-    );
+    if syathir_core::env_bool("AUTH_CLEAR_SITE_DATA", true) {
+        res.headers_mut().insert(
+            axum::http::header::HeaderName::from_static("clear-site-data"),
+            HeaderValue::from_static("\"cache\", \"cookies\", \"storage\""),
+        );
+    }
     res
 }
 
@@ -527,7 +710,7 @@ pub async fn reset_password(
                     HeaderValue::from_static("application/problem+json"),
                 )],
                 Json(json!({
-                    "type": "https://syathir.dev/problems/invalid-reset-token",
+                    "type": syathir_core::problem_type_uri("invalid-reset-token"),
                     "title": "Unauthorized",
                     "status": 401,
                     "detail": "Invalid or expired password reset token",
@@ -553,7 +736,7 @@ pub async fn reset_password(
                     HeaderValue::from_static("application/problem+json"),
                 )],
                 Json(json!({
-                    "type": "https://syathir.dev/problems/invalid-reset-token",
+                    "type": syathir_core::problem_type_uri("invalid-reset-token"),
                     "title": "Unauthorized",
                     "status": 401,
                     "detail": "Invalid or expired password reset token",
@@ -566,7 +749,10 @@ pub async fn reset_password(
         }
     };
 
-    if crate::reset::verify_reset_token_bound(&body.token, user_record.password(), auth.secret()).is_err() {
+    let reset_ok = auth
+        .verification_secrets()
+        .any(|s| crate::reset::verify_reset_token_bound(&body.token, user_record.password(), s).is_ok());
+    if !reset_ok {
         if has_known_ip {
             auth.throttler().record_failure(&ip_key).await;
         }
@@ -577,7 +763,7 @@ pub async fn reset_password(
                 HeaderValue::from_static("application/problem+json"),
             )],
             Json(json!({
-                "type": "https://syathir.dev/problems/invalid-reset-token",
+                "type": syathir_core::problem_type_uri("invalid-reset-token"),
                 "title": "Unauthorized",
                 "status": 401,
                 "detail": "Invalid or expired password reset token",
@@ -589,25 +775,27 @@ pub async fn reset_password(
             .into_response();
     }
 
-    if body.password.trim().len() < 8 {
+    let min_len = auth.config().min_password_length.max(1);
+    if body.password.trim().len() < min_len {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({
                 "success": false,
-                "code": "PASSWORD_TOO_SHORT",
-                "error": "Password must be at least 8 characters long"
+                "code": ERR_CODE_PASSWORD_TOO_SHORT,
+                "error": format!("Password must be at least {min_len} characters long")
             })),
         )
             .into_response();
     }
 
-    if body.password.len() > crate::hasher::MAX_PASSWORD_LEN {
+    let max_len = crate::hasher::max_password_len();
+    if body.password.len() > max_len {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({
                 "success": false,
-                "code": "PASSWORD_TOO_LONG",
-                "error": format!("Password must be at most {} bytes", crate::hasher::MAX_PASSWORD_LEN)
+                "code": ERR_CODE_PASSWORD_TOO_LONG,
+                "error": format!("Password must be at most {max_len} bytes")
             })),
         )
             .into_response();
@@ -708,6 +896,336 @@ pub async fn refresh_token(
     }
 }
 
+async fn issue_user_session_response(auth: &Auth, user: User, status: StatusCode) -> Response {
+    let ttl = std::time::Duration::from_secs(auth.config().session_max_age_secs);
+    let token = match auth.tokens().issue_with_ttl(&user.id.to_string(), Some(ttl)).await {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    if let Some(reg) = auth.session_registry() {
+        let sess_id = crate::SessionRegistry::derive_session_id(&token);
+        let mut scopes: Vec<String> = user
+            .scopes
+            .iter()
+            .map(|(k, v)| format!("{k}:{v}"))
+            .collect();
+        scopes.sort();
+        let _ = reg
+            .register_async(sess_id, user.id, None, None, scopes, Some(ttl))
+            .await;
+    }
+    let is_prod = syathir_core::is_production();
+    let cookie = build_session_cookie_with_config(
+        auth.config(),
+        &token,
+        Some(auth.config().session_max_age_secs),
+        is_prod,
+    );
+    let mut res = (status, Json(json!({ "token": token, "user": user }))).into_response();
+    if let Ok(cookie_val) = HeaderValue::from_str(&cookie) {
+        res.headers_mut().append(header::SET_COOKIE, cookie_val);
+    }
+    res
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RegisterRequest {
+    pub name: String,
+    pub email: String,
+    pub password: String,
+}
+
+pub async fn register(
+    Extension(auth): Extension<Auth>,
+    Json(body): Json<RegisterRequest>,
+) -> Response {
+    let email = body.email.trim().to_lowercase();
+    let name = body.name.trim();
+    if name.is_empty() || !email.contains('@') || email.len() > 254 {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "Valid name and email are required" })),
+        )
+            .into_response();
+    }
+    let min_len = auth.config().min_password_length.max(8);
+    let max_len = crate::hasher::max_password_len();
+    if body.password.len() < min_len {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "code": ERR_CODE_PASSWORD_TOO_SHORT,
+                "error": format!("Password must be at least {min_len} characters")
+            })),
+        )
+            .into_response();
+    }
+    if body.password.len() > max_len {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "code": ERR_CODE_PASSWORD_TOO_LONG,
+                "error": format!("Password must be at most {max_len} characters")
+            })),
+        )
+            .into_response();
+    }
+    let hashed = match crate::hasher::hash_password_async(body.password).await {
+        Ok(h) => h,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "code": ERR_CODE_HASHING_FAILED, "error": "Failed to hash password" })),
+            )
+                .into_response();
+        }
+    };
+    match auth.users().create_user(name, &email, &hashed).await {
+        Ok(Some(user)) => issue_user_session_response(&auth, user, StatusCode::CREATED).await,
+        Ok(None) => (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "User registration is not supported by the configured UserProvider" })),
+        )
+            .into_response(),
+        Err(syathir_core::SyathirError::Validation(msg)) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": msg })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+pub async fn change_password(
+    AuthUser(user): AuthUser,
+    Extension(auth): Extension<Auth>,
+    Json(body): Json<ChangePasswordRequest>,
+) -> Response {
+    let min_len = auth.config().min_password_length.max(8);
+    let max_len = crate::hasher::max_password_len();
+    if body.new_password.len() < min_len {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "code": ERR_CODE_PASSWORD_TOO_SHORT,
+                "error": format!("New password must be at least {min_len} characters")
+            })),
+        )
+            .into_response();
+    }
+    if body.new_password.len() > max_len {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "code": ERR_CODE_PASSWORD_TOO_LONG,
+                "error": format!("New password must be at most {max_len} characters")
+            })),
+        )
+            .into_response();
+    }
+    let record = match auth.users().find_by_email(&user.email).await {
+        Ok(Some(r)) => r,
+        _ => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "code": ERR_CODE_INVALID_CREDENTIALS, "error": "User not found" })),
+            )
+                .into_response();
+        }
+    };
+    let ok = auth
+        .users()
+        .verify_password(&record, &body.current_password)
+        .await
+        .unwrap_or(false);
+    if !ok {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "code": ERR_CODE_INVALID_CREDENTIALS, "error": "Current password is incorrect" })),
+        )
+            .into_response();
+    }
+    let hashed = match crate::hasher::hash_password_async(body.new_password).await {
+        Ok(h) => h,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "code": ERR_CODE_HASHING_FAILED, "error": "Failed to hash password" })),
+            )
+                .into_response();
+        }
+    };
+    match auth.users().update_password(&user.email, &hashed).await {
+        Ok(true) => {
+            let _ = auth.logout_all(&user).await;
+            (StatusCode::OK, Json(json!({ "updated": true }))).into_response()
+        }
+        Ok(false) | Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "code": ERR_CODE_PASSWORD_UPDATE_FAILED, "error": "Failed to update password" })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TotpVerifyRequest {
+    pub code: String,
+}
+
+pub async fn totp_setup(
+    AuthUser(user): AuthUser,
+    totp_store: Option<Extension<Arc<dyn crate::totp::TotpStore>>>,
+) -> Response {
+    let Some(Extension(store)) = totp_store else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "TotpStore extension is not configured" })),
+        )
+            .into_response();
+    };
+    let secret = match crate::totp::Totp::try_generate_secret() {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let totp = match crate::totp::Totp::new(&secret) {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let (plain_codes, code_set) = match crate::totp::RecoveryCodeSet::generate(8) {
+        Ok(pair) => pair,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let state = crate::totp::UserTotpState {
+        secret_base32: secret.clone(),
+        enabled: false,
+        recovery_codes: code_set,
+    };
+    if let Err(e) = store.save(user.id, state).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let issuer = syathir_core::env_or("APP_NAME", "Syathir");
+    let uri = totp.provisioning_uri(&issuer, &user.email);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "secret": secret,
+            "otpauth_uri": uri,
+            "recovery_codes": plain_codes,
+        })),
+    )
+        .into_response()
+}
+
+pub async fn totp_verify(
+    AuthUser(user): AuthUser,
+    totp_store: Option<Extension<Arc<dyn crate::totp::TotpStore>>>,
+    Json(body): Json<TotpVerifyRequest>,
+) -> Response {
+    let Some(Extension(store)) = totp_store else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "TotpStore extension is not configured" })),
+        )
+            .into_response();
+    };
+    let Ok(Some(mut state)) = store.load(user.id).await else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "TOTP has not been initialized for this user" })),
+        )
+            .into_response();
+    };
+    let Ok(totp) = crate::totp::Totp::new(&state.secret_base32) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Stored TOTP secret is invalid" })),
+        )
+            .into_response();
+    };
+    let valid_totp = totp.verify(&body.code);
+    let valid_recovery = if !valid_totp {
+        crate::totp::RecoveryCodeSet::verify_and_consume(&mut state.recovery_codes, &body.code)
+    } else {
+        false
+    };
+    if !valid_totp && !valid_recovery {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "verified": false, "error": "Invalid TOTP or recovery code" })),
+        )
+            .into_response();
+    }
+    state.enabled = true;
+    if let Err(e) = store.save(user.id, state).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(json!({ "verified": true, "enabled": true }))).into_response()
+}
+
+pub async fn totp_disable(
+    AuthUser(user): AuthUser,
+    totp_store: Option<Extension<Arc<dyn crate::totp::TotpStore>>>,
+) -> Response {
+    let Some(Extension(store)) = totp_store else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "TotpStore extension is not configured" })),
+        )
+            .into_response();
+    };
+    match store.delete(user.id).await {
+        Ok(removed) => (StatusCode::OK, Json(json!({ "disabled": removed }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct VerifyEmailRequest {
     pub token: String,
@@ -717,12 +1235,23 @@ pub async fn verify_email(
     Extension(auth): Extension<Auth>,
     Json(body): Json<VerifyEmailRequest>,
 ) -> Response {
-    match crate::enterprise::verify_email_verification_token(&body.token, auth.secret()) {
-        Ok(email) => (
-            StatusCode::OK,
-            Json(json!({ "verified": true, "email": email })),
-        )
-            .into_response(),
+    let verified = auth
+        .verification_secrets()
+        .find_map(|s| crate::enterprise::verify_email_verification_token(&body.token, s).ok())
+        .ok_or(());
+    match verified {
+        Ok(email) => match auth.users().mark_email_verified(&email).await {
+            Ok(true) => (
+                StatusCode::OK,
+                Json(json!({ "verified": true, "email": email, "persisted": true })),
+            )
+                .into_response(),
+            Ok(false) | Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "verified": false, "error": "Failed to persist email verification" })),
+            )
+                .into_response(),
+        },
         Err(_) => (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "verified": false, "error": "Invalid or expired verification token" })),
@@ -731,7 +1260,10 @@ pub async fn verify_email(
     }
 }
 
-pub async fn oauth_authorize(oauth: Option<Extension<crate::OAuth>>) -> Response {
+pub async fn oauth_authorize(
+    oauth: Option<Extension<crate::OAuth>>,
+    state_store: Option<Extension<crate::OAuthStateStore>>,
+) -> Response {
     let Some(Extension(provider)) = oauth else {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -742,6 +1274,17 @@ pub async fn oauth_authorize(oauth: Option<Extension<crate::OAuth>>) -> Response
     let state = crate::OAuth::generate_state();
     let (verifier, challenge) = crate::OAuth::generate_pkce();
     let url = provider.redirect_url_with_pkce(&state, &challenge);
+    if let Some(Extension(store)) = state_store {
+        store.store(&state, &verifier, 600).await;
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "authorize_url": url,
+                "state": state,
+            })),
+        )
+            .into_response();
+    }
     (
         StatusCode::OK,
         Json(json!({
@@ -757,21 +1300,33 @@ pub async fn oauth_authorize(oauth: Option<Extension<crate::OAuth>>) -> Response
 pub struct OAuthCallbackRequest {
     pub code: String,
     pub state: String,
-    pub expected_state: String,
+    pub expected_state: Option<String>,
     pub code_verifier: Option<String>,
 }
 
 pub async fn oauth_callback(
     oauth: Option<Extension<crate::OAuth>>,
+    state_store: Option<Extension<crate::OAuthStateStore>>,
+    auth_ext: Option<Extension<Auth>>,
     Json(body): Json<OAuthCallbackRequest>,
 ) -> Response {
-    if crate::OAuth::verify_state(&body.expected_state, &body.state).is_err() {
+    let resolved_verifier = if let Some(Extension(store)) = state_store {
+        let Some(verifier) = store.consume(&body.state).await else {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Invalid or expired OAuth state" })),
+            )
+                .into_response();
+        };
+        Some(verifier)
+    } else {
         return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Invalid OAuth state" })),
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "OAuthStateStore extension is required for CSRF-safe OAuth callbacks" })),
         )
             .into_response();
-    }
+    };
+
     let Some(Extension(provider)) = oauth else {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -781,12 +1336,46 @@ pub async fn oauth_callback(
     };
     #[cfg(feature = "oauth")]
     {
-        let res = match body.code_verifier.as_deref() {
+        let res = match resolved_verifier.as_deref() {
             Some(v) if !v.is_empty() => provider.user_from_code_with_pkce(&body.code, v).await,
             _ => provider.user_from_code(&body.code).await,
         };
         match res {
-            Ok(social_user) => (StatusCode::OK, Json(social_user)).into_response(),
+            Ok(social_user) => {
+                if let (Some(Extension(auth)), Some(email)) = (auth_ext, social_user.email.as_deref()) {
+                    if let Ok(Some(rec)) = auth.users().find_by_email(email).await {
+                        if !rec.user.is_active {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                Json(json!({ "error": "Account is inactive or suspended" })),
+                            )
+                                .into_response();
+                        }
+                        return issue_user_session_response(&auth, rec.user, StatusCode::OK).await;
+                    }
+                    let display_name = social_user
+                        .name
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(email);
+                    if let Ok(random_pw) = crate::token::try_generate_secure_token() {
+                        if let Ok(hashed) = crate::hasher::hash_password_async(random_pw).await {
+                            if let Ok(Some(created)) =
+                                auth.users().create_user(display_name, email, &hashed).await
+                            {
+                                let _ = auth.users().mark_email_verified(email).await;
+                                return issue_user_session_response(
+                                    &auth,
+                                    created,
+                                    StatusCode::CREATED,
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                }
+                (StatusCode::OK, Json(social_user)).into_response()
+            }
             Err(e) => (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({ "error": e.to_string() })),
@@ -796,7 +1385,7 @@ pub async fn oauth_callback(
     }
     #[cfg(not(feature = "oauth"))]
     {
-        let _ = provider;
+        let _ = (provider, resolved_verifier, auth_ext);
         (
             StatusCode::NOT_IMPLEMENTED,
             Json(json!({ "error": "OAuth Cargo feature is not enabled" })),
@@ -813,15 +1402,134 @@ pub struct PasskeyRegisterStartRequest {
 
 pub async fn passkey_register_start(
     AuthUser(user): AuthUser,
+    passkey_store: Option<Extension<Arc<dyn crate::passkey::PasskeyStore>>>,
     Json(body): Json<PasskeyRegisterStartRequest>,
 ) -> Response {
-    let challenge = crate::passkey::PasskeyRegistrationChallenge::new(
-        body.rp_id,
+    match crate::passkey::PasskeyRegistrationChallenge::new(
+        body.rp_id.clone(),
         body.rp_name,
         user.id.to_string(),
         user.email,
-    );
-    (StatusCode::OK, Json(challenge)).into_response()
+    ) {
+        Ok(challenge) => {
+            if let Some(Extension(store)) = passkey_store {
+                if let Err(e) = store.store_challenge(&challenge.challenge, &body.rp_id, 300).await {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": e.to_string() })),
+                    )
+                        .into_response();
+                }
+            }
+            (StatusCode::OK, Json(challenge)).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PasskeyRegisterFinishRequest {
+    pub credential_id: String,
+    pub public_key_b64: String,
+    pub alg: i32,
+    pub client_data_json_b64: String,
+}
+
+pub async fn passkey_register_finish(
+    AuthUser(user): AuthUser,
+    passkey_store: Option<Extension<Arc<dyn crate::passkey::PasskeyStore>>>,
+    Json(body): Json<PasskeyRegisterFinishRequest>,
+) -> Response {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+
+    let Some(Extension(store)) = passkey_store else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "PasskeyStore extension is not configured" })),
+        )
+            .into_response();
+    };
+    if !matches!(body.alg, -7 | -8 | -257) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Unsupported COSE algorithm (supported: -7 ES256, -8 EdDSA, -257 RS256)" })),
+        )
+            .into_response();
+    }
+    if URL_SAFE_NO_PAD.decode(body.public_key_b64.trim()).is_err() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid public_key_b64 encoding" })),
+        )
+            .into_response();
+    }
+    let Ok(client_data) = URL_SAFE_NO_PAD.decode(body.client_data_json_b64.trim()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid client_data_json encoding" })),
+        )
+            .into_response();
+    };
+    let Ok(client_json) = serde_json::from_slice::<serde_json::Value>(&client_data) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid clientDataJSON payload" })),
+        )
+            .into_response();
+    };
+    let is_create = client_json.get("type").and_then(|v| v.as_str()) == Some("webauthn.create");
+    let challenge = client_json
+        .get("challenge")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if !is_create || challenge.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "clientDataJSON must contain type='webauthn.create' and challenge" })),
+        )
+            .into_response();
+    }
+    match store.consume_challenge(challenge).await {
+        Ok(Some(_rp_id)) => {}
+        _ => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Invalid or expired passkey registration challenge" })),
+            )
+                .into_response();
+        }
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let rec = crate::passkey::PasskeyRecord {
+        credential: crate::passkey::StoredPasskeyCredential {
+            credential_id: body.credential_id.clone(),
+            public_key_spki: body.public_key_b64,
+            counter: 0,
+            user_id: user.id.to_string(),
+            created_at_ms: now_ms,
+        },
+        alg: body.alg,
+    };
+    if let Err(e) = store.save_credential(rec).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::CREATED,
+        Json(json!({ "registered": true, "credential_id": body.credential_id })),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -830,32 +1538,51 @@ pub struct PasskeyLoginStartRequest {
     pub allowed_credential_ids: Vec<String>,
 }
 
-pub async fn passkey_login_start(Json(body): Json<PasskeyLoginStartRequest>) -> Response {
-    let challenge = crate::passkey::PasskeyAuthenticationChallenge::new(
-        body.rp_id,
+pub async fn passkey_login_start(
+    passkey_store: Option<Extension<Arc<dyn crate::passkey::PasskeyStore>>>,
+    Json(body): Json<PasskeyLoginStartRequest>,
+) -> Response {
+    match crate::passkey::PasskeyAuthenticationChallenge::new(
+        body.rp_id.clone(),
         &body.allowed_credential_ids,
-    );
-    (StatusCode::OK, Json(challenge)).into_response()
+    ) {
+        Ok(challenge) => {
+            if let Some(Extension(store)) = passkey_store {
+                if let Err(e) = store.store_challenge(&challenge.challenge, &body.rp_id, 300).await {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": e.to_string() })),
+                    )
+                        .into_response();
+                }
+            }
+            (StatusCode::OK, Json(challenge)).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct PasskeyLoginFinishRequest {
-    pub public_key_b64: String,
-    pub alg: i32,
+    pub credential_id: Option<String>,
     pub authenticator_data_b64: String,
     pub client_data_json_b64: String,
     pub signature_b64: String,
-    pub counter: u32,
-    pub previous_counter: u32,
 }
 
-pub async fn passkey_login_finish(Json(body): Json<PasskeyLoginFinishRequest>) -> Response {
+pub async fn passkey_login_finish(
+    passkey_store: Option<Extension<Arc<dyn crate::passkey::PasskeyStore>>>,
+    auth_ext: Option<Extension<Auth>>,
+    Json(body): Json<PasskeyLoginFinishRequest>,
+) -> Response {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
+    use sha2::{Digest, Sha256};
 
-    let Ok(pk) = URL_SAFE_NO_PAD.decode(body.public_key_b64.trim()) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid public key encoding" }))).into_response();
-    };
     let Ok(auth_data) = URL_SAFE_NO_PAD.decode(body.authenticator_data_b64.trim()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid authenticator_data encoding" }))).into_response();
     };
@@ -865,29 +1592,221 @@ pub async fn passkey_login_finish(Json(body): Json<PasskeyLoginFinishRequest>) -
     let Ok(sig) = URL_SAFE_NO_PAD.decode(body.signature_b64.trim()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid signature encoding" }))).into_response();
     };
-
-    let mut cred = crate::passkey::StoredPasskeyCredential {
-        credential_id: "cred".to_string(),
-        public_key_spki: body.public_key_b64,
-        counter: body.previous_counter,
-        user_id: "0".to_string(),
-        created_at_ms: 0,
+    if auth_data.len() < 37 || (auth_data[32] & 0x01) == 0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid authenticatorData or missing User Present flag" })),
+        )
+            .into_response();
+    }
+    let Ok(client_json) = serde_json::from_slice::<serde_json::Value>(&client_data) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid clientDataJSON payload" }))).into_response();
     };
-    if let Err(msg) = cred.verify_and_increment_counter(body.counter) {
+    let is_get = client_json.get("type").and_then(|v| v.as_str()) == Some("webauthn.get");
+    let challenge = client_json
+        .get("challenge")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if !is_get || challenge.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "clientDataJSON must contain type='webauthn.get' and non-empty challenge" })),
+        )
+            .into_response();
+    }
+
+    let Some(Extension(store)) = passkey_store else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({
+                "error": "PasskeyStore extension is not configured; mount Arc<dyn PasskeyStore> to enable passkey login."
+            })),
+        )
+            .into_response();
+    };
+    let Some(cred_id) = body.credential_id.as_deref().filter(|s| !s.trim().is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "credential_id is required" })),
+        )
+            .into_response();
+    };
+    let Ok(Some(expected_rp_id)) = store.consume_challenge(challenge).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Invalid or expired passkey login challenge" })),
+        )
+            .into_response();
+    };
+    let expected_rp_hash = Sha256::digest(expected_rp_id.as_bytes());
+    if auth_data[..32] != expected_rp_hash[..] {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "authenticatorData rpIdHash mismatch" })),
+        )
+            .into_response();
+    }
+    let Ok(Some(mut record)) = store.find_credential(cred_id).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unknown passkey credential" })),
+        )
+            .into_response();
+    };
+    let Ok(pk) = URL_SAFE_NO_PAD.decode(record.credential.public_key_spki.trim()) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Stored passkey public key is malformed" })),
+        )
+            .into_response();
+    };
+    let incoming_counter = u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]]);
+    if let Err(msg) = record.credential.verify_and_increment_counter(incoming_counter) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
     }
     if let Err(msg) = crate::passkey::verify_webauthn_assertion(
         &pk,
-        body.alg,
+        record.alg,
         &auth_data,
         &client_data,
         &sig,
     ) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
     }
+    if let Err(e) = store.update_counter(cred_id, record.credential.counter).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    if let Some(Extension(auth)) = auth_ext {
+        if let Ok(uid) = record.credential.user_id.parse::<i64>() {
+            if let Ok(Some(user)) = auth.users().find_by_id(uid).await {
+                if !user.is_active {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": "Account is inactive or suspended" })),
+                    )
+                        .into_response();
+                }
+                return issue_user_session_response(&auth, user, StatusCode::OK).await;
+            }
+        }
+    }
     (
         StatusCode::OK,
-        Json(json!({ "verified": true, "next_counter": cred.counter })),
+        Json(json!({ "verified": true, "next_counter": record.credential.counter })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod route_lifecycle_tests {
+    use super::*;
+    use crate::provider::{MemoryUserProvider, UserProvider};
+    use crate::totp::{MemoryTotpStore, Totp};
+
+    #[tokio::test]
+    async fn test_register_change_password_and_2fa_lifecycle() {
+        let users = Arc::new(MemoryUserProvider::new());
+        let auth = Auth::with_all(
+            users.clone(),
+            Arc::new(crate::MemoryTokenStore::new()),
+            Arc::new(crate::LoginThrottler::default()),
+            "0123456789abcdef0123456789abcdef",
+        );
+        let totp_store: Arc<dyn crate::TotpStore> = Arc::new(MemoryTotpStore::new());
+
+        // 1. Register new user
+        let reg_resp = register(
+            Extension(auth.clone()),
+            Json(RegisterRequest {
+                email: "newuser@example.com".into(),
+                password: "StrongPassword123!".into(),
+                name: "New User".into(),
+            }),
+        )
+        .await;
+        assert_eq!(reg_resp.status(), StatusCode::CREATED);
+
+        // Duplicate registration returns 409 Conflict
+        let dup_resp = register(
+            Extension(auth.clone()),
+            Json(RegisterRequest {
+                email: "newuser@example.com".into(),
+                password: "StrongPassword123!".into(),
+                name: "Dup User".into(),
+            }),
+        )
+        .await;
+        assert_eq!(dup_resp.status(), StatusCode::CONFLICT);
+
+        let user = users
+            .find_by_email("newuser@example.com")
+            .await
+            .unwrap()
+            .unwrap()
+            .user;
+
+        // 2. Change password with valid current password
+        let chg_resp = change_password(
+            AuthUser(user.clone()),
+            Extension(auth.clone()),
+            Json(ChangePasswordRequest {
+                current_password: "StrongPassword123!".into(),
+                new_password: "EvenStrongerPassword456!".into(),
+            }),
+        )
+        .await;
+        assert_eq!(chg_resp.status(), StatusCode::OK);
+        let updated = users
+            .find_by_email("newuser@example.com")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(users
+            .verify_password(&updated, "EvenStrongerPassword456!")
+            .await
+            .unwrap());
+
+        // 3. 2FA setup -> verify -> disable
+        let setup_resp = totp_setup(
+            AuthUser(user.clone()),
+            Some(Extension(totp_store.clone())),
+        )
+        .await;
+        assert_eq!(setup_resp.status(), StatusCode::OK);
+        let state = totp_store.load(user.id).await.unwrap().unwrap();
+        assert!(!state.enabled);
+
+        let code = Totp::new(&state.secret_base32)
+            .unwrap()
+            .generate_current_code()
+            .unwrap();
+        let verify_resp = totp_verify(
+            AuthUser(user.clone()),
+            Some(Extension(totp_store.clone())),
+            Json(TotpVerifyRequest { code }),
+        )
+        .await;
+        assert_eq!(verify_resp.status(), StatusCode::OK);
+        assert!(totp_store.load(user.id).await.unwrap().unwrap().enabled);
+
+        let disable_resp = totp_disable(
+            AuthUser(user.clone()),
+            Some(Extension(totp_store.clone())),
+        )
+        .await;
+        assert_eq!(disable_resp.status(), StatusCode::OK);
+        assert!(totp_store.load(user.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_oauth_state_store_one_time_consume() {
+        let store = crate::OAuthStateStore::new();
+        store.store("st-123", "verifier-abc", 300).await;
+        assert_eq!(store.consume("st-123").await.as_deref(), Some("verifier-abc"));
+        assert_eq!(store.consume("st-123").await, None);
+    }
 }

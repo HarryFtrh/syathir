@@ -88,13 +88,13 @@ fn generate_field_default(field: &Field, enums: &[Enum], model: &Model) -> Strin
 
     if field.is_primary {
         return match &field.field_type {
-            ResolvedType::Uuid => "json!(uuid::Uuid::new_v4().to_string())".to_string(),
+            ResolvedType::Uuid => "json!(syathir::orm::Uuid::new_v4().to_string())".to_string(),
             ResolvedType::String(_) | ResolvedType::Text => "json!(\"sample-id\")".to_string(),
             _ => "json!(1)".to_string(),
         };
     }
 
-    if field.scope.is_some() || f_name == "tenant_id" || f_name == "location_id" {
+    if field.scope.is_some() {
         return match &field.field_type {
             ResolvedType::Uuid => "json!(\"00000000-0000-0000-0000-000000000000\")".to_string(),
             ResolvedType::String(_) | ResolvedType::Text => "json!(\"tenant-1\")".to_string(),
@@ -137,7 +137,7 @@ fn generate_field_default(field: &Field, enums: &[Enum], model: &Model) -> Strin
         return "json!(\"user@example.com\")".to_string();
     }
     if f_name.contains("phone") {
-        return "json!(\"+6281234567890\")".to_string();
+        return "json!(\"+15550100000\")".to_string();
     }
     if f_name.contains("price") || f_name.contains("amount") || f_name.contains("total") {
         return "json!(150.00)".to_string();

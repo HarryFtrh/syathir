@@ -11,6 +11,27 @@ pub struct PaginationMeta {
 }
 
 impl PaginationMeta {
+    pub fn new(page: u64, per_page: u64, total: u64) -> Self {
+        let current_page = page.max(1);
+        let safe_per_page = per_page.max(1);
+        let last_page = total.div_ceil(safe_per_page).max(1);
+        let offset = current_page.saturating_sub(1).saturating_mul(safe_per_page);
+        let (from, to) = if total == 0 || offset >= total {
+            (None, None)
+        } else {
+            let start = offset.saturating_add(1);
+            let end = offset.saturating_add(safe_per_page).min(total);
+            (Some(start), Some(end))
+        };
+        Self {
+            current_page,
+            per_page: safe_per_page,
+            total,
+            last_page,
+            from,
+            to,
+        }
+    }
 
     pub fn to_rfc8288_link_header(&self, base_uri: &str) -> String {
         let sep = if base_uri.contains('?') { '&' } else { '?' };

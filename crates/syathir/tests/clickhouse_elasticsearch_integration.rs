@@ -1,4 +1,4 @@
-#[cfg(feature = "orm")]
+#[cfg(all(feature = "orm", feature = "clickhouse"))]
 #[tokio::test]
 async fn live_clickhouse_ddl_migrate_insert_and_query() {
     let Ok(url) = std::env::var("TEST_CLICKHOUSE_URL") else {
@@ -120,14 +120,14 @@ async fn live_elasticsearch_index_search_and_dsl() {
         .expect("es create_index");
 
     let mut fields = Map::new();
-    fields.insert("title".into(), json!("Lakban Bening 48mm"));
-    fields.insert("sku".into(), json!("LKB-48"));
+    fields.insert("title".into(), json!("Widget Clear 48mm"));
+    fields.insert("sku".into(), json!("SKU-101"));
     let doc = SearchDocument::new("prod-1", fields).with_scope("tenant", "t1");
     es.index_documents(idx, &[doc])
         .await
         .expect("es index_documents");
 
-    let q = SearchQuery::new(idx, "Lakban").with_scope("tenant", "t1");
+    let q = SearchQuery::new(idx, "Widget").with_scope("tenant", "t1");
     let res = es.search(&q).await.expect("es search");
     assert_eq!(res.total, 1);
     assert_eq!(res.ids, vec!["prod-1".to_string()]);

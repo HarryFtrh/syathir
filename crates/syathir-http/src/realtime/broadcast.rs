@@ -57,7 +57,7 @@ pub trait BroadcastClusterDriver: Send + Sync {
 #[cfg(feature = "redis")]
 pub struct RedisBroadcastClusterDriver {
     client: redis::Client,
-    conn: Arc<tokio::sync::OnceCell<redis::aio::MultiplexedConnection>>,
+    conn: Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
     prefix: String,
     node_id: String,
 }
@@ -76,22 +76,33 @@ impl RedisBroadcastClusterDriver {
             .map_err(|e| format!("Failed to open Redis client for broadcasting: {e}"))?;
         Ok(Self {
             client,
-            conn: Arc::new(tokio::sync::OnceCell::new()),
-            prefix: "syathir:broadcast".to_string(),
+            conn: Arc::new(tokio::sync::Mutex::new(None)),
+            prefix: syathir_core::env_or("BROADCAST_REDIS_PREFIX", "syathir:broadcast"),
             node_id: node_id.into(),
         })
     }
 
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
     async fn get_conn(&self) -> std::result::Result<redis::aio::MultiplexedConnection, String> {
-        self.conn
-            .get_or_try_init(|| async {
-                self.client
-                    .get_multiplexed_async_connection()
-                    .await
-                    .map_err(|e| format!("Redis connection error: {e}"))
-            })
+        let mut guard = self.conn.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let fresh = self
+            .client
+            .get_multiplexed_async_connection()
             .await
-            .cloned()
+            .map_err(|e| format!("Redis connection error: {e}"))?;
+        *guard = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    async fn reset_conn(&self) {
+        *self.conn.lock().await = None;
     }
 }
 
@@ -107,7 +118,16 @@ impl BroadcastClusterDriver for RedisBroadcastClusterDriver {
             message: message.clone(),
         };
         let payload = serde_json::to_string(&envelope).map_err(|e| e.to_string())?;
-        let _: () = conn.publish(topic, payload).await.map_err(|e| e.to_string())?;
+        let res: std::result::Result<(), redis::RedisError> = conn.publish(&topic, &payload).await;
+        if let Err(e) = res {
+            if e.is_io_error() || e.is_connection_dropped() {
+                self.reset_conn().await;
+                let mut fresh = self.get_conn().await?;
+                let _: () = fresh.publish(&topic, &payload).await.map_err(|err| err.to_string())?;
+            } else {
+                return Err(e.to_string());
+            }
+        }
         Ok(())
     }
 }
@@ -169,52 +189,37 @@ impl BroadcastHub {
         &self,
         redis_url: impl Into<String>,
     ) -> tokio::task::JoinHandle<()> {
-        use futures_util::StreamExt;
+        let prefix = syathir_core::env_or("BROADCAST_REDIS_PREFIX", "syathir:broadcast");
+        self.spawn_redis_subscriber_with_prefix(redis_url, prefix)
+    }
+
+    #[cfg(feature = "redis")]
+    pub fn spawn_redis_subscriber_with_prefix(
+        &self,
+        redis_url: impl Into<String>,
+        prefix: impl Into<String>,
+    ) -> tokio::task::JoinHandle<()> {
         let hub = self.clone();
         let url = redis_url.into();
-        tokio::spawn(async move {
-            let mut backoff_ms = 250u64;
-            loop {
-                match redis::Client::open(url.as_str()) {
-                    Ok(client) => match client.get_async_pubsub().await {
-                        Ok(mut pubsub) => {
-                            if let Err(e) = pubsub.psubscribe("syathir:broadcast:*").await {
-                                tracing::warn!(error = %e, "Redis broadcast PSUBSCRIBE failed");
-                            } else {
-                                backoff_ms = 250;
-                                let mut stream = pubsub.on_message();
-                                while let Some(msg) = stream.next().await {
-                                    if let Ok(payload) = msg.get_payload::<String>() {
-                                        if let Ok(env) = serde_json::from_str::<ClusterEnvelope>(&payload) {
-                                            if env.origin_node != hub.node_id {
-                                                let _ = hub
-                                                    .publish_local(
-                                                        &env.message.channel,
-                                                        &env.message.event,
-                                                        env.message.data,
-                                                    )
-                                                    .await;
-                                            }
-                                        } else if let Ok(raw) = serde_json::from_str::<BroadcastMessage>(&payload) {
-                                            let _ = hub
-                                                .publish_local(&raw.channel, &raw.event, raw.data)
-                                                .await;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, "Redis broadcast pubsub connect failed");
-                        }
-                    },
-                    Err(e) => {
-                        tracing::error!(error = %e, "Invalid Redis broadcast URL");
-                        break;
+        let pattern = format!("{}:*", prefix.into().trim_end_matches(':'));
+        crate::realtime::spawn_redis_pubsub_loop("Redis broadcast", url, pattern, move |payload| {
+            let hub = hub.clone();
+            async move {
+                if let Ok(env) = serde_json::from_str::<ClusterEnvelope>(&payload) {
+                    if env.origin_node != hub.node_id {
+                        let _ = hub
+                            .publish_local(
+                                &env.message.channel,
+                                &env.message.event,
+                                env.message.data,
+                            )
+                            .await;
                     }
+                } else if let Ok(raw) = serde_json::from_str::<BroadcastMessage>(&payload) {
+                    let _ = hub
+                        .publish_local(&raw.channel, &raw.event, raw.data)
+                        .await;
                 }
-                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                backoff_ms = (backoff_ms * 2).min(10_000);
             }
         })
     }
@@ -328,38 +333,37 @@ pub async fn sse_channel_handler(
     let initial = futures_util::stream::once(async { Ok(Event::default().comment("connected")) });
     let stream = initial.chain(updates);
 
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+    let keep_alive_secs = syathir_core::env_parse("SSE_KEEP_ALIVE_SECS", 15u64)
+        .unwrap_or(15)
+        .max(1);
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(keep_alive_secs)))
 }
 
-fn extract_cookie_session_token(headers: &HeaderMap) -> Option<String> {
-    let cookie_name = syathir_core::env_or(
-        "AUTH_COOKIE_NAME",
-        syathir_core::config::DEFAULT_SESSION_COOKIE_NAME,
-    );
-    for cookie_header in headers.get_all(header::COOKIE) {
-        let Ok(cookie_str) = cookie_header.to_str() else {
-            continue;
-        };
-        for pair in cookie_str.split(';') {
-            let mut parts = pair.trim().splitn(2, '=');
-            if let (Some(name), Some(val)) = (parts.next(), parts.next()) {
-                if name.trim() == cookie_name {
-                    let val = val.trim().trim_matches('"');
-                    if !val.is_empty() {
-                        return Some(val.to_string());
-                    }
-                }
-            }
+fn extract_cookie_session_token_with_name(
+    headers: &HeaderMap,
+    configured_cookie_name: Option<&str>,
+) -> Option<String> {
+    let env_cookie;
+    let cookie_name = match configured_cookie_name.filter(|s| !s.trim().is_empty()) {
+        Some(name) => name,
+        None => {
+            env_cookie = syathir_core::env_or(
+                "AUTH_COOKIE_NAME",
+                syathir_core::config::DEFAULT_SESSION_COOKIE_NAME,
+            );
+            &env_cookie
         }
-    }
-    None
+    };
+    crate::security::extract_cookie_value(headers, cookie_name)
 }
 
 pub async fn authorized_sse_channel_handler(
     State(hub): State<Arc<BroadcastHub>>,
     Path(channel): Path<String>,
+    auth_cfg: Option<axum::Extension<syathir_core::config::AuthConfig>>,
     headers: HeaderMap,
 ) -> Response {
+    let cookie_name = auth_cfg.as_ref().map(|axum::Extension(c)| c.cookie_name.as_str());
     let auth_token = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -371,7 +375,7 @@ pub async fn authorized_sse_channel_handler(
                 .to_string()
         })
         .filter(|s| !s.is_empty())
-        .or_else(|| extract_cookie_session_token(&headers));
+        .or_else(|| extract_cookie_session_token_with_name(&headers, cookie_name));
 
     if !hub.can_access(&channel, auth_token.as_deref()).await {
         return StatusCode::FORBIDDEN.into_response();
@@ -394,6 +398,9 @@ pub struct BroadcastAuthRequest {
     pub channel_name: String,
     #[serde(default)]
     pub socket_id: Option<String>,
+    /// Optional JSON-encoded presence member data (for `presence-*` channels).
+    #[serde(default)]
+    pub channel_data: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -405,9 +412,11 @@ pub struct BroadcastAuthResponse {
 
 pub async fn broadcasting_auth_handler(
     State(hub): State<Arc<BroadcastHub>>,
+    auth_cfg: Option<axum::Extension<syathir_core::config::AuthConfig>>,
     headers: HeaderMap,
     axum::Json(payload): axum::Json<BroadcastAuthRequest>,
 ) -> Response {
+    let cookie_name = auth_cfg.as_ref().map(|axum::Extension(c)| c.cookie_name.as_str());
     let auth_token = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -419,80 +428,43 @@ pub async fn broadcasting_auth_handler(
                 .to_string()
         })
         .filter(|s| !s.is_empty())
-        .or_else(|| extract_cookie_session_token(&headers));
+        .or_else(|| extract_cookie_session_token_with_name(&headers, cookie_name));
 
     if !hub.can_access(&payload.channel_name, auth_token.as_deref()).await {
         return StatusCode::FORBIDDEN.into_response();
     }
 
     let socket = payload.socket_id.as_deref().unwrap_or("default");
-    let secret = std::env::var("APP_KEY")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "syathir-dev-broadcast-secret".to_string());
-    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(secret.as_bytes())
+    let ring = match syathir_core::DomainKeyRing::resolve(
+        syathir_core::KeyDomain::Broadcast,
+        "syathir-dev-broadcast-secret",
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!("{e}");
+            return crate::problem::ProblemDetails::internal_server_error(
+                "Broadcast signing key is not configured",
+            )
+            .into_response();
+        }
+    };
+    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(ring.primary_bytes())
         .expect("HMAC accepts any key length");
-    hmac::Mac::update(&mut mac, format!("{socket}:{}", payload.channel_name).as_bytes());
+    let channel_data = payload
+        .channel_data
+        .filter(|d| !d.trim().is_empty() && payload.channel_name.starts_with("presence-"));
+    let signing_string = match channel_data.as_deref() {
+        Some(data) => format!("{socket}:{}:{data}", payload.channel_name),
+        None => format!("{socket}:{}", payload.channel_name),
+    };
+    hmac::Mac::update(&mut mac, signing_string.as_bytes());
     let sig_hex = hex::encode(hmac::Mac::finalize(mac).into_bytes());
     let resp = BroadcastAuthResponse {
         auth: format!("{socket}:{sig_hex}"),
-        channel_data: None,
+        channel_data,
     };
 
     axum::Json(resp).into_response()
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PresenceMember {
-    pub user_id: String,
-    pub user_info: Value,
-}
-
-#[derive(Clone, Default)]
-pub struct PresenceManager {
-    rooms: Arc<RwLock<HashMap<String, HashMap<String, PresenceMember>>>>,
-}
-
-impl PresenceManager {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub async fn join(&self, channel: &str, user_id: &str, user_info: Value) -> (usize, bool) {
-        let mut rooms = self.rooms.write().await;
-        let members = rooms.entry(channel.to_string()).or_default();
-        let is_new = !members.contains_key(user_id);
-        members.insert(
-            user_id.to_string(),
-            PresenceMember {
-                user_id: user_id.to_string(),
-                user_info,
-            },
-        );
-        (members.len(), is_new)
-    }
-
-    pub async fn leave(&self, channel: &str, user_id: &str) -> (usize, bool) {
-        let mut rooms = self.rooms.write().await;
-        if let Some(members) = rooms.get_mut(channel) {
-            let removed = members.remove(user_id).is_some();
-            let count = members.len();
-            if members.is_empty() {
-                rooms.remove(channel);
-            }
-            (count, removed)
-        } else {
-            (0, false)
-        }
-    }
-
-    pub async fn members(&self, channel: &str) -> Vec<PresenceMember> {
-        let rooms = self.rooms.read().await;
-        rooms
-            .get(channel)
-            .map(|m| m.values().cloned().collect())
-            .unwrap_or_default()
-    }
 }
 
 #[cfg(test)]
@@ -560,25 +532,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_presence_manager_lifecycle() {
-        let presence = PresenceManager::new();
-        assert_eq!(presence.members("presence-chat").await.len(), 0);
-
-        let (count, is_new) = presence.join("presence-chat", "user_1", json!({ "name": "Alice" })).await;
-        assert_eq!(count, 1);
-        assert!(is_new);
-
-        let (count, is_new2) = presence.join("presence-chat", "user_2", json!({ "name": "Bob" })).await;
-        assert_eq!(count, 2);
-        assert!(is_new2);
-
-        let members = presence.members("presence-chat").await;
-        assert_eq!(members.len(), 2);
-        assert!(members.iter().any(|m| m.user_id == "user_1"));
-        assert!(members.iter().any(|m| m.user_id == "user_2"));
-
-        let (remaining, removed) = presence.leave("presence-chat", "user_1").await;
-        assert_eq!(remaining, 1);
-        assert!(removed);
+    async fn test_broadcast_auth_handler_respects_auth_config_cookie() {
+        let authorizer = CallbackChannelAuthorizer(|channel, token| {
+            channel == "private-room.1" && token == Some("cookie_tok_99")
+        });
+        let hub = Arc::new(BroadcastHub::new().with_authorizer(authorizer));
+        let cfg = syathir_core::config::AuthConfig {
+            cookie_name: "custom_app_sess".to_string(),
+            ..Default::default()
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            header::HeaderValue::from_static("custom_app_sess=cookie_tok_99"),
+        );
+        let resp = broadcasting_auth_handler(
+            State(hub),
+            Some(axum::Extension(cfg)),
+            headers,
+            axum::Json(BroadcastAuthRequest {
+                channel_name: "private-room.1".to_string(),
+                socket_id: Some("123.45".to_string()),
+                channel_data: None,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 }

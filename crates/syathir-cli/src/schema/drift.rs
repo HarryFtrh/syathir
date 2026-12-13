@@ -150,7 +150,8 @@ pub fn detect_schema_drift(schema: &Schema, live: &[LiveColumn]) -> DriftReport 
                     actual: live_col.data_type.clone(),
                 });
             }
-            let expected_nullable = field.optional && !field.is_primary;
+            let is_pk = field.is_primary || model.primary_keys.iter().any(|pk| pk == &field.name);
+            let expected_nullable = field.optional && !is_pk;
             if expected_nullable != live_col.nullable {
                 let label = |n: bool| if n { "NULL" } else { "NOT NULL" }.to_string();
                 report.nullability_mismatches.push(ColumnMismatch {
@@ -163,6 +164,11 @@ pub fn detect_schema_drift(schema: &Schema, live: &[LiveColumn]) -> DriftReport 
         }
 
         let implicit = implicit_columns(model);
+        for imp_col in &implicit {
+            if !expected_cols.contains(imp_col) && !live_cols.contains_key(imp_col) {
+                report.missing_columns.push((table.clone(), (*imp_col).to_string()));
+            }
+        }
         for live_name in live_cols.keys() {
             if !expected_cols.contains(live_name) && !implicit.contains(live_name) {
                 report.extra_columns.push((table.clone(), live_name.to_string()));

@@ -86,6 +86,21 @@ impl ProblemDetails {
         self
     }
 
+    /// Attach uniform `success: false` and `message` fields matching [`crate::ApiError`]
+    /// so HTTP middleware responses share the same client-facing envelope.
+    pub fn with_api_envelope(mut self) -> Self {
+        if !self.extensions.contains_key("success") {
+            self.extensions
+                .insert("success".to_string(), serde_json::Value::Bool(false));
+        }
+        if !self.extensions.contains_key("message") {
+            let msg = self.detail.clone().unwrap_or_else(|| self.title.clone());
+            self.extensions
+                .insert("message".to_string(), serde_json::Value::String(msg));
+        }
+        self
+    }
+
     pub fn bad_request(detail: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "Bad Request").detail(detail)
     }
@@ -122,31 +137,45 @@ impl ProblemDetails {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").detail(detail)
     }
 
-    /// Map a raw PostgreSQL/SQL database error string into a clean RFC 9457 ProblemDetails
-    /// (409 Conflict for unique violations, 400/409 for FK violations, 422 for CHECK / NOT NULL).
+    /// Map a raw PostgreSQL/MySQL/SQLite database error string into a clean RFC 9457 ProblemDetails
+    /// (409 Conflict for unique violations, 400 for FK violations, 422 for CHECK / NOT NULL).
     pub fn from_db_error(context: &str, raw_error: &str) -> Self {
         let lower = raw_error.to_ascii_lowercase();
         let constraint = extract_quoted_constraint(raw_error);
 
         let mut problem = if lower.contains("23505")
+            || lower.contains("1062")
             || lower.contains("unique constraint")
+            || lower.contains("duplicate entry")
             || lower.contains("duplicate key")
         {
-            Self::conflict(format!("{context}: data duplikat sudah terdaftar"))
-                .r#type("https://syathir.dev/problems/db-unique-violation")
-        } else if lower.contains("23503") || lower.contains("foreign key constraint") {
+            Self::conflict(format!("{context}: duplicate record already exists"))
+                .r#type(syathir_core::problem_type_uri("db-unique-violation"))
+        } else if lower.contains("23503")
+            || lower.contains("1451")
+            || lower.contains("1452")
+            || lower.contains("foreign key constraint")
+        {
             Self::bad_request(format!(
-                "{context}: referensi data tidak valid atau masih digunakan oleh data lain"
+                "{context}: invalid data reference or record is still in use"
             ))
-            .r#type("https://syathir.dev/problems/db-foreign-key-violation")
-        } else if lower.contains("23514") || lower.contains("check constraint") {
+            .r#type(syathir_core::problem_type_uri("db-foreign-key-violation"))
+        } else if lower.contains("23514")
+            || lower.contains("3819")
+            || lower.contains("check constraint")
+        {
             Self::unprocessable_entity(format!(
-                "{context}: nilai input tidak sesuai aturan validasi database"
+                "{context}: input value violates database check constraint"
             ))
-            .r#type("https://syathir.dev/problems/db-check-violation")
-        } else if lower.contains("23502") || lower.contains("not-null constraint") {
-            Self::unprocessable_entity(format!("{context}: kolom wajib tidak boleh kosong"))
-                .r#type("https://syathir.dev/problems/db-not-null-violation")
+            .r#type(syathir_core::problem_type_uri("db-check-violation"))
+        } else if lower.contains("23502")
+            || lower.contains("1048")
+            || lower.contains("not-null constraint")
+            || lower.contains("not null constraint")
+            || lower.contains("cannot be null")
+        {
+            Self::unprocessable_entity(format!("{context}: required field must not be null"))
+                .r#type(syathir_core::problem_type_uri("db-not-null-violation"))
         } else {
             Self::bad_request(format!("{context}: {raw_error}"))
         };
@@ -225,5 +254,22 @@ mod tests {
             res.headers().get(CONTENT_TYPE).unwrap(),
             "application/problem+json"
         );
+    }
+
+    #[test]
+    fn test_from_db_error_sqlite_and_mysql() {
+        let sqlite_null = ProblemDetails::from_db_error(
+            "create_item",
+            "UNIQUE constraint failed: items.sku",
+        );
+        assert_eq!(sqlite_null.status, 409);
+        assert!(sqlite_null.detail.as_deref().unwrap().contains("duplicate record"));
+
+        let mysql_fk = ProblemDetails::from_db_error(
+            "delete_user",
+            "Cannot delete or update a parent row: a foreign key constraint fails (1451)",
+        );
+        assert_eq!(mysql_fk.status, 400);
+        assert!(mysql_fk.r#type.contains("db-foreign-key-violation"));
     }
 }

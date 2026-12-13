@@ -7,6 +7,17 @@ All notable changes to the **Syathir** framework workspace are documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-13
+
+### Added
+- **Migration-Aware Repositories & SQL Drift Auditing**: Added repository scaffolding, typed `Column<M, T>` predicates/updates, fail-closed `ScopedDb` / `ScopedTx` tenant enforcement across writes and queries, and `syathir check` SQL drift + `ValidatedJson`/`ValidatedQuery`/`ValidatedPath` handler audits.
+- **Scheduler & Worker Reliability**: Added per-task retry policies, persistent dead-letter queues, run history tables (`DatabaseScheduleStore`), structured alerts (`TracingAlertSink`, `CallbackAlertSink`, `WebhookAlertSink`, `NotifierAlertSink`, `AlertKind::LockReleaseFailed`), and W3C trace propagation from `Schedule` to `Worker`.
+- **Reproducible Builds & Testing Ergonomics**: Enforced pinned git `rev`/`tag` + `--locked` Docker/deploy checks in `syathir check`, generated `--locked` Dockerfiles & deploy defaults, scaffolded starter `tests/integration_test.rs` with `syathir = { features = ["testing"] }`, and added `TestClient` cookie jar/CSRF helpers and `get_sse` streaming assertions.
+
+### Security & Reliability
+- Propagated expired lock cleanup errors in `DatabaseScheduleLockDriver::acquire` and emitted `AlertKind::LockReleaseFailed` alerts with structured warnings when scheduler lock release fails.
+- Made `RecoveryCodeSet::generate` and `RecoveryCodeSet::hash_code` fail-closed on OS CSPRNG failures (`Result<...>`) instead of falling back or ignoring entropy errors.
+
 ## [2.3.1] - 2026-12-08
 
 ### Security

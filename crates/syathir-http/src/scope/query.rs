@@ -3,9 +3,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 
 use super::context::ScopeContext;
-use super::marker::{
-    BranchScope, LocationScope, OrganizationScope, ScopeMarker, TenantScope, WorkspaceScope,
-};
+use super::marker::ScopeMarker;
 use syathir_core::scope::IsolationScopes;
 
 fn find_query_param(query: &str, target_key: &str) -> Option<String> {
@@ -75,30 +73,7 @@ pub async fn query_scope_middleware(
             .cloned()
             .unwrap_or_default();
         iso.push(&scope_name, &scope_val);
-
-        match scope_name.as_str() {
-            TenantScope::SCOPE_NAME => {
-                req.extensions_mut()
-                    .insert(ScopeContext::<TenantScope>::new(&scope_val));
-            }
-            LocationScope::SCOPE_NAME => {
-                req.extensions_mut()
-                    .insert(ScopeContext::<LocationScope>::new(&scope_val));
-            }
-            OrganizationScope::SCOPE_NAME => {
-                req.extensions_mut()
-                    .insert(ScopeContext::<OrganizationScope>::new(&scope_val));
-            }
-            BranchScope::SCOPE_NAME => {
-                req.extensions_mut()
-                    .insert(ScopeContext::<BranchScope>::new(&scope_val));
-            }
-            WorkspaceScope::SCOPE_NAME => {
-                req.extensions_mut()
-                    .insert(ScopeContext::<WorkspaceScope>::new(&scope_val));
-            }
-            _ => {}
-        }
+        super::insert_typed_scope_context(&mut req, scope_name.as_str(), &scope_val);
 
         req.extensions_mut().insert(iso);
     }

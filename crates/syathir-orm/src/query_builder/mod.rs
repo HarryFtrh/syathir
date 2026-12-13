@@ -1,12 +1,15 @@
 mod exec;
 mod sql_gen;
-mod types;
+pub(crate) mod types;
 mod where_group;
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
 
-pub use types::{KeysetPage, Page, SimplePage, MAX_PER_PAGE, MAX_SEARCH_CHARS, MAX_SEARCH_TOKENS};
+pub use types::{
+    max_per_page_limit, KeysetPage, Page, SimplePage, MAX_PER_PAGE, MAX_SEARCH_CHARS,
+    MAX_SEARCH_TOKENS,
+};
 pub use where_group::WhereGroup;
 
 use crate::driver::{
@@ -29,7 +32,7 @@ pub enum QueryConn<'a> {
 }
 
 impl<'a> QueryConn<'a> {
-    fn backend(&self) -> DatabaseBackend {
+    pub(crate) fn backend(&self) -> DatabaseBackend {
         match self {
             Self::Db(c) => c.get_database_backend(),
             Self::Tx(t) => t.get_database_backend(),
@@ -63,6 +66,11 @@ impl<'a> QueryConn<'a> {
 
 pub trait DbExec: Sync {
     fn as_query_conn(&self) -> QueryConn<'_>;
+
+    /// Active validated isolation/tenant scopes (`(scope_name, scope_value)`).
+    fn active_scopes(&self) -> &[(String, String)] {
+        &[]
+    }
 }
 
 impl DbExec for crate::db::Db {
@@ -136,6 +144,7 @@ pub struct QueryBuilder<'a> {
     limit_val: Option<u64>,
     offset_val: Option<u64>,
     lock_mode: Option<LockMode>,
+    pub(crate) scope_error: Option<String>,
 }
 
 impl<'a> QueryBuilder<'a> {
@@ -162,7 +171,21 @@ impl<'a> QueryBuilder<'a> {
             limit_val: None,
             offset_val: None,
             lock_mode: None,
+            scope_error: None,
         }
+    }
+
+    pub(crate) fn with_scope_error(mut self, message: impl Into<String>) -> Self {
+        self.scope_error = Some(message.into());
+        self
+    }
+
+    pub(crate) fn check_scope_error(&self) -> Result<()> {
+        if let Some(ref msg) = self.scope_error {
+            tracing::warn!(reason = %msg, "Fail-closed ORM scope check rejected query");
+            return Err(SyathirError::Forbidden);
+        }
+        Ok(())
     }
 
     pub fn with_cte(mut self, name: &str, cte_sql: &str, params: Vec<Value>) -> Self {
@@ -749,64 +772,6 @@ impl<'a> QueryBuilder<'a> {
         self
     }
 
-    pub fn where_ilike(self, col: &str, pattern: impl Into<String>) -> Self {
-        let Ok(c) = validate_ident(col) else {
-            return self.where_raw("1 = 0", vec![]);
-        };
-        self.where_raw(&format!("{c} ILIKE ?"), vec![Value::from(pattern.into())])
-    }
-
-    pub fn where_fulltext_lang(self, col: &str, config: &str, query: impl Into<String>) -> Self {
-        let Ok(c) = validate_ident(col) else {
-            return self.where_raw("1 = 0", vec![]);
-        };
-        let cfg = match config.trim().to_ascii_lowercase().as_str() {
-            "english" => "english",
-            "indonesian" => "indonesian",
-            _ => "simple",
-        };
-        self.where_raw(
-            &format!("to_tsvector('{cfg}', {c}) @@ plainto_tsquery('{cfg}', ?)"),
-            vec![Value::from(query.into())],
-        )
-    }
-
-    pub fn where_jsonb_contains(self, col: &str, json_val: &serde_json::Value) -> Self {
-        let Ok(c) = validate_ident(col) else {
-            return self.where_raw("1 = 0", vec![]);
-        };
-        self.where_raw(
-            &format!("{c} @> ?::jsonb"),
-            vec![Value::from(json_val.to_string())],
-        )
-    }
-
-    pub fn where_jsonb_has_key(self, col: &str, key: impl Into<String>) -> Self {
-        let Ok(c) = validate_ident(col) else {
-            return self.where_raw("1 = 0", vec![]);
-        };
-        self.where_raw(
-            &format!("jsonb_exists({c}, ?)"),
-            vec![Value::from(key.into())],
-        )
-    }
-
-    pub fn where_jsonb_path_eq(
-        self,
-        col: &str,
-        key: &str,
-        val: impl Into<String>,
-    ) -> Self {
-        let (Ok(c), Ok(k)) = (validate_ident(col), validate_ident(key)) else {
-            return self.where_raw("1 = 0", vec![]);
-        };
-        let k_clean = k.trim_matches('"');
-        self.where_raw(
-            &format!("{c} ->> '{k_clean}' = ?"),
-            vec![Value::from(val.into())],
-        )
-    }
-
     pub fn or_where_raw(mut self, sql: &str, params: Vec<Value>) -> Self {
         self.wheres.push(WhereClause::Raw {
             or: true,
@@ -946,8 +911,21 @@ impl<'a> QueryBuilder<'a> {
         self.order_asc("id")
     }
 
+    pub fn latest_by(self, col: &str) -> Self {
+        self.order_desc(col)
+    }
+
+    pub fn oldest_by(self, col: &str) -> Self {
+        self.order_asc(col)
+    }
+
     pub fn page(self, page: u64, per_page: u64) -> Self {
-        let limit = per_page.clamp(1, MAX_PER_PAGE);
+        self.page_with_max(page, per_page, types::max_per_page_limit())
+    }
+
+    pub fn page_with_max(self, page: u64, per_page: u64, max_per_page: u64) -> Self {
+        let cap = max_per_page.max(1);
+        let limit = per_page.clamp(1, cap);
         let offset = page.saturating_sub(1).saturating_mul(limit);
         self.limit(limit).offset(offset)
     }

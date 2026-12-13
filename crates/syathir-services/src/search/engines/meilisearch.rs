@@ -18,22 +18,54 @@ pub struct MeilisearchEngine {
     client: reqwest::Client,
     host: String,
     api_key: Option<String>,
+    scope_fields: Vec<String>,
 }
 
 #[cfg(feature = "meilisearch")]
 impl MeilisearchEngine {
 
     pub fn new(host: impl Into<String>, api_key: Option<String>) -> Self {
+        let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
-            .pool_max_idle_per_host(16)
+            .pool_max_idle_per_host(pool_idle)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             client,
             host: host.into().trim_end_matches('/').to_string(),
             api_key: api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
+            scope_fields: vec!["tenant".to_string(), "tenant_id".to_string()],
         }
+    }
+
+    pub fn with_scope_fields<I, S>(mut self, fields: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let parsed: Vec<String> = fields.into_iter().map(Into::into).filter(|s| !s.is_empty()).collect();
+        if !parsed.is_empty() {
+            self.scope_fields = parsed;
+        }
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
+        if let Ok(client) = reqwest::Client::builder()
+            .timeout(timeout)
+            .pool_max_idle_per_host(pool_idle)
+            .build()
+        {
+            self.client = client;
+        }
+        self
+    }
+
+    pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
+        self
     }
 
     fn request_builder(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -281,7 +313,13 @@ impl SearchEngine for MeilisearchEngine {
             .map(|id| format!("\"{}\"", esc(id)))
             .collect::<Vec<_>>()
             .join(", ");
-        let filter = format!("_scopes.tenant_id = \"{}\" AND id IN [{}]", esc(tid), id_list);
+        let scope_clauses = self
+            .scope_fields
+            .iter()
+            .map(|f| format!("_scopes.{} = \"{}\"", esc(f), esc(tid)))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let filter = format!("({scope_clauses}) AND id IN [{id_list}]");
         let body = json!({ "filter": filter });
 
         let resp = self

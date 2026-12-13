@@ -1,10 +1,17 @@
 use std::collections::BTreeMap;
 
 use axum::http::{header, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::Html;
 use axum::routing::get;
 use axum::Router;
 use serde_json::{json, Map, Value};
+
+/// Trait for DTOs that can describe their OpenAPI 3.1 JSON Schema for auto-OpenAPI routes.
+/// Can be derived with `#[derive(OpenApiSchema)]` from `syathir-macros` or implemented manually.
+pub trait OpenApiSchema {
+    fn schema_name() -> &'static str;
+    fn json_schema() -> Value;
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenApiParamIn {
@@ -498,20 +505,50 @@ fn normalize_openapi_path(path: &str) -> String {
         .join("/")
 }
 
-pub fn render_scalar_html(spec_url_or_json: &str, title: &str) -> String {
+pub const DEFAULT_SCALAR_ASSET_URL: &str = "https://cdn.jsdelivr.net/npm/@scalar/api-reference";
+pub const DEFAULT_SWAGGER_CSS_URL: &str =
+    "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css";
+pub const DEFAULT_SWAGGER_BUNDLE_URL: &str =
+    "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js";
+pub const DEFAULT_SWAGGER_PRESET_URL: &str =
+    "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-standalone-preset.js";
 
+pub fn render_scalar_html(spec_url_or_json: &str, title: &str) -> String {
+    let script_src = syathir_core::env_or("OPENAPI_SCALAR_ASSET_URL", DEFAULT_SCALAR_ASSET_URL);
+    render_scalar_html_with_asset(spec_url_or_json, title, &script_src)
+}
+
+pub fn render_scalar_html_with_asset(
+    spec_url_or_json: &str,
+    title: &str,
+    script_src: &str,
+) -> String {
     let data_attr = if serde_json::from_str::<Value>(spec_url_or_json).is_ok() {
-        format!(r#"data-spec='{}'"#, html_escape_attr(spec_url_or_json))
+        format!(r#"data-spec='{}'"#, crate::security::escape_html(spec_url_or_json))
     } else {
-        format!(r#"data-url="{}""#, html_escape(spec_url_or_json))
+        format!(r#"data-url="{}""#, crate::security::escape_html(spec_url_or_json))
     };
 
     include_str!("assets/scalar.html")
-        .replace("{{TITLE}}", &html_escape(title))
+        .replace("{{TITLE}}", &crate::security::escape_html(title))
         .replace("{{DATA_ATTR}}", &data_attr)
+        .replace("{{SCRIPT_SRC}}", &crate::security::escape_html(script_src))
 }
 
 pub fn render_swagger_html(spec_url_or_json: &str, title: &str) -> String {
+    let css_url = syathir_core::env_or("OPENAPI_SWAGGER_CSS_URL", DEFAULT_SWAGGER_CSS_URL);
+    let bundle_url = syathir_core::env_or("OPENAPI_SWAGGER_BUNDLE_URL", DEFAULT_SWAGGER_BUNDLE_URL);
+    let preset_url = syathir_core::env_or("OPENAPI_SWAGGER_PRESET_URL", DEFAULT_SWAGGER_PRESET_URL);
+    render_swagger_html_with_assets(spec_url_or_json, title, &css_url, &bundle_url, &preset_url)
+}
+
+pub fn render_swagger_html_with_assets(
+    spec_url_or_json: &str,
+    title: &str,
+    css_url: &str,
+    bundle_url: &str,
+    preset_url: &str,
+) -> String {
     let url_config = if serde_json::from_str::<Value>(spec_url_or_json).is_ok() {
         format!("spec: {},", spec_url_or_json.replace("</", "<\\/"))
     } else {
@@ -525,35 +562,11 @@ pub fn render_swagger_html(spec_url_or_json: &str, title: &str) -> String {
     };
 
     include_str!("assets/swagger.html")
-        .replace("{{TITLE}}", &html_escape(title))
+        .replace("{{TITLE}}", &crate::security::escape_html(title))
         .replace("{{URL_CONFIG}}", &url_config)
-}
-
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
-fn html_escape_attr(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('\'', "&#39;")
-}
-
-pub async fn scalar_handler(
-    Html(html): Html<String>,
-) -> Response {
-    (StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
-}
-
-pub async fn swagger_handler(
-    Html(html): Html<String>,
-) -> Response {
-    (StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
+        .replace("{{CSS_URL}}", &crate::security::escape_html(css_url))
+        .replace("{{BUNDLE_URL}}", &crate::security::escape_html(bundle_url))
+        .replace("{{PRESET_URL}}", &crate::security::escape_html(preset_url))
 }
 
 #[cfg(test)]
@@ -642,5 +655,22 @@ mod tests {
         assert!(spec["components"]["schemas"]["Post"].is_object());
         assert!(spec["components"]["schemas"]["CheckoutInput"].is_object());
         assert!(spec["components"]["securitySchemes"]["bearerAuth"].is_object());
+    }
+
+    #[test]
+    fn test_openapi_ui_custom_airgapped_assets() {
+        let scalar = render_scalar_html_with_asset("/openapi.json", "Internal API", "/assets/scalar.js");
+        assert!(scalar.contains(r#"src="/assets/scalar.js""#));
+
+        let swagger = render_swagger_html_with_assets(
+            "/openapi.json",
+            "Internal API",
+            "/assets/swagger-ui.css",
+            "/assets/swagger-bundle.js",
+            "/assets/swagger-preset.js",
+        );
+        assert!(swagger.contains(r#"href="/assets/swagger-ui.css""#));
+        assert!(swagger.contains(r#"src="/assets/swagger-bundle.js""#));
+        assert!(swagger.contains(r#"src="/assets/swagger-preset.js""#));
     }
 }

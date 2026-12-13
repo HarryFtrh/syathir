@@ -1,5 +1,5 @@
 use super::super::codegen::migration::generate_diff_migration_sql;
-use super::super::codegen::sql::{PostgresDialect, SqliteDialect};
+use super::super::codegen::sql::{MySqlDialect, PostgresDialect, SqliteDialect};
 use super::super::diff::diff_schemas;
 use super::super::parser::parse_str;
 use super::super::validate::validate_schema;
@@ -225,4 +225,71 @@ fn test_diff_altered_field_sqlite_table_rebuild() {
 
     assert!(sql.contains("-- migrate:down"));
     assert!(sql.contains("CREATE TABLE profiles_dg_tmp ("));
+}
+
+#[test]
+fn test_diff_altered_field_and_dropped_index_mysql() {
+    let v1_source = r#"
+        model Item {
+            id id @primary
+            description string(100) @unique
+            notes string?
+        }
+    "#;
+    let v2_source = r#"
+        model Item {
+            id id @primary
+            description text
+            notes text
+        }
+    "#;
+
+    let v1_ast = parse_str(v1_source).unwrap();
+    let v1_schema = validate_schema(&v1_ast).unwrap();
+    let v2_ast = parse_str(v2_source).unwrap();
+    let v2_schema = validate_schema(&v2_ast).unwrap();
+
+    let diff = diff_schemas(&v1_schema, &v2_schema);
+    let mysql_sql = generate_diff_migration_sql(&diff, "alter_item_fields_mysql", &MySqlDialect);
+
+    assert!(mysql_sql.contains("ALTER TABLE items MODIFY COLUMN description TEXT NOT NULL;"));
+    assert!(mysql_sql.contains("ALTER TABLE items MODIFY COLUMN notes TEXT NOT NULL;"));
+    assert!(mysql_sql.contains("DROP INDEX idx_items_description ON items;"));
+    assert!(!mysql_sql.contains("PRAGMA"));
+    assert!(!mysql_sql.contains("DROP INDEX IF EXISTS"));
+    assert!(mysql_sql.contains("ALTER TABLE items MODIFY COLUMN description VARCHAR(100) NOT NULL;"));
+    assert!(mysql_sql.contains("ALTER TABLE items MODIFY COLUMN notes VARCHAR(255) NULL;"));
+    assert!(mysql_sql.contains("CREATE UNIQUE INDEX idx_items_description ON items (description);"));
+}
+
+#[test]
+fn test_diff_sqlite_rebuild_with_added_field_avoids_down_drop_conflict() {
+    let v1_source = r#"
+        model Entry {
+            a int
+            b int
+            slug string(50) @index
+            @primary(a, b)
+        }
+    "#;
+    let v2_source = r#"
+        model Entry {
+            a int
+            b int
+            slug text @index
+            extra string(20)?
+            @primary(a, b)
+        }
+    "#;
+    let v1 = validate_schema(&parse_str(v1_source).unwrap()).unwrap();
+    let v2 = validate_schema(&parse_str(v2_source).unwrap()).unwrap();
+    let diff = diff_schemas(&v1, &v2);
+    let sql = generate_diff_migration_sql(&diff, "rebuild_entry", &SqliteDialect);
+
+    let (up, down) = sql.split_once("-- migrate:down").unwrap();
+    assert!(up.contains("CREATE TABLE entries_dg_tmp ("));
+    assert!(up.contains("PRIMARY KEY (a, b)"));
+    assert!(up.contains("CREATE INDEX IF NOT EXISTS idx_entries_slug ON entries (slug);"));
+    assert!(!down.contains("DROP COLUMN extra;"));
+    assert!(down.contains("PRIMARY KEY (a, b)"));
 }

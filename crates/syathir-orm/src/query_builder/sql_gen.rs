@@ -9,10 +9,7 @@ use super::{
 
 impl<'a> QueryBuilder<'a> {
     pub(super) fn ph(backend: DatabaseBackend, idx: usize) -> String {
-        match backend {
-            DatabaseBackend::Postgres => format!("${idx}"),
-            _ => "?".to_string(),
-        }
+        crate::sql_placeholder(backend, idx)
     }
 
     fn build_joins(&self) -> Result<String> {
@@ -117,9 +114,10 @@ impl<'a> QueryBuilder<'a> {
                         let p = Self::ph(backend, *idx);
                         vals.push(query.clone().into_param());
                         *idx += 1;
+                        let fts_lang = super::types::configured_fts_language();
                         (
                             false,
-                            format!("to_tsvector('simple', {expr}) @@ websearch_to_tsquery('simple', {p})"),
+                            format!("to_tsvector('{fts_lang}', {expr}) @@ websearch_to_tsquery('{fts_lang}', {p})"),
                         )
                     } else {
                         let esc = match backend {
@@ -287,6 +285,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub(super) fn build_where(&self, backend: DatabaseBackend, start_idx: usize) -> Result<(String, Vec<Value>)> {
+        self.check_scope_error()?;
         if self.wheres.is_empty() && self.global_scopes.is_empty() {
             return Ok((String::new(), Vec::new()));
         }
@@ -329,6 +328,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub(super) fn build_select(&self, override_select: Option<&str>) -> Result<(String, Vec<Value>)> {
+        self.check_scope_error()?;
         let backend = self.conn.backend();
         let table = validate_expr_or_alias(&self.table)?;
         let distinct = if self.distinct_flag && override_select.is_none() {
@@ -444,8 +444,9 @@ impl<'a> QueryBuilder<'a> {
                         .join(" || ' ' || ");
                     let p = Self::ph(backend, vals.len() + 1);
                     vals.push(query.clone().into_param());
+                    let fts_lang = super::types::configured_fts_language();
                     sql.push_str(&format!(
-                        " ORDER BY ts_rank(to_tsvector('simple', {expr}), websearch_to_tsquery('simple', {p})) DESC"
+                        " ORDER BY ts_rank(to_tsvector('{fts_lang}', {expr}), websearch_to_tsquery('{fts_lang}', {p})) DESC"
                     ));
                 }
             }

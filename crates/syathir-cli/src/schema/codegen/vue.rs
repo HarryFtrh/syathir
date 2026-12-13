@@ -4,40 +4,10 @@ use super::super::ir::{Enum, Field, Model, ResolvedType};
 use super::super::stubs::StubManager;
 use super::rust::to_snake;
 use super::sql::to_snake_plural;
+use super::{field_to_ts_type, resolve_pk_name, to_title};
 
-fn to_title(s: &str) -> String {
-    let mut words = Vec::new();
-    for part in s.split('_') {
-        let mut chars = part.chars();
-        if let Some(first) = chars.next() {
-            let capitalized = first.to_uppercase().collect::<String>() + chars.as_str();
-            words.push(capitalized);
-        }
-    }
-    words.join(" ")
-}
-
-fn field_to_ts_type(field: &Field) -> String {
-    let base = match &field.field_type {
-        ResolvedType::Id
-        | ResolvedType::Int
-        | ResolvedType::BigInt
-        | ResolvedType::Decimal(_)
-        | ResolvedType::Double => "number".to_string(),
-        ResolvedType::String(_)
-        | ResolvedType::Text
-        | ResolvedType::DateTime
-        | ResolvedType::Uuid => "string".to_string(),
-        ResolvedType::Boolean => "boolean".to_string(),
-        ResolvedType::Json => "Record<string, unknown>".to_string(),
-        ResolvedType::Bytes => "number[]".to_string(),
-        ResolvedType::Enum { name, .. } => name.clone(),
-    };
-    if field.optional {
-        format!("{base} | null")
-    } else {
-        base
-    }
+fn resolve_vue_pk_name(model: &Model) -> String {
+    resolve_pk_name(model)
 }
 
 pub fn generate_ts_types(model: &Model, enums: &[Enum], manager: &StubManager) -> String {
@@ -76,7 +46,7 @@ pub fn generate_ts_types(model: &Model, enums: &[Enum], manager: &StubManager) -
     let mut update_fields = Vec::new();
 
     for f in &model.fields {
-        let ts_type = field_to_ts_type(f);
+        let ts_type = field_to_ts_type(f, true);
         let opt_mark = if f.optional { "?" } else { "" };
         model_fields.push(format!("  {}{}: {};", f.name, opt_mark, ts_type));
 
@@ -85,8 +55,6 @@ pub fn generate_ts_types(model: &Model, enums: &[Enum], manager: &StubManager) -
             && f.name != "updated_at"
             && f.name != "deleted_at"
             && f.scope.is_none()
-            && f.name != "tenant_id"
-            && f.name != "location_id"
         {
             create_fields.push(format!("  {}{}: {};", f.name, opt_mark, ts_type));
             update_fields.push(format!("  {}?: {};", f.name, ts_type));
@@ -160,6 +128,7 @@ pub fn generate_vue_index(model: &Model, manager: &StubManager) -> String {
     vars.insert("ModelName", name.clone());
     vars.insert("ModelSnake", snake);
     vars.insert("Plural", plural);
+    vars.insert("PkName", resolve_vue_pk_name(model));
     vars.insert("TitlePlural", title_plural);
     vars.insert("TableHeaders", th_cells.join("\n"));
     vars.insert("TableRowCells", td_cells.join("\n"));
@@ -208,6 +177,7 @@ pub fn generate_vue_show(model: &Model, manager: &StubManager) -> String {
     vars.insert("ModelName", name.clone());
     vars.insert("ModelSnake", snake);
     vars.insert("Plural", plural);
+    vars.insert("PkName", resolve_vue_pk_name(model));
     vars.insert("DetailRows", rows.join("\n"));
 
     StubManager::render(&stub, &vars)
@@ -227,8 +197,6 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
                 && f.name != "updated_at"
                 && f.name != "deleted_at"
                 && f.scope.is_none()
-                && f.name != "tenant_id"
-                && f.name != "location_id"
         })
         .collect();
 
@@ -390,6 +358,7 @@ pub fn generate_vue_form(model: &Model, enums: &[Enum], manager: &StubManager) -
     vars.insert("ModelName", name.clone());
     vars.insert("ModelSnake", snake);
     vars.insert("Plural", plural);
+    vars.insert("PkName", resolve_vue_pk_name(model));
     vars.insert("FormInits", form_init_fields.join("\n"));
     vars.insert("FormInputs", input_elements.join("\n"));
 

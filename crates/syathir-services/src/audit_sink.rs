@@ -17,7 +17,9 @@ impl AuditFileSink {
         let (tx, mut rx) = mpsc::channel::<String>(capacity.max(64));
         tokio::spawn(async move {
             if let Some(parent) = path.parent() {
-                let _ = tokio::fs::create_dir_all(parent).await;
+                if let Err(e) = tokio::fs::create_dir_all(parent).await {
+                    tracing::error!(path = %parent.display(), error = %e, "AuditFileSink failed to create parent directory");
+                }
             }
             let mut file = match tokio::fs::OpenOptions::new()
                 .create(true)
@@ -26,14 +28,23 @@ impl AuditFileSink {
                 .await
             {
                 Ok(f) => f,
-                Err(_) => return,
+                Err(e) => {
+                    tracing::error!(path = %path.display(), error = %e, "AuditFileSink failed to open log file");
+                    return;
+                }
             };
             while let Some(line) = rx.recv().await {
-                if file.write_all(line.as_bytes()).await.is_ok() {
-                    let _ = file.write_all(b"\n").await;
+                if let Err(e) = file.write_all(line.as_bytes()).await {
+                    tracing::error!(path = %path.display(), error = %e, "AuditFileSink failed to write entry");
+                    continue;
+                }
+                if let Err(e) = file.write_all(b"\n").await {
+                    tracing::error!(path = %path.display(), error = %e, "AuditFileSink failed to write newline");
                 }
             }
-            let _ = file.flush().await;
+            if let Err(e) = file.flush().await {
+                tracing::error!(path = %path.display(), error = %e, "AuditFileSink failed to flush log file");
+            }
         });
         Self { tx }
     }

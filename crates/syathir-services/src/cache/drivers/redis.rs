@@ -3,14 +3,26 @@ use redis::AsyncCommands;
 use std::sync::Arc;
 use std::time::Duration;
 use syathir_core::{Result, SyathirError};
-use tokio::sync::OnceCell;
 
 use crate::cache::driver::CacheDriver;
+
+const UNLINK_PATTERN_SCRIPT: &str = r#"
+    local cursor = "0"
+    repeat
+        local res = redis.call("SCAN", cursor, "MATCH", ARGV[1], "COUNT", 100)
+        cursor = res[1]
+        local keys = res[2]
+        if #keys > 0 then
+            redis.call("UNLINK", unpack(keys))
+        end
+    until cursor == "0"
+    return true
+"#;
 
 #[derive(Clone)]
 pub struct RedisDriver {
     client: redis::Client,
-    conn: Arc<OnceCell<redis::aio::MultiplexedConnection>>,
+    conn: Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
     prefix: String,
 }
 
@@ -21,7 +33,7 @@ impl RedisDriver {
             .map_err(|e| SyathirError::Config(format!("Invalid Redis URL '{url}': {e}")))?;
         Ok(Self {
             client,
-            conn: Arc::new(OnceCell::new()),
+            conn: Arc::new(tokio::sync::Mutex::new(None)),
             prefix: "syathir:cache".to_string(),
         })
     }
@@ -31,17 +43,32 @@ impl RedisDriver {
         self
     }
 
+    fn scoped_key(&self, key: &str) -> String {
+        let p = self.prefix.trim_end_matches(':');
+        if p.is_empty() {
+            key.to_string()
+        } else {
+            format!("{p}:{key}")
+        }
+    }
+
     async fn get_conn(&self) -> Result<redis::aio::MultiplexedConnection> {
-        let c = self
-            .conn
-            .get_or_try_init(|| async {
-                self.client
-                    .get_multiplexed_async_connection()
-                    .await
-                    .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))
-            })
-            .await?;
-        Ok(c.clone())
+        let mut guard = self.conn.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let fresh = self
+            .client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
+        *guard = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    #[allow(dead_code)]
+    async fn reset_conn(&self) {
+        *self.conn.lock().await = None;
     }
 }
 
@@ -53,49 +80,54 @@ impl CacheDriver for RedisDriver {
 
     async fn get(&self, key: &str) -> Result<Option<String>> {
         let mut conn = self.get_conn().await?;
+        let full_key = self.scoped_key(key);
         let res: Option<String> = conn
-            .get(key)
+            .get(&full_key)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis GET '{key}' failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis GET '{full_key}' failed: {e}")))?;
         Ok(res)
     }
 
     async fn set(&self, key: &str, value: &str, ttl: Duration) -> Result<()> {
         let mut conn = self.get_conn().await?;
+        let full_key = self.scoped_key(key);
         let millis = ttl.as_millis().max(1) as u64;
         let () = conn
-            .pset_ex(key, value, millis)
+            .pset_ex(&full_key, value, millis)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis PSETEX '{key}' failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis PSETEX '{full_key}' failed: {e}")))?;
         Ok(())
     }
 
     async fn add(&self, key: &str, value: &str, ttl: Duration) -> Result<bool> {
         let mut conn = self.get_conn().await?;
+        let full_key = self.scoped_key(key);
         let millis = ttl.as_millis().max(1) as u64;
         let res: Option<String> = redis::cmd("SET")
-            .arg(key)
+            .arg(&full_key)
             .arg(value)
             .arg("NX")
             .arg("PX")
             .arg(millis)
             .query_async(&mut conn)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis SET NX PX '{key}' failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis SET NX PX '{full_key}' failed: {e}")))?;
         Ok(res.is_some())
     }
 
     async fn delete(&self, key: &str) -> Result<bool> {
         let mut conn = self.get_conn().await?;
+        let full_key = self.scoped_key(key);
         let deleted: i64 = conn
-            .del(key)
+            .del(&full_key)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis DEL '{key}' failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis DEL '{full_key}' failed: {e}")))?;
         Ok(deleted > 0)
     }
 
     async fn release_lock(&self, key: &str, owner: &str) -> Result<bool> {
         let mut conn = self.get_conn().await?;
+        let full_key = self.scoped_key(key);
         let script = redis::Script::new(
             r#"
             if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -106,16 +138,17 @@ impl CacheDriver for RedisDriver {
             "#,
         );
         let deleted: i64 = script
-            .key(key)
+            .key(&full_key)
             .arg(owner)
             .invoke_async(&mut conn)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis atomic lock release '{key}' failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis atomic lock release '{full_key}' failed: {e}")))?;
         Ok(deleted > 0)
     }
 
     async fn pull(&self, key: &str) -> Result<Option<String>> {
         let mut conn = self.get_conn().await?;
+        let full_key = self.scoped_key(key);
         let script = redis::Script::new(
             r#"
             local val = redis.call("GET", KEYS[1])
@@ -126,33 +159,23 @@ impl CacheDriver for RedisDriver {
             "#,
         );
         let val: Option<String> = script
-            .key(key)
+            .key(&full_key)
             .invoke_async(&mut conn)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis atomic pull '{key}' failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis atomic pull '{full_key}' failed: {e}")))?;
         Ok(val)
     }
 
     async fn flush(&self) -> Result<()> {
         let mut conn = self.get_conn().await?;
-        let match_pattern = if self.prefix.is_empty() {
-            "syathir:cache:*".to_string()
+        let p = self.prefix.trim_end_matches(':');
+        let match_pattern = if p.is_empty() {
+            "*".to_string()
         } else {
-            format!("{}:*", self.prefix.trim_end_matches(':'))
+            format!("{p}:*")
         };
 
-        let script = redis::Script::new(r#"
-            local cursor = "0"
-            repeat
-                local res = redis.call("SCAN", cursor, "MATCH", ARGV[1], "COUNT", 100)
-                cursor = res[1]
-                local keys = res[2]
-                if #keys > 0 then
-                    redis.call("UNLINK", unpack(keys))
-                end
-            until cursor == "0"
-            return true
-        "#);
+        let script = redis::Script::new(UNLINK_PATTERN_SCRIPT);
 
         script
             .arg(&match_pattern)
@@ -164,7 +187,8 @@ impl CacheDriver for RedisDriver {
 
     async fn flush_prefix(&self, prefix: &str) -> Result<()> {
         let mut conn = self.get_conn().await?;
-        let escaped: String = prefix
+        let full_prefix = self.scoped_key(prefix);
+        let escaped: String = full_prefix
             .chars()
             .flat_map(|c| match c {
                 '*' | '?' | '[' | ']' | '\\' => vec!['\\', c],
@@ -173,18 +197,7 @@ impl CacheDriver for RedisDriver {
             .collect();
         let match_pattern = format!("{escaped}*");
 
-        let script = redis::Script::new(r#"
-            local cursor = "0"
-            repeat
-                local res = redis.call("SCAN", cursor, "MATCH", ARGV[1], "COUNT", 100)
-                cursor = res[1]
-                local keys = res[2]
-                if #keys > 0 then
-                    redis.call("UNLINK", unpack(keys))
-                end
-            until cursor == "0"
-            return true
-        "#);
+        let script = redis::Script::new(UNLINK_PATTERN_SCRIPT);
 
         script
             .arg(&match_pattern)
@@ -196,6 +209,7 @@ impl CacheDriver for RedisDriver {
 
     async fn increment(&self, key: &str, delta: i64, ttl: Duration) -> Result<i64> {
         let mut conn = self.get_conn().await?;
+        let full_key = self.scoped_key(key);
         let millis = ttl.as_millis().max(1) as u64;
         let script = redis::Script::new(
             r#"
@@ -207,12 +221,12 @@ impl CacheDriver for RedisDriver {
             "#,
         );
         let new_val: i64 = script
-            .key(key)
+            .key(&full_key)
             .arg(delta)
             .arg(millis)
             .invoke_async(&mut conn)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis INCRBY '{key}' failed: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis INCRBY '{full_key}' failed: {e}")))?;
         Ok(new_val)
     }
 }

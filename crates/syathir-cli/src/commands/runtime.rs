@@ -227,33 +227,8 @@ pub(crate) async fn fixtures_cmd(path: PathBuf, dir: PathBuf) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn base64_encode(input: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-
-        out.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(ALPHABET[((triple >> 6) & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(ALPHABET[(triple & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
 pub(crate) fn key_generate_cmd(path: &Path) -> Result<()> {
+    use base64::Engine;
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let env_path = root.join(".env");
     if !env_path.exists() {
@@ -261,9 +236,9 @@ pub(crate) fn key_generate_cmd(path: &Path) -> Result<()> {
     }
 
     let mut raw_bytes = [0u8; 32];
-    raw_bytes.as_mut_slice()[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    raw_bytes.as_mut_slice()[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    let encoded = base64_encode(raw_bytes.as_slice());
+    getrandom::fill(&mut raw_bytes)
+        .map_err(|e| anyhow::anyhow!("Failed to sample CSPRNG entropy for APP_KEY: {e}"))?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(raw_bytes);
     let key_val = format!("base64:{encoded}");
 
     let content = fs::read_to_string(&env_path)?;
@@ -313,10 +288,11 @@ pub(crate) fn env_encrypt_cmd(path: &Path, env_file: &Path, output: &Path, key: 
         _ => match std::env::var("APP_KEY") {
             Ok(k) if !k.trim().is_empty() => k,
             _ => {
+                use base64::Engine;
                 let mut raw_bytes = [0u8; 32];
-                raw_bytes.as_mut_slice()[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-                raw_bytes.as_mut_slice()[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-                let encoded = base64_encode(raw_bytes.as_slice());
+                getrandom::fill(&mut raw_bytes)
+                    .map_err(|e| anyhow::anyhow!("Failed to sample CSPRNG entropy for key: {e}"))?;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(raw_bytes);
                 format!("base64:{encoded}")
             }
         },
@@ -425,7 +401,7 @@ pub(crate) fn queue_pause_cmd(path: &Path) -> Result<()> {
         .with_context(|| format!("Failed to write pause marker {}", marker.display()))?;
     println!("⏸ Queue processing paused.");
     println!("  Workers will finish their in-flight jobs and idle without popping new jobs.");
-    println!("  Run `syathir queue:resume` to resume processing.");
+    println!("  Run `syathir queue resume` to resume processing.");
     println!("  Marker: {}", marker.display());
     Ok(())
 }
@@ -474,24 +450,14 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
 
     let _ = dotenvy::from_path(root.join(".env"));
 
-    let env_is_prod = std::env::var("APP_ENV")
-        .map(|v| v.eq_ignore_ascii_case("production") || v.eq_ignore_ascii_case("prod"))
-        .unwrap_or(false);
+    let env_is_prod = syathir_core::is_production();
 
     if env_is_prod && !force {
         anyhow::bail!("Refusing to wipe database in production without the `--force` flag!");
     }
 
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let redacted_url = if let Some(at_idx) = url.rfind('@') {
-        if let Some(scheme_idx) = url.find("://") {
-            format!("{}://***@{}", &url[..scheme_idx], &url[at_idx + 1..])
-        } else {
-            "***".to_string()
-        }
-    } else {
-        url.clone()
-    };
+    let redacted_url = syathir_orm::redact_database_url(&url);
     println!("Database: {redacted_url}");
     let db = Db::connect(&url).await.map_err(|e| anyhow::anyhow!("{e}"))?;
 
@@ -564,7 +530,7 @@ pub(crate) async fn migrate_fresh_cmd(path: PathBuf, seed: bool) -> Result<()> {
     use syathir_orm::{resolve_database_url, Db};
     let root = path.canonicalize().unwrap_or_else(|_| path.clone());
     let url = resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
-    println!("Database: {url}");
+    println!("Database: {}", redact_database_url(&url));
     let db = Db::connect(&url)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;

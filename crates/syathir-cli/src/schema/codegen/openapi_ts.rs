@@ -40,8 +40,16 @@ fn prop_key(name: &str) -> String {
 }
 
 pub fn ts_type(schema: &Value) -> String {
+    let nullable = schema.get("nullable").and_then(Value::as_bool).unwrap_or(false);
+    let wrap_nullable = |rendered: String| -> String {
+        if nullable && rendered != "null" && !rendered.ends_with("| null") {
+            format!("{rendered} | null")
+        } else {
+            rendered
+        }
+    };
     if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
-        return ident(&ref_name(r));
+        return wrap_nullable(ident(&ref_name(r)));
     }
     if let Some(variants) = schema.get("enum").and_then(Value::as_array) {
         let parts: Vec<String> = variants
@@ -49,18 +57,17 @@ pub fn ts_type(schema: &Value) -> String {
             .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "unknown".into()))
             .collect();
         if !parts.is_empty() {
-            return parts.join(" | ");
+            return wrap_nullable(parts.join(" | "));
         }
     }
     for key in ["oneOf", "anyOf"] {
         if let Some(list) = schema.get(key).and_then(Value::as_array) {
-            return list.iter().map(ts_type).collect::<Vec<_>>().join(" | ");
+            return wrap_nullable(list.iter().map(ts_type).collect::<Vec<_>>().join(" | "));
         }
     }
     if let Some(list) = schema.get("allOf").and_then(Value::as_array) {
-        return list.iter().map(ts_type).collect::<Vec<_>>().join(" & ");
+        return wrap_nullable(list.iter().map(ts_type).collect::<Vec<_>>().join(" & "));
     }
-    let nullable = schema.get("nullable").and_then(Value::as_bool).unwrap_or(false);
     let (base, type_null) = match schema.get("type") {
         Some(Value::Array(types)) => {
             let names: Vec<&str> = types.iter().filter_map(Value::as_str).collect();
@@ -246,7 +253,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     }
     const url = `${baseUrl}${path}${qs.toString() ? `?${qs}` : ""}`;
     const headers: Record<string, string> = { Accept: "application/json", ...(options.headers ?? {}) };
-    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const isForm = typeof FormData !== "undefined" && body instanceof FormData;
+    if (body !== undefined && !isForm) headers["Content-Type"] = "application/json";
     if (method !== "GET") {
       const token = readCookie(csrfCookie);
       if (token) headers[csrfHeader] = token;
@@ -255,10 +263,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
       method,
       headers,
       credentials: "include",
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
     });
     const text = await res.text();
-    const data = text ? JSON.parse(text) : undefined;
+    const ct = res.headers.get("content-type") ?? "";
+    const data = text ? (ct.includes("json") ? JSON.parse(text) : text) : undefined;
     if (!res.ok) throw new ApiError(res.status, data);
     return data as T;
   }

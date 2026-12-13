@@ -362,7 +362,7 @@
       const method = document.getElementById('method-select').value;
       const status = document.getElementById('status-select').value;
 
-      let url = '/__syathir/inspector/api/entries?';
+      let url = '{{BASE_PATH}}/api/entries?';
       if (search) url += `search=${encodeURIComponent(search)}&`;
       if (method) url += `method=${encodeURIComponent(method)}&`;
       if (status) url += `status=${encodeURIComponent(status)}&`;
@@ -449,7 +449,7 @@
 
     async function clearEntries() {
       if (!confirm("Clear all recorded request logs?")) return;
-      await fetch('/__syathir/inspector/api/clear', { method: 'DELETE' });
+      await fetch('{{BASE_PATH}}/api/clear', { method: 'DELETE' });
       fetchEntries();
     }
 

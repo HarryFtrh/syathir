@@ -165,6 +165,7 @@ mod memory_queue_tests {
             leased_at_ms: Some(1700000100),
             traceparent: Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into()),
             baggage: Some("userId=alice".into()),
+            retry_policy: None,
         };
 
         let json = serde_json::to_string(&payload).unwrap();
@@ -588,5 +589,125 @@ mod database_queue_tests {
         let popped = queue.pop().await.unwrap();
         assert!(popped.is_some());
         assert_eq!(popped.unwrap().job_name(), "delayed_job");
+    }
+
+    #[tokio::test]
+    async fn test_database_queue_poison_reclaim_dlq_trait_and_non_retryable_alert() {
+        use crate::alerts::{AlertKind, InMemoryAlertSink};
+        use crate::retry::{RetryCondition, RetryPolicy};
+
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let registry = Arc::new(JobRegistry::new());
+        registry.register("PoisonJob", |_payload| async { Ok(()) });
+        registry.register("ValidationFailJob", |_payload| async {
+            Err(SyathirError::Validation("invalid input payload".into()))
+        });
+
+        let queue = Arc::new(
+            DatabaseQueue::new(db.conn.clone())
+                .with_registry(registry)
+                .with_visibility_timeout(std::time::Duration::from_millis(30)),
+        );
+        queue.ensure_table().await.unwrap();
+
+        // 1. Non-retryable Validation error with TransientOnly immediately routes to DLQ on attempt 1 + sends Worker alert.
+        struct BadValidationJob;
+        #[async_trait]
+        impl Job for BadValidationJob {
+            async fn handle(&self) -> Result<()> {
+                Ok(())
+            }
+            fn job_name(&self) -> &str {
+                "ValidationFailJob"
+            }
+            fn retry_policy(&self) -> Option<RetryPolicy> {
+                Some(
+                    RetryPolicy::fixed(5, 50)
+                        .with_condition(RetryCondition::TransientOnly),
+                )
+            }
+        }
+        queue.push(Box::new(BadValidationJob)).await.unwrap();
+
+        let alerts = Arc::new(InMemoryAlertSink::new());
+        let worker = Worker::new(queue.clone())
+            .with_alert_sink(alerts.clone())
+            .without_restart_signal();
+        let err = worker.process_next().await.unwrap_err();
+        assert!(matches!(err, SyathirError::Validation(_)));
+
+        let failed_via_trait = Queue::list_failed(&*queue).await.unwrap();
+        assert_eq!(failed_via_trait.len(), 1);
+        assert_eq!(failed_via_trait[0].job_name, "ValidationFailJob");
+        assert!(alerts
+            .events()
+            .iter()
+            .any(|e| matches!(e.kind, AlertKind::WorkerJobDeadLettered)));
+
+        assert!(Queue::retry_failed(&*queue, &failed_via_trait[0].metadata.job_id)
+            .await
+            .unwrap());
+        Queue::clear_failed(&*queue).await.unwrap();
+        assert!(Queue::list_failed(&*queue).await.unwrap().is_empty());
+
+        // Drain retried item cleanly then test expired-lease poison reclaim at attempts >= max_attempts.
+        let _ = worker.process_next().await;
+        Queue::clear_failed(&*queue).await.unwrap();
+
+        struct SingleAttemptPoisonJob;
+        #[async_trait]
+        impl Job for SingleAttemptPoisonJob {
+            async fn handle(&self) -> Result<()> {
+                Ok(())
+            }
+            fn job_name(&self) -> &str {
+                "PoisonJob"
+            }
+            fn max_retries(&self) -> u32 {
+                1
+            }
+        }
+        queue.push(Box::new(SingleAttemptPoisonJob)).await.unwrap();
+        let _crashed_pop = queue.pop().await.unwrap().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+
+        // Next pop must move the expired poison job (attempts == max_attempts == 1) to DLQ instead of returning it.
+        assert!(queue.pop().await.unwrap().is_none());
+        let dlq_after_poison = Queue::list_failed(&*queue).await.unwrap();
+        assert_eq!(dlq_after_poison.len(), 1);
+        assert_eq!(dlq_after_poison[0].job_name, "PoisonJob");
+    }
+
+    #[tokio::test]
+    async fn test_database_queue_unique_id_deduplication() {
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let queue = DatabaseQueue::new(db.conn.clone()).with_queue("uniq_q");
+        queue.ensure_table().await.unwrap();
+
+        struct UniqueReportJob(String);
+        #[async_trait]
+        impl Job for UniqueReportJob {
+            async fn handle(&self) -> Result<()> {
+                Ok(())
+            }
+            fn job_name(&self) -> &str {
+                "UniqueReportJob"
+            }
+            fn unique_id(&self) -> Option<String> {
+                Some(self.0.clone())
+            }
+        }
+
+        queue.push(Box::new(UniqueReportJob("inv-42".into()))).await.unwrap();
+        queue.push(Box::new(UniqueReportJob("inv-42".into()))).await.unwrap();
+        assert_eq!(queue.count().await.unwrap(), 1);
+
+        let popped = queue.pop().await.unwrap().unwrap();
+        queue.ack(popped.job_id().unwrap()).await.unwrap();
+        assert_eq!(queue.count().await.unwrap(), 0);
+
+        // Once acknowledged, the same unique_id can be enqueued again.
+        queue.push(Box::new(UniqueReportJob("inv-42".into()))).await.unwrap();
+        assert_eq!(queue.count().await.unwrap(), 1);
     }
 }

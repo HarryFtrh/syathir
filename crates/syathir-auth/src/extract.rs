@@ -60,9 +60,35 @@ impl AuthUser {
     }
 
     pub fn ensure_permission(&self, permission: &str) -> syathir_core::Result<()> {
-        if crate::Authorizable::has_permission(&self.0, permission)
-            || crate::RbacPolicy::default().allows(&self.0.role, &self.0.permissions, permission)
-        {
+        self.ensure_permission_with(&crate::RbacPolicy::default(), permission)
+    }
+
+    pub fn ensure_permission_with(
+        &self,
+        policy: &crate::RbacPolicy,
+        permission: &str,
+    ) -> syathir_core::Result<()> {
+        let mut roles = self.0.roles.clone();
+        if !self.0.role.trim().is_empty() && !roles.contains(&self.0.role) {
+            roles.push(self.0.role.clone());
+        }
+        if policy.allows_multi(&roles, &self.0.permissions, permission) {
+            Ok(())
+        } else {
+            Err(syathir_core::SyathirError::Forbidden)
+        }
+    }
+
+    #[cfg(feature = "database")]
+    pub async fn ensure_permission_in_db(
+        &self,
+        store: &crate::rbac::DatabaseRbacStore,
+        policy: &crate::RbacPolicy,
+        scopes: &[(&str, &str)],
+        permission: &str,
+    ) -> syathir_core::Result<()> {
+        let eff = store.effective_for_scopes(self.0.id, scopes).await?;
+        if policy.allows_multi(&eff.roles, &eff.permissions, permission) {
             Ok(())
         } else {
             Err(syathir_core::SyathirError::Forbidden)
@@ -101,6 +127,23 @@ where
         let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() else {
             return Err(unauthorized_response());
         };
+        #[cfg(feature = "database")]
+        if let Some(store) = parts.extensions.get::<crate::rbac::DatabaseRbacStore>() {
+            let scopes: Vec<(&str, &str)> = parts
+                .extensions
+                .get::<syathir_core::scope::IsolationScopes>()
+                .map(|iso| iso.as_slice())
+                .unwrap_or_default();
+            match store.effective_for_scopes(user.id, &scopes).await {
+                Ok(eff) => {
+                    if eff.roles.iter().any(|r| r.eq_ignore_ascii_case(R::ROLE)) {
+                        return Ok(RequireRole(user.clone(), std::marker::PhantomData));
+                    }
+                    return Err(forbidden_response());
+                }
+                Err(_) => return Err(forbidden_response()),
+            }
+        }
         if !crate::Authorizable::has_role(user, R::ROLE) {
             return Err(forbidden_response());
         }
@@ -128,6 +171,72 @@ impl<P: PermissionSpec> RequirePermission<P> {
     }
 }
 
+async fn hydrate_user_from_rbac_store(
+    extensions: &axum::http::Extensions,
+    user: &User,
+) -> Option<User> {
+    #[cfg(feature = "database")]
+    if let Some(store) = extensions.get::<crate::rbac::DatabaseRbacStore>() {
+        let scopes: Vec<(&str, &str)> = extensions
+            .get::<syathir_core::scope::IsolationScopes>()
+            .map(|iso| iso.as_slice())
+            .unwrap_or_default();
+        if let Ok(eff) = store.effective_for_scopes(user.id, &scopes).await {
+            let mut hydrated = user.clone();
+            if hydrated.role.trim().is_empty() {
+                if let Some(first_role) = eff.roles.first() {
+                    hydrated.role = first_role.clone();
+                }
+            }
+            for r in eff.roles {
+                if !hydrated.roles.contains(&r) {
+                    hydrated.roles.push(r);
+                }
+            }
+            for p in eff.permissions {
+                if !hydrated.permissions.contains(&p) {
+                    hydrated.permissions.push(p);
+                }
+            }
+            return Some(hydrated);
+        }
+    }
+    let _ = (extensions, user);
+    None
+}
+
+async fn check_permission_with_extensions(
+    extensions: &axum::http::Extensions,
+    user: &User,
+    permission: &str,
+) -> bool {
+    let policy = extensions
+        .get::<crate::rbac::RbacPolicy>()
+        .cloned()
+        .unwrap_or_default();
+
+    #[cfg(feature = "database")]
+    if let Some(store) = extensions.get::<crate::rbac::DatabaseRbacStore>() {
+        let scopes: Vec<(&str, &str)> = extensions
+            .get::<syathir_core::scope::IsolationScopes>()
+            .map(|iso| iso.as_slice())
+            .unwrap_or_default();
+        return match store.effective_for_scopes(user.id, &scopes).await {
+            Ok(eff) => policy.allows_multi(&eff.roles, &eff.permissions, permission),
+            Err(err) => {
+                tracing::error!(error = %err, user_id = user.id, "DatabaseRbacStore lookup failed — failing closed");
+                false
+            }
+        };
+    }
+
+    let mut roles = user.roles.clone();
+    if !user.role.trim().is_empty() && !roles.contains(&user.role) {
+        roles.push(user.role.clone());
+    }
+    policy.allows_multi(&roles, &user.permissions, permission)
+}
+
 impl<S, P> FromRequestParts<S> for RequirePermission<P>
 where
     S: Send + Sync,
@@ -139,9 +248,7 @@ where
         let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() else {
             return Err(unauthorized_response());
         };
-        let allowed = crate::Authorizable::has_permission(user, P::PERMISSION)
-            || crate::RbacPolicy::default().allows(&user.role, &user.permissions, P::PERMISSION);
-        if !allowed {
+        if !check_permission_with_extensions(&parts.extensions, user, P::PERMISSION).await {
             return Err(forbidden_response());
         }
         Ok(RequirePermission(user.clone(), std::marker::PhantomData))
@@ -183,10 +290,13 @@ where
         let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() else {
             return Err(unauthorized_response());
         };
-        if !user.is_active || !P::check(user) {
+        let effective_user = hydrate_user_from_rbac_store(&parts.extensions, user)
+            .await
+            .unwrap_or_else(|| user.clone());
+        if !effective_user.is_active || !P::check(&effective_user) {
             return Err(forbidden_response());
         }
-        Ok(Authorized(user.clone(), std::marker::PhantomData))
+        Ok(Authorized(effective_user, std::marker::PhantomData))
     }
 }
 
@@ -224,7 +334,18 @@ where
 fn unauthorized_response() -> Response {
     (
         StatusCode::UNAUTHORIZED,
-        axum::Json(json!({ "success": false, "message": "unauthorized" })),
+        [(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/problem+json"),
+        )],
+        axum::Json(json!({
+            "type": syathir_core::problem_type_uri("unauthorized"),
+            "title": "Unauthorized",
+            "status": 401,
+            "detail": "Authentication is required to access this resource",
+            "success": false,
+            "message": "unauthorized"
+        })),
     )
         .into_response()
 }
@@ -232,7 +353,18 @@ fn unauthorized_response() -> Response {
 fn forbidden_response() -> Response {
     (
         StatusCode::FORBIDDEN,
-        axum::Json(json!({ "success": false, "message": "forbidden" })),
+        [(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/problem+json"),
+        )],
+        axum::Json(json!({
+            "type": syathir_core::problem_type_uri("forbidden"),
+            "title": "Forbidden",
+            "status": 403,
+            "detail": "You do not have permission to perform this action",
+            "success": false,
+            "message": "forbidden"
+        })),
     )
         .into_response()
 }
@@ -276,31 +408,7 @@ pub fn require_permission(
                 return unauthorized_response();
             };
 
-            let policy = req
-                .extensions()
-                .get::<crate::rbac::RbacPolicy>()
-                .cloned()
-                .unwrap_or_default();
-
-            #[cfg(feature = "database")]
-            if let Some(store) = req.extensions().get::<crate::rbac::DatabaseRbacStore>() {
-                let scope_pair = req
-                    .extensions()
-                    .get::<syathir_core::scope::IsolationScopes>()
-                    .and_then(|iso| {
-                        iso.0
-                            .first()
-                            .map(|(k, v)| (k.as_str(), v.as_str()))
-                    });
-                if let Ok(eff) = store.effective_user_permissions(user.id, scope_pair).await {
-                    if policy.allows_multi(&eff.roles, &eff.permissions, permission) {
-                        return next.run(req).await;
-                    }
-                    return forbidden_response();
-                }
-            }
-
-            if policy.allows_multi(&user.roles, &user.permissions, permission) {
+            if check_permission_with_extensions(req.extensions(), &user, permission).await {
                 next.run(req).await
             } else {
                 forbidden_response()
@@ -338,11 +446,35 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
 
     let user = if let Some(token) = token {
         if let Some(ref auth) = auth_opt {
-            match auth.user_from_token(&token).await {
-                Ok(u) => u,
-                Err(err) => {
-                    tracing::warn!(error = %err, "Auth token lookup failed");
-                    None
+            let revoked_by_session = if let Some(reg) = auth.session_registry() {
+                let sid = crate::enterprise::SessionRegistry::derive_session_id(&token);
+                match reg.is_revoked_async(&sid).await {
+                    Ok(revoked) => revoked,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "Session revocation check failed; rejecting token fail-closed");
+                        true
+                    }
+                }
+            } else {
+                false
+            };
+            if revoked_by_session {
+                let _ = auth.tokens().revoke(&token).await;
+                None
+            } else {
+                match auth.user_from_token(&token).await {
+                    Ok(Some(u)) => {
+                        if let Some(reg) = auth.session_registry() {
+                            let sid = crate::enterprise::SessionRegistry::derive_session_id(&token);
+                            let _ = reg.touch_async(&sid).await;
+                        }
+                        Some(u)
+                    }
+                    Ok(None) => None,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "Auth token lookup failed");
+                        None
+                    }
                 }
             }
         } else {
@@ -352,7 +484,15 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
         injected
     };
 
+    req.extensions_mut().insert(syathir_core::AuthEvaluated);
     if let Some(ref u) = user {
+        let prefix = auth_opt
+            .as_ref()
+            .map(|a| a.identity_prefix().to_string())
+            .unwrap_or_else(crate::default_identity_prefix);
+        req.extensions_mut()
+            .insert(syathir_core::VerifiedIdentity(format!("{prefix}{}", u.id)));
+        syathir_core::set_correlation_user(u.id.to_string());
         if !u.scopes.is_empty() {
             let mut iso = req
                 .extensions()
@@ -362,8 +502,14 @@ pub async fn bearer_auth(mut req: Request, next: Next) -> Response {
             for (k, v) in &u.scopes {
                 iso.push(k, v);
             }
+            let scope_summary: Vec<String> = iso.0.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            if !scope_summary.is_empty() {
+                syathir_core::set_correlation_tenant_scope(scope_summary.join(","));
+            }
             req.extensions_mut().insert(iso);
         }
+    } else {
+        req.extensions_mut().remove::<syathir_core::VerifiedIdentity>();
     }
 
     req.extensions_mut().insert(CurrentUser(user));

@@ -16,13 +16,20 @@ fn derive_aes_key(secret: &str) -> Result<[u8; 32]> {
             "Column encryption key must be at least 16 characters".into(),
         ));
     }
+    Ok(syathir_core::derive_domain_key(
+        secret,
+        syathir_core::KeyDomain::Orm,
+    ))
+}
+
+fn derive_legacy_aes_key(secret: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"syathir-orm-field-enc-v1:");
     hasher.update(secret.as_bytes());
     let digest = hasher.finalize();
     let mut key = [0u8; 32];
     key.copy_from_slice(&digest);
-    Ok(key)
+    key
 }
 
 fn encrypt_with_prefix(plaintext: &str, secret: &str, prefix: &str) -> Result<String> {
@@ -52,13 +59,22 @@ fn decrypt_payload_b64(b64: &str, secret: &str) -> Result<String> {
     if raw.len() < 12 + 16 {
         return Err(SyathirError::Validation("Truncated encrypted column payload".into()));
     }
+    let nonce = Nonce::from_slice(&raw[..12]);
     let key = derive_aes_key(secret)?;
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|_| SyathirError::Internal("Failed to initialize AES-256-GCM cipher".into()))?;
-    let nonce = Nonce::from_slice(&raw[..12]);
-    let plaintext = cipher
-        .decrypt(nonce, &raw[12..])
-        .map_err(|_| SyathirError::Unauthorized)?;
+    let plaintext = match cipher.decrypt(nonce, &raw[12..]) {
+        Ok(pt) => pt,
+        Err(_) => {
+            let legacy_key = derive_legacy_aes_key(secret);
+            let legacy_cipher = Aes256Gcm::new_from_slice(&legacy_key).map_err(|_| {
+                SyathirError::Internal("Failed to initialize AES-256-GCM cipher".into())
+            })?;
+            legacy_cipher
+                .decrypt(nonce, &raw[12..])
+                .map_err(|_| SyathirError::Unauthorized)?
+        }
+    };
     String::from_utf8(plaintext)
         .map_err(|_| SyathirError::Internal("Decrypted column is not valid UTF-8".into()))
 }
@@ -105,13 +121,25 @@ impl EncryptionKeyring {
     }
 
     pub fn from_env() -> Result<Self> {
-        let current = std::env::var("APP_KEY")
-            .ok()
-            .filter(|s| s.trim().len() >= 16)
-            .ok_or_else(|| SyathirError::Config("APP_KEY (>=16 chars) is required for EncryptionKeyring".into()))?;
+        let domain_ring =
+            syathir_core::DomainKeyRing::resolve_required(syathir_core::KeyDomain::Orm).map_err(
+                |_| {
+                    SyathirError::Config(
+                        "DB_ENCRYPTION_KEY or APP_KEY (>=16 chars) is required for EncryptionKeyring"
+                            .into(),
+                    )
+                },
+            )?;
+        let current = domain_ring.raw_primary().to_string();
+        if current.len() < 16 {
+            return Err(SyathirError::Config(
+                "DB_ENCRYPTION_KEY or APP_KEY (>=16 chars) is required for EncryptionKeyring"
+                    .into(),
+            ));
+        }
         let mut ring = Self::new(current)?;
-        if let Ok(prev) = std::env::var("APP_PREVIOUS_KEYS") {
-            for item in prev.split(',').map(str::trim).filter(|s| s.len() >= 16) {
+        for item in domain_ring.legacy_raw_secrets().skip(1) {
+            if item.len() >= 16 {
                 ring = ring.with_previous_key(item);
             }
         }
@@ -176,7 +204,10 @@ impl EncryptionKeyring {
 
     pub fn needs_reencryption(&self, encoded: &str) -> bool {
         match strip_versioned_prefix(encoded) {
-            Some((ver, _)) => ver < self.current_version,
+            Some((ver, b64)) => {
+                ver != self.current_version
+                    || decrypt_payload_b64(b64, &self.current_secret).is_err()
+            }
             None => false,
         }
     }
@@ -198,7 +229,8 @@ pub fn blind_index(column_context: &str, plaintext: &str, secret: &str) -> Resul
         ));
     }
     let normalized = plaintext.trim().to_ascii_lowercase();
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(secret.as_bytes())
+    let derived = syathir_core::derive_domain_key(secret, syathir_core::KeyDomain::Orm);
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(&derived)
         .map_err(|_| SyathirError::Config("Invalid blind index key".into()))?;
     mac.update(b"syathir-bidx-v2:");
     mac.update(&(column_context.len() as u64).to_be_bytes());
@@ -215,19 +247,19 @@ mod tests {
     #[test]
     fn field_encryption_random_nonce_and_blind_index_lookup() {
         let key = "enterprise-pii-master-key-32-bytes-long";
-        let nik = "3273011203900001";
+        let national_id = "1234567890123456";
 
-        let c1 = encrypt_field(nik, key).unwrap();
-        let c2 = encrypt_field(nik, key).unwrap();
+        let c1 = encrypt_field(national_id, key).unwrap();
+        let c2 = encrypt_field(national_id, key).unwrap();
         assert!(is_encrypted_field(&c1));
         assert_ne!(c1, c2, "Random nonce must produce unique ciphertexts");
-        assert_eq!(decrypt_field(&c1, key).unwrap(), nik);
-        assert_eq!(decrypt_field(&c2, key).unwrap(), nik);
+        assert_eq!(decrypt_field(&c1, key).unwrap(), national_id);
+        assert_eq!(decrypt_field(&c2, key).unwrap(), national_id);
         assert!(decrypt_field(&c1, "wrong-master-key-32-bytes-long").is_err());
 
-        let idx1 = blind_index("employees.nik", nik, key).unwrap();
-        let idx2 = blind_index("employees.nik", " 3273011203900001 ", key).unwrap();
-        let idx_other_col = blind_index("customers.npwp", nik, key).unwrap();
+        let idx1 = blind_index("employees.national_id", national_id, key).unwrap();
+        let idx2 = blind_index("employees.national_id", " 1234567890123456 ", key).unwrap();
+        let idx_other_col = blind_index("customers.tax_id", national_id, key).unwrap();
         assert_eq!(idx1, idx2);
         assert_ne!(idx1, idx_other_col);
         assert_eq!(idx1.len(), 64);
@@ -237,18 +269,35 @@ mod tests {
     fn keyring_rotation_decrypts_v1_and_reencrypts_as_v2() {
         let old_key = "legacy-v1-master-key-32-bytes-long";
         let new_key = "rotated-v2-master-key-32-bytes-long";
-        let legacy_cipher = encrypt_field("NPWP-012345", old_key).unwrap();
+        let legacy_cipher = encrypt_field("TAX-012345", old_key).unwrap();
         assert!(legacy_cipher.starts_with("enc:v1:"));
 
         let ring = EncryptionKeyring::new(new_key)
             .unwrap()
             .with_versioned_previous_key(1, old_key);
         assert!(ring.needs_reencryption(&legacy_cipher));
-        assert_eq!(ring.decrypt(&legacy_cipher).unwrap(), "NPWP-012345");
+        assert_eq!(ring.decrypt(&legacy_cipher).unwrap(), "TAX-012345");
 
         let rotated = ring.rotate(&legacy_cipher).unwrap();
         assert!(rotated.starts_with("enc:v2:"));
         assert!(!ring.needs_reencryption(&rotated));
-        assert_eq!(ring.decrypt(&rotated).unwrap(), "NPWP-012345");
+        assert_eq!(ring.decrypt(&rotated).unwrap(), "TAX-012345");
+    }
+
+    #[test]
+    fn hkdf_decrypt_falls_back_to_legacy_sha256_ciphertext() {
+        let secret = "legacy-compat-master-key-32-bytes";
+        let legacy_key = derive_legacy_aes_key(secret);
+        let cipher = Aes256Gcm::new_from_slice(&legacy_key).unwrap();
+        let nonce_bytes = [7u8; 12];
+        let ct = cipher
+            .encrypt(Nonce::from_slice(&nonce_bytes), b"legacy-ssn-999".as_slice())
+            .unwrap();
+        let mut raw = Vec::with_capacity(12 + ct.len());
+        raw.extend_from_slice(&nonce_bytes);
+        raw.extend_from_slice(&ct);
+        let legacy_encoded = format!("enc:v1:{}", STANDARD.encode(raw));
+
+        assert_eq!(decrypt_field(&legacy_encoded, secret).unwrap(), "legacy-ssn-999");
     }
 }

@@ -6,7 +6,7 @@ pub const HEADER_TRACESTATE: &str = "tracestate";
 
 pub const HEADER_BAGGAGE: &str = "baggage";
 
-pub const HEADER_REQUEST_ID: &str = "x-request-id";
+pub const HEADER_REQUEST_ID: &str = crate::config::DEFAULT_REQUEST_ID_HEADER;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct W3cTraceContext {
@@ -205,6 +205,52 @@ impl W3cBaggage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveTrace {
+    pub context: W3cTraceContext,
+    pub baggage: W3cBaggage,
+}
+
+tokio::task_local! {
+    static TASK_TRACE: ActiveTrace;
+}
+
+/// Runs `f` with an active task-local W3C trace context & baggage carrier.
+pub async fn with_trace_context<F, Fut>(
+    context: W3cTraceContext,
+    baggage: W3cBaggage,
+    f: F,
+) -> Fut::Output
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future,
+{
+    TASK_TRACE
+        .scope(ActiveTrace { context, baggage }, f())
+        .await
+}
+
+/// Returns the active task-local W3C trace context & baggage, if inside a traced task/request.
+pub fn current_trace_context() -> Option<ActiveTrace> {
+    TASK_TRACE.try_with(Clone::clone).ok()
+}
+
+/// Convenience helper returning `(traceparent, baggage_header)` for the active trace context.
+pub fn current_trace_headers() -> (Option<String>, Option<String>) {
+    match current_trace_context() {
+        Some(active) => {
+            let tp = Some(active.context.to_traceparent());
+            let bg = if active.baggage.is_empty() {
+                None
+            } else {
+                Some(active.baggage.to_header_value())
+            };
+            (tp, bg)
+        }
+        None => (None, None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +303,27 @@ mod tests {
         assert_eq!(parsed.get("userId"), Some("alice"));
         assert_eq!(parsed.get("serverNode"), Some("DF28"));
         assert_eq!(parsed.get("env"), Some("prod"));
+    }
+
+    #[tokio::test]
+    async fn test_task_local_trace_carrier() {
+        assert!(current_trace_context().is_none());
+        let root = W3cTraceContext::new_root();
+        let mut bag = W3cBaggage::new();
+        bag.insert("task", "daily_sync");
+
+        let (tp, bg) = with_trace_context(root.clone(), bag, || async {
+            let active = current_trace_context().unwrap();
+            assert_eq!(active.context.trace_id, root.trace_id);
+            assert_eq!(active.baggage.get("task"), Some("daily_sync"));
+            current_trace_headers()
+        })
+        .await;
+
+        let parsed_child = W3cTraceContext::parse(tp.as_deref().unwrap(), None).unwrap();
+        assert_eq!(parsed_child.trace_id, root.trace_id);
+        assert_eq!(parsed_child.parent_id.as_deref(), Some(root.span_id.as_str()));
+        assert_eq!(bg.as_deref(), Some("task=daily_sync"));
+        assert!(current_trace_context().is_none());
     }
 }

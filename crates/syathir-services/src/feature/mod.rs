@@ -412,28 +412,71 @@ impl FeatureManager {
         None
     }
 
+    pub async fn try_activate(&self, feature: &str) -> syathir_core::Result<()> {
+        self.try_set_value(feature, None, json!(true)).await
+    }
+
+    pub async fn try_activate_for(&self, feature: &str, scope: &str) -> syathir_core::Result<()> {
+        self.try_set_value(feature, Some(scope), json!(true)).await
+    }
+
+    pub async fn try_deactivate(&self, feature: &str) -> syathir_core::Result<()> {
+        self.try_set_value(feature, None, json!(false)).await
+    }
+
+    pub async fn try_deactivate_for(
+        &self,
+        feature: &str,
+        scope: &str,
+    ) -> syathir_core::Result<()> {
+        self.try_set_value(feature, Some(scope), json!(false)).await
+    }
+
+    pub async fn try_set_value<'a>(
+        &self,
+        feature: &str,
+        scope: impl Into<Option<&'a str>>,
+        value: Value,
+    ) -> syathir_core::Result<()> {
+        self.driver
+            .set(feature, scope.into(), value)
+            .await
+            .map_err(syathir_core::SyathirError::Database)
+    }
+
+    pub async fn try_purge(&self, feature: &str) -> syathir_core::Result<()> {
+        self.driver
+            .purge(feature)
+            .await
+            .map_err(syathir_core::SyathirError::Database)
+    }
+
     pub async fn activate(&self, feature: &str) {
-        let _ = self.driver.set(feature, None, json!(true)).await;
+        self.set_value(feature, None, json!(true)).await;
     }
 
     pub async fn activate_for(&self, feature: &str, scope: &str) {
-        let _ = self.driver.set(feature, Some(scope), json!(true)).await;
+        self.set_value(feature, Some(scope), json!(true)).await;
     }
 
     pub async fn deactivate(&self, feature: &str) {
-        let _ = self.driver.set(feature, None, json!(false)).await;
+        self.set_value(feature, None, json!(false)).await;
     }
 
     pub async fn deactivate_for(&self, feature: &str, scope: &str) {
-        let _ = self.driver.set(feature, Some(scope), json!(false)).await;
+        self.set_value(feature, Some(scope), json!(false)).await;
     }
 
     pub async fn set_value<'a>(&self, feature: &str, scope: impl Into<Option<&'a str>>, value: Value) {
-        let _ = self.driver.set(feature, scope.into(), value).await;
+        if let Err(err) = self.try_set_value(feature, scope, value).await {
+            tracing::error!(feature = %feature, error = %err, "Failed to persist feature flag value");
+        }
     }
 
     pub async fn purge(&self, feature: &str) {
-        let _ = self.driver.purge(feature).await;
+        if let Err(err) = self.try_purge(feature).await {
+            tracing::error!(feature = %feature, error = %err, "Failed to purge feature flag");
+        }
     }
 
     pub fn fake() -> FeatureFake {
@@ -460,6 +503,39 @@ impl FeatureFake {
 
     pub fn manager(&self) -> &FeatureManager {
         &self.manager
+    }
+
+    pub async fn try_activate(&self, feature: &str) -> syathir_core::Result<()> {
+        self.manager.try_activate(feature).await
+    }
+
+    pub async fn try_activate_for(&self, feature: &str, scope: &str) -> syathir_core::Result<()> {
+        self.manager.try_activate_for(feature, scope).await
+    }
+
+    pub async fn try_deactivate(&self, feature: &str) -> syathir_core::Result<()> {
+        self.manager.try_deactivate(feature).await
+    }
+
+    pub async fn try_deactivate_for(
+        &self,
+        feature: &str,
+        scope: &str,
+    ) -> syathir_core::Result<()> {
+        self.manager.try_deactivate_for(feature, scope).await
+    }
+
+    pub async fn try_set_value<'a>(
+        &self,
+        feature: &str,
+        scope: impl Into<Option<&'a str>>,
+        value: Value,
+    ) -> syathir_core::Result<()> {
+        self.manager.try_set_value(feature, scope, value).await
+    }
+
+    pub async fn try_purge(&self, feature: &str) -> syathir_core::Result<()> {
+        self.manager.try_purge(feature).await
     }
 
     pub async fn activate(&self, feature: &str) {
@@ -637,8 +713,17 @@ mod tests {
     fn test_redis_feature_driver_key_format_and_validation() {
         let drv = RedisFeatureDriver::connect("redis://127.0.0.1:6379")
             .unwrap()
-            .with_prefix("erp:flags");
-        assert_eq!(drv.hash_key("new_pos"), "erp:flags:new_pos");
+            .with_prefix("app:flags");
+        assert_eq!(drv.hash_key("new_pos"), "app:flags:new_pos");
         assert!(RedisFeatureDriver::connect("not-a-valid-url").is_err());
+    }
+
+    #[cfg(feature = "database-feature")]
+    #[tokio::test]
+    async fn test_database_feature_try_methods_propagate_errors() {
+        let db = syathir_orm::Db::memory().await.unwrap().conn;
+        let mgr = FeatureManager::database(db);
+        assert!(mgr.try_activate("missing_table").await.is_err());
+        assert!(mgr.try_purge("missing_table").await.is_err());
     }
 }

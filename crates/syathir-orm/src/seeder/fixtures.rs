@@ -245,10 +245,23 @@ impl FixtureLoader {
                 values.push(sea_val);
             }
 
+            let table_ident = crate::validate_sql_ident(&table.table_name)?;
+            let mut validated_cols = Vec::with_capacity(cols.len());
+            for c in &cols {
+                let id = crate::validate_sql_ident(c)?;
+                validated_cols.push(match backend {
+                    DatabaseBackend::MySql => format!("`{id}`"),
+                    _ => format!("\"{id}\""),
+                });
+            }
+            let table_quoted = match backend {
+                DatabaseBackend::MySql => format!("`{table_ident}`"),
+                _ => format!("\"{table_ident}\""),
+            };
             let sql = format!(
-                "INSERT INTO \"{}\" ({}) VALUES ({})",
-                table.table_name,
-                cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", "),
+                "INSERT INTO {} ({}) VALUES ({})",
+                table_quoted,
+                validated_cols.join(", "),
                 placeholders.join(", ")
             );
 
@@ -270,11 +283,11 @@ mod tests {
 
     #[test]
     fn test_parse_csv_lines() {
-        let line = r#"1, "Jakarta, Special Capital Region", true, 42.5"#;
+        let line = r#"1, "Springfield, Central District", true, 42.5"#;
         let fields = parse_csv_line(line);
         assert_eq!(fields.len(), 4);
         assert_eq!(fields[0], "1");
-        assert_eq!(fields[1], "Jakarta, Special Capital Region");
+        assert_eq!(fields[1], "Springfield, Central District");
         assert_eq!(fields[2], "true");
         assert_eq!(fields[3], "42.5");
     }

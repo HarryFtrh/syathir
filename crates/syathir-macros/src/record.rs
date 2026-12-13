@@ -11,6 +11,28 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let mut created_at_col: Option<String> = None;
     let mut updated_at_col: Option<String> = None;
 
+    enum DerivedRelation {
+        HasMany {
+            name: String,
+            table: String,
+            fk: String,
+            owner_col: Option<String>,
+        },
+        HasOne {
+            name: String,
+            table: String,
+            fk: String,
+            owner_col: Option<String>,
+        },
+        BelongsTo {
+            name: String,
+            table: String,
+            fk: String,
+            target_pk: String,
+        },
+    }
+    let mut relations: Vec<DerivedRelation> = Vec::new();
+
     for attr in &input.attrs {
         if attr.path().is_ident("table") {
             let lit: LitStr = attr.parse_args()?;
@@ -55,6 +77,88 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     Err(meta.error("unsupported #[record(...)] attribute; expected `crate_path`"))
                 }
             })?;
+        } else if attr.path().is_ident("has_many") || attr.path().is_ident("has_one") {
+            let is_many = attr.path().is_ident("has_many");
+            let mut rel_name: Option<String> = None;
+            let mut target_table: Option<String> = None;
+            let mut fk: Option<String> = None;
+            let mut owner_col: Option<String> = None;
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("name") {
+                    rel_name = Some(meta.value()?.parse::<LitStr>()?.value());
+                    Ok(())
+                } else if meta.path.is_ident("table") {
+                    target_table = Some(meta.value()?.parse::<LitStr>()?.value());
+                    Ok(())
+                } else if meta.path.is_ident("fk") {
+                    fk = Some(meta.value()?.parse::<LitStr>()?.value());
+                    Ok(())
+                } else if meta.path.is_ident("owner_col") {
+                    owner_col = Some(meta.value()?.parse::<LitStr>()?.value());
+                    Ok(())
+                } else {
+                    Err(meta.error("expected `name`, `table`, `fk`, or `owner_col`"))
+                }
+            })?;
+            let name = rel_name.ok_or_else(|| {
+                syn::Error::new_spanned(attr, "relation attribute requires `name = \"...\"`")
+            })?;
+            let table = target_table.unwrap_or_else(|| name.clone());
+            let fk = fk.ok_or_else(|| {
+                syn::Error::new_spanned(attr, "relation attribute requires `fk = \"...\"`")
+            })?;
+            relations.push(if is_many {
+                DerivedRelation::HasMany {
+                    name,
+                    table,
+                    fk,
+                    owner_col,
+                }
+            } else {
+                DerivedRelation::HasOne {
+                    name,
+                    table,
+                    fk,
+                    owner_col,
+                }
+            });
+        } else if attr.path().is_ident("belongs_to") {
+            let mut rel_name: Option<String> = None;
+            let mut target_table: Option<String> = None;
+            let mut fk: Option<String> = None;
+            let mut target_pk = "id".to_string();
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("name") {
+                    rel_name = Some(meta.value()?.parse::<LitStr>()?.value());
+                    Ok(())
+                } else if meta.path.is_ident("table") {
+                    target_table = Some(meta.value()?.parse::<LitStr>()?.value());
+                    Ok(())
+                } else if meta.path.is_ident("fk") {
+                    fk = Some(meta.value()?.parse::<LitStr>()?.value());
+                    Ok(())
+                } else if meta.path.is_ident("target_pk") {
+                    target_pk = meta.value()?.parse::<LitStr>()?.value();
+                    Ok(())
+                } else {
+                    Err(meta.error("expected `name`, `table`, `fk`, or `target_pk`"))
+                }
+            })?;
+            let name = rel_name.ok_or_else(|| {
+                syn::Error::new_spanned(attr, "#[belongs_to(...)] requires `name = \"...\"`")
+            })?;
+            let table = target_table.ok_or_else(|| {
+                syn::Error::new_spanned(attr, "#[belongs_to(...)] requires `table = \"...\"`")
+            })?;
+            let fk = fk.ok_or_else(|| {
+                syn::Error::new_spanned(attr, "#[belongs_to(...)] requires `fk = \"...\"`")
+            })?;
+            relations.push(DerivedRelation::BelongsTo {
+                name,
+                table,
+                fk,
+                target_pk,
+            });
         }
     }
 
@@ -78,8 +182,10 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
     struct FieldInfo<'a> {
         ident: &'a syn::Ident,
+        ty: &'a syn::Type,
         col_name: String,
         cast_type: Option<String>,
+        scope_name: Option<String>,
         is_pk: bool,
         pk_manual: bool,
         is_version: bool,
@@ -99,6 +205,7 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
         };
         let mut col_name = ident.to_string();
         let mut cast_type: Option<String> = None;
+        let mut scope_name: Option<String> = None;
         let mut is_pk = false;
         let mut pk_manual = false;
         let mut is_version = false;
@@ -125,6 +232,19 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             } else if attr.path().is_ident("cast") {
                 let lit: LitStr = attr.parse_args()?;
                 cast_type = Some(lit.value());
+            } else if attr.path().is_ident("tenant") {
+                scope_name = Some("tenant".to_string());
+            } else if attr.path().is_ident("scope") {
+                if matches!(attr.meta, syn::Meta::Path(_)) {
+                    let inferred = col_name
+                        .strip_suffix("_id")
+                        .unwrap_or(col_name.as_str())
+                        .to_string();
+                    scope_name = Some(inferred);
+                } else {
+                    let lit: LitStr = attr.parse_args()?;
+                    scope_name = Some(lit.value());
+                }
             } else if attr.path().is_ident("version") {
                 is_version = true;
             } else if attr.path().is_ident("skip") || attr.path().is_ident("transient") {
@@ -161,8 +281,10 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
         fields_info.push(FieldInfo {
             ident,
+            ty: &field.ty,
             col_name,
             cast_type,
+            scope_name,
             is_pk,
             pk_manual,
             is_version,
@@ -236,6 +358,42 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
     } else {
         quote! {}
     };
+    let select_cols_for_backend_fn = if has_cast {
+        let arms: Vec<proc_macro2::TokenStream> = fields_info
+            .iter()
+            .filter(|f| !f.skip)
+            .map(|f| {
+                let col = &f.col_name;
+                match &f.cast_type {
+                    Some(ty) => {
+                        let pg_expr = format!("{col}::{ty} AS {col}");
+                        let ansi_ty = if ty.eq_ignore_ascii_case("text") || ty.eq_ignore_ascii_case("varchar") {
+                            "CHAR"
+                        } else {
+                            ty.as_str()
+                        };
+                        let sqlite_expr = format!("CAST({col} AS {ty}) AS {col}");
+                        let mysql_expr = format!("CAST({col} AS {ansi_ty}) AS {col}");
+                        quote! {
+                            match backend {
+                                #orm_crate::Backend::Postgres => #pg_expr,
+                                #orm_crate::Backend::MySql => #mysql_expr,
+                                #orm_crate::Backend::Sqlite => #sqlite_expr,
+                            }
+                        }
+                    }
+                    None => quote! { #col },
+                }
+            })
+            .collect();
+        quote! {
+            fn select_cols_for_backend(backend: #orm_crate::Backend) -> ::std::vec::Vec<&'static str> {
+                vec![#(#arms),*]
+            }
+        }
+    } else {
+        quote! {}
+    };
 
     let soft_delete_const = match &soft_delete_col {
         Some(col) => quote! {
@@ -274,16 +432,76 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
     };
 
     let mut col_consts = Vec::new();
+    let mut scope_pairs = Vec::new();
     for f in &fields_info {
         if f.skip {
             continue;
         }
         let upper = f.ident.to_string().to_ascii_uppercase();
         let const_ident = syn::Ident::new(&format!("COL_{upper}"), f.ident.span());
+        let typed_ident = syn::Ident::new(&format!("C_{upper}"), f.ident.span());
         let col = &f.col_name;
+        let ty = f.ty;
         col_consts.push(quote! {
             #[allow(dead_code)]
             pub const #const_ident: &'static str = #col;
+            #[allow(dead_code)]
+            pub const #typed_ident: #orm_crate::Column<Self, #ty> = #orm_crate::Column::new(#col);
+        });
+        if let Some(ref sname) = f.scope_name {
+            scope_pairs.push((sname.as_str(), col.as_str()));
+        }
+    }
+
+    let scope_cols_const = if scope_pairs.is_empty() {
+        quote! {}
+    } else {
+        let entries = scope_pairs.iter().map(|(s, c)| quote! { (#s, #c) });
+        quote! {
+            const SCOPE_COLS: &'static [(&'static str, &'static str)] = &[#(#entries),*];
+        }
+    };
+
+    let mut rel_calls = Vec::new();
+    for rel in &relations {
+        match rel {
+            DerivedRelation::HasMany {
+                name,
+                table,
+                fk,
+                owner_col,
+            } => {
+                let owner = owner_col.as_deref().unwrap_or(pk_col);
+                rel_calls.push(quote! {
+                    schema = schema.has_many(#table_name, #name, #table, #fk, #owner);
+                });
+            }
+            DerivedRelation::HasOne {
+                name,
+                table,
+                fk,
+                owner_col,
+            } => {
+                let owner = owner_col.as_deref().unwrap_or(pk_col);
+                rel_calls.push(quote! {
+                    schema = schema.has_one(#table_name, #name, #table, #fk, #owner);
+                });
+            }
+            DerivedRelation::BelongsTo {
+                name,
+                table,
+                fk,
+                target_pk,
+            } => {
+                rel_calls.push(quote! {
+                    schema = schema.belongs_to(#table_name, #name, #table, #fk, #target_pk);
+                });
+            }
+        }
+    }
+    if let Some(ref del_col) = soft_delete_col {
+        rel_calls.push(quote! {
+            schema = schema.with_soft_delete(#table_name, #del_col);
         });
     }
 
@@ -292,6 +510,19 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
     Ok(quote! {
         impl #impl_generics #struct_ident #ty_generics #where_clause {
             #(#col_consts)*
+
+            #[allow(dead_code)]
+            pub fn register_relations(
+                #[allow(unused_mut)] mut schema: #orm_crate::EagerSchema,
+            ) -> #orm_crate::EagerSchema {
+                #(#rel_calls)*
+                schema
+            }
+
+            #[allow(dead_code)]
+            pub fn eager_schema() -> #orm_crate::EagerSchema {
+                Self::register_relations(#orm_crate::EagerSchema::new())
+            }
         }
 
         impl #impl_generics #orm_crate::FromRow for #struct_ident #ty_generics #where_clause {
@@ -304,10 +535,12 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
             const TABLE: &'static str = #table_name;
             const PK: &'static str = #pk_col;
             #select_cols_const
+            #select_cols_for_backend_fn
             #soft_delete_const
             #created_at_const
             #updated_at_const
             #version_const
+            #scope_cols_const
 
             fn from_row(row: &#orm_crate::Row) -> #orm_crate::OrmResult<Self> {
                 ::core::result::Result::Ok(Self {

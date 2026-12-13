@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,35 +39,33 @@ impl Default for ThrottleConfig {
     }
 }
 
+#[async_trait]
+pub trait ThrottleStore: Send + Sync {
+    async fn check(&self, key: &str, config: &ThrottleConfig) -> std::result::Result<(), u64>;
+    async fn record_failure(&self, key: &str, config: &ThrottleConfig) -> bool;
+    async fn clear(&self, key: &str);
+}
+
 #[derive(Debug, Clone)]
 struct AttemptRecord {
     attempts: Vec<Instant>,
     locked_until: Option<Instant>,
 }
 
-#[derive(Debug, Clone)]
-pub struct LoginThrottler {
-    config: ThrottleConfig,
+#[derive(Debug, Clone, Default)]
+pub struct MemoryThrottleStore {
     records: Arc<RwLock<HashMap<String, AttemptRecord>>>,
-    last_pruned: Arc<RwLock<Instant>>,
 }
 
-impl Default for LoginThrottler {
-    fn default() -> Self {
-        Self::new(ThrottleConfig::default())
+impl MemoryThrottleStore {
+    pub fn new() -> Self {
+        Self::default()
     }
 }
 
-impl LoginThrottler {
-    pub fn new(config: ThrottleConfig) -> Self {
-        Self {
-            config,
-            records: Arc::new(RwLock::new(HashMap::new())),
-            last_pruned: Arc::new(RwLock::new(Instant::now())),
-        }
-    }
-
-    pub async fn check(&self, key: &str) -> std::result::Result<(), u64> {
+#[async_trait]
+impl ThrottleStore for MemoryThrottleStore {
+    async fn check(&self, key: &str, _config: &ThrottleConfig) -> std::result::Result<(), u64> {
         let now = Instant::now();
         let records = self.records.read().await;
         if let Some(record) = records.get(key) {
@@ -80,13 +79,12 @@ impl LoginThrottler {
         Ok(())
     }
 
-    pub async fn record_failure(&self, key: &str) -> bool {
+    async fn record_failure(&self, key: &str, config: &ThrottleConfig) -> bool {
         let now = Instant::now();
         let mut records = self.records.write().await;
 
         if !records.contains_key(key) && records.len() >= MAX_THROTTLE_CACHE_SIZE {
-            *self.last_pruned.write().await = now;
-            let window = self.config.window;
+            let window = config.window;
             records.retain(|_, rec| {
                 if let Some(locked) = rec.locked_until {
                     now < locked
@@ -97,11 +95,10 @@ impl LoginThrottler {
                 }
             });
             if records.len() >= MAX_THROTTLE_CACHE_SIZE {
-
                 let target_remove = (records.len() - MAX_THROTTLE_CACHE_SIZE + 1).max(256);
                 let mut unlocked_candidates: Vec<(String, Instant)> = records
                     .iter()
-                    .filter(|(_, r)| r.locked_until.is_none_or(|u| now >= u))
+                    .filter(|(_, r)| r.locked_until.map_or(true, |u| now >= u))
                     .map(|(k, r)| {
                         let oldest = r.attempts.first().copied().unwrap_or(now);
                         (k.clone(), oldest)
@@ -140,11 +137,11 @@ impl LoginThrottler {
 
         entry
             .attempts
-            .retain(|&t| now.duration_since(t) <= self.config.window);
+            .retain(|&t| now.duration_since(t) <= config.window);
         entry.attempts.push(now);
 
-        if entry.attempts.len() as u32 >= self.config.max_attempts {
-            entry.locked_until = Some(now + self.config.lockout);
+        if entry.attempts.len() as u32 >= config.max_attempts {
+            entry.locked_until = Some(now + config.lockout);
             entry.attempts.clear();
             true
         } else {
@@ -152,9 +149,391 @@ impl LoginThrottler {
         }
     }
 
-    pub async fn clear(&self, key: &str) {
+    async fn clear(&self, key: &str) {
         let mut records = self.records.write().await;
         records.remove(key);
+    }
+}
+
+#[cfg(feature = "database")]
+use syathir_orm::SqlExt;
+
+#[cfg(feature = "database")]
+pub const DEFAULT_THROTTLE_TABLE: &str = "_syathir_login_throttles";
+
+#[cfg(feature = "database")]
+#[derive(Clone)]
+pub struct DatabaseThrottleStore {
+    db: syathir_orm::Db,
+    table_name: String,
+}
+
+#[cfg(feature = "database")]
+impl DatabaseThrottleStore {
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self {
+            db: db.clone(),
+            table_name: DEFAULT_THROTTLE_TABLE.to_string(),
+        }
+    }
+
+    pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
+        Self {
+            db: syathir_orm::Db { conn: db },
+            table_name: DEFAULT_THROTTLE_TABLE.to_string(),
+        }
+    }
+
+    pub fn with_table(mut self, table_name: impl Into<String>) -> Self {
+        self.table_name = table_name.into();
+        self
+    }
+
+    pub async fn ensure_table(&self) -> syathir_core::Result<()> {
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
+        let sql = format!(
+            "CREATE TABLE IF NOT EXISTS {table} (\
+                throttle_key VARCHAR(255) PRIMARY KEY, \
+                attempts INT NOT NULL DEFAULT 0, \
+                window_started_at_ms BIGINT NOT NULL, \
+                locked_until_ms BIGINT NOT NULL DEFAULT 0\
+            )"
+        );
+        self.db
+            .exec(&sql, syathir_orm::params![])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(format!("Failed to create {table}: {e}")))?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "database")]
+#[async_trait]
+impl ThrottleStore for DatabaseThrottleStore {
+    async fn check(&self, key: &str, _config: &ThrottleConfig) -> std::result::Result<(), u64> {
+        use syathir_orm::RowExt;
+        let Ok(table) = syathir_orm::validate_sql_ident(&self.table_name) else {
+            return Ok(());
+        };
+        let sql = format!(
+            "SELECT locked_until_ms FROM {table} WHERE throttle_key = {}",
+            syathir_orm::sql_placeholder(self.db.backend(), 1)
+        );
+        let Ok(Some(row)) = self
+            .db
+            .query_one(&sql, syathir_orm::params![key.to_string()])
+            .await
+        else {
+            return Ok(());
+        };
+        let locked_until_ms = row.i64_or("locked_until_ms", 0);
+        let now_ms = syathir_core::current_timestamp_ms();
+        if locked_until_ms > now_ms {
+            let rem_secs = ((locked_until_ms - now_ms) as u64).div_ceil(1000);
+            return Err(rem_secs.max(1));
+        }
+        Ok(())
+    }
+
+    async fn record_failure(&self, key: &str, config: &ThrottleConfig) -> bool {
+        use syathir_orm::RowExt;
+        let Ok(table_ref) = syathir_orm::validate_sql_ident(&self.table_name) else {
+            return false;
+        };
+        let table = table_ref.to_string();
+        let now_ms = syathir_core::current_timestamp_ms();
+        let window_ms = config.window.as_millis() as i64;
+        let lockout_ms = config.lockout.as_millis() as i64;
+
+        let backend = self.db.backend();
+        let key_owned = key.to_string();
+        let max_attempts = config.max_attempts;
+        let res = self
+            .db
+            .transaction(move |tx| {
+                Box::pin(async move {
+                    let lock_suffix = match backend {
+                        syathir_orm::Backend::Postgres | syathir_orm::Backend::MySql => " FOR UPDATE",
+                        syathir_orm::Backend::Sqlite => "",
+                    };
+                    let sel = format!(
+                        "SELECT attempts, window_started_at_ms, locked_until_ms FROM {table} WHERE throttle_key = {}{lock_suffix}",
+                        syathir_orm::sql_placeholder(backend, 1)
+                    );
+                    let existing = tx.query_one(&sel, syathir_orm::params![key_owned.clone()]).await?;
+                    let (new_attempts, new_window_start, new_locked_until, locked_now) =
+                        match existing {
+                            Some(row) => {
+                                let prev_attempts = row.i64_or("attempts", 0).max(0) as u32;
+                                let win_start = row.i64_or("window_started_at_ms", now_ms);
+                                let prev_locked = row.i64_or("locked_until_ms", 0);
+                                if prev_locked > now_ms {
+                                    (0u32, win_start, prev_locked, true)
+                                } else {
+                                    let within = now_ms.saturating_sub(win_start) <= window_ms;
+                                    let count = if within { prev_attempts + 1 } else { 1 };
+                                    let ws = if within { win_start } else { now_ms };
+                                    if count >= max_attempts {
+                                        (0, now_ms, now_ms + lockout_ms, true)
+                                    } else {
+                                        (count, ws, 0, false)
+                                    }
+                                }
+                            }
+                            None => {
+                                if max_attempts <= 1 {
+                                    (0, now_ms, now_ms + lockout_ms, true)
+                                } else {
+                                    (1, now_ms, 0, false)
+                                }
+                            }
+                        };
+
+                    let p1 = syathir_orm::sql_placeholder(backend, 1);
+                    let p2 = syathir_orm::sql_placeholder(backend, 2);
+                    let p3 = syathir_orm::sql_placeholder(backend, 3);
+                    let p4 = syathir_orm::sql_placeholder(backend, 4);
+                    let upsert = match backend {
+                        syathir_orm::Backend::MySql => format!(
+                            "INSERT INTO {table} (throttle_key, attempts, window_started_at_ms, locked_until_ms) \
+                             VALUES ({p1}, {p2}, {p3}, {p4}) \
+                             ON DUPLICATE KEY UPDATE attempts = VALUES(attempts), window_started_at_ms = VALUES(window_started_at_ms), locked_until_ms = VALUES(locked_until_ms)"
+                        ),
+                        _ => format!(
+                            "INSERT INTO {table} (throttle_key, attempts, window_started_at_ms, locked_until_ms) \
+                             VALUES ({p1}, {p2}, {p3}, {p4}) \
+                             ON CONFLICT (throttle_key) DO UPDATE SET attempts = EXCLUDED.attempts, window_started_at_ms = EXCLUDED.window_started_at_ms, locked_until_ms = EXCLUDED.locked_until_ms"
+                        ),
+                    };
+                    tx.exec(
+                        &upsert,
+                        syathir_orm::params![
+                            key_owned,
+                            new_attempts as i64,
+                            new_window_start,
+                            new_locked_until
+                        ],
+                    )
+                    .await?;
+                    Ok(locked_now)
+                })
+            })
+            .await;
+
+        match res {
+            Ok(locked) => locked,
+            Err(err) => {
+                tracing::warn!(error = %err, "Failed to persist login throttle failure");
+                false
+            }
+        }
+    }
+
+    async fn clear(&self, key: &str) {
+        let Ok(table) = syathir_orm::validate_sql_ident(&self.table_name) else {
+            return;
+        };
+        let sql = format!(
+            "DELETE FROM {table} WHERE throttle_key = {}",
+            syathir_orm::sql_placeholder(self.db.backend(), 1)
+        );
+        if let Err(err) = self
+            .db
+            .exec(&sql, syathir_orm::params![key.to_string()])
+            .await
+        {
+            tracing::warn!(error = %err, "Failed to clear login throttle entry");
+        }
+    }
+}
+
+#[cfg(feature = "redis")]
+#[derive(Clone)]
+pub struct RedisThrottleStore {
+    client: redis::Client,
+    prefix: String,
+}
+
+#[cfg(feature = "redis")]
+impl RedisThrottleStore {
+    pub fn from_url(redis_url: &str) -> syathir_core::Result<Self> {
+        let client = redis::Client::open(redis_url).map_err(|e| {
+            syathir_core::SyathirError::Config(format!("Invalid Redis throttle URL: {e}"))
+        })?;
+        Ok(Self {
+            client,
+            prefix: "syathir:login_throttle".to_string(),
+        })
+    }
+
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
+    fn count_key(&self, key: &str) -> String {
+        format!("{}:cnt:{key}", self.prefix)
+    }
+
+    fn lock_key(&self, key: &str) -> String {
+        format!("{}:lock:{key}", self.prefix)
+    }
+}
+
+#[cfg(feature = "redis")]
+#[async_trait]
+impl ThrottleStore for RedisThrottleStore {
+    async fn check(&self, key: &str, _config: &ThrottleConfig) -> std::result::Result<(), u64> {
+        let mut conn = match self.client.get_multiplexed_async_connection().await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(error = %e, "RedisThrottleStore::check connection error");
+                return Ok(());
+            }
+        };
+        let pttl: i64 = match redis::cmd("PTTL")
+            .arg(self.lock_key(key))
+            .query_async(&mut conn)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "RedisThrottleStore::check PTTL error");
+                return Ok(());
+            }
+        };
+        if pttl > 0 {
+            return Err(((pttl as u64).div_ceil(1000)).max(1));
+        }
+        Ok(())
+    }
+
+    async fn record_failure(&self, key: &str, config: &ThrottleConfig) -> bool {
+        let mut conn = match self.client.get_multiplexed_async_connection().await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(error = %e, "RedisThrottleStore::record_failure connection error");
+                return false;
+            }
+        };
+        let ck = self.count_key(key);
+        let lk = self.lock_key(key);
+        let win_ms = config.window.as_millis().max(1) as i64;
+        let lock_ms = config.lockout.as_millis().max(1) as i64;
+        let script = redis::Script::new(
+            r#"
+            if redis.call("EXISTS", KEYS[2]) == 1 then
+                return 1
+            end
+            local cur = redis.call("INCR", KEYS[1])
+            if cur == 1 then
+                redis.call("PEXPIRE", KEYS[1], ARGV[2])
+            end
+            if cur >= tonumber(ARGV[1]) then
+                redis.call("DEL", KEYS[1])
+                redis.call("SET", KEYS[2], "1", "PX", ARGV[3])
+                return 1
+            end
+            return 0
+            "#,
+        );
+        let res: i64 = match script
+            .key(&ck)
+            .key(&lk)
+            .arg(config.max_attempts as i64)
+            .arg(win_ms)
+            .arg(lock_ms)
+            .invoke_async(&mut conn)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "RedisThrottleStore::record_failure Lua script error");
+                0
+            }
+        };
+        res == 1
+    }
+
+    async fn clear(&self, key: &str) {
+        match self.client.get_multiplexed_async_connection().await {
+            Ok(mut conn) => {
+                if let Err(e) = redis::cmd("DEL")
+                    .arg(self.count_key(key))
+                    .arg(self.lock_key(key))
+                    .query_async::<()>(&mut conn)
+                    .await
+                {
+                    tracing::warn!(error = %e, "RedisThrottleStore::clear DEL error");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "RedisThrottleStore::clear connection error");
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct LoginThrottler {
+    config: ThrottleConfig,
+    store: Arc<dyn ThrottleStore>,
+}
+
+impl std::fmt::Debug for LoginThrottler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginThrottler")
+            .field("config", &self.config)
+            .finish()
+    }
+}
+
+impl Default for LoginThrottler {
+    fn default() -> Self {
+        Self::new(ThrottleConfig::default())
+    }
+}
+
+impl LoginThrottler {
+    pub fn new(config: ThrottleConfig) -> Self {
+        Self::with_store(config, Arc::new(MemoryThrottleStore::new()))
+    }
+
+    pub fn with_store(config: ThrottleConfig, store: Arc<dyn ThrottleStore>) -> Self {
+        Self { config, store }
+    }
+
+    #[cfg(feature = "database")]
+    pub fn database(db: &syathir_orm::Db, config: ThrottleConfig) -> Self {
+        Self::with_store(config, Arc::new(DatabaseThrottleStore::from_db(db)))
+    }
+
+    #[cfg(feature = "database")]
+    pub async fn database_ready(
+        db: &syathir_orm::Db,
+        config: ThrottleConfig,
+    ) -> syathir_core::Result<Self> {
+        let store = DatabaseThrottleStore::from_db(db);
+        store.ensure_table().await?;
+        Ok(Self::with_store(config, Arc::new(store)))
+    }
+
+    #[cfg(feature = "redis")]
+    pub fn redis(redis_url: &str, config: ThrottleConfig) -> syathir_core::Result<Self> {
+        let store = RedisThrottleStore::from_url(redis_url)?;
+        Ok(Self::with_store(config, Arc::new(store)))
+    }
+
+    pub async fn check(&self, key: &str) -> std::result::Result<(), u64> {
+        self.store.check(key, &self.config).await
+    }
+
+    pub async fn record_failure(&self, key: &str) -> bool {
+        self.store.record_failure(key, &self.config).await
+    }
+
+    pub async fn clear(&self, key: &str) {
+        self.store.clear(key).await
     }
 }
 
@@ -207,5 +586,41 @@ mod tests {
         }
 
         assert!(throttler.check(victim).await.is_err());
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn database_throttler_persists_across_instances() {
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let cfg = ThrottleConfig {
+            max_attempts: 2,
+            window: Duration::from_secs(60),
+            lockout: Duration::from_secs(120),
+        };
+        let t1 = LoginThrottler::database_ready(&db, cfg.clone()).await.unwrap();
+        assert!(!t1.record_failure("bob@example.com").await);
+        assert!(t1.record_failure("bob@example.com").await);
+
+        let t2 = LoginThrottler::database(&db, cfg);
+        assert!(t2.check("bob@example.com").await.is_err());
+        t2.clear("bob@example.com").await;
+        assert!(t2.check("bob@example.com").await.is_ok());
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn database_throttle_store_supports_custom_table() {
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let store = DatabaseThrottleStore::from_db(&db).with_table("custom_auth_throttles");
+        store.ensure_table().await.unwrap();
+        let cfg = ThrottleConfig {
+            max_attempts: 1,
+            window: Duration::from_secs(60),
+            lockout: Duration::from_secs(60),
+        };
+        assert!(store.record_failure("alice@example.com", &cfg).await);
+        assert!(store.check("alice@example.com", &cfg).await.is_err());
+        store.clear("alice@example.com").await;
+        assert!(store.check("alice@example.com", &cfg).await.is_ok());
     }
 }

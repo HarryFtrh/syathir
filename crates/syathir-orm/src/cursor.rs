@@ -87,12 +87,38 @@ pub fn build_materialized_prefix_ids_sql(
     soft_delete_col: Option<&str>,
     cte_cap: usize,
 ) -> std::result::Result<String, &'static str> {
+    build_prefix_ids_sql_for_backend(
+        crate::db::Backend::Postgres,
+        table,
+        id_col,
+        search_col,
+        direction,
+        soft_delete_col,
+        cte_cap,
+    )
+}
+
+/// Build a backend-specific prefix-search keyset cursor query.
+///
+/// Bound parameter order differs by backend:
+/// - `Postgres` (`$1`, `$2`, `$3`) & `Sqlite` (`?1`, `?2`, `?3`) take 3 parameters:
+///   `(cursor: Option<i64>, lowercase_prefix: String, limit: i64)`.
+/// - `MySql` uses non-positional `?` placeholders and takes 4 parameters:
+///   `(lowercase_prefix: String, cursor: Option<i64>, cursor: Option<i64>, limit: i64)`.
+pub fn build_prefix_ids_sql_for_backend(
+    backend: crate::db::Backend,
+    table: &str,
+    id_col: &str,
+    search_col: &str,
+    direction: CursorDirection,
+    soft_delete_col: Option<&str>,
+    cte_cap: usize,
+) -> std::result::Result<String, &'static str> {
     fn is_safe_ident(s: &str) -> bool {
-        !s.is_empty()
-            && s.len() <= 64
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        s.len() <= 64
+            && !s.is_empty()
             && !s.as_bytes()[0].is_ascii_digit()
+            && crate::validate_sql_ident(s).is_ok()
     }
 
     if !is_safe_ident(table) || !is_safe_ident(id_col) || !is_safe_ident(search_col) {
@@ -113,16 +139,37 @@ pub fn build_materialized_prefix_ids_sql(
         CursorDirection::Asc => (">", "ASC"),
     };
 
-    Ok(format!(
-        "WITH hits AS MATERIALIZED ( \
-            SELECT {id_col} FROM {table} \
-            WHERE {soft_filter}LOWER({search_col}) LIKE $2 \
-            ORDER BY LOWER({search_col}) ASC LIMIT {cap} \
-         ) \
-         SELECT {id_col} FROM hits \
-         WHERE ($1::bigint IS NULL OR {id_col} {cmp} $1) \
-         ORDER BY {id_col} {order} LIMIT $3"
-    ))
+    match backend {
+        crate::db::Backend::Postgres => Ok(format!(
+            "WITH hits AS MATERIALIZED ( \
+                SELECT {id_col} FROM {table} \
+                WHERE {soft_filter}LOWER({search_col}) LIKE $2 \
+                ORDER BY LOWER({search_col}) ASC LIMIT {cap} \
+             ) \
+             SELECT {id_col} FROM hits \
+             WHERE ($1::bigint IS NULL OR {id_col} {cmp} $1) \
+             ORDER BY {id_col} {order} LIMIT $3"
+        )),
+        crate::db::Backend::Sqlite => Ok(format!(
+            "WITH hits AS ( \
+                SELECT {id_col} FROM {table} \
+                WHERE {soft_filter}LOWER({search_col}) LIKE ?2 \
+                ORDER BY LOWER({search_col}) ASC LIMIT {cap} \
+             ) \
+             SELECT {id_col} FROM hits \
+             WHERE (?1 IS NULL OR {id_col} {cmp} ?1) \
+             ORDER BY {id_col} {order} LIMIT ?3"
+        )),
+        crate::db::Backend::MySql => Ok(format!(
+            "SELECT {id_col} FROM ( \
+                SELECT {id_col} FROM {table} \
+                WHERE {soft_filter}LOWER({search_col}) LIKE ? \
+                ORDER BY LOWER({search_col}) ASC LIMIT {cap} \
+             ) AS hits \
+             WHERE (? IS NULL OR {id_col} {cmp} ?) \
+             ORDER BY {id_col} {order} LIMIT ?"
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -213,5 +260,40 @@ mod tests {
             500,
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_prefix_ids_sql_sqlite_and_mysql_dialects() {
+        let sqlite_sql = build_prefix_ids_sql_for_backend(
+            crate::db::Backend::Sqlite,
+            "items",
+            "id",
+            "sku",
+            CursorDirection::Desc,
+            Some("deleted_at"),
+            200,
+        )
+        .unwrap();
+        assert!(sqlite_sql.contains("WITH hits AS ("));
+        assert!(!sqlite_sql.contains("MATERIALIZED"));
+        assert!(sqlite_sql.contains("LOWER(sku) LIKE ?2"));
+        assert!(sqlite_sql.contains("(?1 IS NULL OR id < ?1)"));
+        assert!(sqlite_sql.contains("LIMIT ?3"));
+
+        let mysql_sql = build_prefix_ids_sql_for_backend(
+            crate::db::Backend::MySql,
+            "items",
+            "id",
+            "sku",
+            CursorDirection::Asc,
+            None,
+            150,
+        )
+        .unwrap();
+        assert!(mysql_sql.contains("FROM ("));
+        assert!(mysql_sql.contains("LOWER(sku) LIKE ?"));
+        assert!(mysql_sql.contains("(? IS NULL OR id > ?)"));
+        assert!(mysql_sql.contains("ORDER BY id ASC LIMIT ?"));
+        assert_eq!(mysql_sql.matches('?').count(), 4);
     }
 }

@@ -42,9 +42,7 @@ pub mod telemetry;
 pub mod versioning;
 
 pub use export::{csv, ndjson};
-pub use limiter::bucket as rate_limit;
 pub use realtime::{broadcast, sse, ws};
-pub use telemetry::prometheus as metrics;
 
 #[cfg(feature = "module")]
 pub mod module;
@@ -98,9 +96,7 @@ pub use robots::{
     render_sitemap_xml, robots_txt_router, sitemap_xml_router, RobotsConfig, RobotsGroup,
     SitemapUrl,
 };
-pub use security::{
-    escape_html, safe_upload_headers, validate_upload_bytes, LoginThrottle, ValidatedUpload,
-};
+pub use security::{escape_html, safe_upload_headers, validate_upload_bytes, ValidatedUpload};
 pub use security_txt::{security_txt_router, SecurityTxtConfig};
 pub use realtime::sse::{
     sse_with_replay, LastEventId, SseEvent, SseReplayBuffer, SseStream, HEADER_LAST_EVENT_ID,
@@ -121,13 +117,10 @@ pub use health::{
     ComponentHealth, HealthCheckRegistry, HealthReport, HealthStatus, HEALTH_JSON_MIME,
 };
 pub use maintenance::{maintenance_middleware, MaintenanceConfig, MaintenancePayload};
-pub use telemetry::prometheus::{
-    prometheus_metrics_handler, prometheus_metrics_middleware, PrometheusMetrics,
-    DEFAULT_LATENCY_BUCKETS,
-};
+pub use telemetry::{metrics_handler, metrics_middleware, MetricsRegistry, DEFAULT_BUCKETS};
 pub use openapi_ui::{
     render_scalar_html, render_swagger_html, OpenApiBuilder, OpenApiOperation, OpenApiParam,
-    OpenApiParamIn, OpenApiResponse,
+    OpenApiParamIn, OpenApiResponse, OpenApiSchema,
 };
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
 pub use resource::{Resource, ResourceObject};
@@ -141,7 +134,10 @@ pub use problem::{InvalidParam, ProblemDetails, PROBLEM_JSON_MIME};
 pub use server_timing::{
     server_timing_middleware, ServerTiming, ServerTimingMetric, HEADER_SERVER_TIMING,
 };
-pub use limiter::{Limiter, LimiterDriver, MemoryLimiter, TieredLimiter};
+pub use limiter::{
+    rate_limit_middleware, tiered_rate_limit_middleware, KeyExtractor, Limiter, LimiterDriver,
+    MemoryLimiter, RateLimitStatus, RateLimitTier, TierResolver, TieredLimiter,
+};
 pub use middleware::{
     log_request, request_id_middleware, security_headers_middleware, w3c_trace_context_middleware,
     RequestId, W3cBaggage, W3cTraceContext, HEADER_BAGGAGE, HEADER_REQUEST_ID, HEADER_TRACEPARENT,
@@ -166,7 +162,6 @@ pub use csrf::{csrf_middleware, CsrfConfig, CsrfProtection, CsrfToken};
 pub use idempotency::{
     idempotency_middleware, IdempotencyRecord, IdempotencyStore, DEFAULT_IDEMPOTENCY_TTL_SECS,
 };
-pub use limiter::bucket::{rate_limit_middleware, RateLimitDecision, RateLimiter, RateLimiterConfig};
 pub use response::{
     bad_request, conflict, created, forbidden, internal_error, no_content, not_found, ok,
     unauthorized, unprocessable, ApiError, ApiResponse, ApiResult, ClientIp, CreatedResult,

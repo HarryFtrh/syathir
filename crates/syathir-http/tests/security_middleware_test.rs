@@ -2,20 +2,17 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use syathir_core::Config;
-use syathir_http::{delete, get, post, ApiResponse, App, CsrfConfig, RateLimiterConfig};
+use syathir_core::AppConfig;
+use syathir_http::{delete, get, post, ApiResponse, App, CsrfConfig, Limiter};
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn test_rate_limiter_e2e_via_app() {
-    let app = App::with_config(Config::default())
+    let app = App::with_config(AppConfig::default())
         .route("/ping", get(|| async { ApiResponse::ok("pong") }))
-        .with_rate_limit_config(RateLimiterConfig {
-            max_requests: 3,
-            window: Duration::from_millis(200),
-            trust_forwarded_headers: true,
-            fallback_key: "unknown_client".to_string(),
-        });
+        .with_rate_limiter(
+            Limiter::new(3, Duration::from_millis(200)).with_forwarded_headers(true),
+        );
 
     let router = app.into_router();
 
@@ -103,7 +100,7 @@ async fn test_rate_limiter_e2e_via_app() {
 #[tokio::test]
 async fn test_rate_limiter_rejects_spoofed_proxy_header_by_default() {
 
-    let app = App::with_config(Config::default())
+    let app = App::with_config(AppConfig::default())
         .route("/ping", get(|| async { ApiResponse::ok("pong") }))
         .with_rate_limit(2, Duration::from_millis(200));
 
@@ -142,8 +139,102 @@ async fn test_rate_limiter_rejects_spoofed_proxy_header_by_default() {
 }
 
 #[tokio::test]
+async fn test_rate_limiter_keys_authenticated_users_independently_on_same_ip() {
+    let app = App::with_config(AppConfig::default())
+        .route("/ping", get(|| async { ApiResponse::ok("pong") }))
+        .with_rate_limit(2, Duration::from_secs(60));
+
+    let router = app.into_router();
+
+    // User A makes 3 requests from same IP -> hits 429 on 3rd
+    for expected in [StatusCode::OK, StatusCode::OK, StatusCode::TOO_MANY_REQUESTS] {
+        let req = Request::builder()
+            .uri("/ping")
+            .method("GET")
+            .header("authorization", "Bearer alice-token")
+            .header("x-real-ip", "203.0.113.5")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(router.clone().oneshot(req).await.unwrap().status(), expected);
+    }
+
+    // User B on the EXACT same IP gets a fresh bucket via Bearer token
+    let req_b = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("authorization", "Bearer bob-token")
+        .header("x-real-ip", "203.0.113.5")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(router.clone().oneshot(req_b).await.unwrap().status(), StatusCode::OK);
+
+    // User C on the EXACT same IP gets a fresh bucket via session cookie
+    let req_c = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("cookie", "_syathir_session=charlie-session")
+        .header("x-real-ip", "203.0.113.5")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(router.oneshot(req_c).await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_rate_limiter_by_identity_ignores_ip_completely() {
+    let app = App::with_config(AppConfig::default())
+        .route("/ping", get(|| async { ApiResponse::ok("pong") }))
+        .with_rate_limit(2, Duration::from_secs(60));
+
+    let router = app.into_router();
+
+    // Anonymous requests from different IPs all map to `"anonymous"`, never IP
+    for ip in ["10.0.0.1", "10.0.0.2"] {
+        let req = Request::builder()
+            .uri("/ping")
+            .method("GET")
+            .header("x-real-ip", ip)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    }
+    let req_anon_3 = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("x-real-ip", "10.0.0.3")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(req_anon_3).await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // Same authenticated user keeps the same bucket even if their IP changes dynamically
+    for ip in ["10.0.0.10", "172.16.0.99"] {
+        let req = Request::builder()
+            .uri("/ping")
+            .method("GET")
+            .header("x-api-key", "k-123")
+            .header("x-real-ip", ip)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    }
+    let req_key_3 = Request::builder()
+        .uri("/ping")
+        .method("GET")
+        .header("x-api-key", "k-123")
+        .header("x-real-ip", "198.51.100.42")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.oneshot(req_key_3).await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
 async fn test_csrf_protection_e2e_via_app() {
-    let app = App::with_config(Config::default())
+    let app = App::with_config(AppConfig::default())
         .route("/form", get(|| async { ApiResponse::ok("view form") }))
         .route("/submit", post(|| async { ApiResponse::ok("submitted") }))
         .route("/delete", delete(|| async { ApiResponse::ok("deleted") }))
@@ -226,7 +317,7 @@ async fn test_generic_scope_context_extractor() {
         }))
     }
 
-    let app_unscoped = App::with_config(Config::default()).route("/workspace-info", get(handler));
+    let app_unscoped = App::with_config(AppConfig::default()).route("/workspace-info", get(handler));
     let router_unscoped = app_unscoped.into_router();
 
     let req_unscoped = Request::builder()
@@ -236,7 +327,7 @@ async fn test_generic_scope_context_extractor() {
     let resp_unscoped = router_unscoped.clone().oneshot(req_unscoped).await.unwrap();
     assert_eq!(resp_unscoped.status(), StatusCode::UNAUTHORIZED);
 
-    let app_half = App::with_config(Config::default())
+    let app_half = App::with_config(AppConfig::default())
         .route("/workspace-info", get(handler))
         .layer(axum::Extension(ScopeContext::<OrganizationScope>::new(
             "org-acme-corp",
@@ -249,7 +340,7 @@ async fn test_generic_scope_context_extractor() {
     let resp_half = router_half.oneshot(req_half).await.unwrap();
     assert_eq!(resp_half.status(), StatusCode::UNAUTHORIZED);
 
-    let app_scoped = App::with_config(Config::default())
+    let app_scoped = App::with_config(AppConfig::default())
         .route("/workspace-info", get(handler))
         .layer(axum::Extension(ScopeContext::<OrganizationScope>::new(
             "org-acme-corp",
@@ -318,7 +409,7 @@ async fn test_claims_multi_scope_isolation_extraction() {
         next.run(req).await
     }
 
-    let app = App::with_config(Config::default())
+    let app = App::with_config(AppConfig::default())
         .route("/tenant-only", get(tenant_only))
         .route("/tenant-and-loc", get(tenant_and_location))
         .route("/optional-loc", get(optional_location))
@@ -356,7 +447,7 @@ async fn test_scope_context_rejects_untrusted_header_spoofing() {
         ApiResponse::ok(tenant.id().to_string())
     }
 
-    let app = App::with_config(Config::default()).route("/protected", get(handler));
+    let app = App::with_config(AppConfig::default()).route("/protected", get(handler));
     let router = app.into_router();
 
     let req = Request::builder()
@@ -379,7 +470,7 @@ async fn test_service_mesh_scope_explicit_injection() {
         ApiResponse::ok(tenant.id().to_string())
     }
 
-    let app = App::with_config(Config::default())
+    let app = App::with_config(AppConfig::default())
         .route("/internal/action", get(handler))
         .layer(axum::middleware::from_fn(|req, next| {
             ServiceMeshScope::inject::<TenantScope>(req, next, "X-Tenant-ID")
@@ -404,7 +495,7 @@ async fn test_subdomain_tenancy_without_jwt() {
         ApiResponse::ok(tenant.id().to_string())
     }
 
-    let app = App::with_config(Config::default())
+    let app = App::with_config(AppConfig::default())
         .with_subdomain_tenancy("example.com")
         .route("/tenant-info", get(tenant_handler));
     let router = app.into_router();
@@ -448,7 +539,7 @@ async fn test_trusted_gateway_headers_without_jwt() {
         }))
     }
 
-    let app = App::with_config(Config::default())
+    let app = App::with_config(AppConfig::default())
         .with_trusted_scope_headers(&[("X-Tenant-ID", "tenant"), ("X-Location-ID", "location")])
         .route("/gateway-action", get(multi_scope_handler));
     let router = app.into_router();
@@ -472,7 +563,7 @@ async fn test_query_parameter_scope_without_jwt() {
         ApiResponse::ok(tenant.id().to_string())
     }
 
-    let app = App::with_config(Config::default())
+    let app = App::with_config(AppConfig::default())
         .with_query_param_scope("tenant", "tenant")
         .route("/webhooks/callback", get(webhook_handler));
     let router = app.into_router();
@@ -488,7 +579,7 @@ async fn test_query_parameter_scope_without_jwt() {
 
 #[tokio::test]
 async fn test_http_swr_cache_control_headers() {
-    let app = App::with_config(Config::default())
+    let app = App::with_config(AppConfig::default())
         .with_swr(60, 300)
         .route("/cached-page", get(|| async { "Hello Cached World" }));
     let router = app.into_router();

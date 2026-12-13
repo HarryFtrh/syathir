@@ -1,18 +1,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::realtime::broadcast::BroadcastHub;
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PresenceMember {
@@ -72,7 +64,7 @@ impl PresenceTracker {
         let member = PresenceMember {
             user_id: user_id.clone(),
             meta,
-            joined_at_ms: now_ms(),
+            joined_at_ms: syathir_core::now_ms(),
             connections: 1,
         };
         room.insert(user_id, member.clone());

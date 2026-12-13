@@ -44,7 +44,7 @@ pub fn cidr_matches(ip: &IpAddr, net: &IpAddr, bits: u8) -> bool {
 }
 
 pub fn is_trusted_proxy(ip: &IpAddr, trusted_list: &[String]) -> bool {
-    if ip.is_loopback() {
+    if trusted_list.is_empty() && ip.is_loopback() {
         return true;
     }
 
@@ -55,6 +55,9 @@ pub fn is_trusted_proxy(ip: &IpAddr, trusted_list: &[String]) -> bool {
             continue;
         }
         if pattern == "*" || pattern == ip_str {
+            return true;
+        }
+        if pattern.eq_ignore_ascii_case("loopback") && ip.is_loopback() {
             return true;
         }
         if let Some((cidr_ip, mask_bits)) = pattern.split_once('/') {
@@ -191,23 +194,6 @@ pub fn extract_client_ip_from_headers(
     peer.to_string()
 }
 
-pub fn extract_client_ip(
-    peer_ip: Option<IpAddr>,
-    x_forwarded_for: Option<&str>,
-    x_real_ip: Option<&str>,
-    trusted_proxies: &[String],
-    fallback: &str,
-) -> String {
-    extract_client_ip_from_headers(
-        peer_ip,
-        None,
-        x_forwarded_for,
-        x_real_ip,
-        trusted_proxies,
-        fallback,
-    )
-}
-
 pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -234,26 +220,22 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
             }
             let segs = v6.segments();
 
-            if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0 {
-                let compat_v4 = std::net::Ipv4Addr::new(
+            let is_v4_compat =
+                segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0;
+            let is_nat64 = segs[0] == 0x0064
+                && segs[1] == 0xff9b
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0
+                && segs[5] == 0;
+            if is_v4_compat || is_nat64 {
+                let embedded_v4 = std::net::Ipv4Addr::new(
                     (segs[6] >> 8) as u8,
                     (segs[6] & 0xff) as u8,
                     (segs[7] >> 8) as u8,
                     (segs[7] & 0xff) as u8,
                 );
-                if is_private_or_reserved_ip(&IpAddr::V4(compat_v4)) {
-                    return true;
-                }
-            }
-
-            if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0 {
-                let nat64_v4 = std::net::Ipv4Addr::new(
-                    (segs[6] >> 8) as u8,
-                    (segs[6] & 0xff) as u8,
-                    (segs[7] >> 8) as u8,
-                    (segs[7] & 0xff) as u8,
-                );
-                if is_private_or_reserved_ip(&IpAddr::V4(nat64_v4)) {
+                if is_private_or_reserved_ip(&IpAddr::V4(embedded_v4)) {
                     return true;
                 }
             }
@@ -470,8 +452,9 @@ mod tests {
         let peer: IpAddr = "203.0.113.195".parse().unwrap();
         let trusted: Vec<String> = vec!["127.0.0.1".into()];
 
-        let resolved = extract_client_ip(
+        let resolved = extract_client_ip_from_headers(
             Some(peer),
+            None,
             Some("1.1.1.1, 8.8.8.8"),
             Some("1.1.1.1"),
             &trusted,
@@ -486,8 +469,9 @@ mod tests {
         let peer: IpAddr = "127.0.0.1".parse().unwrap();
         let trusted: Vec<String> = vec!["127.0.0.1".into()];
 
-        let resolved = extract_client_ip(
+        let resolved = extract_client_ip_from_headers(
             Some(peer),
+            None,
             Some("198.51.100.42, 10.0.0.1"),
             None,
             &trusted,
@@ -501,7 +485,8 @@ mod tests {
     fn test_missing_peer_ip_in_test_mode_defaults_to_loopback() {
         let trusted: Vec<String> = vec!["127.0.0.1".into()];
 
-        let resolved = extract_client_ip(
+        let resolved = extract_client_ip_from_headers(
+            None,
             None,
             Some("198.51.100.42"),
             None,
@@ -510,19 +495,31 @@ mod tests {
         );
         assert_eq!(resolved, "198.51.100.42");
 
+        let resolved_trusted_loopback = extract_client_ip_from_headers(
+            Some("127.0.0.1".parse().unwrap()),
+            None,
+            Some("198.51.100.42"),
+            None,
+            &trusted,
+            "unknown_client",
+        );
+        assert_eq!(resolved_trusted_loopback, "198.51.100.42");
+
         let untrusted_list: Vec<String> = vec!["10.0.0.1".into()];
-        let resolved_loopback_always_trusted = extract_client_ip(
+        let resolved_excluded_loopback = extract_client_ip_from_headers(
+            None,
             None,
             Some("198.51.100.42"),
             None,
             &untrusted_list,
             "unknown_client",
         );
-        assert_eq!(resolved_loopback_always_trusted, "198.51.100.42");
+        assert_eq!(resolved_excluded_loopback, "127.0.0.1");
 
         let external_peer = Some("203.0.113.5".parse::<IpAddr>().unwrap());
-        let resolved_untrusted = extract_client_ip(
+        let resolved_untrusted = extract_client_ip_from_headers(
             external_peer,
+            None,
             Some("198.51.100.42"),
             None,
             &untrusted_list,

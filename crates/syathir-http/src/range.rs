@@ -320,10 +320,10 @@ mod tests {
 
     #[test]
     fn test_content_disposition_rfc6266_and_rfc5987() {
-        let disp = ContentDisposition::attachment("laporan bulanan (oktober).pdf");
+        let disp = ContentDisposition::attachment("monthly report (october).pdf");
         let hdr = disp.to_header_value();
         assert!(hdr.starts_with("attachment; filename="));
-        assert!(hdr.contains("filename*=UTF-8''laporan%20bulanan%20%28oktober%29.pdf"));
+        assert!(hdr.contains("filename*=UTF-8''monthly%20report%20%28october%29.pdf"));
 
         let inline = ContentDisposition::inline();
         assert_eq!(inline.to_header_value(), "inline");

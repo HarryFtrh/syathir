@@ -128,11 +128,14 @@ impl HealthCheckRegistry {
             guard.clone()
         };
 
+        let timeout_secs = syathir_core::env_parse("HEALTH_CHECK_TIMEOUT_SECS", 3u64)
+            .unwrap_or(3)
+            .max(1);
         let mut set = tokio::task::JoinSet::new();
         for (name, check_fn) in checks_map {
             set.spawn(async move {
                 let start = Instant::now();
-                let result = tokio::time::timeout(Duration::from_secs(3), check_fn()).await;
+                let result = tokio::time::timeout(Duration::from_secs(timeout_secs), check_fn()).await;
                 (name, start.elapsed().as_millis() as u64, result)
             });
         }
@@ -178,7 +181,7 @@ impl HealthCheckRegistry {
                         ComponentHealth {
                             status: HealthStatus::Down,
                             latency_ms,
-                            message: Some("Health check timed out after 3s".to_string()),
+                            message: Some(format!("Health check timed out after {timeout_secs}s")),
                             details: None,
                         },
                     );

@@ -13,8 +13,8 @@ const form = useForm({
 });
 
 const submit = () => {
-  if (props.isEdit && props.item?.id) {
-    form.put(`/{{ Plural }}/${props.item.id}`);
+  if (props.isEdit && props.item?.{{ PkName }}) {
+    form.put(`/{{ Plural }}/${props.item.{{ PkName }}}`);
   } else {
     form.post('/{{ Plural }}');
   }

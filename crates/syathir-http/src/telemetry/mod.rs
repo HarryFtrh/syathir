@@ -1,6 +1,5 @@
 pub mod handler;
 pub mod metrics;
-pub mod prometheus;
 pub mod request_id;
 #[cfg(feature = "telemetry")]
 pub mod otlp;
@@ -10,16 +9,13 @@ pub mod subscriber;
 pub mod inspector;
 
 pub use handler::{metrics_handler, metrics_middleware};
-pub use metrics::MetricsRegistry;
-pub use prometheus::{
-    prometheus_metrics_handler, prometheus_metrics_middleware, PrometheusMetrics,
-    DEFAULT_LATENCY_BUCKETS,
-};
+pub use metrics::{MetricsRegistry, DEFAULT_BUCKETS};
 #[cfg(feature = "telemetry")]
 pub use otlp::{
-    build_otlp_json_payload, OtlpConfig, OtlpExporterHandle, OtlpLayer, OtlpSpanBuffer,
-    OtlpSpanData,
+    build_otlp_json_payload, OtlpConfig, OtlpLayer, OtlpSpanBuffer, OtlpSpanData,
 };
+#[cfg(feature = "otlp")]
+pub use otlp::OtlpExporterHandle;
 pub use request_id::{
     request_id_middleware, RequestId, REQUEST_ID_HEADER, W3C_BAGGAGE_HEADER,
     W3C_TRACEPARENT_HEADER, W3C_TRACESTATE_HEADER,

@@ -1,11 +1,11 @@
 use std::marker::PhantomData;
 
 use crate::driver::{TryGetable, Value};
-use crate::query_builder::{KeysetPage, Page, QueryBuilder, SimplePage, WhereGroup, MAX_PER_PAGE};
+use crate::query_builder::{KeysetPage, Page, QueryBuilder, SimplePage, WhereGroup};
 use crate::sql::IntoParam;
 use syathir_core::{Result, SyathirError};
 
-use super::{FromRow, Record};
+use super::{Column, CompatibleParam, FromRow, Record};
 
 pub struct ModelQuery<'a, M: Record> {
     inner: QueryBuilder<'a>,
@@ -155,6 +155,70 @@ impl<'a, M: Record> ModelQuery<'a, M> {
 
     pub fn where_eq(mut self, col: &str, val: impl IntoParam) -> Self {
         self.inner = self.inner.where_eq(col, val);
+        self
+    }
+
+    pub fn where_col_eq<T, P: CompatibleParam<T>>(mut self, col: Column<M, T>, val: P) -> Self {
+        self.inner = self.inner.where_eq(col.name, val);
+        self
+    }
+
+    pub fn or_where_col_eq<T, P: CompatibleParam<T>>(mut self, col: Column<M, T>, val: P) -> Self {
+        self.inner = self.inner.or_where_eq(col.name, val);
+        self
+    }
+
+    pub fn where_col_ne<T, P: CompatibleParam<T>>(mut self, col: Column<M, T>, val: P) -> Self {
+        self.inner = self.inner.where_ne(col.name, val);
+        self
+    }
+
+    pub fn where_col_gt<T, P: CompatibleParam<T>>(mut self, col: Column<M, T>, val: P) -> Self {
+        self.inner = self.inner.where_gt(col.name, val);
+        self
+    }
+
+    pub fn where_col_gte<T, P: CompatibleParam<T>>(mut self, col: Column<M, T>, val: P) -> Self {
+        self.inner = self.inner.where_gte(col.name, val);
+        self
+    }
+
+    pub fn where_col_lt<T, P: CompatibleParam<T>>(mut self, col: Column<M, T>, val: P) -> Self {
+        self.inner = self.inner.where_lt(col.name, val);
+        self
+    }
+
+    pub fn where_col_lte<T, P: CompatibleParam<T>>(mut self, col: Column<M, T>, val: P) -> Self {
+        self.inner = self.inner.where_lte(col.name, val);
+        self
+    }
+
+    pub fn where_col_null<T>(mut self, col: Column<M, T>) -> Self {
+        self.inner = self.inner.where_null(col.name);
+        self
+    }
+
+    pub fn where_col_not_null<T>(mut self, col: Column<M, T>) -> Self {
+        self.inner = self.inner.where_not_null(col.name);
+        self
+    }
+
+    pub fn where_col_in<T, I, P>(mut self, col: Column<M, T>, vals: I) -> Self
+    where
+        I: IntoIterator<Item = P>,
+        P: CompatibleParam<T>,
+    {
+        self.inner = self.inner.where_in(col.name, vals);
+        self
+    }
+
+    pub fn order_col_asc<T>(mut self, col: Column<M, T>) -> Self {
+        self.inner = self.inner.order_asc(col.name);
+        self
+    }
+
+    pub fn order_col_desc<T>(mut self, col: Column<M, T>) -> Self {
+        self.inner = self.inner.order_desc(col.name);
         self
     }
 
@@ -494,7 +558,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
 
     pub async fn paginate(mut self, page: u64, per_page: u64) -> Result<Page<M>> {
         let safe_page = page.max(1);
-        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        let safe_per_page = per_page.clamp(1, crate::max_per_page_limit());
         let total = self.inner.count_ref().await?;
         self.inner = self
             .inner
@@ -507,7 +571,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
 
     pub async fn simple_paginate(mut self, page: u64, per_page: u64) -> Result<SimplePage<M>> {
         let safe_page = page.max(1);
-        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        let safe_per_page = per_page.clamp(1, crate::max_per_page_limit());
         self.inner = self
             .inner
             .limit(safe_per_page.saturating_add(1))
@@ -536,7 +600,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         K: IntoParam + Clone,
         F: Fn(&M) -> K,
     {
-        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        let safe_per_page = per_page.clamp(1, crate::max_per_page_limit());
         if let Some(cur) = after {
             self.inner = self.inner.where_lt(cursor_col, cur);
         }
@@ -570,7 +634,7 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         K: IntoParam + Clone,
         F: Fn(&M) -> K,
     {
-        let safe_per_page = per_page.clamp(1, MAX_PER_PAGE);
+        let safe_per_page = per_page.clamp(1, crate::max_per_page_limit());
         if let Some(cur) = after {
             self.inner = self.inner.where_gt(cursor_col, cur);
         }

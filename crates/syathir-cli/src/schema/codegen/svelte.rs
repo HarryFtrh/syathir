@@ -1,31 +1,17 @@
-use super::super::ir::{Field, Model, ResolvedType};
+use super::super::ir::{Model, ResolvedType};
 use super::rust::to_snake;
 use super::sql::to_snake_plural;
+use super::{is_editable_field, resolve_pk_name, to_title};
 
-fn to_title(s: &str) -> String {
-    let mut words = Vec::new();
-    for part in s.split('_') {
-        let mut chars = part.chars();
-        if let Some(first) = chars.next() {
-            let capitalized = first.to_uppercase().collect::<String>() + chars.as_str();
-            words.push(capitalized);
-        }
-    }
-    words.join(" ")
-}
-
-fn is_editable_field(f: &Field) -> bool {
-    !f.is_primary
-        && f.name != "created_at"
-        && f.name != "updated_at"
-        && f.name != "deleted_at"
-        && f.scope.is_none()
+fn resolve_svelte_pk_name(model: &Model) -> String {
+    resolve_pk_name(model)
 }
 
 pub fn generate_svelte_index(model: &Model) -> String {
     let name = &model.name;
     let plural = to_snake_plural(name);
     let title_plural = to_title(&plural);
+    let pk_name = resolve_svelte_pk_name(model);
 
     let mut headers = Vec::new();
     let mut cells = Vec::new();
@@ -94,13 +80,13 @@ pub fn generate_svelte_index(model: &Model) -> String {
         </tr>
       </thead>
       <tbody class="bg-white divide-y divide-gray-200">
-        {{#each rows as item (item.id)}}
+        {{#each rows as item (item.{pk_name})}}
           <tr>
 {cells}
             <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
-              <a href={{`/{plural}/${{item.id}}`}} class="text-indigo-600 hover:text-indigo-900">View</a>
-              <a href={{`/{plural}/${{item.id}}/edit`}} class="text-amber-600 hover:text-amber-900">Edit</a>
-              <button type="button" onclick={{() => handleDelete(item.id)}} class="text-red-600 hover:text-red-900">Delete</button>
+              <a href={{`/{plural}/${{item.{pk_name}}}`}} class="text-indigo-600 hover:text-indigo-900">View</a>
+              <a href={{`/{plural}/${{item.{pk_name}}}/edit`}} class="text-amber-600 hover:text-amber-900">Edit</a>
+              <button type="button" onclick={{() => handleDelete(item.{pk_name})}} class="text-red-600 hover:text-red-900">Delete</button>
             </td>
           </tr>
         {{/each}}
@@ -113,6 +99,7 @@ pub fn generate_svelte_index(model: &Model) -> String {
         snake = to_snake(name),
         plural = plural,
         title_plural = title_plural,
+        pk_name = pk_name,
         headers = headers.join("\n"),
         cells = cells.join("\n"),
     )
@@ -169,6 +156,7 @@ pub fn generate_svelte_form(model: &Model) -> String {
     let name = &model.name;
     let snake = to_snake(name);
     let plural = to_snake_plural(name);
+    let pk_name = resolve_svelte_pk_name(model);
 
     let mut state_inits = Vec::new();
     let mut inputs = Vec::new();
@@ -258,8 +246,8 @@ pub fn generate_svelte_form(model: &Model) -> String {
 
   function handleSubmit(e: Event) {{
     e.preventDefault();
-    if (item?.id) {{
-      router.put(`/{plural}/${{item.id}}`, form);
+    if (item?.{pk_name}) {{
+      router.put(`/{plural}/${{item.{pk_name}}}`, form);
     }} else {{
       router.post('/{plural}', form);
     }}
@@ -267,7 +255,7 @@ pub fn generate_svelte_form(model: &Model) -> String {
 </script>
 
 <div class="max-w-3xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
-  <h1 class="text-2xl font-bold text-gray-900 mb-6">{{item?.id ? 'Edit' : 'Create'}} {name}</h1>
+  <h1 class="text-2xl font-bold text-gray-900 mb-6">{{item?.{pk_name} ? 'Edit' : 'Create'}} {name}</h1>
   <form onsubmit={{handleSubmit}} class="space-y-6 bg-white shadow sm:rounded-lg p-6">
 {inputs}
     <div class="flex justify-end gap-3">
@@ -280,6 +268,7 @@ pub fn generate_svelte_form(model: &Model) -> String {
         name = name,
         snake = snake,
         plural = plural,
+        pk_name = pk_name,
         state_inits = state_inits.join("\n"),
         inputs = inputs.join("\n"),
     )

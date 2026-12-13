@@ -1,6 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Verified authenticated identity key attached by auth middleware after token/session validation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedIdentity(pub String);
+
+/// Marker extension inserted once auth middleware has evaluated the request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuthEvaluated;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IsolationScopes(pub Vec<(String, String)>);
 
@@ -52,39 +60,6 @@ impl IsolationScopes {
             })
             .collect::<Vec<_>>()
             .join(":")
-    }
-
-    pub fn from_claims(claims: &serde_json::Value) -> Self {
-        let mut iso = Self::new();
-        if let Some(obj) = claims.as_object() {
-            for (key, val) in obj {
-                let val_str = match val {
-                    serde_json::Value::String(s) => s.trim().to_string(),
-                    serde_json::Value::Number(n) => n.to_string(),
-                    _ => continue,
-                };
-                if val_str.is_empty() {
-                    continue;
-                }
-
-                if let Some(scope_name) = key.strip_suffix("_id") {
-
-                    if !matches!(scope_name, "user" | "sub" | "account" | "session" | "jti" | "client" | "aud" | "device") {
-                        iso.push(scope_name, val_str);
-                    }
-                } else if key == "tenant"
-                    || key == "location"
-                    || key == "organization"
-                    || key == "branch"
-                    || key == "workspace"
-                    || key == "company"
-                    || key == "department"
-                {
-                    iso.push(key.as_str(), val_str);
-                }
-            }
-        }
-        iso
     }
 }
 

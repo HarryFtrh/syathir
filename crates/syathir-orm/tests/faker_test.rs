@@ -27,10 +27,24 @@ fn test_faker_random_generation() {
 
     let email = faker.email();
     assert!(email.contains('@'));
-    assert!(email.ends_with(".com") || email.ends_with(".test") || email.ends_with(".dev") || email.ends_with(".org"));
+    assert!(
+        email.ends_with(".com")
+            || email.ends_with(".test")
+            || email.ends_with(".dev")
+            || email.ends_with(".org")
+            || email.ends_with(".net"),
+        "unexpected email domain: {email}"
+    );
 
     let phone = faker.phone();
-    assert!(phone.starts_with("08") || phone.starts_with("+62"));
+    assert!(
+        phone.starts_with("+1") || phone.starts_with("+44") || phone.starts_with("+65"),
+        "unexpected phone format: {phone}"
+    );
+
+    let id_faker = Faker::with_locale("id");
+    let id_phone = id_faker.phone();
+    assert!(id_phone.starts_with("08") || id_phone.starts_with("+62"));
 
     let num = faker.number_between(50, 60);
     assert!((50..=60).contains(&num));

@@ -8,16 +8,37 @@ use crate::search::document::SearchDocument;
 use crate::search::engine::SearchEngine;
 use crate::search::query::{RawSearchResult, SearchQuery};
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct MemoryEngine {
-
     indexes: Arc<RwLock<HashMap<String, HashMap<String, SearchDocument>>>>,
+    scope_fields: Vec<String>,
+}
+
+impl Default for MemoryEngine {
+    fn default() -> Self {
+        Self {
+            indexes: Arc::default(),
+            scope_fields: vec!["tenant".to_string(), "tenant_id".to_string()],
+        }
+    }
 }
 
 impl MemoryEngine {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_scope_fields<I, S>(mut self, fields: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let parsed: Vec<String> = fields.into_iter().map(Into::into).filter(|s| !s.is_empty()).collect();
+        if !parsed.is_empty() {
+            self.scope_fields = parsed;
+        }
+        self
     }
 }
 
@@ -194,9 +215,13 @@ impl SearchEngine for MemoryEngine {
         let mut indexes = self.indexes.write().unwrap_or_else(|e| e.into_inner());
         if let Some(map) = indexes.get_mut(index) {
             for id in ids {
-                let matches_tenant = map
-                    .get(id)
-                    .is_some_and(|doc| doc.scopes.get("tenant_id").map(|s| s.as_str()) == Some(tid));
+                let matches_tenant = map.get(id).is_some_and(|doc| {
+                    self.scope_fields
+                        .iter()
+                        .find_map(|f| doc.scopes.get(f))
+                        .map(|s| s.as_str())
+                        == Some(tid)
+                });
                 if matches_tenant {
                     map.remove(id);
                 }

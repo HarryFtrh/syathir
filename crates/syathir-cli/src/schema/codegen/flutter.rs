@@ -1,18 +1,7 @@
 use super::super::ir::{Enum, Field, Model, ResolvedType};
 use super::rust::to_snake;
 use super::sql::to_snake_plural;
-
-fn to_title(s: &str) -> String {
-    let mut words = Vec::new();
-    for part in s.split('_') {
-        let mut chars = part.chars();
-        if let Some(first) = chars.next() {
-            let capitalized = first.to_uppercase().collect::<String>() + chars.as_str();
-            words.push(capitalized);
-        }
-    }
-    words.join(" ")
-}
+use super::to_title;
 
 fn to_camel(s: &str) -> String {
     let mut out = String::new();
@@ -173,7 +162,14 @@ pub fn generate_dart_model(model: &Model) -> String {
     let mut copy_params = Vec::new();
     let mut copy_body = Vec::new();
 
+    let mut enum_imports: Vec<String> = Vec::new();
     for f in &model.fields {
+        if let ResolvedType::Enum { name: enum_name, .. } = &f.field_type {
+            let imp = format!("import '{}_enum.dart';", to_snake(enum_name));
+            if !enum_imports.contains(&imp) {
+                enum_imports.push(imp);
+            }
+        }
         let camel = to_camel(&f.name);
         let dt = dart_type(&f.field_type, f.optional);
 
@@ -192,8 +188,15 @@ pub fn generate_dart_model(model: &Model) -> String {
         copy_body.push(format!("      {camel}: {camel} ?? this.{camel},"));
     }
 
+    enum_imports.sort();
+    let imports_header = if enum_imports.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n\n", enum_imports.join("\n"))
+    };
+
     format!(
-        r#"class {name} {{
+        r#"{imports_header}class {name} {{
 {}
 
   const {name}({{
@@ -228,10 +231,24 @@ pub fn generate_dart_model(model: &Model) -> String {
     )
 }
 
+fn resolve_flutter_pk(model: &Model) -> (String, String) {
+    let pk_field = model.primary_field().or_else(|| {
+        model
+            .primary_keys
+            .first()
+            .and_then(|pk_name| model.fields.iter().find(|f| &f.name == pk_name))
+    });
+    match pk_field {
+        Some(f) => (to_camel(&f.name), dart_type(&f.field_type, false)),
+        None => ("id".to_string(), "int".to_string()),
+    }
+}
+
 pub fn generate_dart_service(model: &Model) -> String {
     let name = &model.name;
     let snake = to_snake(name);
     let plural = to_snake_plural(name);
+    let (_pk_field, pk_type) = resolve_flutter_pk(model);
 
     format!(
         r#"import 'dart:convert';
@@ -279,7 +296,7 @@ class {name}Service {{
     }}
   }}
 
-  Future<{name}> getById(int id) async {{
+  Future<{name}> getById({pk_type} id) async {{
     final uri = Uri.parse('$baseUrl/api/{plural}/$id');
     final response = await http.get(uri, headers: _headers);
 
@@ -305,7 +322,7 @@ class {name}Service {{
     }}
   }}
 
-  Future<{name}> update(int id, Map<String, dynamic> data) async {{
+  Future<{name}> update({pk_type} id, Map<String, dynamic> data) async {{
     final uri = Uri.parse('$baseUrl/api/{plural}/$id');
     final response = await http.put(uri, headers: _headers, body: jsonEncode(data));
 
@@ -318,7 +335,7 @@ class {name}Service {{
     }}
   }}
 
-  Future<void> delete(int id) async {{
+  Future<void> delete({pk_type} id) async {{
     final uri = Uri.parse('$baseUrl/api/{plural}/$id');
     final response = await http.delete(uri, headers: _headers);
 
@@ -337,12 +354,13 @@ pub fn generate_flutter_screen(model: &Model) -> String {
     let plural = to_snake_plural(name);
     let title_plural = to_title(&plural);
 
+    let (pk_field, _pk_type) = resolve_flutter_pk(model);
     let title_field = model
         .fields
         .iter()
         .find(|f| matches!(f.field_type, ResolvedType::String(_) | ResolvedType::Text))
         .map(|f| to_camel(&f.name))
-        .unwrap_or_else(|| "id.toString()".to_string());
+        .unwrap_or_else(|| format!("{pk_field}.toString()"));
 
     format!(
         r#"import 'package:flutter/material.dart';
@@ -458,7 +476,7 @@ class _{name}ListScreenState extends State<{name}ListScreen> {{
                               itemBuilder: (context, index) {{
                                 final item = _items[index];
                                 return ListTile(
-                                  leading: CircleAvatar(child: Text('${{item.id}}')),
+                                  leading: CircleAvatar(child: Text('${{item.{pk_field}}}')),
                                   title: Text(item.{title_field}.toString()),
                                   trailing: IconButton(
                                     icon: const Icon(Icons.delete_outline, color: Colors.red),
@@ -481,7 +499,7 @@ class _{name}ListScreenState extends State<{name}ListScreen> {{
                                         ),
                                       );
                                       if (confirm == true) {{
-                                        await widget.service.delete(item.id);
+                                        await widget.service.delete(item.{pk_field});
                                         _fetchItems(_searchController.text);
                                       }}
                                     }},

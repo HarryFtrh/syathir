@@ -32,26 +32,41 @@ impl DatabaseDriver {
     pub async fn ensure_table(&self) -> Result<()> {
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
-        let sql = format!(
-            "CREATE TABLE IF NOT EXISTS {table} (
-                key VARCHAR(255) PRIMARY KEY,
-                value TEXT NOT NULL,
-                expiration_ms BIGINT NOT NULL
-            )"
-        );
+        let sql = if backend == syathir_orm::DatabaseBackend::MySql {
+            format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    key VARCHAR(255) PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    expiration_ms BIGINT NOT NULL,
+                    INDEX idx_{table}_exp (expiration_ms)
+                )"
+            )
+        } else {
+            format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    key VARCHAR(255) PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    expiration_ms BIGINT NOT NULL
+                )"
+            )
+        };
 
         self.db
             .execute(Statement::from_string(backend, sql))
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to create {table} table: {e}")))?;
 
-        let idx_sql = format!(
-            "CREATE INDEX IF NOT EXISTS idx_{table}_exp ON {table} (expiration_ms)"
-        );
-        let _ = self
-            .db
-            .execute(Statement::from_string(backend, idx_sql))
-            .await;
+        if backend != syathir_orm::DatabaseBackend::MySql {
+            let idx_sql = format!(
+                "CREATE INDEX IF NOT EXISTS idx_{table}_exp ON {table} (expiration_ms)"
+            );
+            self.db
+                .execute(Statement::from_string(backend, idx_sql))
+                .await
+                .map_err(|e| {
+                    SyathirError::Database(format!("Failed to create index on {table} table: {e}"))
+                })?;
+        }
 
         Ok(())
     }
@@ -94,8 +109,9 @@ impl CacheDriver for DatabaseDriver {
             .map_err(|e| SyathirError::Database(e.to_string()))?;
 
         if exp <= now {
-
-            let _ = self.delete(key).await;
+            if let Err(e) = self.delete(key).await {
+                tracing::warn!(key = %key, error = %e, "Failed to delete expired database cache entry");
+            }
             return Ok(None);
         }
 
@@ -151,14 +167,17 @@ impl CacheDriver for DatabaseDriver {
         } else {
             format!("DELETE FROM {table} WHERE key = ? AND expiration_ms <= ?")
         };
-        let _ = self
+        if let Err(e) = self
             .db
             .execute(Statement::from_sql_and_values(
                 backend,
                 &del_sql,
                 [key.to_string().into(), now.into()],
             ))
-            .await;
+            .await
+        {
+            tracing::warn!(key = %key, error = %e, "Failed to prune expired database cache entry before add");
+        }
 
         let ins_sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(

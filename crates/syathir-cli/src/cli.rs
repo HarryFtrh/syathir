@@ -30,7 +30,7 @@ pub(crate) enum Commands {
         path: PathBuf,
     },
 
-    #[command(name = "docker", alias = "docker:init", visible_alias = "kiri:init")]
+    #[command(name = "docker", alias = "docker:init")]
     Docker {
 
         #[arg(long)]
@@ -52,7 +52,7 @@ pub(crate) enum Commands {
         elasticsearch: bool,
     },
 
-    #[command(name = "kiri", visible_alias = "container")]
+    #[command(name = "container", visible_alias = "kiri")]
     Kiri {
         #[command(subcommand)]
         action: Option<KiriAction>,
@@ -90,6 +90,16 @@ pub(crate) enum Commands {
         path: PathBuf,
     },
 
+    /// Generate Playwright E2E smoke test and RBAC matrix skeleton from scanned routes
+    E2e {
+        #[arg(short, long, default_value = "tests/e2e/smoke.spec.ts")]
+        output: PathBuf,
+        #[arg(long)]
+        force: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
     New {
 
         name: Option<String>,
@@ -102,9 +112,6 @@ pub(crate) enum Commands {
 
         #[arg(long)]
         api: bool,
-
-        #[arg(long, default_value = "pingora")]
-        proxy: String,
 
         #[arg(short, long)]
         interactive: bool,
@@ -126,19 +133,6 @@ pub(crate) enum Commands {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-
-    Make {
-
-        kind: AddKind,
-
-        name: String,
-
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(flatten)]
-    MakeLegacy(Box<MakeLegacyCommands>),
 
     #[command(name = "key:generate")]
     KeyGenerate {
@@ -276,7 +270,7 @@ pub(crate) enum Commands {
         #[arg(long)]
         api: bool,
 
-        #[arg(long)]
+        #[arg(long, conflicts_with = "flat")]
         modular: bool,
 
         #[arg(long)]
@@ -388,9 +382,6 @@ pub(crate) enum Commands {
         #[arg(long)]
         sleep: Option<u64>,
     },
-
-    #[command(flatten)]
-    QueueLegacy(Box<QueueLegacyCommands>),
 
     Schedule {
         #[command(subcommand)]
@@ -588,166 +579,6 @@ pub(crate) enum DeployCmd {
 
         #[arg(long)]
         dry_run: bool,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-#[allow(clippy::enum_variant_names)]
-pub(crate) enum MakeLegacyCommands {
-    #[command(name = "make:controller")]
-    MakeController {
-        name: String,
-        #[arg(long, short = 'm')]
-        module: Option<String>,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "make:model")]
-    MakeModel {
-        name: String,
-        #[arg(long, short = 'm')]
-        module: Option<String>,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "make:migration")]
-    MakeMigration {
-        name: String,
-        #[arg(long, short = 'm')]
-        module: Option<String>,
-        #[arg(long)]
-        dialect: Option<String>,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "make:job")]
-    MakeJob { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:event")]
-    MakeEvent { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:listener")]
-    MakeListener { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:mail")]
-    MakeMail { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:notification")]
-    MakeNotification { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:middleware")]
-    MakeMiddleware { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:request")]
-    MakeRequest {
-        name: String,
-        #[arg(long, short = 'm')]
-        module: Option<String>,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "make:policy")]
-    MakePolicy { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:resource")]
-    MakeResource {
-        name: String,
-        #[arg(long, short = 'm')]
-        module: Option<String>,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "make:factory")]
-    MakeFactory { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:seeder")]
-    MakeSeeder { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:command")]
-    MakeCommand { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:contract")]
-    MakeContract { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:channel")]
-    MakeChannel { name: String, #[arg(long, default_value = ".")] path: PathBuf },
-    #[command(name = "make:e2e")]
-    MakeE2e {
-        #[arg(short, long, default_value = "tests/e2e/smoke.spec.ts")]
-        output: PathBuf,
-        #[arg(long)]
-        force: bool,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "make:ts")]
-    MakeTs {
-        #[arg(long, default_value = "schema.syathir")]
-        input: PathBuf,
-        #[arg(short, long, default_value = "resources/js/api/client.ts")]
-        output: PathBuf,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-#[allow(clippy::enum_variant_names)]
-pub(crate) enum QueueLegacyCommands {
-    #[command(name = "queue:failed")]
-    QueueFailed {
-        #[arg(long, default_value = "default")]
-        queue: String,
-        #[arg(long, default_value_t = 50)]
-        limit: u64,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "queue:retry")]
-    QueueRetry {
-        id: String,
-        #[arg(long, default_value = "default")]
-        queue: String,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "queue:flush")]
-    QueueFlush {
-        #[arg(long, default_value = "default")]
-        queue: String,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "queue:stats", alias = "queue:status")]
-    QueueStats {
-        #[arg(long, default_value = "default")]
-        queue: String,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "queue:restart")]
-    QueueRestart {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "queue:pause")]
-    QueuePause {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "queue:resume")]
-    QueueResume {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "queue:monitor")]
-    QueueMonitor {
-        #[arg(long, default_values_t = vec!["default".to_string()])]
-        queues: Vec<String>,
-        #[arg(long, default_value_t = 100)]
-        max: u64,
-        #[arg(long, default_value_t = 50)]
-        max_failed: u64,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "queue:prune")]
-    QueuePrune {
-        #[arg(long, default_value_t = 7)]
-        days: u64,
-        #[arg(long, default_value = "default")]
-        queue: String,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -988,13 +819,33 @@ pub(crate) enum SearchCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum ScheduleCmd {
-
+    /// List registered scheduled tasks and triggers
     List,
-
+    /// Run due scheduled tasks (or all tasks with --force)
     Run {
-
         #[arg(long)]
         force: bool,
+    },
+    /// Start the long-running scheduler loop with graceful shutdown
+    Work,
+    /// Inspect persisted scheduled task execution history (`schedule_runs`)
+    History {
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long, default_value_t = 30)]
+        limit: u64,
+    },
+    /// List dead-lettered scheduled task failures (`schedule_dead_letters`)
+    Failed {
+        #[arg(long, default_value_t = 50)]
+        limit: u64,
+    },
+    /// Replay a dead-lettered scheduled task by ID
+    Retry { id: String },
+    /// Prune old `schedule_runs` & `schedule_dead_letters` records
+    Prune {
+        #[arg(long, default_value_t = 30)]
+        days: u64,
     },
 }
 
@@ -1027,7 +878,7 @@ pub(crate) enum SchemaCmd {
         #[arg(long)]
         api: bool,
 
-        #[arg(long)]
+        #[arg(long, conflicts_with = "flat")]
         modular: bool,
 
         #[arg(long)]
@@ -1113,6 +964,7 @@ pub(crate) enum SplitKind {
 #[derive(Clone, ValueEnum)]
 pub(crate) enum AddKind {
     Controller,
+    Repository,
     Model,
     Migration,
     Job,

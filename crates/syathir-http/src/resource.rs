@@ -150,13 +150,9 @@ pub trait Resource: Sized {
         json!({ "data": Self::collection(models) })
     }
 
-    fn wrap_one(model: &Self::Model) -> Value {
-        json!({ "data": Self::one(model) })
-    }
-
     fn paginated<'a>(
         models: impl IntoIterator<Item = &'a Self::Model>,
-        meta: PaginationMeta,
+        meta: crate::pagination::PaginationMeta,
     ) -> Value
     where
         Self::Model: 'a,
@@ -168,129 +164,7 @@ pub trait Resource: Sized {
     }
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct PaginationQuery {
-    #[serde(default = "default_page")]
-    pub page: u64,
-    #[serde(default = "default_per_page")]
-    pub per_page: u64,
-}
-
-fn default_page() -> u64 {
-    1
-}
-
-fn default_per_page() -> u64 {
-    20
-}
-
-impl Default for PaginationQuery {
-    fn default() -> Self {
-        Self {
-            page: 1,
-            per_page: 20,
-        }
-    }
-}
-
-impl PaginationQuery {
-    pub fn offset(&self) -> u64 {
-        if self.page <= 1 {
-            0
-        } else {
-            (self.page - 1).saturating_mul(self.per_page)
-        }
-    }
-
-    pub fn limit(&self) -> u64 {
-        self.per_page
-    }
-
-    pub fn safe_limit(&self) -> u64 {
-        self.limit_capped(100)
-    }
-
-    pub fn limit_capped(&self, max_limit: u64) -> u64 {
-        self.per_page.clamp(1, max_limit.max(1))
-    }
-
-    pub fn safe_offset(&self) -> u64 {
-        self.safe_offset_capped(100)
-    }
-
-    pub fn safe_offset_capped(&self, max_limit: u64) -> u64 {
-        let per_page = self.limit_capped(max_limit);
-        if self.page <= 1 {
-            0
-        } else {
-            (self.page - 1).saturating_mul(per_page)
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, serde::Deserialize)]
-pub struct PaginationMeta {
-    pub page: u64,
-    pub per_page: u64,
-    pub total: u64,
-    pub total_pages: u64,
-}
-
-impl PaginationMeta {
-    pub fn new(page: u64, per_page: u64, total: u64) -> Self {
-        let safe_page = page.max(1);
-        let per_page = if per_page == 0 { 1 } else { per_page };
-        let total_pages = total.div_ceil(per_page);
-        Self {
-            page: safe_page,
-            per_page,
-            total,
-            total_pages,
-        }
-    }
-
-    pub fn has_next_page(&self) -> bool {
-        self.page < self.total_pages
-    }
-
-    pub fn has_prev_page(&self) -> bool {
-        self.page > 1
-    }
-
-    pub fn next_page(&self) -> Option<u64> {
-        if self.has_next_page() {
-            Some(self.page + 1)
-        } else {
-            None
-        }
-    }
-
-    pub fn prev_page(&self) -> Option<u64> {
-        if self.has_prev_page() {
-            Some(self.page - 1)
-        } else {
-            None
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, serde::Deserialize)]
-pub struct PaginatedResponse<T> {
-    pub data: Vec<T>,
-    pub meta: PaginationMeta,
-}
-
-impl<T> PaginatedResponse<T> {
-    pub fn new(data: Vec<T>, meta: PaginationMeta) -> Self {
-        Self { data, meta }
-    }
-}
-
-impl<T: Serialize> axum::response::IntoResponse for PaginatedResponse<T> {
-    fn into_response(self) -> axum::response::Response {
-        axum::Json(self).into_response()
-    }
-}
+pub use crate::pagination::{PaginatedResponse, PaginationMeta};
 
 #[cfg(test)]
 mod tests {
@@ -334,28 +208,22 @@ mod tests {
     #[test]
     fn pagination_meta_calculation() {
         let meta = PaginationMeta::new(1, 20, 45);
-        assert_eq!(meta.total_pages, 3);
-        assert_eq!(meta.page, 1);
+        assert_eq!(meta.last_page, 3);
+        assert_eq!(meta.current_page, 1);
         assert_eq!(meta.total, 45);
-        assert!(meta.has_next_page());
-        assert!(!meta.has_prev_page());
-        assert_eq!(meta.next_page(), Some(2));
-        assert_eq!(meta.prev_page(), None);
+        assert_eq!(meta.from, Some(1));
+        assert_eq!(meta.to, Some(20));
 
         let mid = PaginationMeta::new(2, 20, 45);
-        assert!(mid.has_next_page());
-        assert!(mid.has_prev_page());
-        assert_eq!(mid.next_page(), Some(3));
-        assert_eq!(mid.prev_page(), Some(1));
+        assert_eq!(mid.from, Some(21));
+        assert_eq!(mid.to, Some(40));
 
         let last = PaginationMeta::new(3, 20, 45);
-        assert!(!last.has_next_page());
-        assert!(last.has_prev_page());
-        assert_eq!(last.next_page(), None);
-        assert_eq!(last.prev_page(), Some(2));
+        assert_eq!(last.from, Some(41));
+        assert_eq!(last.to, Some(45));
 
         let zero_page = PaginationMeta::new(0, 20, 45);
-        assert_eq!(zero_page.page, 1);
+        assert_eq!(zero_page.current_page, 1);
 
         let obj = ResourceObject::new()
             .when_with(true, "computed", || 42)
@@ -387,25 +255,6 @@ mod tests {
         let val: serde_json::Value = from_iter.into();
         assert_eq!(val["key1"], "val1");
         assert_eq!(val["key2"], 100);
-    }
-
-    #[test]
-    fn pagination_query_safe_limits_and_overflow_protection() {
-        let q = PaginationQuery {
-            page: 3,
-            per_page: 500,
-        };
-        assert_eq!(q.limit(), 500);
-        assert_eq!(q.safe_limit(), 100);
-        assert_eq!(q.safe_offset(), 200);
-
-        let huge = PaginationQuery {
-            page: u64::MAX,
-            per_page: u64::MAX,
-        };
-
-        let _ = huge.offset();
-        let _ = huge.safe_offset();
     }
 
     #[test]
@@ -469,7 +318,7 @@ mod tests {
         assert!(paginated.get("meta").is_some());
         assert_eq!(paginated["data"].as_array().unwrap().len(), 1);
         assert_eq!(paginated["meta"]["total"], 1);
-        assert_eq!(paginated["meta"]["page"], 1);
+        assert_eq!(paginated["meta"]["current_page"], 1);
         assert_eq!(paginated["meta"]["per_page"], 10);
     }
 }

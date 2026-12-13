@@ -133,22 +133,26 @@ pub fn run() -> Result<()> {
             let routes = routes::scan_routes(&path)?;
             routes::print_route_table(&routes);
         }
+        Commands::E2e {
+            output,
+            force,
+            path,
+        } => commands::e2e::make_e2e_cmd(&path, &output, force)?,
         Commands::New {
             name,
             path,
             frontend,
             api,
-            proxy,
             interactive,
         } => {
             let effective_frontend = if api { "api" } else { frontend.as_str() };
             match (interactive, name) {
                 (false, Some(app_name)) => {
-                    new_app(&app_name, &path, effective_frontend, &proxy)?;
+                    new_app(&app_name, &path, effective_frontend)?;
                 }
                 (_, maybe_name) => {
                     let conf = wizard::prompt_wizard(maybe_name.as_deref(), &path)?;
-                    new_app(&conf.name, &conf.path, &conf.frontend, &conf.proxy)?;
+                    new_app(&conf.name, &conf.path, &conf.frontend)?;
                     if conf.flutter {
                         println!("\x1b[1;32m✓ Scaffolding Flutter client for `{}`...\x1b[0m", conf.name);
                         let project_dir = conf.path.join(to_snake(&conf.name));
@@ -159,11 +163,11 @@ pub fn run() -> Result<()> {
                                 inertia: false,
                                 factories: false,
                                 api_only: true,
-                                modular: false,
+                                modular: true,
                                 flutter: true,
                                 stubs_dir: None,
                             };
-                            let _ = schema::generate_from_schema(&schema_file, &project_dir, &opts);
+                            schema::generate_from_schema(&schema_file, &project_dir, &opts)?;
                         }
                     }
                 }
@@ -183,53 +187,6 @@ pub fn run() -> Result<()> {
                 let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
                 add(other, &scoped, &path)?
             }
-        },
-        Commands::Make { kind, name, path } => add(kind, &name, &path)?,
-        Commands::MakeLegacy(cmd) => match *cmd {
-            MakeLegacyCommands::MakeController { name, module, path } => {
-                let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
-                add(AddKind::Controller, &scoped, &path)?
-            }
-            MakeLegacyCommands::MakeModel { name, module, path } => {
-                let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
-                add(AddKind::Model, &scoped, &path)?
-            }
-            MakeLegacyCommands::MakeMigration {
-                name,
-                module,
-                dialect,
-                path,
-            } => add_migration_with_opts(&name, &path, module.as_deref(), dialect.as_deref())?,
-            MakeLegacyCommands::MakeJob { name, path } => add(AddKind::Job, &name, &path)?,
-            MakeLegacyCommands::MakeEvent { name, path } => add(AddKind::Event, &name, &path)?,
-            MakeLegacyCommands::MakeListener { name, path } => add(AddKind::Listener, &name, &path)?,
-            MakeLegacyCommands::MakeMail { name, path } => add(AddKind::Mail, &name, &path)?,
-            MakeLegacyCommands::MakeNotification { name, path } => add(AddKind::Notification, &name, &path)?,
-            MakeLegacyCommands::MakeMiddleware { name, path } => add(AddKind::Middleware, &name, &path)?,
-            MakeLegacyCommands::MakeRequest { name, module, path } => {
-                let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
-                add(AddKind::Request, &scoped, &path)?
-            }
-            MakeLegacyCommands::MakePolicy { name, path } => add(AddKind::Policy, &name, &path)?,
-            MakeLegacyCommands::MakeResource { name, module, path } => {
-                let scoped = module.map(|m| format!("{m}/{name}")).unwrap_or(name);
-                add(AddKind::Resource, &scoped, &path)?
-            }
-            MakeLegacyCommands::MakeFactory { name, path } => add(AddKind::Factory, &name, &path)?,
-            MakeLegacyCommands::MakeSeeder { name, path } => add(AddKind::Seeder, &name, &path)?,
-            MakeLegacyCommands::MakeCommand { name, path } => add(AddKind::Command, &name, &path)?,
-            MakeLegacyCommands::MakeContract { name, path } => add(AddKind::Contract, &name, &path)?,
-            MakeLegacyCommands::MakeChannel { name, path } => add(AddKind::Channel, &name, &path)?,
-            MakeLegacyCommands::MakeE2e { output, force, path } => {
-                commands::e2e::make_e2e_cmd(&path, &output, force)?
-            }
-            MakeLegacyCommands::MakeTs { input, output, path } => schema_ts_cmd(
-                &input,
-                &output,
-                "Syathir Application API",
-                "1.0.0",
-                &path,
-            )?,
         },
         Commands::KeyGenerate { path } => key_generate_cmd(&path)?,
         Commands::EnvEncrypt {
@@ -270,11 +227,23 @@ pub fn run() -> Result<()> {
             dialect,
             inertia,
             api,
-            modular: _modular,
+            modular,
             flat,
             flutter,
             stubs,
-        } => generate_cmd(&schema, &path, &dialect, inertia, api, !flat, flutter, stubs)?,
+        } => {
+            let modular = modular || !flat;
+            let opts = schema::GeneratorOptions {
+                dialect,
+                inertia: inertia && !api,
+                factories: true,
+                api_only: api,
+                modular,
+                flutter,
+                stubs_dir: stubs,
+            };
+            generate_cmd(&schema, &path, &opts)?;
+        }
         Commands::StubPublish { path, force } => stub_publish_cmd(&path, force)?,
         Commands::OpenApiExport {
             schema,
@@ -291,11 +260,23 @@ pub fn run() -> Result<()> {
                 dialect,
                 inertia,
                 api,
-                modular: _modular,
+                modular,
                 flat,
                 flutter,
                 stubs,
-            } => generate_cmd(&schema, &path, &dialect, inertia, api, !flat, flutter, stubs)?,
+            } => {
+                let modular = modular || !flat;
+                let opts = schema::GeneratorOptions {
+                    dialect,
+                    inertia: inertia && !api,
+                    factories: true,
+                    api_only: api,
+                    modular,
+                    flutter,
+                    stubs_dir: stubs,
+                };
+                generate_cmd(&schema, &path, &opts)?;
+            }
             SchemaCmd::ExportOpenApi {
                 schema,
                 output,
@@ -354,33 +335,7 @@ pub fn run() -> Result<()> {
                 sleep,
             },
         )?,
-        Commands::QueueLegacy(cmd) => match *cmd {
-            QueueLegacyCommands::QueueFailed { queue, limit, path } => {
-                pollster_run(queue_failed_cmd(path, queue, limit))?
-            }
-            QueueLegacyCommands::QueueRetry { id, queue, path } => {
-                pollster_run(queue_retry_cmd(path, queue, id))?
-            }
-            QueueLegacyCommands::QueueFlush { queue, path } => {
-                pollster_run(queue_flush_cmd(path, queue))?
-            }
-            QueueLegacyCommands::QueueStats { queue, path } => {
-                pollster_run(queue_stats_cmd(path, queue))?
-            }
-            QueueLegacyCommands::QueueRestart { path } => queue_restart_cmd(&path)?,
-            QueueLegacyCommands::QueuePause { path } => queue_pause_cmd(&path)?,
-            QueueLegacyCommands::QueueResume { path } => queue_resume_cmd(&path)?,
-            QueueLegacyCommands::QueueMonitor {
-                queues,
-                max,
-                max_failed,
-                path,
-            } => pollster_run(queue_monitor_cmd(path, queues, max, max_failed))?,
-            QueueLegacyCommands::QueuePrune { days, queue, path } => {
-                pollster_run(queue_prune_cmd(path, queue, days))?
-            }
-        },
-        Commands::Schedule { action, path } => schedule_cmd(action, &path)?,
+        Commands::Schedule { action, path } => pollster_run(schedule_cmd(action, &path))?,
         Commands::Split { kind, name, path } => match kind {
             SplitKind::Module => split_module(&name, &path)?,
         },

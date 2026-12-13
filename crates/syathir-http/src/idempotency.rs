@@ -267,28 +267,14 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
                 syathir_core::config::DEFAULT_SESSION_COOKIE_NAME,
             )
         });
-    let cookie_prefix = format!("{cookie_name}=");
-
     let auth_scope = req
         .headers()
         .get("Authorization")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .or_else(|| {
-            for cookie_header in req.headers().get_all(axum::http::header::COOKIE) {
-                if let Ok(cookie_str) = cookie_header.to_str() {
-                    for cookie in cookie_str.split(';') {
-                        let cookie = cookie.trim();
-                        if let Some(val) = cookie.strip_prefix(&cookie_prefix) {
-                            let val = val.trim().trim_matches('"');
-                            if !val.is_empty() {
-                                return Some(format!("session:{val}"));
-                            }
-                        }
-                    }
-                }
-            }
-            None
+            crate::security::extract_cookie_value(req.headers(), &cookie_name)
+                .map(|val| format!("session:{val}"))
         })
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "anon".to_string());
@@ -302,10 +288,9 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     };
 
     let (req_parts, req_body) = req.into_parts();
-    let max_req_bytes = std::env::var("IDEMPOTENCY_MAX_REQUEST_BYTES")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(2 * 1024 * 1024);
+    let default_limit = syathir_core::SecurityConfig::default().body_limit_bytes;
+    let max_req_bytes = syathir_core::env_parse("IDEMPOTENCY_MAX_REQUEST_BYTES", default_limit)
+        .unwrap_or(default_limit);
     let req_body_bytes = match axum::body::to_bytes(req_body, max_req_bytes).await {
         Ok(b) => b,
         Err(_) => {
@@ -342,13 +327,10 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         Ok(Some(IdempotencyRecord::Processing)) | Err(()) => {
             let mut resp = crate::problem::ProblemDetails::new(StatusCode::CONFLICT, "Conflict")
                 .detail("A request with this Idempotency-Key is currently being processed.")
+                .with_api_envelope()
                 .into_response();
             resp.headers_mut().insert(
-                "idempotency-status",
-                HeaderValue::from_static("processing"),
-            );
-            resp.headers_mut().insert(
-                "X-Idempotency-Status",
+                "x-idempotency-status",
                 HeaderValue::from_static("processing"),
             );
             return resp;
@@ -370,9 +352,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
                 }
             }
             resp.headers_mut()
-                .insert("idempotency-status", HeaderValue::from_static("cached"));
-            resp.headers_mut()
-                .insert("X-Idempotency-Status", HeaderValue::from_static("cached"));
+                .insert("x-idempotency-status", HeaderValue::from_static("cached"));
             return resp;
         }
     }
@@ -403,10 +383,9 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     }
 
     let (parts, body) = response.into_parts();
-    let max_body_bytes = std::env::var("IDEMPOTENCY_MAX_BODY_BYTES")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(10 * 1024 * 1024);
+    let default_resp_limit = syathir_core::SecurityConfig::default().body_limit_bytes;
+    let max_body_bytes = syathir_core::env_parse("IDEMPOTENCY_MAX_BODY_BYTES", default_resp_limit)
+        .unwrap_or(default_resp_limit);
     let body_bytes = match axum::body::to_bytes(body, max_body_bytes).await {
         Ok(b) => b,
         Err(_) => {
@@ -426,10 +405,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
         final_resp
             .headers_mut()
-            .insert("idempotency-status", HeaderValue::from_static("bypassed"));
-        final_resp
-            .headers_mut()
-            .insert("X-Idempotency-Status", HeaderValue::from_static("bypassed"));
+            .insert("x-idempotency-status", HeaderValue::from_static("bypassed"));
         return final_resp;
     }
 
@@ -441,10 +417,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
     final_resp
         .headers_mut()
-        .insert("idempotency-status", HeaderValue::from_static("saved"));
-    final_resp
-        .headers_mut()
-        .insert("X-Idempotency-Status", HeaderValue::from_static("saved"));
+        .insert("x-idempotency-status", HeaderValue::from_static("saved"));
     final_resp
 }
 

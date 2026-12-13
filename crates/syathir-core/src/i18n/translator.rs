@@ -12,17 +12,10 @@ pub struct Translator {
 }
 
 pub const DEFAULT_LOCALE: &str = crate::config::DEFAULT_LOCALE;
-pub const DEFAULT_FALLBACK_LOCALE: &str = crate::config::DEFAULT_FALLBACK_LOCALE;
 
 impl Default for Translator {
     fn default() -> Self {
-        let default_locale = crate::env_or("APP_LOCALE", DEFAULT_LOCALE);
-        let fallback_locale = crate::env_or("APP_FALLBACK_LOCALE", DEFAULT_FALLBACK_LOCALE);
-        Self {
-            translations: Arc::new(RwLock::new(HashMap::new())),
-            default_locale,
-            fallback_locale,
-        }
+        Self::from_config(&crate::config::I18nConfig::default())
     }
 }
 
@@ -283,30 +276,30 @@ mod tests {
     #[tokio::test]
     async fn test_placeholder_prefix_ordering_and_subtag_fallback() {
         let translator = Translator::new()
-            .with_default_locale("id")
+            .with_default_locale("fr")
             .with_fallback_locale("en");
         translator
             .load_json(
-                "id",
-                r#"{"msg": "Halo :user dan :user_name", "count_msg": ":count dari :counter|:count dari :counter"}"#,
+                "fr",
+                r#"{"msg": "Bonjour :user et :user_name", "count_msg": ":count sur :counter|:count sur :counter"}"#,
             )
             .await
             .unwrap();
 
         let res = translator
-            .trans("id-ID", "msg", &[("user", "Budi"), ("user_name", "BudiSantoso")])
+            .trans("fr-CA", "msg", &[("user", "Alice"), ("user_name", "AliceMartin")])
             .await;
-        assert_eq!(res, "Halo Budi dan BudiSantoso");
+        assert_eq!(res, "Bonjour Alice et AliceMartin");
 
         let choice_res = translator
-            .choice("id-ID", "count_msg", 3, &[("counter", "10")])
+            .choice("fr-CA", "count_msg", 3, &[("counter", "10")])
             .await;
-        assert_eq!(choice_res, "3 dari 10");
+        assert_eq!(choice_res, "3 sur 10");
 
-        assert!(translator.has("id", "msg").await);
-        assert!(!translator.has("id", "non_existent_key").await);
+        assert!(translator.has("fr", "msg").await);
+        assert!(!translator.has("fr", "non_existent_key").await);
 
-        let t_res = translator.t("id", "msg", &[("user", "Andi"), ("user_name", "AndiPratama")]).await;
-        assert_eq!(t_res, "Halo Andi dan AndiPratama");
+        let t_res = translator.t("fr", "msg", &[("user", "Bob"), ("user_name", "BobDupont")]).await;
+        assert_eq!(t_res, "Bonjour Bob et BobDupont");
     }
 }

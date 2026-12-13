@@ -9,6 +9,7 @@ const DEFAULT_FORM_VUE: &str = include_str!("stubs/vue/Form.vue.stub");
 const DEFAULT_TYPES_TS: &str = include_str!("stubs/vue/types.ts.stub");
 
 const DEFAULT_MODEL_RS: &str = include_str!("stubs/rust/model.rs.stub");
+const DEFAULT_REPOSITORY_RS: &str = include_str!("stubs/rust/repository.rs.stub");
 const DEFAULT_CONTROLLER_RS: &str = include_str!("stubs/rust/controller.rs.stub");
 const DEFAULT_REQUEST_RS: &str = include_str!("stubs/rust/request.rs.stub");
 const DEFAULT_RESOURCE_RS: &str = include_str!("stubs/rust/resource.rs.stub");
@@ -52,6 +53,7 @@ impl StubManager {
             "vue/Form.vue.stub" => DEFAULT_FORM_VUE.to_string(),
             "vue/types.ts.stub" => DEFAULT_TYPES_TS.to_string(),
             "rust/model.rs.stub" => DEFAULT_MODEL_RS.to_string(),
+            "rust/repository.rs.stub" => DEFAULT_REPOSITORY_RS.to_string(),
             "rust/controller.rs.stub" => DEFAULT_CONTROLLER_RS.to_string(),
             "rust/request.rs.stub" => DEFAULT_REQUEST_RS.to_string(),
             "rust/resource.rs.stub" => DEFAULT_RESOURCE_RS.to_string(),
@@ -76,6 +78,7 @@ impl StubManager {
             ("vue/Form.vue.stub", DEFAULT_FORM_VUE),
             ("vue/types.ts.stub", DEFAULT_TYPES_TS),
             ("rust/model.rs.stub", DEFAULT_MODEL_RS),
+            ("rust/repository.rs.stub", DEFAULT_REPOSITORY_RS),
             ("rust/controller.rs.stub", DEFAULT_CONTROLLER_RS),
             ("rust/request.rs.stub", DEFAULT_REQUEST_RS),
             ("rust/resource.rs.stub", DEFAULT_RESOURCE_RS),

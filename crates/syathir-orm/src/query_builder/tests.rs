@@ -32,7 +32,7 @@
             .table("products")
             .insert_returning_id(
                 &[
-                    ("sku", "LKB-48".into_param()),
+                    ("sku", "SKU-101".into_param()),
                     ("price", 7000_i64.into_param()),
                     ("active", true.into_param()),
                 ],
@@ -46,7 +46,7 @@
             .table("products")
             .insert_returning_id(
                 &[
-                    ("sku", "PEF-05".into_param()),
+                    ("sku", "SKU-102".into_param()),
                     ("price", 690000_i64.into_param()),
                     ("active", false.into_param()),
                 ],
@@ -60,7 +60,7 @@
             .table("products")
             .insert_returning_id(
                 &[
-                    ("sku", "BBL-12".into_param()),
+                    ("sku", "SKU-103".into_param()),
                     ("price", 150000_i64.into_param()),
                     ("active", true.into_param()),
                 ],
@@ -72,7 +72,7 @@
 
         let in_items: Vec<Prod> = db
             .table("products")
-            .where_in("sku", ["LKB-48", "BBL-12"])
+            .where_in("sku", ["SKU-101", "SKU-103"])
             .order_asc("id")
             .get()
             .await
@@ -107,8 +107,8 @@
 
         let or_rows: Vec<Prod> = db
             .table("products")
-            .where_eq("sku", "LKB-48")
-            .or_where_eq("sku", "PEF-05")
+            .where_eq("sku", "SKU-101")
+            .or_where_eq("sku", "SKU-102")
             .get()
             .await
             .unwrap();
@@ -116,7 +116,7 @@
 
         let sd = db
             .table("products")
-            .where_eq("sku", "PEF-05")
+            .where_eq("sku", "SKU-102")
             .soft_delete("deleted_at")
             .await
             .unwrap();
@@ -128,7 +128,7 @@
 
         let updated = db
             .table("products")
-            .where_eq("sku", "LKB-48")
+            .where_eq("sku", "SKU-101")
             .update(&[("price", 7500_i64.into_param())])
             .await
             .unwrap();
@@ -165,12 +165,12 @@
 
         let cat_id = db
             .table("categories")
-            .insert_returning_id(&[("name", "Packaging".into_param())], "id")
+            .insert_returning_id(&[("name", "Supplies".into_param())], "id")
             .await
             .unwrap();
         db.table("items")
             .insert(&[
-                ("sku", "LKB-48".into_param()),
+                ("sku", "SKU-101".into_param()),
                 ("category_id", cat_id.into_param()),
             ])
             .await
@@ -180,13 +180,13 @@
             .table("items AS i")
             .select(&["i.sku", "c.name AS cat_name"])
             .join("categories AS c", "i.category_id", "c.id")
-            .where_eq("c.name", "Packaging")
+            .where_eq("c.name", "Supplies")
             .get()
             .await
             .unwrap();
         assert_eq!(joined.len(), 1);
-        assert_eq!(joined[0].sku, "LKB-48");
-        assert_eq!(joined[0].cat_name, "Packaging");
+        assert_eq!(joined[0].sku, "SKU-101");
+        assert_eq!(joined[0].cat_name, "Supplies");
     }
 
     #[tokio::test]

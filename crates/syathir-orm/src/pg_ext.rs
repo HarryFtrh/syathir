@@ -6,17 +6,13 @@ use crate::db::Db;
 
 #[cfg(feature = "postgres")]
 fn validate_pg_ident(ident: &str) -> Result<&str> {
-    if ident.is_empty()
-        || !ident
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        || ident.chars().next().is_some_and(|c| c.is_ascii_digit())
-    {
+    if ident.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         return Err(SyathirError::Validation(format!(
             "Invalid PostgreSQL identifier: `{ident}`"
         )));
     }
-    Ok(ident)
+    crate::validate_sql_ident(ident)
+        .map_err(|_| SyathirError::Validation(format!("Invalid PostgreSQL identifier: `{ident}`")))
 }
 
 #[cfg(feature = "postgres")]
@@ -191,12 +187,7 @@ pub async fn pg_copy_csv_out(
 
 #[cfg(feature = "postgres")]
 pub fn pg_lock_key(name: &str) -> i64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in name.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash as i64
+    crate::fnv1a_i64(name)
 }
 
 #[cfg(feature = "postgres")]

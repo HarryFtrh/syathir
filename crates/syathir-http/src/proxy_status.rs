@@ -91,7 +91,7 @@ impl ProxyStatus {
 
     pub fn to_header_value(&self) -> HeaderValue {
         HeaderValue::from_str(&self.to_string())
-            .unwrap_or_else(|_| HeaderValue::from_static("syathir"))
+            .unwrap_or_else(|_| HeaderValue::from_static("proxy"))
     }
 }
 

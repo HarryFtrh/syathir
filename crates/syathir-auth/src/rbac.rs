@@ -21,16 +21,63 @@ fn permission_matches(pattern: &str, required: &str) -> bool {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AbacContext {
     pub user_id: Option<i64>,
-    pub department: Option<String>,
-    pub amount: Option<f64>,
     pub resource_owner_id: Option<i64>,
+    pub attributes: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl AbacContext {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_user_id(mut self, user_id: i64) -> Self {
+        self.user_id = Some(user_id);
+        self
+    }
+
+    pub fn with_owner_id(mut self, owner_id: i64) -> Self {
+        self.resource_owner_id = Some(owner_id);
+        self
+    }
+
+    pub fn with_attr(mut self, key: impl Into<String>, value: serde_json::Value) -> Self {
+        self.attributes.insert(key.into(), value);
+        self
+    }
+
+    pub fn with_str_attr(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.attributes
+            .insert(key.into(), serde_json::Value::String(value.into()));
+        self
+    }
+
+    pub fn with_num_attr(mut self, key: impl Into<String>, value: f64) -> Self {
+        self.attributes.insert(
+            key.into(),
+            serde_json::Number::from_f64(value)
+                .map(serde_json::Value::Number)
+                .unwrap_or(serde_json::Value::Null),
+        );
+        self
+    }
+
+    pub fn str_attr(&self, key: &str) -> Option<&str> {
+        self.attributes.get(key).and_then(|v| v.as_str())
+    }
+
+    pub fn num_attr(&self, key: &str) -> Option<f64> {
+        self.attributes.get(key).and_then(|v| v.as_f64())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AbacRule {
     pub permission: String,
-    pub max_amount: Option<f64>,
-    pub allowed_departments: Vec<String>,
+    #[serde(default)]
+    pub max_numeric: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    pub allowed_values: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
     pub require_owner_match: bool,
 }
 
@@ -38,23 +85,24 @@ impl AbacRule {
     pub fn for_permission(permission: impl Into<String>) -> Self {
         Self {
             permission: permission.into(),
-            max_amount: None,
-            allowed_departments: Vec::new(),
+            max_numeric: std::collections::BTreeMap::new(),
+            allowed_values: std::collections::BTreeMap::new(),
             require_owner_match: false,
         }
     }
 
-    pub fn max_amount(mut self, amount: f64) -> Self {
-        self.max_amount = Some(amount);
+    pub fn with_max_numeric(mut self, key: impl Into<String>, max: f64) -> Self {
+        self.max_numeric.insert(key.into(), max);
         self
     }
 
-    pub fn allow_departments<I, S>(mut self, depts: I) -> Self
+    pub fn with_allowed_values<I, S>(mut self, key: impl Into<String>, vals: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.allowed_departments = depts.into_iter().map(Into::into).collect();
+        self.allowed_values
+            .insert(key.into(), vals.into_iter().map(Into::into).collect());
         self
     }
 
@@ -64,21 +112,20 @@ impl AbacRule {
     }
 
     pub fn matches(&self, ctx: &AbacContext) -> bool {
-        if let Some(max) = self.max_amount {
-            match ctx.amount {
-                Some(amt) if amt <= max => {}
+        for (key, max) in &self.max_numeric {
+            match ctx.num_attr(key) {
+                Some(v) if v <= *max => {}
                 _ => return false,
             }
         }
-        if !self.allowed_departments.is_empty() {
-            let Some(ref dept) = ctx.department else {
+        for (key, allowed) in &self.allowed_values {
+            if allowed.is_empty() {
+                continue;
+            }
+            let Some(val) = ctx.str_attr(key) else {
                 return false;
             };
-            if !self
-                .allowed_departments
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(dept))
-            {
+            if !allowed.iter().any(|a| a.eq_ignore_ascii_case(val)) {
                 return false;
             }
         }
@@ -223,10 +270,20 @@ impl RbacPolicy {
         role_code: &str,
         granted_permissions: &[S],
     ) -> Vec<CaslRule> {
+        self.export_casl_rules_with(role_code, granted_permissions, &CaslMappingConfig::default())
+    }
+
+    /// Export CASL-compatible `{ action, subject }` rules with custom prefix/action mappings.
+    pub fn export_casl_rules_with<S: AsRef<str>>(
+        &self,
+        role_code: &str,
+        granted_permissions: &[S],
+        cfg: &CaslMappingConfig,
+    ) -> Vec<CaslRule> {
         if self.is_super_role(role_code) {
             return vec![CaslRule {
-                action: "manage".to_string(),
-                subject: "all".to_string(),
+                action: cfg.super_action.clone(),
+                subject: cfg.super_subject.clone(),
             }];
         }
         let mut rules = Vec::new();
@@ -234,23 +291,23 @@ impl RbacPolicy {
             let p = perm.as_ref().trim();
             if p == "*" {
                 return vec![CaslRule {
-                    action: "manage".to_string(),
-                    subject: "all".to_string(),
+                    action: cfg.super_action.clone(),
+                    subject: cfg.super_subject.clone(),
                 }];
             }
-            if let Some(subject) = p.strip_prefix("menu:") {
+            if let Some(subject) = cfg.read_prefixes.iter().find_map(|pfx| p.strip_prefix(pfx.as_str())) {
                 if !subject.is_empty() {
                     rules.push(CaslRule {
-                        action: "read".to_string(),
+                        action: cfg.read_action.clone(),
                         subject: subject.to_string(),
                     });
                 }
             } else if let Some((subject, action)) = p.split_once(':') {
                 if !subject.is_empty() && !action.is_empty() {
-                    if action == "write" {
-                        for act in ["create", "edit", "update", "delete"] {
+                    if action == cfg.write_suffix {
+                        for act in &cfg.write_actions {
                             rules.push(CaslRule {
-                                action: act.to_string(),
+                                action: act.clone(),
                                 subject: subject.to_string(),
                             });
                         }
@@ -264,6 +321,35 @@ impl RbacPolicy {
             }
         }
         rules
+    }
+}
+
+/// Configurable mapping rules for converting permission strings into CASL abilities.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CaslMappingConfig {
+    pub read_prefixes: Vec<String>,
+    pub read_action: String,
+    pub write_suffix: String,
+    pub write_actions: Vec<String>,
+    pub super_action: String,
+    pub super_subject: String,
+}
+
+impl Default for CaslMappingConfig {
+    fn default() -> Self {
+        Self {
+            read_prefixes: vec!["menu:".to_string()],
+            read_action: "read".to_string(),
+            write_suffix: "write".to_string(),
+            write_actions: vec![
+                "create".to_string(),
+                "edit".to_string(),
+                "update".to_string(),
+                "delete".to_string(),
+            ],
+            super_action: "manage".to_string(),
+            super_subject: "all".to_string(),
+        }
     }
 }
 
@@ -346,6 +432,7 @@ pub struct EffectivePermissions {
 struct CachedEffective {
     value: EffectivePermissions,
     expires_at: std::time::Instant,
+    version_stamp: (u64, u64),
 }
 
 #[cfg(feature = "database")]
@@ -353,11 +440,71 @@ type EffectiveCache =
     std::collections::HashMap<(i64, Option<(String, String)>), CachedEffective>;
 
 #[cfg(feature = "database")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RbacTables {
+    pub roles: String,
+    pub permissions: String,
+    pub role_permissions: String,
+    pub user_roles: String,
+    pub user_permissions: String,
+    pub users: String,
+    pub users_id_col: String,
+    pub users_role_id_col: String,
+}
+
+#[cfg(feature = "database")]
+impl Default for RbacTables {
+    fn default() -> Self {
+        Self {
+            roles: syathir_core::env_or("RBAC_ROLES_TABLE", "roles"),
+            permissions: syathir_core::env_or("RBAC_PERMISSIONS_TABLE", "permissions"),
+            role_permissions: syathir_core::env_or("RBAC_ROLE_PERMISSIONS_TABLE", "role_permissions"),
+            user_roles: syathir_core::env_or("RBAC_USER_ROLES_TABLE", "user_roles"),
+            user_permissions: syathir_core::env_or("RBAC_USER_PERMISSIONS_TABLE", "user_permissions"),
+            users: syathir_core::env_or("RBAC_USERS_TABLE", "users"),
+            users_id_col: syathir_core::env_or("RBAC_USERS_ID_COL", "id"),
+            users_role_id_col: syathir_core::env_or("RBAC_USERS_ROLE_ID_COL", "role_id"),
+        }
+    }
+}
+
+#[cfg(feature = "database")]
+fn row_bool_flag(row: &syathir_orm::Row, col: &str) -> bool {
+    use syathir_orm::RowExt;
+    row.bool(col)
+        .unwrap_or_else(|| row.i64(col).is_some_and(|v| v != 0))
+}
+
+#[cfg(feature = "database")]
+impl RbacTables {
+    fn validate(&self) -> syathir_core::Result<()> {
+        for ident in [
+            &self.roles,
+            &self.permissions,
+            &self.role_permissions,
+            &self.user_roles,
+            &self.user_permissions,
+            &self.users,
+            &self.users_id_col,
+            &self.users_role_id_col,
+        ] {
+            syathir_orm::validate_sql_ident(ident)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "database")]
 #[derive(Clone)]
 pub struct DatabaseRbacStore {
     db: syathir_orm::Db,
+    tables: RbacTables,
     cache: std::sync::Arc<tokio::sync::RwLock<EffectiveCache>>,
     cache_ttl: std::time::Duration,
+    #[cfg(feature = "redis")]
+    redis_client: Option<redis::Client>,
+    #[cfg(feature = "redis")]
+    redis_prefix: String,
 }
 
 #[cfg(feature = "database")]
@@ -365,9 +512,25 @@ impl DatabaseRbacStore {
     pub fn from_db(db: &syathir_orm::Db) -> Self {
         Self {
             db: db.clone(),
+            tables: RbacTables::default(),
             cache: std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
             cache_ttl: std::time::Duration::from_secs(60),
+            #[cfg(feature = "redis")]
+            redis_client: None,
+            #[cfg(feature = "redis")]
+            redis_prefix: "syathir:rbac".to_string(),
         }
+    }
+
+    pub fn with_tables(mut self, tables: RbacTables) -> Self {
+        self.tables = tables;
+        self
+    }
+
+    #[cfg(feature = "redis")]
+    pub fn with_redis_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.redis_prefix = prefix.into();
+        self
     }
 
     pub fn with_cache_ttl(mut self, ttl: std::time::Duration) -> Self {
@@ -375,58 +538,145 @@ impl DatabaseRbacStore {
         self
     }
 
+    #[cfg(feature = "redis")]
+    pub fn with_redis_url(mut self, redis_url: &str) -> syathir_core::Result<Self> {
+        let client = redis::Client::open(redis_url)
+            .map_err(|e| syathir_core::SyathirError::Config(format!("Invalid Redis RBAC URL: {e}")))?;
+        self.redis_client = Some(client);
+        Ok(self)
+    }
+
+    #[cfg(feature = "redis")]
+    pub fn with_redis_client(mut self, client: redis::Client) -> Self {
+        self.redis_client = Some(client);
+        self
+    }
+
+    async fn current_version_stamp(&self, user_id: i64) -> (u64, u64) {
+        #[cfg(feature = "redis")]
+        if let Some(ref client) = self.redis_client {
+            if let Ok(mut conn) = client.get_multiplexed_async_connection().await {
+                let gkey = format!("{}:v:global", self.redis_prefix);
+                let ukey = format!("{}:v:user:{user_id}", self.redis_prefix);
+                let res: std::result::Result<(Option<u64>, Option<u64>), _> =
+                    redis::cmd("MGET").arg(&gkey).arg(&ukey).query_async(&mut conn).await;
+                if let Ok((gv, uv)) = res {
+                    return (gv.unwrap_or(0), uv.unwrap_or(0));
+                }
+            }
+        }
+        let _ = user_id;
+        (0, 0)
+    }
+
+    async fn bump_global_version(&self) {
+        #[cfg(feature = "redis")]
+        if let Some(ref client) = self.redis_client {
+            match client.get_multiplexed_async_connection().await {
+                Ok(mut conn) => {
+                    let gkey = format!("{}:v:global", self.redis_prefix);
+                    if let Err(e) = redis::cmd("INCR").arg(&gkey).query_async::<u64>(&mut conn).await {
+                        tracing::warn!(error = %e, "Failed to bump global RBAC cache version in Redis");
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "Failed to connect to Redis for RBAC global version bump");
+                }
+            }
+        }
+    }
+
+    async fn bump_user_version(&self, user_id: i64) {
+        #[cfg(feature = "redis")]
+        if let Some(ref client) = self.redis_client {
+            match client.get_multiplexed_async_connection().await {
+                Ok(mut conn) => {
+                    let ukey = format!("{}:v:user:{user_id}", self.redis_prefix);
+                    if let Err(e) = redis::cmd("INCR").arg(&ukey).query_async::<u64>(&mut conn).await {
+                        tracing::warn!(user_id, error = %e, "Failed to bump user RBAC cache version in Redis");
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(user_id, error = %e, "Failed to connect to Redis for user RBAC version bump");
+                }
+            }
+        }
+        let _ = user_id;
+    }
+
     pub async fn invalidate_all(&self) {
         self.cache.write().await.clear();
+        self.bump_global_version().await;
     }
 
     pub async fn invalidate_user(&self, user_id: i64) {
         self.cache.write().await.retain(|(uid, _), _| *uid != user_id);
+        self.bump_user_version(user_id).await;
     }
 
     pub async fn ensure_tables(&self) -> syathir_core::Result<()> {
+        self.tables.validate()?;
+        let t = &self.tables;
         let id_col = match self.db.backend() {
             syathir_orm::Backend::Postgres => "BIGSERIAL PRIMARY KEY",
             syathir_orm::Backend::MySql => "BIGINT AUTO_INCREMENT PRIMARY KEY",
             syathir_orm::Backend::Sqlite => "INTEGER PRIMARY KEY AUTOINCREMENT",
         };
         let roles_sql = format!(
-            "CREATE TABLE IF NOT EXISTS roles (\
+            "CREATE TABLE IF NOT EXISTS {} (\
                 id {id_col}, \
                 code VARCHAR(64) NOT NULL UNIQUE, \
                 name VARCHAR(120) NOT NULL, \
                 description TEXT, \
                 is_system BOOLEAN NOT NULL DEFAULT FALSE\
-            )"
+            )",
+            t.roles
         );
         let perms_sql = format!(
-            "CREATE TABLE IF NOT EXISTS permissions (\
+            "CREATE TABLE IF NOT EXISTS {} (\
                 id {id_col}, \
                 code VARCHAR(120) NOT NULL UNIQUE, \
                 module VARCHAR(80) NOT NULL DEFAULT 'general', \
                 description TEXT\
-            )"
+            )",
+            t.permissions
         );
-        let rp_sql = "CREATE TABLE IF NOT EXISTS role_permissions (\
+        let rp_sql = format!(
+            "CREATE TABLE IF NOT EXISTS {} (\
                 role_id BIGINT NOT NULL, \
                 permission_id BIGINT NOT NULL, \
                 PRIMARY KEY (role_id, permission_id)\
-            )";
-        let ur_sql = "CREATE TABLE IF NOT EXISTS user_roles (\
+            )",
+            t.role_permissions
+        );
+        let ur_sql = format!(
+            "CREATE TABLE IF NOT EXISTS {} (\
                 user_id BIGINT NOT NULL, \
                 role_id BIGINT NOT NULL, \
                 scope_type VARCHAR(64) NOT NULL DEFAULT '', \
                 scope_id VARCHAR(128) NOT NULL DEFAULT '', \
                 PRIMARY KEY (user_id, role_id, scope_type, scope_id)\
-            )";
-        let up_sql = "CREATE TABLE IF NOT EXISTS user_permissions (\
+            )",
+            t.user_roles
+        );
+        let up_sql = format!(
+            "CREATE TABLE IF NOT EXISTS {} (\
                 user_id BIGINT NOT NULL, \
                 permission_id BIGINT NOT NULL, \
                 is_deny BOOLEAN NOT NULL DEFAULT FALSE, \
                 scope_type VARCHAR(64) NOT NULL DEFAULT '', \
                 scope_id VARCHAR(128) NOT NULL DEFAULT '', \
                 PRIMARY KEY (user_id, permission_id, scope_type, scope_id)\
-            )";
-        for sql in [roles_sql.as_str(), perms_sql.as_str(), rp_sql, ur_sql, up_sql] {
+            )",
+            t.user_permissions
+        );
+        for sql in [
+            roles_sql.as_str(),
+            perms_sql.as_str(),
+            rp_sql.as_str(),
+            ur_sql.as_str(),
+            up_sql.as_str(),
+        ] {
             self.db
                 .exec(sql, syathir_orm::params![])
                 .await
@@ -435,76 +685,251 @@ impl DatabaseRbacStore {
         Ok(())
     }
 
-    pub async fn role_code_by_id(&self, role_id: i64) -> syathir_core::Result<Option<String>> {
+    pub async fn upsert_role(
+        &self,
+        code: &str,
+        name: &str,
+        description: Option<&str>,
+        is_system: bool,
+    ) -> syathir_core::Result<i64> {
+        self.tables.validate()?;
+        let backend = self.db.backend();
+        let ph = |i: usize| syathir_orm::sql_placeholder(backend, i);
+        let roles_tbl = &self.tables.roles;
+        let desc = description.unwrap_or("").to_string();
+        let p1 = ph(1);
+        let p2 = ph(2);
+        let p3 = ph(3);
+        let p4 = ph(4);
+        let sql = match backend {
+            syathir_orm::Backend::MySql => format!(
+                "INSERT INTO {roles_tbl} (code, name, description, is_system) VALUES ({p1}, {p2}, {p3}, {p4}) \
+                 ON DUPLICATE KEY UPDATE name = VALUES(name), description = VALUES(description), is_system = VALUES(is_system)"
+            ),
+            _ => format!(
+                "INSERT INTO {roles_tbl} (code, name, description, is_system) VALUES ({p1}, {p2}, {p3}, {p4}) \
+                 ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, is_system = EXCLUDED.is_system"
+            ),
+        };
         self.db
-            .query_str("SELECT code FROM roles WHERE id = $1", "code", syathir_orm::params![role_id])
+            .exec(
+                &sql,
+                syathir_orm::params![code.to_string(), name.to_string(), desc, is_system],
+            )
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let sel_sql = format!("SELECT id FROM {roles_tbl} WHERE code = {p1}");
+        let row = self
+            .db
+            .query_one(&sel_sql, syathir_orm::params![code.to_string()])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?
+            .ok_or_else(|| syathir_core::SyathirError::Database("Upserted role not found".into()))?;
+        self.invalidate_all().await;
+        Ok(row.i64_or("id", 0))
+    }
+
+    pub async fn list_roles(&self) -> syathir_core::Result<Vec<(i64, String, String, bool)>> {
+        self.tables.validate()?;
+        let sql = format!(
+            "SELECT id, code, name, is_system FROM {} ORDER BY id ASC",
+            self.tables.roles
+        );
+        let rows = self
+            .db
+            .query_all(&sql, syathir_orm::params![])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let id = r.i64("id")?;
+                let code = r.str("code")?;
+                let name = r.str("name").unwrap_or_default();
+                let is_system = row_bool_flag(&r, "is_system");
+                Some((id, code, name, is_system))
+            })
+            .collect())
+    }
+
+    pub async fn delete_role(&self, code: &str) -> syathir_core::Result<u64> {
+        self.tables.validate()?;
+        let t = &self.tables;
+        let p1 = syathir_orm::sql_placeholder(self.db.backend(), 1);
+        let sel_sql = format!("SELECT id, is_system FROM {} WHERE code = {p1}", t.roles);
+        let row = self
+            .db
+            .query_one(&sel_sql, syathir_orm::params![code.to_string()])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let Some(row) = row else {
+            return Ok(0);
+        };
+        if row_bool_flag(&row, "is_system") {
+            return Err(syathir_core::SyathirError::Forbidden);
+        }
+        let role_id = row.i64_or("id", 0);
+        let tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let del_rp = format!("DELETE FROM {} WHERE role_id = {p1}", t.role_permissions);
+        tx.exec(&del_rp, syathir_orm::params![role_id])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let del_ur = format!("DELETE FROM {} WHERE role_id = {p1}", t.user_roles);
+        tx.exec(&del_ur, syathir_orm::params![role_id])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let del_r = format!("DELETE FROM {} WHERE id = {p1}", t.roles);
+        let affected = tx
+            .exec(&del_r, syathir_orm::params![role_id])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        self.invalidate_all().await;
+        Ok(affected)
+    }
+
+    pub async fn list_permissions(&self) -> syathir_core::Result<Vec<(i64, String, String)>> {
+        self.tables.validate()?;
+        let sql = format!(
+            "SELECT id, code, module FROM {} ORDER BY module ASC, id ASC",
+            self.tables.permissions
+        );
+        let rows = self
+            .db
+            .query_all(&sql, syathir_orm::params![])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| Some((r.i64("id")?, r.str("code")?, r.str("module").unwrap_or_default())))
+            .collect())
+    }
+
+    pub async fn role_code_by_id(&self, role_id: i64) -> syathir_core::Result<Option<String>> {
+        self.tables.validate()?;
+        let sql = format!(
+            "SELECT code FROM {} WHERE id = {}",
+            self.tables.roles,
+            syathir_orm::sql_placeholder(self.db.backend(), 1)
+        );
+        self.db
+            .query_str(&sql, "code", syathir_orm::params![role_id])
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))
     }
 
     pub async fn role_code_by_user_id(&self, user_id: i64) -> syathir_core::Result<Option<String>> {
+        self.tables.validate()?;
+        let t = &self.tables;
+        let sql = format!(
+            "SELECT r.code FROM {} u LEFT JOIN {} r ON r.id = u.{} WHERE u.{} = {}",
+            t.users,
+            t.roles,
+            t.users_role_id_col,
+            t.users_id_col,
+            syathir_orm::sql_placeholder(self.db.backend(), 1)
+        );
         self.db
-            .query_str(
-                "SELECT r.code FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = $1",
-                "code",
-                syathir_orm::params![user_id],
-            )
+            .query_str(&sql, "code", syathir_orm::params![user_id])
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))
     }
 
     pub async fn load_role_permissions(&self, role_code: &str) -> syathir_core::Result<Vec<String>> {
+        self.tables.validate()?;
+        let t = &self.tables;
+        let sql = format!(
+            "SELECT p.code FROM {} rp \
+             JOIN {} r ON r.id = rp.role_id \
+             JOIN {} p ON p.id = rp.permission_id \
+             WHERE r.code = {} ORDER BY p.id ASC",
+            t.role_permissions,
+            t.roles,
+            t.permissions,
+            syathir_orm::sql_placeholder(self.db.backend(), 1)
+        );
         let rows = self
             .db
-            .query_all(
-                "SELECT p.code FROM role_permissions rp \
-                 JOIN roles r ON r.id = rp.role_id \
-                 JOIN permissions p ON p.id = rp.permission_id \
-                 WHERE r.code = $1 ORDER BY p.id ASC",
-                syathir_orm::params![role_code.to_string()],
-            )
+            .query_all(&sql, syathir_orm::params![role_code.to_string()])
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         Ok(rows.iter().filter_map(|r| r.str("code")).collect())
     }
 
     pub async fn get_role_permissions_by_id(&self, role_id: i64) -> syathir_core::Result<Vec<String>> {
+        self.tables.validate()?;
+        let t = &self.tables;
+        let sql = format!(
+            "SELECT p.code FROM {} rp \
+             JOIN {} p ON p.id = rp.permission_id \
+             WHERE rp.role_id = {} ORDER BY p.id ASC",
+            t.role_permissions,
+            t.permissions,
+            syathir_orm::sql_placeholder(self.db.backend(), 1)
+        );
         let rows = self
             .db
-            .query_all(
-                "SELECT p.code FROM role_permissions rp \
-                 JOIN permissions p ON p.id = rp.permission_id \
-                 WHERE rp.role_id = $1 ORDER BY p.id ASC",
-                syathir_orm::params![role_id],
-            )
+            .query_all(&sql, syathir_orm::params![role_id])
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         Ok(rows.iter().filter_map(|r| r.str("code")).collect())
     }
 
     pub async fn set_role_permissions(&self, role_id: i64, codes: &[String]) -> syathir_core::Result<()> {
-        self.db
-            .exec("DELETE FROM role_permissions WHERE role_id = $1", syathir_orm::params![role_id])
+        self.tables.validate()?;
+        let t = &self.tables;
+        let backend = self.db.backend();
+        let p1 = syathir_orm::sql_placeholder(backend, 1);
+        let p2 = syathir_orm::sql_placeholder(backend, 2);
+        let tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let del_sql = format!("DELETE FROM {} WHERE role_id = {p1}", t.role_permissions);
+        tx.exec(&del_sql, syathir_orm::params![role_id])
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
 
+        let sql = match backend {
+            syathir_orm::Backend::MySql => format!(
+                "INSERT IGNORE INTO {} (role_id, permission_id) \
+                 SELECT {p1}, id FROM {} WHERE code = {p2}",
+                t.role_permissions, t.permissions
+            ),
+            _ => format!(
+                "INSERT INTO {} (role_id, permission_id) \
+                 SELECT {p1}, id FROM {} WHERE code = {p2} ON CONFLICT DO NOTHING",
+                t.role_permissions, t.permissions
+            ),
+        };
         for code in codes {
-            let _ = self
-                .db
-                .exec(
-                    "INSERT INTO role_permissions (role_id, permission_id) \
-                     SELECT $1, id FROM permissions WHERE code = $2 ON CONFLICT DO NOTHING",
-                    syathir_orm::params![role_id, code.clone()],
-                )
-                .await;
+            tx.exec(&sql, syathir_orm::params![role_id, code.clone()])
+                .await
+                .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         }
+        tx.commit()
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         self.invalidate_all().await;
         Ok(())
     }
 
     pub async fn delete_role_permissions(&self, role_id: i64) -> syathir_core::Result<()> {
+        self.tables.validate()?;
+        let sql = format!(
+            "DELETE FROM {} WHERE role_id = {}",
+            self.tables.role_permissions,
+            syathir_orm::sql_placeholder(self.db.backend(), 1)
+        );
         self.db
-            .exec("DELETE FROM role_permissions WHERE role_id = $1", syathir_orm::params![role_id])
+            .exec(&sql, syathir_orm::params![role_id])
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
         self.invalidate_all().await;
@@ -522,15 +947,33 @@ impl DatabaseRbacStore {
         scope_type: &str,
         scope_id: &str,
     ) -> syathir_core::Result<()> {
+        self.tables.validate()?;
+        let t = &self.tables;
+        let backend = self.db.backend();
+        let p1 = syathir_orm::sql_placeholder(backend, 1);
+        let p2 = syathir_orm::sql_placeholder(backend, 2);
+        let p3 = syathir_orm::sql_placeholder(backend, 3);
+        let p4 = syathir_orm::sql_placeholder(backend, 4);
+        let sql = match backend {
+            syathir_orm::Backend::MySql => format!(
+                "INSERT IGNORE INTO {} (user_id, role_id, scope_type, scope_id) \
+                 SELECT {p1}, id, {p2}, {p3} FROM {} WHERE code = {p4}",
+                t.user_roles, t.roles
+            ),
+            _ => format!(
+                "INSERT INTO {} (user_id, role_id, scope_type, scope_id) \
+                 SELECT {p1}, id, {p2}, {p3} FROM {} WHERE code = {p4} ON CONFLICT DO NOTHING",
+                t.user_roles, t.roles
+            ),
+        };
         self.db
             .exec(
-                "INSERT INTO user_roles (user_id, role_id, scope_type, scope_id) \
-                 SELECT $1, id, $3, $4 FROM roles WHERE code = $2 ON CONFLICT DO NOTHING",
+                &sql,
                 syathir_orm::params![
                     user_id,
-                    role_code.to_string(),
                     scope_type.to_string(),
-                    scope_id.to_string()
+                    scope_id.to_string(),
+                    role_code.to_string()
                 ],
             )
             .await
@@ -546,15 +989,26 @@ impl DatabaseRbacStore {
         scope_type: &str,
         scope_id: &str,
     ) -> syathir_core::Result<()> {
+        self.tables.validate()?;
+        let t = &self.tables;
+        let backend = self.db.backend();
+        let p1 = syathir_orm::sql_placeholder(backend, 1);
+        let p2 = syathir_orm::sql_placeholder(backend, 2);
+        let p3 = syathir_orm::sql_placeholder(backend, 3);
+        let p4 = syathir_orm::sql_placeholder(backend, 4);
+        let sql = format!(
+            "DELETE FROM {} WHERE user_id = {p1} AND scope_type = {p2} AND scope_id = {p3} \
+             AND role_id IN (SELECT id FROM {} WHERE code = {p4})",
+            t.user_roles, t.roles
+        );
         self.db
             .exec(
-                "DELETE FROM user_roles WHERE user_id = $1 AND scope_type = $3 AND scope_id = $4 \
-                 AND role_id IN (SELECT id FROM roles WHERE code = $2)",
+                &sql,
                 syathir_orm::params![
                     user_id,
-                    role_code.to_string(),
                     scope_type.to_string(),
-                    scope_id.to_string()
+                    scope_id.to_string(),
+                    role_code.to_string()
                 ],
             )
             .await
@@ -593,11 +1047,31 @@ impl DatabaseRbacStore {
         scope_type: &str,
         scope_id: &str,
     ) -> syathir_core::Result<()> {
+        self.tables.validate()?;
+        let t = &self.tables;
+        let backend = self.db.backend();
+        let p1 = syathir_orm::sql_placeholder(backend, 1);
+        let p2 = syathir_orm::sql_placeholder(backend, 2);
+        let p3 = syathir_orm::sql_placeholder(backend, 3);
+        let p4 = syathir_orm::sql_placeholder(backend, 4);
+        let p5 = syathir_orm::sql_placeholder(backend, 5);
+        let sql = match backend {
+            syathir_orm::Backend::MySql => format!(
+                "INSERT INTO {} (user_id, permission_id, is_deny, scope_type, scope_id) \
+                 SELECT {p1}, id, {p2}, {p3}, {p4} FROM {} WHERE code = {p5} \
+                 ON DUPLICATE KEY UPDATE is_deny = VALUES(is_deny)",
+                t.user_permissions, t.permissions
+            ),
+            _ => format!(
+                "INSERT INTO {} (user_id, permission_id, is_deny, scope_type, scope_id) \
+                 SELECT {p1}, id, {p2}, {p3}, {p4} FROM {} WHERE code = {p5} \
+                 ON CONFLICT (user_id, permission_id, scope_type, scope_id) DO UPDATE SET is_deny = EXCLUDED.is_deny",
+                t.user_permissions, t.permissions
+            ),
+        };
         self.db
             .exec(
-                "INSERT INTO user_permissions (user_id, permission_id, is_deny, scope_type, scope_id) \
-                 SELECT $1, id, $2, $3, $4 FROM permissions WHERE code = $5 \
-                 ON CONFLICT (user_id, permission_id, scope_type, scope_id) DO UPDATE SET is_deny = $2",
+                &sql,
                 syathir_orm::params![
                     user_id,
                     is_deny,
@@ -619,15 +1093,26 @@ impl DatabaseRbacStore {
         scope_type: &str,
         scope_id: &str,
     ) -> syathir_core::Result<()> {
+        self.tables.validate()?;
+        let t = &self.tables;
+        let backend = self.db.backend();
+        let p1 = syathir_orm::sql_placeholder(backend, 1);
+        let p2 = syathir_orm::sql_placeholder(backend, 2);
+        let p3 = syathir_orm::sql_placeholder(backend, 3);
+        let p4 = syathir_orm::sql_placeholder(backend, 4);
+        let sql = format!(
+            "DELETE FROM {} WHERE user_id = {p1} AND scope_type = {p2} AND scope_id = {p3} \
+             AND permission_id IN (SELECT id FROM {} WHERE code = {p4})",
+            t.user_permissions, t.permissions
+        );
         self.db
             .exec(
-                "DELETE FROM user_permissions WHERE user_id = $1 AND scope_type = $3 AND scope_id = $4 \
-                 AND permission_id IN (SELECT id FROM permissions WHERE code = $2)",
+                &sql,
                 syathir_orm::params![
                     user_id,
-                    perm_code.to_string(),
                     scope_type.to_string(),
-                    scope_id.to_string()
+                    scope_id.to_string(),
+                    perm_code.to_string()
                 ],
             )
             .await
@@ -641,27 +1126,40 @@ impl DatabaseRbacStore {
         user_id: i64,
         scope: Option<(&str, &str)>,
     ) -> syathir_core::Result<EffectivePermissions> {
+        self.tables.validate()?;
+        let t = &self.tables;
         let cache_key = (
             user_id,
             scope.map(|(st, si)| (st.to_string(), si.to_string())),
         );
+        let version_stamp = self.current_version_stamp(user_id).await;
         if !self.cache_ttl.is_zero() {
             let guard = self.cache.read().await;
             if let Some(entry) = guard.get(&cache_key) {
-                if std::time::Instant::now() < entry.expires_at {
+                if std::time::Instant::now() < entry.expires_at
+                    && entry.version_stamp == version_stamp
+                {
                     return Ok(entry.value.clone());
                 }
             }
         }
 
         let (st, si) = scope.unwrap_or(("", ""));
+        let backend = self.db.backend();
+        let p1 = syathir_orm::sql_placeholder(backend, 1);
+        let p2 = syathir_orm::sql_placeholder(backend, 2);
+        let p3 = syathir_orm::sql_placeholder(backend, 3);
+        let role_sql = format!(
+            "SELECT DISTINCT r.code FROM {} ur \
+             JOIN {} r ON r.id = ur.role_id \
+             WHERE ur.user_id = {p1} \
+             AND ((ur.scope_type = '' AND ur.scope_id = '') OR (ur.scope_type = {p2} AND ur.scope_id = {p3}))",
+            t.user_roles, t.roles
+        );
         let role_rows = self
             .db
             .query_all(
-                "SELECT DISTINCT r.code FROM user_roles ur \
-                 JOIN roles r ON r.id = ur.role_id \
-                 WHERE ur.user_id = $1 \
-                 AND ((ur.scope_type = '' AND ur.scope_id = '') OR (ur.scope_type = $2 AND ur.scope_id = $3))",
+                &role_sql,
                 syathir_orm::params![user_id, st.to_string(), si.to_string()],
             )
             .await
@@ -676,14 +1174,18 @@ impl DatabaseRbacStore {
             }
         }
 
+        let rp_sql = format!(
+            "SELECT DISTINCT p.code FROM {} ur \
+             JOIN {} rp ON rp.role_id = ur.role_id \
+             JOIN {} p ON p.id = rp.permission_id \
+             WHERE ur.user_id = {p1} \
+             AND ((ur.scope_type = '' AND ur.scope_id = '') OR (ur.scope_type = {p2} AND ur.scope_id = {p3}))",
+            t.user_roles, t.role_permissions, t.permissions
+        );
         let rp_rows = self
             .db
             .query_all(
-                "SELECT DISTINCT p.code FROM user_roles ur \
-                 JOIN role_permissions rp ON rp.role_id = ur.role_id \
-                 JOIN permissions p ON p.id = rp.permission_id \
-                 WHERE ur.user_id = $1 \
-                 AND ((ur.scope_type = '' AND ur.scope_id = '') OR (ur.scope_type = $2 AND ur.scope_id = $3))",
+                &rp_sql,
                 syathir_orm::params![user_id, st.to_string(), si.to_string()],
             )
             .await
@@ -691,13 +1193,32 @@ impl DatabaseRbacStore {
 
         let mut perms: Vec<String> = rp_rows.iter().filter_map(|r| r.str("code")).collect();
 
+        if let Ok(Some(primary_code)) = self.role_code_by_user_id(user_id).await {
+            if !primary_code.is_empty() {
+                if !roles.contains(&primary_code) {
+                    roles.push(primary_code.clone());
+                }
+                if let Ok(role_perms) = self.load_role_permissions(&primary_code).await {
+                    for p in role_perms {
+                        if !perms.contains(&p) {
+                            perms.push(p);
+                        }
+                    }
+                }
+            }
+        }
+
+        let up_sql = format!(
+            "SELECT p.code, up.is_deny FROM {} up \
+             JOIN {} p ON p.id = up.permission_id \
+             WHERE up.user_id = {p1} \
+             AND ((up.scope_type = '' AND up.scope_id = '') OR (up.scope_type = {p2} AND up.scope_id = {p3}))",
+            t.user_permissions, t.permissions
+        );
         let up_rows = self
             .db
             .query_all(
-                "SELECT p.code, up.is_deny FROM user_permissions up \
-                 JOIN permissions p ON p.id = up.permission_id \
-                 WHERE up.user_id = $1 \
-                 AND ((up.scope_type = '' AND up.scope_id = '') OR (up.scope_type = $2 AND up.scope_id = $3))",
+                &up_sql,
                 syathir_orm::params![user_id, st.to_string(), si.to_string()],
             )
             .await
@@ -705,7 +1226,7 @@ impl DatabaseRbacStore {
 
         for row in up_rows {
             if let Some(code) = row.str("code") {
-                let deny = row.bool("is_deny").unwrap_or(false);
+                let deny = row_bool_flag(&row, "is_deny");
                 if deny {
                     perms.push(format!("!{code}"));
                 } else if !perms.contains(&code) {
@@ -719,27 +1240,80 @@ impl DatabaseRbacStore {
             permissions: perms,
         };
         if !self.cache_ttl.is_zero() {
-            self.cache.write().await.insert(
+            let mut cache = self.cache.write().await;
+            if cache.len() >= 10_000 {
+                let now = std::time::Instant::now();
+                cache.retain(|_, v| v.expires_at > now);
+                if cache.len() >= 10_000 {
+                    cache.clear();
+                }
+            }
+            cache.insert(
                 cache_key,
                 CachedEffective {
                     value: result.clone(),
                     expires_at: std::time::Instant::now() + self.cache_ttl,
+                    version_stamp,
                 },
             );
         }
         Ok(result)
     }
 
-    pub async fn seed_permissions(&self, defs: &[(&str, &str, &str)]) -> syathir_core::Result<()> {
-        for (code, module, description) in defs {
-            let _ = self
-                .db
-                .exec(
-                    "INSERT INTO permissions (code, module, description) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING",
-                    syathir_orm::params![(*code).to_string(), (*module).to_string(), (*description).to_string()],
-                )
-                .await;
+    pub async fn effective_for_scopes(
+        &self,
+        user_id: i64,
+        scopes: &[(&str, &str)],
+    ) -> syathir_core::Result<EffectivePermissions> {
+        if scopes.is_empty() {
+            return self.effective_user_permissions(user_id, None).await;
         }
+        let mut combined = EffectivePermissions::default();
+        for &(k, v) in scopes {
+            let eff = self.effective_user_permissions(user_id, Some((k, v))).await?;
+            for r in eff.roles {
+                if !combined.roles.contains(&r) {
+                    combined.roles.push(r);
+                }
+            }
+            for p in eff.permissions {
+                if !combined.permissions.contains(&p) {
+                    combined.permissions.push(p);
+                }
+            }
+        }
+        Ok(combined)
+    }
+
+    pub async fn seed_permissions(&self, defs: &[(&str, &str, &str)]) -> syathir_core::Result<()> {
+        self.tables.validate()?;
+        let perms_tbl = &self.tables.permissions;
+        let backend = self.db.backend();
+        let p1 = syathir_orm::sql_placeholder(backend, 1);
+        let p2 = syathir_orm::sql_placeholder(backend, 2);
+        let p3 = syathir_orm::sql_placeholder(backend, 3);
+        let sql = match backend {
+            syathir_orm::Backend::MySql => format!(
+                "INSERT IGNORE INTO {perms_tbl} (code, module, description) VALUES ({p1}, {p2}, {p3})"
+            ),
+            _ => format!(
+                "INSERT INTO {perms_tbl} (code, module, description) VALUES ({p1}, {p2}, {p3}) ON CONFLICT (code) DO NOTHING"
+            ),
+        };
+        for (code, module, description) in defs {
+            self.db
+                .exec(
+                    &sql,
+                    syathir_orm::params![
+                        (*code).to_string(),
+                        (*module).to_string(),
+                        (*description).to_string()
+                    ],
+                )
+                .await
+                .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        }
+        self.invalidate_all().await;
         Ok(())
     }
 }
@@ -841,21 +1415,34 @@ mod tests {
         assert!(!policy.allows_multi(&["SALES", "CASHIER"], &perms, "sales:delete"));
         assert!(!policy.allows("DIRECTOR", &perms, "sales:delete"));
 
-        let rule = AbacRule::for_permission("sales:approve")
-            .max_amount(50_000_000.0)
-            .allow_departments(["sales", "finance"]);
-        let ok_ctx = AbacContext {
-            user_id: Some(7),
-            department: Some("sales".into()),
-            amount: Some(10_000_000.0),
-            resource_owner_id: Some(9),
+        let rule = AbacRule::for_permission("orders:approve")
+            .with_max_numeric("threshold", 50_000_000.0)
+            .with_allowed_values("group", ["ops", "finance"]);
+        let ok_ctx = AbacContext::new()
+            .with_user_id(7)
+            .with_owner_id(9)
+            .with_str_attr("group", "ops")
+            .with_num_attr("threshold", 10_000_000.0);
+        let too_high_ctx = ok_ctx.clone().with_num_attr("threshold", 90_000_000.0);
+        assert!(policy.allows_abac(&["MANAGER"], &["orders:approve"], "orders:approve", std::slice::from_ref(&rule), &ok_ctx));
+        assert!(!policy.allows_abac(&["MANAGER"], &["orders:approve"], "orders:approve", &[rule], &too_high_ctx));
+    }
+
+    #[test]
+    fn test_custom_casl_mapping_config() {
+        let policy = RbacPolicy::default();
+        let cfg = CaslMappingConfig {
+            read_prefixes: vec!["nav:".to_string()],
+            read_action: "view".to_string(),
+            write_suffix: "manage".to_string(),
+            write_actions: vec!["add".to_string(), "modify".to_string()],
+            super_action: "admin".to_string(),
+            super_subject: "everything".to_string(),
         };
-        let too_high_ctx = AbacContext {
-            amount: Some(90_000_000.0),
-            ..ok_ctx.clone()
-        };
-        assert!(policy.allows_abac(&["MANAGER"], &["sales:approve"], "sales:approve", std::slice::from_ref(&rule), &ok_ctx));
-        assert!(!policy.allows_abac(&["MANAGER"], &["sales:approve"], "sales:approve", &[rule], &too_high_ctx));
+        let rules = policy.export_casl_rules_with("USER", &["nav:reports", "reports:manage"], &cfg);
+        assert!(rules.contains(&CaslRule { action: "view".into(), subject: "reports".into() }));
+        assert!(rules.contains(&CaslRule { action: "add".into(), subject: "reports".into() }));
+        assert!(rules.contains(&CaslRule { action: "modify".into(), subject: "reports".into() }));
     }
 
     #[cfg(feature = "database")]
@@ -902,5 +1489,30 @@ mod tests {
         let policy = RbacPolicy::default();
         assert!(!policy.allows_multi(&jkt.roles, &jkt.permissions, "sales:write"));
         assert!(policy.allows_multi(&jkt.roles, &jkt.permissions, "audit:read"));
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn test_database_rbac_custom_table_names() {
+        let db = syathir_orm::Db::memory().await.unwrap();
+        let tables = RbacTables {
+            roles: "acl_roles".to_string(),
+            permissions: "acl_perms".to_string(),
+            role_permissions: "acl_role_perms".to_string(),
+            user_roles: "acl_user_roles".to_string(),
+            user_permissions: "acl_user_perms".to_string(),
+            users: "accounts".to_string(),
+            users_id_col: "id".to_string(),
+            users_role_id_col: "primary_role_id".to_string(),
+        };
+        let store = DatabaseRbacStore::from_db(&db).with_tables(tables);
+        store.ensure_tables().await.unwrap();
+        let rid = store.upsert_role("EDITOR", "Editor", None, false).await.unwrap();
+        store.seed_permissions(&[("posts:read", "posts", "Read posts")]).await.unwrap();
+        store.set_role_permissions(rid, &["posts:read".into()]).await.unwrap();
+        store.assign_role(7, "EDITOR").await.unwrap();
+        let eff = store.effective_user_permissions(7, None).await.unwrap();
+        assert!(eff.roles.contains(&"EDITOR".to_string()));
+        assert!(eff.permissions.contains(&"posts:read".to_string()));
     }
 }

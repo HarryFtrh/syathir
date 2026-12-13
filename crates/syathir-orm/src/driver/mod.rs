@@ -1,7 +1,12 @@
+#![cfg_attr(
+    not(any(feature = "sqlite", feature = "postgres", feature = "mysql")),
+    allow(unused_variables)
+)]
 use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 use sqlx::{Column, Row as SqlxRow};
 use tokio::sync::Mutex;
 
@@ -52,6 +57,27 @@ pub enum Value {
     DateTime(Option<chrono::DateTime<chrono::Utc>>),
     NaiveDate(Option<chrono::NaiveDate>),
     NaiveDateTime(Option<chrono::NaiveDateTime>),
+}
+
+impl Value {
+    pub fn is_null(&self) -> bool {
+        matches!(
+            self,
+            Self::Bool(None)
+                | Self::TinyInt(None)
+                | Self::SmallInt(None)
+                | Self::Int(None)
+                | Self::BigInt(None)
+                | Self::Float(None)
+                | Self::Double(None)
+                | Self::String(None)
+                | Self::Bytes(None)
+                | Self::Json(None)
+                | Self::DateTime(None)
+                | Self::NaiveDate(None)
+                | Self::NaiveDateTime(None)
+        )
+    }
 }
 
 macro_rules! impl_value_from {
@@ -166,6 +192,10 @@ impl ExecResult {
     }
 }
 
+#[cfg_attr(
+    not(any(feature = "sqlite", feature = "postgres", feature = "mysql")),
+    allow(dead_code)
+)]
 enum RowInner {
     #[cfg(feature = "sqlite")]
     Sqlite(sqlx::sqlite::SqliteRow),
@@ -173,6 +203,8 @@ enum RowInner {
     Postgres(sqlx::postgres::PgRow),
     #[cfg(feature = "mysql")]
     MySql(sqlx::mysql::MySqlRow),
+    #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
+    Unsupported,
 }
 
 pub struct QueryResult {
@@ -227,38 +259,6 @@ pub trait TryGetable: Sized {
 
 pub trait FromQueryResult: Sized {
     fn from_query_result(res: &QueryResult, pre: &str) -> std::result::Result<Self, DbErr>;
-
-    fn find_by_statement(stmt: Statement) -> StatementFinder<Self> {
-        StatementFinder {
-            stmt,
-            _marker: std::marker::PhantomData,
-        }
-    }
-}
-
-pub struct StatementFinder<T> {
-    stmt: Statement,
-    _marker: std::marker::PhantomData<T>,
-}
-
-impl<T: FromQueryResult> StatementFinder<T> {
-    pub async fn all<C: ConnectionTrait>(self, conn: &C) -> std::result::Result<Vec<T>, DbErr> {
-        let rows = conn.query_all(self.stmt).await?;
-        rows.iter()
-            .map(|r| T::from_query_result(r, ""))
-            .collect()
-    }
-
-    pub async fn one<C: ConnectionTrait>(
-        self,
-        conn: &C,
-    ) -> std::result::Result<Option<T>, DbErr> {
-        let row = conn.query_one(self.stmt).await?;
-        match row {
-            Some(r) => T::from_query_result(&r, "").map(Some),
-            None => Ok(None),
-        }
-    }
 }
 
 macro_rules! impl_try_get_direct {

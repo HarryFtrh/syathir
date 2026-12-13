@@ -1,17 +1,12 @@
 use anyhow::{bail, Context, Result};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-
-pub const KIRI_LINUX_SOCKET: &str = "/run/kiri/docker.sock";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerRuntime {
-
     Kiri,
-
     Docker,
-
     Podman,
 }
 
@@ -67,7 +62,7 @@ pub fn detect_container_runtime() -> Option<ContainerRuntime> {
         }
     }
 
-    if command_exists("kiri") || Path::new(KIRI_LINUX_SOCKET).exists() || kiri_user_socket().is_some() {
+    if command_exists("kiri") {
         return Some(ContainerRuntime::Kiri);
     }
     if command_exists("docker") {
@@ -77,12 +72,6 @@ pub fn detect_container_runtime() -> Option<ContainerRuntime> {
         return Some(ContainerRuntime::Podman);
     }
     None
-}
-
-fn kiri_user_socket() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    let candidate = PathBuf::from(home).join(".kiri").join("docker.sock");
-    candidate.exists().then_some(candidate)
 }
 
 fn resolve_compose_file(root: &Path) -> Option<&'static str> {
@@ -97,28 +86,14 @@ fn resolve_compose_file(root: &Path) -> Option<&'static str> {
 }
 
 pub fn print_kiri_status(root: &Path) -> Result<()> {
-    println!("\x1b[1;36m=== Syathir Container Runtime Status (Kiri-First) ===\x1b[0m");
+    println!("\x1b[1;36m=== Syathir Container Runtime Status ===\x1b[0m");
     match detect_container_runtime() {
         Some(rt) => println!("  Active Runtime : \x1b[1;32m{}\x1b[0m", rt.as_str()),
         None => {
             println!("  Active Runtime : \x1b[1;33mnone detected\x1b[0m");
-            println!("  Install Kiri   : bash scripts/install-kiri.sh  (or https://github.com/libracoder/kiri)");
             return Ok(());
         }
     }
-
-    let linux_sock = Path::new(KIRI_LINUX_SOCKET).exists();
-    let user_sock = kiri_user_socket();
-    println!(
-        "  Kiri Socket    : {}",
-        if linux_sock {
-            format!("{KIRI_LINUX_SOCKET} (online)")
-        } else if let Some(ref p) = user_sock {
-            format!("{} (online)", p.display())
-        } else {
-            "not active (start with: sudo kiri host-access $USER)".to_string()
-        }
-    );
 
     if let Some(cf) = resolve_compose_file(root) {
         println!("  Compose File   : {cf}");
@@ -134,7 +109,7 @@ pub fn print_kiri_status(root: &Path) -> Result<()> {
 pub fn run_compose_command(root: &Path, compose_file: Option<&str>, subargs: &[&str]) -> Result<()> {
     let rt = detect_container_runtime().ok_or_else(|| {
         anyhow::anyhow!(
-            "No container runtime (`kiri`, `docker`, or `podman`) found on PATH. Install Kiri via `bash scripts/install-kiri.sh` or from https://github.com/libracoder/kiri"
+            "No container runtime (`kiri`, `docker`, or `podman`) found on PATH."
         )
     })?;
 
@@ -158,7 +133,7 @@ pub fn run_compose_command(root: &Path, compose_file: Option<&str>, subargs: &[&
 
 pub fn run_kiri_share(root: &Path, port: u16, name: Option<&str>) -> Result<()> {
     if !command_exists("kiri") {
-        bail!("`kiri` CLI is required for HTTPS port sharing. Install Kiri from https://github.com/libracoder/kiri");
+        bail!("`kiri` CLI is required on PATH for HTTPS port sharing.");
     }
     let port_str = port.to_string();
     let mut args = vec!["share", port_str.as_str()];
@@ -180,7 +155,7 @@ pub fn run_kiri_share(root: &Path, port: u16, name: Option<&str>) -> Result<()> 
 
 pub fn run_kiri_k8s(root: &Path, action: &str) -> Result<()> {
     if !command_exists("kiri") {
-        bail!("`kiri` CLI is required for `kiri k8s`. Install Kiri from https://github.com/libracoder/kiri");
+        bail!("`kiri` CLI is required on PATH for `kiri k8s`.");
     }
     let args: Vec<&str> = match action {
         "start" => vec!["k8s", "start", "--use"],
@@ -198,6 +173,20 @@ pub fn run_kiri_k8s(root: &Path, action: &str) -> Result<()> {
         bail!("`kiri k8s` exited with status {status}");
     }
     Ok(())
+}
+
+fn resolve_app_port() -> u16 {
+    std::env::var("APP_PORT")
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(8000)
+}
+
+fn resolve_healthcheck_path() -> String {
+    std::env::var("DOCKER_HEALTHCHECK_PATH")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/readyz".to_string())
 }
 
 pub(crate) fn generate_secret_hex(num_bytes: usize) -> Result<String> {
@@ -294,11 +283,42 @@ pub fn init_docker(
     if dockerfile_path.exists() && !force {
         println!("\x1b[33m! Dockerfile already exists. Use --force to overwrite.\x1b[0m");
     } else {
+        let rust_builder_image = std::env::var("RUST_BUILDER_IMAGE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "lukemathwalker/cargo-chef:latest-rust-1.85-alpine".to_string());
+        let alpine_runtime_image = std::env::var("ALPINE_RUNTIME_IMAGE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "alpine:3.20".to_string());
+
+        let app_port = resolve_app_port();
+        let health_path = resolve_healthcheck_path();
+
+        let has_frontend = root.join("package.json").exists();
+        let node_stage = if has_frontend {
+            r#"
+FROM node:22-alpine AS assets
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+"#
+        } else {
+            ""
+        };
+        let copy_assets = if has_frontend {
+            "\nCOPY --from=assets --chown=syathir:syathir /app/public /app/public"
+        } else {
+            ""
+        };
+
         let dockerfile_content = format!(
             r#"# syntax=docker/dockerfile:1.4
 # Multi-stage ultra-fast Rust build using cargo-chef dependency caching
-
-FROM lukemathwalker/cargo-chef:latest-rust-1.85-alpine AS chef
+{node_stage}
+FROM {rust_builder_image} AS chef
 WORKDIR /app
 RUN apk add --no-cache musl-dev gcc make openssl-dev pkgconfig
 
@@ -309,41 +329,41 @@ RUN cargo chef prepare --recipe-path recipe.json
 FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
 # Build and cache dependencies layer
-RUN cargo chef cook --release --recipe-path recipe.json
+RUN cargo chef cook --release --locked --recipe-path recipe.json
 
 # Copy source and compile application binary
 COPY . .
-RUN mkdir -p /app/database && cargo build --release --bin {}
+RUN mkdir -p /app/database /app/views /app/public && cargo build --release --locked --bin {clean_app}
 
 # Minimal, secure production runtime
-FROM alpine:3.20 AS runtime
+FROM {alpine_runtime_image} AS runtime
 WORKDIR /app
 
 RUN apk add --no-cache ca-certificates tzdata curl libgcc \
     && addgroup -g 10001 -S syathir \
     && adduser -u 10001 -S syathir -G syathir \
-    && mkdir -p /app/storage/uploads /app/database \
+    && mkdir -p /app/storage/uploads /app/database /app/public /app/views \
     && chown -R syathir:syathir /app
 
-COPY --from=builder --chown=syathir:syathir /app/target/release/{} /usr/local/bin/app
+COPY --from=builder --chown=syathir:syathir /app/target/release/{clean_app} /usr/local/bin/app
 COPY --from=builder --chown=syathir:syathir /app/database /app/database
+COPY --from=builder --chown=syathir:syathir /app/views /app/views{copy_assets}
 
 USER syathir:syathir
 
 ENV APP_ENV=production \
-    APP_PORT=8000 \
+    APP_PORT={app_port} \
     STORAGE_DISK=local \
     STORAGE_ROOT=/app/storage/uploads \
     RUST_LOG=info
 
-EXPOSE 8000
+EXPOSE {app_port}
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD curl -f http://127.0.0.1:8000/readyz || curl -f http://127.0.0.1:8000/healthz || exit 1
+    CMD sh -c "curl -f http://127.0.0.1:${{APP_PORT:-{app_port}}}{health_path} || exit 1"
 
 ENTRYPOINT ["/usr/local/bin/app", "serve"]
-"#,
-            clean_app, clean_app
+"#
         );
         fs::write(&dockerfile_path, dockerfile_content)
             .with_context(|| format!("Failed to write {:?}", dockerfile_path))?;
@@ -488,8 +508,48 @@ ENTRYPOINT ["/usr/local/bin/app", "serve"]
         };
         let es_vol = if with_elasticsearch { "\n  esdata:" } else { "" };
 
+        let has_queue_worker = project_supports_queue(root);
+        let worker_service = if has_queue_worker {
+            format!(
+                r#"
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: {clean_app}_worker
+    restart: unless-stopped
+    stop_grace_period: 35s
+    entrypoint: ["/usr/local/bin/app", "work", "--concurrency", "4", "--drain-timeout", "30"]
+    environment:
+      APP_ENV: production
+      APP_KEY: ${{APP_KEY:?Set APP_KEY in .env}}
+      STORAGE_DISK: local
+      STORAGE_ROOT: /app/storage/uploads
+      DATABASE_URL: postgres://${{POSTGRES_USER:-postgres}}:${{POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@postgres:5432/${{POSTGRES_DB:-{clean_app}}}
+      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}{es_env}
+      RUST_LOG: info
+    volumes:
+      - uploads:/app/storage/uploads
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy{ch_depends}{es_depends}
+"#
+            )
+        } else {
+            String::new()
+        };
+
+        let app_port = resolve_app_port();
+        let health_path = resolve_healthcheck_path();
+        let default_rate_max = syathir_core::DEFAULT_RATE_LIMIT_MAX;
+        let default_rate_window = syathir_core::DEFAULT_RATE_LIMIT_WINDOW_SECS;
+
         let compose_content = format!(
-            r#"# Compatible with Kiri (`kiri compose up -d` -> https://{clean_app}_web.kiri.local) & Docker Compose
+            r#"# Docker Compose stack (also compatible with Kiri / Podman Compose)
 # Requires POSTGRES_PASSWORD and REDIS_PASSWORD in .env (auto-generated by `syathir docker`).
 services:
   migrator:
@@ -501,6 +561,7 @@ services:
     entrypoint: ["/usr/local/bin/app", "migrate", "--seed"]
     environment:
       APP_ENV: production
+      APP_KEY: ${{APP_KEY:?Set APP_KEY in .env}}
       DATABASE_URL: postgres://${{POSTGRES_USER:-postgres}}:${{POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@postgres:5432/${{POSTGRES_DB:-{clean_app}}}
       RUST_LOG: info
     depends_on:
@@ -513,16 +574,18 @@ services:
       dockerfile: Dockerfile
     container_name: {clean_app}_web
     restart: unless-stopped
+    stop_grace_period: 35s
     ports:
-      - "8000:8000"
+      - "{app_port}:{app_port}"
     environment:
       APP_ENV: production
-      APP_PORT: 8000
-      RATE_LIMIT_MAX: ${{RATE_LIMIT_MAX:-300}}
-      RATE_LIMIT_WINDOW_SECS: ${{RATE_LIMIT_WINDOW_SECS:-60}}
+      APP_PORT: {app_port}
+      APP_KEY: ${{APP_KEY:?Set APP_KEY in .env}}
+      RATE_LIMIT_MAX: ${{RATE_LIMIT_MAX:-{default_rate_max}}}
+      RATE_LIMIT_WINDOW_SECS: ${{RATE_LIMIT_WINDOW_SECS:-{default_rate_window}}}
       STORAGE_DISK: local
       STORAGE_ROOT: /app/storage/uploads
-      CORS_ALLOWED_ORIGINS: https://{clean_app}_web.kiri.local,https://*.kiri.local,http://localhost:8000
+      CORS_ALLOWED_ORIGINS: ${{CORS_ALLOWED_ORIGINS:-http://localhost:{app_port},http://127.0.0.1:{app_port}}}
       DATABASE_URL: postgres://${{POSTGRES_USER:-postgres}}:${{POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@postgres:5432/${{POSTGRES_DB:-{clean_app}}}{replica_env}
       REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}{es_env}
       RUST_LOG: info
@@ -535,31 +598,13 @@ services:
         condition: service_healthy{replica_depends}
       redis:
         condition: service_healthy{ch_depends}{es_depends}
-
-  worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: {clean_app}_worker
-    restart: unless-stopped
-    entrypoint: ["/usr/local/bin/app", "work", "--concurrency", "4", "--drain-timeout", "30"]
-    environment:
-      APP_ENV: production
-      STORAGE_DISK: local
-      STORAGE_ROOT: /app/storage/uploads
-      DATABASE_URL: postgres://${{POSTGRES_USER:-postgres}}:${{POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@postgres:5432/${{POSTGRES_DB:-{clean_app}}}
-      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}{es_env}
-      RUST_LOG: info
-    volumes:
-      - uploads:/app/storage/uploads
-    depends_on:
-      migrator:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy{ch_depends}{es_depends}
-
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:{app_port}{health_path} || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+{worker_service}
   postgres:
     image: postgres:16-alpine
     container_name: {clean_app}_db
@@ -654,6 +699,7 @@ WorkingDirectory=/var/www/{clean_app}
 ExecStart=/var/www/{clean_app}/target/release/{clean_app}
 Restart=always
 RestartSec=5s
+TimeoutStopSec=35s
 LimitNOFILE=65535
 EnvironmentFile=-/var/www/{clean_app}/.env
 Environment=APP_ENV=production
@@ -666,9 +712,10 @@ WantedBy=multi-user.target
     fs::write(&web_service_path, web_unit)?;
     println!("\x1b[1;32m✓ Created systemd service: {:?}\x1b[0m", web_service_path);
 
-    let worker_service_path = deploy_dir.join(format!("{clean_app}-worker.service"));
-    let worker_unit = format!(
-        r#"[Unit]
+    if project_supports_queue(root) {
+        let worker_service_path = deploy_dir.join(format!("{clean_app}-worker.service"));
+        let worker_unit = format!(
+            r#"[Unit]
 Description=Syathir Queue Worker ({clean_app})
 After=network.target postgresql.service redis.service
 Wants=postgresql.service redis.service
@@ -678,9 +725,10 @@ Type=simple
 User={user}
 Group={user}
 WorkingDirectory=/var/www/{clean_app}
-ExecStart=/var/www/{clean_app}/target/release/{clean_app} work --concurrency 4
+ExecStart=/var/www/{clean_app}/target/release/{clean_app} work --concurrency 4 --drain-timeout 30
 Restart=always
 RestartSec=5s
+TimeoutStopSec=35s
 LimitNOFILE=65535
 EnvironmentFile=-/var/www/{clean_app}/.env
 Environment=APP_ENV=production
@@ -688,11 +736,35 @@ Environment=APP_ENV=production
 [Install]
 WantedBy=multi-user.target
 "#
-    );
-    fs::write(&worker_service_path, worker_unit)?;
-    println!("\x1b[1;32m✓ Created systemd worker service: {:?}\x1b[0m", worker_service_path);
+        );
+        fs::write(&worker_service_path, worker_unit)?;
+        println!("\x1b[1;32m✓ Created systemd worker service: {:?}\x1b[0m", worker_service_path);
+    }
 
     Ok(())
+}
+
+fn project_supports_queue(root: &Path) -> bool {
+    let Ok(toml) = fs::read_to_string(root.join("Cargo.toml")) else {
+        return true;
+    };
+    let Some(dep_line) = toml
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.starts_with('#') && (l.starts_with("syathir =") || l.starts_with("syathir=")))
+    else {
+        return true;
+    };
+    if !dep_line.contains("default-features = false") && !dep_line.contains("default-features=false") {
+        return true;
+    }
+    dep_line.contains("\"queue\"")
+        || dep_line.contains("\"database-queue\"")
+        || dep_line.contains("\"redis-queue\"")
+        || dep_line.contains("\"api-slim\"")
+        || dep_line.contains("\"api-full\"")
+        || dep_line.contains("\"fullstack\"")
+        || dep_line.contains("\"full\"")
 }
 
 #[cfg(test)]
@@ -711,20 +783,23 @@ mod tests {
 
         let dockerfile = fs::read_to_string(dir.path().join("Dockerfile")).unwrap();
         assert!(dockerfile.contains("lukemathwalker/cargo-chef"));
-        assert!(dockerfile.contains("my_app"));
+        assert!(dockerfile.contains("cargo build --release --locked --bin my_app"));
         assert!(dockerfile.contains("STORAGE_ROOT=/app/storage/uploads"));
         assert!(dockerfile.contains("/app/database"));
 
         let compose = fs::read_to_string(dir.path().join("compose.yml")).unwrap();
         assert!(compose.contains("postgres:16-alpine"));
         assert!(compose.contains("redis:7-alpine"));
-        assert!(compose.contains(".kiri.local"));
+        assert!(!compose.contains("kiri.local"));
+        assert!(compose.contains("http://localhost:8000"));
         assert!(!compose.contains("postgres:postgres"));
         assert!(compose.contains("POSTGRES_PASSWORD:?"));
         assert!(compose.contains("--requirepass"));
         assert!(compose.contains("migrator:"));
         assert!(compose.contains("\"migrate\", \"--seed\""));
         assert!(compose.contains("RATE_LIMIT_MAX"));
+        assert!(dockerfile.contains("/readyz || exit 1"));
+        assert!(compose.contains("stop_grace_period: 35s"));
         assert!(compose.contains("uploads:/app/storage/uploads"));
 
         let env_file = fs::read_to_string(dir.path().join(".env")).unwrap();

@@ -9,6 +9,7 @@ use crate::db::{Backend, Db};
 
 pub struct Migrator {
     dirs: Vec<PathBuf>,
+    table_name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -31,13 +32,24 @@ impl Migrator {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dirs: vec![dir.into()],
+            table_name: "syathir_migrations".to_string(),
         }
     }
 
     pub fn with_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Self {
         Self {
             dirs: dirs.into_iter().collect(),
+            table_name: "syathir_migrations".to_string(),
         }
+    }
+
+    pub fn with_table(mut self, table: impl Into<String>) -> Self {
+        self.table_name = table.into();
+        self
+    }
+
+    fn validated_table(&self) -> Result<String> {
+        Ok(crate::validate_sql_ident(&self.table_name)?.to_string())
     }
 
     pub fn add_dir(&mut self, dir: impl Into<PathBuf>) -> &mut Self {
@@ -97,42 +109,44 @@ impl Migrator {
     }
 
     async fn ensure_table(&self, db: &Db) -> Result<()> {
+        let table = self.validated_table()?;
         let sql = match db.backend() {
-            Backend::Postgres => {
-                r#"CREATE TABLE IF NOT EXISTS syathir_migrations (
+            Backend::Postgres => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
                     id SERIAL PRIMARY KEY,
                     migration VARCHAR(255) NOT NULL UNIQUE,
                     batch INTEGER NOT NULL,
                     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                )"#
-            }
-            Backend::MySql => {
-                r#"CREATE TABLE IF NOT EXISTS syathir_migrations (
+                )"
+            ),
+            Backend::MySql => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
                     id INT AUTO_INCREMENT PRIMARY KEY,
                     migration VARCHAR(255) NOT NULL UNIQUE,
                     batch INT NOT NULL,
                     applied_at DATETIME NOT NULL
-                )"#
-            }
-            Backend::Sqlite => {
-                r#"CREATE TABLE IF NOT EXISTS syathir_migrations (
+                )"
+            ),
+            Backend::Sqlite => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     migration TEXT NOT NULL UNIQUE,
                     batch INTEGER NOT NULL,
                     applied_at TEXT NOT NULL
-                )"#
-            }
+                )"
+            ),
         };
-        exec(db, sql).await
+        exec(db, &sql).await
     }
 
     async fn applied(&self, db: &Db) -> Result<Vec<(String, i32)>> {
         self.ensure_table(db).await?;
+        let table = self.validated_table()?;
         let rows = db
             .conn
             .query_all(Statement::from_string(
                 db.conn.get_database_backend(),
-                "SELECT migration, batch FROM syathir_migrations ORDER BY id ASC".to_string(),
+                format!("SELECT migration, batch FROM {table} ORDER BY id ASC"),
             ))
             .await
             .map_err(db_err)?;
@@ -170,9 +184,9 @@ impl Migrator {
 
     pub async fn up(&self, db: &Db) -> Result<Vec<String>> {
         let lock_key = migrator_lock_key(&self.dirs);
-        let lock_conn = acquire_pg_migration_lock(db, lock_key).await?;
+        let lock = acquire_migration_lock(db, lock_key).await?;
         let res = self.up_unlocked(db).await;
-        release_pg_migration_lock(lock_conn, lock_key).await;
+        release_migration_lock(lock, lock_key).await;
         res
     }
 
@@ -198,7 +212,8 @@ impl Migrator {
                 )));
             }
             tracing::info!("Migrating: {}", file.name);
-            exec_migration_up(db, &file.name, &file.up, batch).await?;
+            let table = self.validated_table()?;
+            exec_migration_up(db, &table, &file.name, &file.up, batch).await?;
             ran.push(file.name);
         }
         Ok(ran)
@@ -206,9 +221,9 @@ impl Migrator {
 
     pub async fn down(&self, db: &Db, steps: u32) -> Result<Vec<String>> {
         let lock_key = migrator_lock_key(&self.dirs);
-        let lock_conn = acquire_pg_migration_lock(db, lock_key).await?;
+        let lock = acquire_migration_lock(db, lock_key).await?;
         let res = self.down_unlocked(db, steps).await;
-        release_pg_migration_lock(lock_conn, lock_key).await;
+        release_migration_lock(lock, lock_key).await;
         res
     }
 
@@ -249,7 +264,8 @@ impl Migrator {
                 )));
             }
             tracing::info!("Rolling back: {name}");
-            exec_migration_down(db, &name, &file.down).await?;
+            let table = self.validated_table()?;
+            exec_migration_down(db, &table, &name, &file.down).await?;
             rolled.push(name);
         }
         Ok(rolled)
@@ -259,56 +275,79 @@ impl Migrator {
 fn migrator_lock_key(dirs: &[PathBuf]) -> i64 {
     let mut key = String::from("syathir_migrate:");
     if let Some(first) = dirs.first() {
-        key.push_str(&first.to_string_lossy());
+        let canonical = fs::canonicalize(first).unwrap_or_else(|_| first.clone());
+        key.push_str(&canonical.to_string_lossy());
     }
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in key.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash as i64
+    crate::fnv1a_i64(&key)
 }
 
-#[cfg(feature = "postgres")]
-async fn acquire_pg_migration_lock(
-    db: &Db,
-    key: i64,
-) -> Result<Option<sqlx::pool::PoolConnection<sqlx::Postgres>>> {
-    let Some(pool) = db.conn.as_pg_pool() else {
-        return Ok(None);
-    };
-    let mut conn = pool.acquire().await.map_err(db_err)?;
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(key)
-        .execute(&mut *conn)
-        .await
-        .map_err(db_err)?;
-    Ok(Some(conn))
+enum MigrationLock {
+    #[cfg(feature = "postgres")]
+    Postgres(sqlx::pool::PoolConnection<sqlx::Postgres>),
+    #[cfg(feature = "mysql")]
+    MySql(sqlx::pool::PoolConnection<sqlx::MySql>, String),
+    None,
 }
 
-#[cfg(not(feature = "postgres"))]
-async fn acquire_pg_migration_lock(_db: &Db, _key: i64) -> Result<Option<()>> {
-    Ok(None)
-}
-
-#[cfg(feature = "postgres")]
-async fn release_pg_migration_lock(
-    conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
-    key: i64,
-) {
-    if let Some(mut c) = conn {
-        if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1)")
+async fn acquire_migration_lock(db: &Db, key: i64) -> Result<MigrationLock> {
+    #[cfg(feature = "postgres")]
+    if let Some(pool) = db.conn.as_pg_pool() {
+        let mut conn = pool.acquire().await.map_err(db_err)?;
+        sqlx::query("SELECT pg_advisory_lock($1)")
             .bind(key)
-            .execute(&mut *c)
+            .execute(&mut *conn)
             .await
-        {
-            tracing::warn!(error = %err, "Failed to release PostgreSQL migration advisory lock");
-        }
+            .map_err(db_err)?;
+        return Ok(MigrationLock::Postgres(conn));
     }
+
+    #[cfg(feature = "mysql")]
+    if let Some(pool) = db.conn.as_mysql_pool() {
+        let mut conn = pool.acquire().await.map_err(db_err)?;
+        let lock_name = format!("syathir_migrate_{:016x}", key as u64);
+        let acquired: Option<i32> = sqlx::query_scalar("SELECT GET_LOCK(?, 30)")
+            .bind(&lock_name)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        if acquired != Some(1) {
+            return Err(SyathirError::Database(format!(
+                "Failed to acquire MySQL migration advisory lock `{lock_name}` within timeout"
+            )));
+        }
+        return Ok(MigrationLock::MySql(conn, lock_name));
+    }
+
+    let _ = (db, key);
+    Ok(MigrationLock::None)
 }
 
-#[cfg(not(feature = "postgres"))]
-async fn release_pg_migration_lock(_conn: Option<()>, _key: i64) {}
+async fn release_migration_lock(lock: MigrationLock, key: i64) {
+    let _ = key;
+    match lock {
+        #[cfg(feature = "postgres")]
+        MigrationLock::Postgres(mut c) => {
+            if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1)")
+                .bind(key)
+                .execute(&mut *c)
+                .await
+            {
+                tracing::warn!(error = %err, "Failed to release PostgreSQL migration advisory lock");
+            }
+        }
+        #[cfg(feature = "mysql")]
+        MigrationLock::MySql(mut c, lock_name) => {
+            if let Err(err) = sqlx::query("SELECT RELEASE_LOCK(?)")
+                .bind(&lock_name)
+                .execute(&mut *c)
+                .await
+            {
+                tracing::warn!(error = %err, lock_name = %lock_name, "Failed to release MySQL migration advisory lock");
+            }
+        }
+        MigrationLock::None => {}
+    }
+}
 
 fn split_migration(body: &str) -> (String, String) {
     let body = body.trim_start_matches('\u{feff}');
@@ -390,9 +429,40 @@ async fn exec(db: &Db, sql: &str) -> Result<()> {
     Ok(())
 }
 
-async fn exec_migration_up(db: &Db, name: &str, up_sql: &str, batch: i32) -> Result<()> {
-    let txn = db.conn.begin().await.map_err(db_err)?;
+fn has_no_transaction_directive(sql: &str) -> bool {
+    sql.lines().any(|line| {
+        let lower = line.trim().to_ascii_lowercase();
+        lower == "-- migrate:no-transaction" || lower == "-- +migrate no-transaction"
+    })
+}
+
+async fn exec_migration_up(db: &Db, table: &str, name: &str, up_sql: &str, batch: i32) -> Result<()> {
     let script = up_sql.trim();
+    if has_no_transaction_directive(script) {
+        if !script.is_empty() {
+            db.conn.execute_unprepared(script).await.map_err(db_err)?;
+        }
+        let backend = db.conn.get_database_backend();
+        let now = match backend {
+            DatabaseBackend::MySql => Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            _ => Utc::now().to_rfc3339(),
+        };
+        let stmt = match backend {
+            DatabaseBackend::Postgres => Statement::from_sql_and_values(
+                backend,
+                format!("INSERT INTO {table} (migration, batch, applied_at) VALUES ($1, $2, $3::timestamptz)"),
+                [name.into(), batch.into(), now.into()],
+            ),
+            _ => Statement::from_sql_and_values(
+                backend,
+                format!("INSERT INTO {table} (migration, batch, applied_at) VALUES (?, ?, ?)"),
+                [name.into(), batch.into(), now.into()],
+            ),
+        };
+        db.conn.execute(stmt).await.map_err(db_err)?;
+        return Ok(());
+    }
+    let txn = db.conn.begin().await.map_err(db_err)?;
     if !script.is_empty() {
         txn.execute_unprepared(script).await.map_err(db_err)?;
     }
@@ -405,12 +475,12 @@ async fn exec_migration_up(db: &Db, name: &str, up_sql: &str, batch: i32) -> Res
     let stmt = match backend {
         DatabaseBackend::Postgres => Statement::from_sql_and_values(
             backend,
-            "INSERT INTO syathir_migrations (migration, batch, applied_at) VALUES ($1, $2, $3::timestamptz)",
+            format!("INSERT INTO {table} (migration, batch, applied_at) VALUES ($1, $2, $3::timestamptz)"),
             [name.into(), batch.into(), now.into()],
         ),
         _ => Statement::from_sql_and_values(
             backend,
-            "INSERT INTO syathir_migrations (migration, batch, applied_at) VALUES (?, ?, ?)",
+            format!("INSERT INTO {table} (migration, batch, applied_at) VALUES (?, ?, ?)"),
             [name.into(), batch.into(), now.into()],
         ),
     };
@@ -419,7 +489,7 @@ async fn exec_migration_up(db: &Db, name: &str, up_sql: &str, batch: i32) -> Res
     Ok(())
 }
 
-async fn exec_migration_down(db: &Db, name: &str, down_sql: &str) -> Result<()> {
+async fn exec_migration_down(db: &Db, table: &str, name: &str, down_sql: &str) -> Result<()> {
     let txn = db.conn.begin().await.map_err(db_err)?;
     let script = down_sql.trim();
     if !script.is_empty() {
@@ -430,12 +500,12 @@ async fn exec_migration_down(db: &Db, name: &str, down_sql: &str) -> Result<()> 
     let stmt = match backend {
         DatabaseBackend::Postgres => Statement::from_sql_and_values(
             backend,
-            "DELETE FROM syathir_migrations WHERE migration = $1",
+            format!("DELETE FROM {table} WHERE migration = $1"),
             [name.into()],
         ),
         _ => Statement::from_sql_and_values(
             backend,
-            "DELETE FROM syathir_migrations WHERE migration = ?",
+            format!("DELETE FROM {table} WHERE migration = ?"),
             [name.into()],
         ),
     };
@@ -451,11 +521,24 @@ fn db_err(e: impl ToString) -> SyathirError {
 #[derive(Debug, Clone)]
 pub struct SqlSeeder {
     dir: PathBuf,
+    table_name: String,
 }
 
 impl SqlSeeder {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            table_name: "syathir_seeders".to_string(),
+        }
+    }
+
+    pub fn with_table(mut self, table: impl Into<String>) -> Self {
+        self.table_name = table.into();
+        self
+    }
+
+    fn validated_table(&self) -> Result<String> {
+        Ok(crate::validate_sql_ident(&self.table_name)?.to_string())
     }
 
     pub fn dir(&self) -> &Path {
@@ -480,27 +563,29 @@ impl SqlSeeder {
     }
 
     async fn ensure_table(&self, db: &Db) -> Result<()> {
+        let table = self.validated_table()?;
         let sql = match db.backend() {
-            Backend::Postgres => {
-                "CREATE TABLE IF NOT EXISTS syathir_seeders (seeder VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
-            }
-            Backend::MySql => {
-                "CREATE TABLE IF NOT EXISTS syathir_seeders (seeder VARCHAR(255) PRIMARY KEY, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)"
-            }
-            Backend::Sqlite => {
-                "CREATE TABLE IF NOT EXISTS syathir_seeders (seeder TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
-            }
+            Backend::Postgres => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (seeder VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
+            ),
+            Backend::MySql => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (seeder VARCHAR(255) PRIMARY KEY, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+            ),
+            Backend::Sqlite => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (seeder TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+            ),
         };
-        exec(db, sql).await
+        exec(db, &sql).await
     }
 
     pub async fn applied(&self, db: &Db) -> Result<std::collections::HashSet<String>> {
         self.ensure_table(db).await?;
+        let table = self.validated_table()?;
         let rows = db
             .conn
             .query_all(Statement::from_string(
                 db.conn.get_database_backend(),
-                "SELECT seeder FROM syathir_seeders".to_string(),
+                format!("SELECT seeder FROM {table}"),
             ))
             .await
             .map_err(db_err)?;
@@ -513,9 +598,9 @@ impl SqlSeeder {
 
     pub async fn run(&self, db: &Db, force: bool) -> Result<Vec<String>> {
         let lock_key = migrator_lock_key(&[self.dir.join("__syathir_seed__")]);
-        let lock_conn = acquire_pg_migration_lock(db, lock_key).await?;
+        let lock = acquire_migration_lock(db, lock_key).await?;
         let res = self.run_unlocked(db, force).await;
-        release_pg_migration_lock(lock_conn, lock_key).await;
+        release_migration_lock(lock, lock_key).await;
         res
     }
 
@@ -533,21 +618,22 @@ impl SqlSeeder {
             if !script.is_empty() {
                 txn.execute_unprepared(script).await.map_err(db_err)?;
             }
+            let table = self.validated_table()?;
             let backend = txn.get_database_backend();
             let (del, ins) = match backend {
                 DatabaseBackend::Postgres => (
-                    "DELETE FROM syathir_seeders WHERE seeder = $1",
-                    "INSERT INTO syathir_seeders (seeder) VALUES ($1)",
+                    format!("DELETE FROM {table} WHERE seeder = $1"),
+                    format!("INSERT INTO {table} (seeder) VALUES ($1)"),
                 ),
                 _ => (
-                    "DELETE FROM syathir_seeders WHERE seeder = ?",
-                    "INSERT INTO syathir_seeders (seeder) VALUES (?)",
+                    format!("DELETE FROM {table} WHERE seeder = ?"),
+                    format!("INSERT INTO {table} (seeder) VALUES (?)"),
                 ),
             };
-            txn.execute(Statement::from_sql_and_values(backend, del, [name.clone().into()]))
+            txn.execute(Statement::from_sql_and_values(backend, &del, [name.clone().into()]))
                 .await
                 .map_err(db_err)?;
-            txn.execute(Statement::from_sql_and_values(backend, ins, [name.clone().into()]))
+            txn.execute(Statement::from_sql_and_values(backend, &ins, [name.clone().into()]))
                 .await
                 .map_err(db_err)?;
             txn.commit().await.map_err(db_err)?;
@@ -562,16 +648,17 @@ pub fn default_seeder(app_root: impl AsRef<Path>) -> SqlSeeder {
 }
 
 pub fn env_flag(name: &str) -> bool {
-    matches!(
-        std::env::var(name).unwrap_or_default().trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
+    syathir_core::env_bool(name, false)
 }
 
 pub async fn boot_sqlite(app_root: impl AsRef<Path>) -> Result<crate::Db> {
     let root = app_root.as_ref();
     if std::env::var("DATABASE_URL").is_err() {
-        let db_file = root.join("database").join("app.sqlite");
+        let sqlite_name =
+            syathir_core::env_or("SQLITE_FILENAME", syathir_core::DEFAULT_SQLITE_FILENAME);
+        let db_file = root
+            .join(syathir_core::DEFAULT_DATABASE_DIR)
+            .join(sqlite_name);
         if let Some(parent) = db_file.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
@@ -638,9 +725,10 @@ pub fn resolve_database_url(app_root: &Path) -> Result<String> {
             return Ok(url);
         }
     }
+    let filename = syathir_core::env_or("SQLITE_FILENAME", syathir_core::DEFAULT_SQLITE_FILENAME);
     let db_path = app_root
         .join(syathir_core::DEFAULT_DATABASE_DIR)
-        .join(syathir_core::DEFAULT_SQLITE_FILENAME);
+        .join(filename);
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)?;
     }

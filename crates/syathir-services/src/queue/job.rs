@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use syathir_core::{Result, SyathirError};
 
 use crate::queue::traits::{Job, Queue};
+use crate::retry::RetryPolicy;
 
 pub(crate) static JOB_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -34,6 +35,8 @@ pub struct JobMetadata {
     pub traceparent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baggage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_policy: Option<RetryPolicy>,
 }
 
 pub fn calculate_backoff_ms(attempt: u32, base_ms: u64) -> u64 {
@@ -87,6 +90,20 @@ pub struct JobPayload {
     pub traceparent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baggage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_policy: Option<RetryPolicy>,
+}
+
+/// Resolves W3C `(traceparent, baggage)` for an enqueued job, falling back to active task-local trace.
+pub fn resolve_push_trace(job: &dyn Job) -> (Option<String>, Option<String>) {
+    if job.traceparent().is_some() || job.baggage().is_some() {
+        (
+            job.traceparent().map(str::to_string),
+            job.baggage().map(str::to_string),
+        )
+    } else {
+        syathir_core::current_trace_headers()
+    }
 }
 
 impl JobPayload {
@@ -135,6 +152,18 @@ impl<J: Job> Job for DelayedJob<J> {
 
     fn max_retries(&self) -> u32 {
         self.inner.max_retries()
+    }
+
+    fn retry_policy(&self) -> Option<RetryPolicy> {
+        self.inner.retry_policy()
+    }
+
+    fn traceparent(&self) -> Option<&str> {
+        self.inner.traceparent()
+    }
+
+    fn baggage(&self) -> Option<&str> {
+        self.inner.baggage()
     }
 
     fn base_backoff_ms(&self) -> u64 {
@@ -277,6 +306,31 @@ pub struct DistributedJob {
     pub registry: Arc<JobRegistry>,
 }
 
+impl DistributedJob {
+    pub fn from_payload(payload: JobPayload, registry: Arc<JobRegistry>) -> Self {
+        Self {
+            metadata: JobMetadata {
+                job_id: payload.id,
+                queue: payload.queue,
+                job_name: payload.name.clone(),
+                attempts: payload.attempts,
+                max_attempts: payload.max_attempts,
+                available_at_ms: payload.available_at_ms,
+                failed_at_ms: None,
+                last_error: None,
+                traceparent: payload.traceparent,
+                baggage: payload.baggage,
+                retry_policy: payload.retry_policy,
+            },
+            name: payload.name,
+            payload: payload.payload,
+            base_backoff_ms: payload.base_backoff_ms,
+            leased_at_ms: payload.leased_at_ms,
+            registry,
+        }
+    }
+}
+
 #[async_trait]
 impl Job for DistributedJob {
     async fn handle(&self) -> Result<()> {
@@ -285,6 +339,18 @@ impl Job for DistributedJob {
 
     fn max_retries(&self) -> u32 {
         self.metadata.max_attempts
+    }
+
+    fn retry_policy(&self) -> Option<RetryPolicy> {
+        self.metadata.retry_policy.clone()
+    }
+
+    fn traceparent(&self) -> Option<&str> {
+        self.metadata.traceparent.as_deref()
+    }
+
+    fn baggage(&self) -> Option<&str> {
+        self.metadata.baggage.as_deref()
     }
 
     fn job_name(&self) -> &str {

@@ -36,6 +36,40 @@ pub enum SocialProvider {
     },
 }
 
+/// Server-side one-time OAuth state + PKCE verifier store with automatic expiry pruning.
+#[derive(Clone, Default)]
+pub struct OAuthStateStore {
+    entries: std::sync::Arc<
+        tokio::sync::RwLock<std::collections::HashMap<String, (String, std::time::Instant)>>,
+    >,
+}
+
+impl OAuthStateStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn store(&self, state: &str, code_verifier: &str, ttl_secs: u64) {
+        let now = std::time::Instant::now();
+        let mut map = self.entries.write().await;
+        map.retain(|_, (_, exp)| *exp > now);
+        map.insert(
+            state.to_string(),
+            (
+                code_verifier.to_string(),
+                now + std::time::Duration::from_secs(ttl_secs.max(60)),
+            ),
+        );
+    }
+
+    pub async fn consume(&self, state: &str) -> Option<String> {
+        let now = std::time::Instant::now();
+        let mut map = self.entries.write().await;
+        map.retain(|_, (_, exp)| *exp > now);
+        map.remove(state).map(|(verifier, _)| verifier)
+    }
+}
+
 #[derive(Clone)]
 pub struct OAuth {
     provider: SocialProvider,
@@ -43,6 +77,7 @@ pub struct OAuth {
     client_secret: String,
     redirect_uri: String,
     scopes: Vec<String>,
+    user_agent: String,
     #[cfg(feature = "oauth")]
     client: reqwest::Client,
 }
@@ -98,9 +133,35 @@ impl OAuth {
             client_secret: client_secret.into(),
             redirect_uri: redirect_uri.into(),
             scopes,
+            user_agent: "Syathir-OAuth".to_string(),
             #[cfg(feature = "oauth")]
             client,
         }
+    }
+
+    #[cfg_attr(not(feature = "oauth"), allow(unused_mut, unused_variables))]
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        #[cfg(feature = "oauth")]
+        if let Ok(client) = reqwest::Client::builder()
+            .timeout(timeout)
+            .dns_resolver(std::sync::Arc::new(SafeOAuthDnsResolver))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+        {
+            self.client = client;
+        }
+        self
+    }
+
+    pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Self {
+        self.user_agent = user_agent.into();
+        self
+    }
+
+    #[cfg(feature = "oauth")]
+    pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
+        self
     }
 
     pub fn generate_state() -> String {
@@ -449,7 +510,7 @@ impl OAuth {
 
         let profile = http
             .get("https://api.github.com/user")
-            .header("User-Agent", "Syathir-OAuth")
+            .header("User-Agent", &self.user_agent)
             .bearer_auth(&access_token)
             .send()
             .await
@@ -464,7 +525,7 @@ impl OAuth {
         let mut email = None;
         if let Ok(resp) = http
             .get("https://api.github.com/user/emails")
-            .header("User-Agent", "Syathir-OAuth")
+            .header("User-Agent", &self.user_agent)
             .header("Accept", "application/json")
             .bearer_auth(&access_token)
             .send()

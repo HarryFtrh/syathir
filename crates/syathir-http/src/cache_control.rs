@@ -97,6 +97,11 @@ impl CacheControl {
         self
     }
 
+    pub fn must_understand(mut self) -> Self {
+        self.must_understand = true;
+        self
+    }
+
     pub fn immutable(mut self) -> Self {
         self.immutable = true;
         self
@@ -134,6 +139,9 @@ impl fmt::Display for CacheControl {
         }
         if self.proxy_revalidate {
             parts.push("proxy-revalidate".to_string());
+        }
+        if self.must_understand {
+            parts.push("must-understand".to_string());
         }
         if self.immutable {
             parts.push("immutable".to_string());
@@ -187,6 +195,61 @@ impl WithCacheControl for Response {
         }
         self
     }
+}
+
+/// Apply public `Cache-Control: max-age=..., stale-while-revalidate=...` and `Cache-Status` headers
+/// for unauthenticated responses, automatically downgrading authenticated or cookie-setting responses
+/// to `private, no-store`.
+pub async fn swr_cache_control_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+    fresh_seconds: u32,
+    stale_seconds: u32,
+) -> Response {
+    let has_auth = req.headers().contains_key(axum::http::header::AUTHORIZATION)
+        || req.headers().contains_key(axum::http::header::COOKIE);
+    let state_app_name = req
+        .extensions()
+        .get::<std::sync::Arc<syathir_core::AppState>>()
+        .map(|s| s.app_config.server.name.clone());
+    let mut resp = next.run(req).await;
+    if has_auth || resp.headers().contains_key(axum::http::header::SET_COOKIE) {
+        resp.headers_mut().insert(
+            CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        return resp;
+    }
+    let cc = CacheControl::public()
+        .max_age(Duration::from_secs(fresh_seconds as u64))
+        .stale_while_revalidate(Duration::from_secs(stale_seconds as u64));
+    resp.headers_mut().insert(CACHE_CONTROL, cc.to_header_value());
+
+    let raw_name = state_app_name.or_else(|| std::env::var("APP_NAME").ok());
+    let app_token: String = raw_name
+        .map(|s| {
+            s.trim()
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '-'
+                    }
+                })
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "app".to_string());
+    let cache_status_val = format!("{app_token}; fwd=uri-miss; stored; ttl={fresh_seconds}");
+    if let Ok(cs_val) = HeaderValue::from_str(&cache_status_val) {
+        resp.headers_mut().insert(
+            axum::http::header::HeaderName::from_static("cache-status"),
+            cs_val,
+        );
+    }
+
+    resp
 }
 
 #[cfg(test)]

@@ -5,8 +5,8 @@ use syathir_core::{Result, SyathirError};
 use uuid::Uuid;
 
 use crate::queue::job::{
-    calculate_backoff_ms, current_timestamp_ms, default_base_backoff_ms, DistributedJob,
-    JobMetadata, JobPayload, JobRegistry, DEFAULT_QUEUE_VISIBILITY_TIMEOUT_SECS,
+    calculate_backoff_ms, current_timestamp_ms, default_base_backoff_ms, resolve_push_trace,
+    DistributedJob, JobMetadata, JobPayload, JobRegistry, DEFAULT_QUEUE_VISIBILITY_TIMEOUT_SECS,
 };
 use crate::queue::traits::{FailedJob, Job, Queue, QueueStats};
 
@@ -14,7 +14,7 @@ use crate::queue::traits::{FailedJob, Job, Queue, QueueStats};
 #[derive(Clone)]
 pub struct RedisQueue {
     client: redis::Client,
-    conn: Arc<tokio::sync::OnceCell<redis::aio::MultiplexedConnection>>,
+    conn: Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
     queue_name: String,
     prefix: String,
     registry: Arc<JobRegistry>,
@@ -39,7 +39,7 @@ impl RedisQueue {
             .map_err(|e| SyathirError::Config(format!("Invalid Redis connection URL: {e}")))?;
         Ok(Self {
             client,
-            conn: Arc::new(tokio::sync::OnceCell::new()),
+            conn: Arc::new(tokio::sync::Mutex::new(None)),
             queue_name: syathir_core::config::DEFAULT_QUEUE_NAME.into(),
             prefix: syathir_core::config::DEFAULT_QUEUE_PREFIX.into(),
             registry: Arc::new(JobRegistry::new()),
@@ -48,16 +48,22 @@ impl RedisQueue {
     }
 
     async fn get_conn(&self) -> Result<redis::aio::MultiplexedConnection> {
-        let c = self
-            .conn
-            .get_or_try_init(|| async {
-                self.client
-                    .get_multiplexed_async_connection()
-                    .await
-                    .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))
-            })
-            .await?;
-        Ok(c.clone())
+        let mut guard = self.conn.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let fresh = self
+            .client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
+        *guard = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    #[allow(dead_code)]
+    async fn reset_conn(&self) {
+        *self.conn.lock().await = None;
     }
 
     pub fn try_from_env() -> Result<Self> {
@@ -66,9 +72,15 @@ impl RedisQueue {
         })?;
         let queue_name = syathir_core::env_or("QUEUE_NAME", syathir_core::config::DEFAULT_QUEUE_NAME);
         let prefix = syathir_core::env_or("QUEUE_PREFIX", syathir_core::config::DEFAULT_QUEUE_PREFIX);
+        let vis_timeout = syathir_core::env_parse(
+            "QUEUE_VISIBILITY_TIMEOUT_SECS",
+            DEFAULT_QUEUE_VISIBILITY_TIMEOUT_SECS,
+        )
+        .unwrap_or(DEFAULT_QUEUE_VISIBILITY_TIMEOUT_SECS);
         let queue = Self::connect(&url)?
             .with_queue(queue_name)
-            .with_prefix(prefix);
+            .with_prefix(prefix)
+            .with_visibility_timeout_secs(vis_timeout);
         Ok(queue)
     }
 
@@ -121,6 +133,10 @@ impl RedisQueue {
         format!("{}:{}:failed", self.prefix, self.queue_name)
     }
 
+    fn unique_key(&self, unique_id: &str) -> String {
+        format!("{}:{}:unique:{unique_id}", self.prefix, self.queue_name)
+    }
+
     pub async fn push_payload(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
         self.push_payload_with_backoff(name, payload, max_retries, default_base_backoff_ms())
             .await
@@ -148,6 +164,7 @@ impl RedisQueue {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
 
+        let (traceparent, baggage) = syathir_core::current_trace_headers();
         let id = format!("job-{}", Uuid::new_v4());
         let job = JobPayload {
             id: id.clone(),
@@ -159,8 +176,9 @@ impl RedisQueue {
             available_at_ms: current_timestamp_ms().saturating_add(delay_ms),
             base_backoff_ms,
             leased_at_ms: None,
-            traceparent: None,
-            baggage: None,
+            traceparent,
+            baggage,
+            retry_policy: None,
         };
 
         let json = serde_json::to_string(&job)
@@ -202,8 +220,16 @@ impl RedisQueue {
                         local attempts = tonumber(decoded.attempts) or 0
                         local max_attempts = tonumber(decoded.max_attempts) or 1
                         if attempts >= max_attempts then
-                            -- Job exhausted maximum allowed attempts; route directly to dead letter queue
-                            redis.call('RPUSH', failed_key, raw_json)
+                            -- Job exhausted maximum allowed attempts; route to DLQ using FailedJob schema
+                            local failed_entry = {
+                                payload = decoded,
+                                error = "Visibility timeout expired after max attempts",
+                                failed_at = now_ms
+                            }
+                            local f_ok, f_json = pcall(cjson.encode, failed_entry)
+                            if f_ok then
+                                redis.call('RPUSH', failed_key, f_json)
+                            end
                         else
                             decoded.leased_at_ms = cjson.null
                             local re_ok, re_json = pcall(cjson.encode, decoded)
@@ -303,31 +329,87 @@ impl RedisQueue {
                 .await
                 .map_err(|e| SyathirError::Internal(format!("Redis RPUSH retry error: {e}")))?;
         } else {
-            let failed = FailedJob {
-                job_name: job.name.clone(),
-                attempts: job.attempts,
-                error: error.to_string(),
-                payload: Some(job.payload),
-                metadata: JobMetadata {
-                    job_id: job.id,
-                    queue: job.queue,
-                    job_name: job.name,
-                    attempts: job.attempts,
-                    max_attempts: job.max_attempts,
-                    available_at_ms: job.available_at_ms,
-                    failed_at_ms: Some(current_timestamp_ms()),
-                    last_error: Some(error.to_string()),
-                    traceparent: job.traceparent,
-                    baggage: job.baggage,
-                },
-            };
-            let dlq_json = serde_json::to_string(&failed)
-                .map_err(|e| SyathirError::Internal(format!("Failed to serialize DLQ job: {e}")))?;
-            let _: () = conn
-                .rpush(self.failed_key(), dlq_json)
-                .await
-                .map_err(|e| SyathirError::Internal(format!("Redis RPUSH DLQ error: {e}")))?;
+            self.push_failed_payload(&mut conn, job, error).await?;
         }
+        Ok(())
+    }
+
+    pub async fn dead_letter(&self, id: &str, error: &str) -> Result<()> {
+        use redis::AsyncCommands;
+        let mut conn = self.get_conn().await?;
+        let inflight_key = self.inflight_key();
+
+        let raw: Option<String> = conn
+            .hget(&inflight_key, id)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis HGET inflight error: {e}")))?;
+        let _: () = conn
+            .hdel(&inflight_key, id)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis HDEL inflight error: {e}")))?;
+
+        let Some(json) = raw else {
+            return Ok(());
+        };
+        let job: JobPayload = serde_json::from_str(&json)
+            .map_err(|e| SyathirError::Internal(format!("Invalid job JSON in inflight: {e}")))?;
+        self.push_failed_payload(&mut conn, job, error).await
+    }
+
+    pub async fn extend_lease(&self, id: &str) -> Result<()> {
+        use redis::AsyncCommands;
+        let mut conn = self.get_conn().await?;
+        let inflight_key = self.inflight_key();
+        let raw: Option<String> = conn
+            .hget(&inflight_key, id)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis HGET extend_lease error: {e}")))?;
+        if let Some(json) = raw {
+            if let Ok(mut job) = serde_json::from_str::<JobPayload>(&json) {
+                job.leased_at_ms = Some(current_timestamp_ms());
+                if let Ok(updated) = serde_json::to_string(&job) {
+                    let _: () = conn
+                        .hset(&inflight_key, id, updated)
+                        .await
+                        .map_err(|e| SyathirError::Internal(format!("Redis HSET extend_lease error: {e}")))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn push_failed_payload(
+        &self,
+        conn: &mut redis::aio::MultiplexedConnection,
+        job: JobPayload,
+        error: &str,
+    ) -> Result<()> {
+        use redis::AsyncCommands;
+        let failed = FailedJob {
+            job_name: job.name.clone(),
+            attempts: job.attempts,
+            error: error.to_string(),
+            payload: Some(job.payload),
+            metadata: JobMetadata {
+                job_id: job.id,
+                queue: job.queue,
+                job_name: job.name,
+                attempts: job.attempts,
+                max_attempts: job.max_attempts,
+                available_at_ms: job.available_at_ms,
+                failed_at_ms: Some(current_timestamp_ms()),
+                last_error: Some(error.to_string()),
+                traceparent: job.traceparent,
+                baggage: job.baggage,
+                retry_policy: job.retry_policy,
+            },
+        };
+        let dlq_json = serde_json::to_string(&failed)
+            .map_err(|e| SyathirError::Internal(format!("Failed to serialize DLQ job: {e}")))?;
+        let _: () = conn
+            .rpush(self.failed_key(), dlq_json)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis RPUSH DLQ error: {e}")))?;
         Ok(())
     }
 
@@ -375,10 +457,16 @@ impl RedisQueue {
                             attempts: 0,
                             max_attempts: failed.metadata.max_attempts,
                             available_at_ms: current_timestamp_ms(),
-                            base_backoff_ms: default_base_backoff_ms(),
+                            base_backoff_ms: failed
+                                .metadata
+                                .retry_policy
+                                .as_ref()
+                                .map(|p| p.base_backoff_ms)
+                                .unwrap_or_else(default_base_backoff_ms),
                             leased_at_ms: None,
                             traceparent: failed.metadata.traceparent,
                             baggage: failed.metadata.baggage,
+                            retry_policy: failed.metadata.retry_policy,
                         };
                         let json = serde_json::to_string(&job).map_err(|e| {
                             SyathirError::Internal(format!(
@@ -430,14 +518,7 @@ impl RedisQueue {
 #[async_trait]
 impl Queue for RedisQueue {
     async fn push(&self, job: Box<dyn Job>) -> Result<()> {
-        let name = job.job_name();
-        let payload = job.serialize_payload()?;
-        let retries = job.max_retries();
-        let backoff_ms = job.base_backoff_ms();
-        let delay_ms = job.delay_ms();
-        self.push_payload_with_delay_and_backoff(name, &payload, retries, backoff_ms, delay_ms)
-            .await?;
-        Ok(())
+        self.push_batch(vec![job]).await
     }
 
     async fn push_batch(&self, jobs: Vec<Box<dyn Job>>) -> Result<()> {
@@ -448,25 +529,60 @@ impl Queue for RedisQueue {
         let now = current_timestamp_ms();
         let mut payloads = Vec::with_capacity(jobs.len());
         for job in jobs {
-            let id = uuid::Uuid::new_v4().to_string();
+            let id = format!("job-{}", uuid::Uuid::new_v4());
             let payload_str = job.serialize_payload()?;
             let delay_ms = job.delay_ms();
+            if let Some(uid) = job.unique_id().filter(|s| !s.trim().is_empty()) {
+                let ukey = self.unique_key(&uid);
+                let ttl_secs = self
+                    .visibility_timeout_secs
+                    .max(60)
+                    .saturating_add(delay_ms / 1000);
+                let claimed: Option<String> = redis::cmd("SET")
+                    .arg(&ukey)
+                    .arg(&id)
+                    .arg("NX")
+                    .arg("EX")
+                    .arg(ttl_secs)
+                    .query_async(&mut conn)
+                    .await
+                    .map_err(|e| {
+                        SyathirError::Internal(format!("Redis unique job lock error: {e}"))
+                    })?;
+                if claimed.is_none() {
+                    continue;
+                }
+            }
+            let retry_policy = job.retry_policy();
+            let max_attempts = retry_policy
+                .as_ref()
+                .map(|p| p.max_attempts.max(1))
+                .unwrap_or_else(|| job.max_retries());
+            let base_backoff_ms = retry_policy
+                .as_ref()
+                .map(|p| p.base_backoff_ms)
+                .unwrap_or_else(|| job.base_backoff_ms());
+            let (traceparent, baggage) = resolve_push_trace(&*job);
             let job_payload = JobPayload {
                 id,
                 name: job.job_name().to_string(),
                 queue: self.queue_name.clone(),
                 payload: payload_str,
                 attempts: 0,
-                max_attempts: job.max_retries(),
+                max_attempts,
                 available_at_ms: now.saturating_add(delay_ms),
-                base_backoff_ms: job.base_backoff_ms(),
+                base_backoff_ms,
                 leased_at_ms: None,
-                traceparent: None,
-                baggage: None,
+                traceparent,
+                baggage,
+                retry_policy,
             };
             let json = serde_json::to_string(&job_payload)
                 .map_err(|e| SyathirError::Internal(format!("Failed to serialize job for Redis: {e}")))?;
             payloads.push(json);
+        }
+        if payloads.is_empty() {
+            return Ok(());
         }
         use redis::AsyncCommands;
         let _: () = conn
@@ -491,31 +607,9 @@ impl Queue for RedisQueue {
 
     async fn pop(&self) -> Result<Option<Box<dyn Job>>> {
         let opt_payload = self.pop_payload().await?;
-        match opt_payload {
-            Some(payload) => {
-                let job = DistributedJob {
-                    metadata: JobMetadata {
-                        job_id: payload.id.clone(),
-                        queue: payload.queue.clone(),
-                        job_name: payload.name.clone(),
-                        attempts: payload.attempts,
-                        max_attempts: payload.max_attempts,
-                        available_at_ms: payload.available_at_ms,
-                        failed_at_ms: None,
-                        last_error: None,
-                        traceparent: payload.traceparent.clone(),
-                        baggage: payload.baggage.clone(),
-                    },
-                    name: payload.name,
-                    payload: payload.payload,
-                    base_backoff_ms: payload.base_backoff_ms,
-                    leased_at_ms: payload.leased_at_ms,
-                    registry: self.registry.clone(),
-                };
-                Ok(Some(Box::new(job)))
-            }
-            None => Ok(None),
-        }
+        Ok(opt_payload.map(|payload| {
+            Box::new(DistributedJob::from_payload(payload, self.registry.clone())) as Box<dyn Job>
+        }))
     }
 
     async fn len(&self) -> usize {
@@ -528,5 +622,26 @@ impl Queue for RedisQueue {
 
     async fn fail(&self, job_id: &str, error: &str, retry_delay_ms: Option<u64>) -> Result<()> {
         RedisQueue::fail(self, job_id, error, retry_delay_ms).await
+    }
+
+    async fn dead_letter(&self, job_id: &str, error: &str) -> Result<()> {
+        RedisQueue::dead_letter(self, job_id, error).await
+    }
+
+    async fn extend_lease(&self, job_id: &str) -> Result<()> {
+        RedisQueue::extend_lease(self, job_id).await
+    }
+
+    async fn list_failed(&self) -> Result<Vec<FailedJob>> {
+        RedisQueue::failed_jobs(self).await
+    }
+
+    async fn clear_failed(&self) -> Result<()> {
+        let _ = RedisQueue::flush_failed(self).await?;
+        Ok(())
+    }
+
+    async fn retry_failed(&self, job_id: &str) -> Result<bool> {
+        RedisQueue::retry_failed(self, job_id).await
     }
 }

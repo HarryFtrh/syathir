@@ -6,6 +6,7 @@ pub mod error;
 pub mod ir;
 pub mod lexer;
 pub mod parser;
+pub mod sql_audit;
 pub mod stubs;
 pub mod symbols;
 pub mod validate;
@@ -17,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use codegen::sql::{PostgresDialect, SqlDialect, SqliteDialect};
+use codegen::sql::{MySqlDialect, PostgresDialect, SqlDialect, SqliteDialect};
 use diff::SchemaDiff;
 use ir::Schema;
 use stubs::StubManager;
@@ -87,6 +88,7 @@ pub fn generate_from_schema(
 
     let dialect: Box<dyn SqlDialect> = match options.dialect.to_ascii_lowercase().as_str() {
         "postgres" | "postgresql" | "pg" => Box::new(PostgresDialect),
+        "mysql" | "mariadb" => Box::new(MySqlDialect),
         _ => Box::new(SqliteDialect),
     };
 
@@ -107,24 +109,16 @@ pub fn generate_from_schema(
         let mut module_mod_lines = Vec::new();
 
         if !schema.enums.is_empty() {
-            let mut enum_blocks = Vec::new();
-            for enum_def in &schema.enums {
-                let variants = enum_def
-                    .variants
-                    .iter()
-                    .map(|v| format!("    {v},"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                enum_blocks.push(format!(
-                    "#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]\npub enum {} {{\n{variants}\n}}",
-                    enum_def.name
-                ));
-            }
+            let enum_blocks: Vec<String> = schema
+                .enums
+                .iter()
+                .map(codegen::rust::render_enum_block)
+                .collect();
             let enums_path = modules_dir.join("enums.rs");
             fs::write(
                 &enums_path,
                 format!(
-                    "//! Shared domain enums generated from `schema.syathir`.\n#![allow(dead_code)]\n\nuse serde::{{Deserialize, Serialize}};\n\n{}\n",
+                    "//! Shared domain enums generated from `schema.syathir`.\n\nuse serde::{{Deserialize, Serialize}};\n\n{}\n",
                     enum_blocks.join("\n\n")
                 ),
             )?;
@@ -138,7 +132,11 @@ pub fn generate_from_schema(
             let domain_dir = modules_dir.join(&snake);
             fs::create_dir_all(&domain_dir)?;
 
-            let sql = codegen::sql::generate_migration_sql(model, dialect.as_ref());
+            let sql = codegen::sql::generate_migration_sql_with_models(
+                model,
+                &schema.models,
+                dialect.as_ref(),
+            );
             let mig_path = migrations_dir.join(format!("{stamp}_create_{plural}_table.sql"));
             fs::write(&mig_path, sql)?;
             generated.push(mig_path);
@@ -158,15 +156,32 @@ pub fn generate_from_schema(
             fs::write(&res_path, res_rs)?;
             generated.push(res_path);
 
+            let repo_rs = codegen::rust::generate_repository_rs(model, &stub_manager, true);
+            let repo_path = domain_dir.join("repositories.rs");
+            fs::write(&repo_path, repo_rs)?;
+            generated.push(repo_path);
+
             let ctrl_rs = codegen::rust::generate_controller_rs(model, &stub_manager, true);
             let ctrl_path = domain_dir.join("controllers.rs");
             fs::write(&ctrl_path, ctrl_rs)?;
             generated.push(ctrl_path);
 
+            let api_path = domain_dir.join("api.rs");
+            if !api_path.exists() {
+                fs::write(
+                    &api_path,
+                    format!(
+                        "//! Public bounded-context API for `{snake}` — cross-module imports go ONLY through here.\n\npub use super::models::{};\npub use super::resources::{}Resource;\n",
+                        model.name, model.name
+                    ),
+                )?;
+                generated.push(api_path);
+            }
+
             let mod_rs = codegen::rust::generate_module_rs(model, &stub_manager);
             let mod_path = domain_dir.join("mod.rs");
             let mod_content = format!(
-                "#![allow(unused_imports, dead_code)]\n\npub mod controllers;\npub mod models;\npub mod requests;\npub mod resources;\n\n{mod_rs}\n"
+                "pub mod api;\n\nmod controllers;\nmod models;\nmod repositories;\nmod requests;\nmod resources;\n\n{mod_rs}\n"
             );
             fs::write(&mod_path, mod_content)?;
             generated.push(mod_path);
@@ -175,66 +190,6 @@ pub fn generate_from_schema(
                 "pub mod {snake};\npub use {snake}::{}Module;",
                 model.name
             ));
-
-            if should_generate_frontend {
-                let pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
-                let types_dir = project_root.join("resources/js/types");
-                fs::create_dir_all(&pages_dir)?;
-                fs::create_dir_all(&types_dir)?;
-
-                let ts_types = codegen::vue::generate_ts_types(model, &schema.enums, &stub_manager);
-                let ts_path = types_dir.join(format!("{snake}.ts"));
-                fs::write(&ts_path, ts_types)?;
-                generated.push(ts_path);
-
-                if use_react {
-                    let index_tsx = codegen::react::generate_react_index(model);
-                    let index_path = pages_dir.join("Index.tsx");
-                    fs::write(&index_path, index_tsx)?;
-                    generated.push(index_path);
-
-                    let show_tsx = codegen::react::generate_react_show(model);
-                    let show_path = pages_dir.join("Show.tsx");
-                    fs::write(&show_path, show_tsx)?;
-                    generated.push(show_path);
-
-                    let form_tsx = codegen::react::generate_react_form(model, &schema.enums);
-                    let form_path = pages_dir.join("Form.tsx");
-                    fs::write(&form_path, form_tsx)?;
-                    generated.push(form_path);
-                } else if use_svelte {
-                    let index_svelte = codegen::svelte::generate_svelte_index(model);
-                    let index_path = pages_dir.join("Index.svelte");
-                    fs::write(&index_path, index_svelte)?;
-                    generated.push(index_path);
-
-                    let show_svelte = codegen::svelte::generate_svelte_show(model);
-                    let show_path = pages_dir.join("Show.svelte");
-                    fs::write(&show_path, show_svelte)?;
-                    generated.push(show_path);
-
-                    let form_svelte = codegen::svelte::generate_svelte_form(model);
-                    let form_path = pages_dir.join("Form.svelte");
-                    fs::write(&form_path, form_svelte)?;
-                    generated.push(form_path);
-                } else {
-                    let index_vue = codegen::vue::generate_vue_index(model, &stub_manager);
-                    let index_path = pages_dir.join("Index.vue");
-                    fs::write(&index_path, index_vue)?;
-                    generated.push(index_path);
-
-                    let show_vue = codegen::vue::generate_vue_show(model, &stub_manager);
-                    let show_path = pages_dir.join("Show.vue");
-                    fs::write(&show_path, show_vue)?;
-                    generated.push(show_path);
-
-                    let form_vue =
-                        codegen::vue::generate_vue_form(model, &schema.enums, &stub_manager);
-                    let form_path = pages_dir.join("Form.vue");
-                    fs::write(&form_path, form_vue)?;
-                    generated.push(form_path);
-                }
-            }
         }
 
         let modules_mod_path = modules_dir.join("mod.rs");
@@ -254,22 +209,21 @@ pub fn generate_from_schema(
         fs::write(
             &modules_mod_path,
             format!(
-                "//! Auto-generated domain modules.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
+                "//! Auto-generated domain modules.\n\n{}\n",
                 merged_lines.join("\n")
             ),
         )?;
         generated.push(modules_mod_path);
-
-        return Ok(generated);
-    }
-
-    let models_dir = project_root.join("src/models");
+    } else {
+        let models_dir = project_root.join("src/models");
+    let repositories_dir = project_root.join("src/repositories");
     let requests_dir = project_root.join("src/http/requests");
     let resources_dir = project_root.join("src/resources");
     let controllers_dir = project_root.join("src/http/controllers");
     let factories_dir = project_root.join("src/factories");
 
     fs::create_dir_all(&models_dir)?;
+    fs::create_dir_all(&repositories_dir)?;
     fs::create_dir_all(&requests_dir)?;
     fs::create_dir_all(&resources_dir)?;
     fs::create_dir_all(&controllers_dir)?;
@@ -278,6 +232,7 @@ pub fn generate_from_schema(
     }
 
     let mut model_mod_lines = Vec::new();
+    let mut repo_mod_lines = Vec::new();
     let mut request_mod_lines = Vec::new();
     let mut resource_mod_lines = Vec::new();
     let mut controller_mod_lines = Vec::new();
@@ -305,7 +260,11 @@ pub fn generate_from_schema(
         let snake = codegen::rust::to_snake(&model.name);
         let plural = codegen::sql::to_snake_plural(&model.name);
 
-        let sql = codegen::sql::generate_migration_sql(model, dialect.as_ref());
+        let sql = codegen::sql::generate_migration_sql_with_models(
+            model,
+            &schema.models,
+            dialect.as_ref(),
+        );
         let mig_path = migrations_dir.join(format!("{stamp}_create_{plural}_table.sql"));
         fs::write(&mig_path, sql)?;
         generated.push(mig_path);
@@ -340,6 +299,14 @@ pub fn generate_from_schema(
             "pub mod {snake}_resource;\npub use {snake}_resource::*;"
         ));
 
+        let repo_rs = codegen::rust::generate_repository_rs(model, &stub_manager, false);
+        let repo_path = repositories_dir.join(format!("{snake}_repository.rs"));
+        fs::write(&repo_path, repo_rs)?;
+        generated.push(repo_path);
+        repo_mod_lines.push(format!(
+            "pub mod {snake}_repository;\npub use {snake}_repository::*;"
+        ));
+
         let ctrl_rs = codegen::rust::generate_controller_rs(model, &stub_manager, false);
         let ctrl_path = controllers_dir.join(format!("{snake}_controller.rs"));
         fs::write(&ctrl_path, ctrl_rs)?;
@@ -357,8 +324,103 @@ pub fn generate_from_schema(
                 "pub mod {snake}_factory;\npub use {snake}_factory::*;"
             ));
         }
+    }
 
-        if should_generate_frontend {
+    let models_mod_path = models_dir.join("mod.rs");
+    fs::write(
+        &models_mod_path,
+        format!(
+            "//! Auto-generated domain models and enums.\n\n{}\n",
+            model_mod_lines.join("\n\n")
+        ),
+    )?;
+    generated.push(models_mod_path);
+
+    let requests_mod_path = requests_dir.join("mod.rs");
+    fs::write(
+        &requests_mod_path,
+        format!(
+            "//! Auto-generated FormRequest DTOs.\n\n{}\n",
+            request_mod_lines.join("\n\n")
+        ),
+    )?;
+    generated.push(requests_mod_path);
+
+    let resources_mod_path = resources_dir.join("mod.rs");
+    fs::write(
+        &resources_mod_path,
+        format!(
+            "//! Auto-generated API resources.\n\n{}\n",
+            resource_mod_lines.join("\n\n")
+        ),
+    )?;
+    generated.push(resources_mod_path);
+
+    let repositories_mod_path = repositories_dir.join("mod.rs");
+    fs::write(
+        &repositories_mod_path,
+        format!(
+            "//! Auto-generated typed repositories.\n\n{}\n",
+            repo_mod_lines.join("\n\n")
+        ),
+    )?;
+    generated.push(repositories_mod_path);
+
+    let controllers_mod_path = controllers_dir.join("mod.rs");
+    fs::write(
+        &controllers_mod_path,
+        format!(
+            "//! Auto-generated RESTful controllers.\n\n{}\n",
+            controller_mod_lines.join("\n\n")
+        ),
+    )?;
+    generated.push(controllers_mod_path);
+
+    let http_mod_path = project_root.join("src/http/mod.rs");
+    fs::write(
+        &http_mod_path,
+        "//! Auto-generated HTTP controllers and FormRequest DTOs.\n\npub mod controllers;\npub mod requests;\n",
+    )?;
+    generated.push(http_mod_path);
+
+    if options.factories && !factory_mod_lines.is_empty() {
+        let factories_mod_path = factories_dir.join("mod.rs");
+        fs::write(
+            &factories_mod_path,
+            format!(
+                "//! Auto-generated Model factories.\n\n{}\n",
+                factory_mod_lines.join("\n\n")
+            ),
+        )?;
+        generated.push(factories_mod_path);
+    }
+
+    let main_rs = project_root.join("src/main.rs");
+    if main_rs.exists() {
+        if let Ok(mut src) = fs::read_to_string(&main_rs) {
+            let mut mods = vec!["models", "repositories", "resources", "http"];
+            if options.factories && !factory_mod_lines.is_empty() {
+                mods.push("factories");
+            }
+            let mut added = Vec::new();
+            for m in mods {
+                let decl = format!("mod {m};");
+                let pub_decl = format!("pub mod {m};");
+                if !src.contains(&decl) && !src.contains(&pub_decl) {
+                    added.push(decl);
+                }
+            }
+            if !added.is_empty() {
+                src = format!("{}\n{}", added.join("\n"), src);
+                let _ = fs::write(&main_rs, src);
+            }
+        }
+    }
+    }
+
+    if should_generate_frontend {
+        for model in &schema.models {
+            let snake = codegen::rust::to_snake(&model.name);
             let pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
             let types_dir = project_root.join("resources/js/types");
             fs::create_dir_all(&pages_dir)?;
@@ -400,7 +462,6 @@ pub fn generate_from_schema(
                 fs::write(&form_path, form_svelte)?;
                 generated.push(form_path);
             } else {
-
                 let index_vue = codegen::vue::generate_vue_index(model, &stub_manager);
                 let index_path = pages_dir.join("Index.vue");
                 fs::write(&index_path, index_vue)?;
@@ -418,65 +479,6 @@ pub fn generate_from_schema(
                 generated.push(form_path);
             }
         }
-    }
-
-    let models_mod_path = models_dir.join("mod.rs");
-    fs::write(
-        &models_mod_path,
-        format!(
-            "//! Auto-generated domain models and enums.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
-            model_mod_lines.join("\n\n")
-        ),
-    )?;
-    generated.push(models_mod_path);
-
-    let requests_mod_path = requests_dir.join("mod.rs");
-    fs::write(
-        &requests_mod_path,
-        format!(
-            "//! Auto-generated FormRequest DTOs.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
-            request_mod_lines.join("\n\n")
-        ),
-    )?;
-    generated.push(requests_mod_path);
-
-    let resources_mod_path = resources_dir.join("mod.rs");
-    fs::write(
-        &resources_mod_path,
-        format!(
-            "//! Auto-generated API resources.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
-            resource_mod_lines.join("\n\n")
-        ),
-    )?;
-    generated.push(resources_mod_path);
-
-    let controllers_mod_path = controllers_dir.join("mod.rs");
-    fs::write(
-        &controllers_mod_path,
-        format!(
-            "//! Auto-generated RESTful controllers.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
-            controller_mod_lines.join("\n\n")
-        ),
-    )?;
-    generated.push(controllers_mod_path);
-
-    let http_mod_path = project_root.join("src/http/mod.rs");
-    fs::write(
-        &http_mod_path,
-        "//! Auto-generated HTTP controllers and FormRequest DTOs.\n#![allow(unused_imports, dead_code)]\n\npub mod controllers;\npub mod requests;\n",
-    )?;
-    generated.push(http_mod_path);
-
-    if options.factories && !factory_mod_lines.is_empty() {
-        let factories_mod_path = factories_dir.join("mod.rs");
-        fs::write(
-            &factories_mod_path,
-            format!(
-                "//! Auto-generated Model factories.\n#![allow(unused_imports, dead_code)]\n\n{}\n",
-                factory_mod_lines.join("\n\n")
-            ),
-        )?;
-        generated.push(factories_mod_path);
     }
 
     if options.flutter || is_flutter_project(project_root) {
@@ -614,6 +616,7 @@ pub fn generate_migration_diff(
 
     let dialect: Box<dyn SqlDialect> = match dialect_name.to_ascii_lowercase().as_str() {
         "postgres" | "postgresql" | "pg" => Box::new(PostgresDialect),
+        "mysql" | "mariadb" => Box::new(MySqlDialect),
         _ => Box::new(SqliteDialect),
     };
 

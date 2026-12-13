@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 
 pub mod audit;
+#[cfg(feature = "clickhouse")]
 pub mod clickhouse;
 pub mod crypto;
 pub mod cursor;
 mod db;
 pub mod decimal;
-pub mod dirty;
 pub mod driver;
 mod migrate;
 #[cfg(feature = "postgres")]
@@ -18,18 +18,19 @@ pub mod replicated;
 pub mod row_ext;
 pub mod rules;
 pub mod schema;
+pub mod scoped;
 pub mod seeder;
 pub mod soft_delete;
 pub mod sql;
 
-pub use audit::{AuditLog, AuditLogger, Auditable, DatabaseAuditStore};
+pub use audit::{AuditEntry, AuditLog, AuditLogger, Auditable};
 pub use crypto::{
     blind_index, decrypt_field, encrypt_field, is_encrypted_field, EncryptionKeyring,
 };
 pub use cursor::{
-    build_materialized_prefix_ids_sql, CursorDirection, CursorPage, CursorPoint, CursorQuery,
+    build_materialized_prefix_ids_sql, build_prefix_ids_sql_for_backend, CursorDirection,
+    CursorPage, CursorPoint, CursorQuery,
 };
-pub use dirty::{DirtyTracker, FieldChange};
 #[cfg(feature = "postgres")]
 pub use pg_ext::{
     build_copy_from_stdin_sql, pg_copy_csv_in, pg_notify, PgEventListener, PgNotification,
@@ -38,17 +39,23 @@ pub use driver::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, ExecResult,
     FromQueryResult, QueryResult, Statement, TransactionTrait, TryGetable, Value,
 };
-pub use profiler::{normalize_sql_shape, NPlusOneAlert, ProfilerReport, QueryProfiler, QueryRecord};
+pub use profiler::{
+    global_query_profiler, normalize_sql_shape, set_global_query_profiler, NPlusOneAlert,
+    ProfilerReport, QueryProfiler, QueryRecord,
+};
 pub use query_builder::{
-    DbExec, GlobalScope, KeysetPage, Page, QueryBuilder, SimplePage, WhereGroup, MAX_PER_PAGE,
+    max_per_page_limit, DbExec, GlobalScope, KeysetPage, Page, QueryBuilder, SimplePage,
+    WhereGroup, MAX_PER_PAGE,
 };
 pub use record::{
-    preload_belongs_to, preload_has_many, preload_many_to_many, preload_morph_many, EagerSchema,
-    FromRow, FromRowValue, ModelQuery, Record, RelationKind, RelationSpec, Row,
+    preload_belongs_to, preload_has_many, preload_many_to_many, preload_morph_many, Column,
+    CompatibleParam, EagerSchema, FromRow, FromRowValue, ModelQuery, Record, RelationKind,
+    RelationSpec, Row,
 };
+pub use scoped::{ScopedDb, ScopedTx};
 pub use row_ext::RowExt;
 pub use rules::DbRule;
-pub use schema::{Blueprint, ColumnDef, Migration, RustMigrator, Schema, SchemaStatement, TableBuilder};
+pub use schema::{Blueprint, ColumnDef, Migration, RustMigrator, Schema, SchemaStatement};
 pub use driver::Value as ParamValue;
 pub use syathir_core::Result as OrmResult;
 pub use syathir_macros::{FromQueryResult, FromRow as FromRowDerive};
@@ -58,11 +65,12 @@ pub use sql::{IntoParam, IntoParams, SqlBuilder, SqlExt, Tx};
 
 pub use chrono;
 pub use uuid::Uuid;
+#[cfg(feature = "clickhouse")]
 pub use clickhouse::{
     ClickHouseClient, ClickHouseConfig, ClickHouseDdl, ClickHouseEngine, ClickHouseMigration,
     ClickHouseMigrator, ClickHouseQuery, ClickHouseTableBuilder,
 };
-pub use db::{is_retryable_tx_error, Backend, Db, DbOptions};
+pub use db::{is_retryable_tx_error, sql_placeholder, Backend, Db, DbOptions};
 pub use decimal::Decimal;
 #[cfg(feature = "postgres")]
 pub use pg_ext::{
@@ -76,7 +84,6 @@ pub use migrate::{
 pub use replicated::{classify_statement, QueryIntent, ReplicatedDb};
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -198,9 +205,35 @@ impl<T: Model> MemoryStore<T> {
     }
 }
 
-pub fn next_id() -> i64 {
-    static SEQ: AtomicI64 = AtomicI64::new(1);
-    SEQ.fetch_add(1, Ordering::SeqCst)
+pub(crate) fn fnv1a_i64(input: &str) -> i64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in input.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash as i64
+}
+
+pub(crate) fn redact_url_credentials_with(url: &str, replacement: &str) -> String {
+    let trimmed = url.trim();
+    if let Some(scheme_end) = trimmed.find("://") {
+        let after_scheme = &trimmed[scheme_end + 3..];
+        let authority_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            let prefix = &trimmed[..scheme_end + 3];
+            let rest = &after_scheme[at_pos + 1..];
+            return format!("{prefix}{replacement}@{rest}");
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Redact userinfo credentials (`user:pass@`) from a database connection URL while keeping query `@` parameters intact.
+pub fn redact_database_url(url: &str) -> String {
+    redact_url_credentials_with(url, "***")
 }
 
 pub async fn migrate(app_root: impl AsRef<std::path::Path>) -> Result<Vec<String>> {
@@ -240,14 +273,16 @@ pub fn validate_sql_ident(name: &str) -> Result<&str> {
     Ok(trimmed)
 }
 
-pub fn missing(entity: &str) -> SyathirError {
-    SyathirError::NotFound(entity.into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde::{Deserialize, Serialize};
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    fn next_id() -> i64 {
+        static SEQ: AtomicI64 = AtomicI64::new(1);
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    }
 
     #[derive(Clone, Debug, Serialize, Deserialize)]
     struct User {
@@ -318,7 +353,7 @@ mod tests {
         .await
         .unwrap();
 
-        SqlExt::exec(&db, "INSERT INTO products (id, sku) VALUES (10, 'LAKBAN-48')", ())
+        SqlExt::exec(&db, "INSERT INTO products (id, sku) VALUES (10, 'SKU-001')", ())
             .await
             .unwrap();
         SqlExt::exec(&db, "INSERT INTO orders (id, code) VALUES (1, 'SO-001')", ())
@@ -350,6 +385,6 @@ mod tests {
         assert_eq!(hydrated.len(), 1);
         assert_eq!(hydrated[0]["code"], "SO-001");
         assert_eq!(hydrated[0]["items"][0]["qty"], 5);
-        assert_eq!(hydrated[0]["items"][0]["product"]["sku"], "LAKBAN-48");
+        assert_eq!(hydrated[0]["items"][0]["product"]["sku"], "SKU-001");
     }
 }

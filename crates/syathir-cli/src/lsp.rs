@@ -21,12 +21,17 @@ pub fn run_lsp_server() -> Result<()> {
         }
 
         let line_trimmed = line.trim();
-        if line_trimmed.starts_with("Content-Length:") {
-            let len_str = line_trimmed.trim_start_matches("Content-Length:").trim();
+        if let Some(rest) = line_trimmed.strip_prefix("Content-Length:") {
+            let len_str = rest.trim();
             let content_len: usize = len_str.parse().unwrap_or(0);
 
-            let mut empty_line = String::new();
-            reader.read_line(&mut empty_line)?;
+            loop {
+                let mut hdr = String::new();
+                let n = reader.read_line(&mut hdr)?;
+                if n == 0 || hdr == "\r\n" || hdr == "\n" {
+                    break;
+                }
+            }
 
             let mut payload_buf = vec![0u8; content_len];
             reader.read_exact(&mut payload_buf)?;

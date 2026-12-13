@@ -158,8 +158,13 @@ impl DatabaseWorkflowStore {
 #[async_trait]
 impl WorkflowStore for DatabaseWorkflowStore {
     async fn load(&self, id: &str) -> Result<Option<WorkflowState>> {
-        use syathir_orm::SqlExt;
-        let sql = format!("SELECT state_json FROM {} WHERE id = $1", self.table);
+        use syathir_orm::{ConnectionTrait, DatabaseBackend, SqlExt};
+        let p1 = if self.db.conn.get_database_backend() == DatabaseBackend::Postgres {
+            "$1"
+        } else {
+            "?"
+        };
+        let sql = format!("SELECT state_json FROM {} WHERE id = {p1}", self.table);
         let raw = self
             .db
             .query_str(&sql, "state_json", syathir_orm::params![id.to_string()])
@@ -177,15 +182,28 @@ impl WorkflowStore for DatabaseWorkflowStore {
     }
 
     async fn save(&self, state: &WorkflowState) -> Result<()> {
-        use syathir_orm::SqlExt;
+        use syathir_orm::{ConnectionTrait, DatabaseBackend, SqlExt};
         let encoded = serde_json::to_string(state)
             .map_err(|e| SyathirError::Internal(format!("Workflow state encode failed: {e}")))?;
         let now_ms = syathir_core::current_timestamp_ms();
-        let sql = format!(
-            "INSERT INTO {} (id, name, state_json, updated_at) VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, state_json = EXCLUDED.state_json, updated_at = EXCLUDED.updated_at",
-            self.table
-        );
+        let backend = self.db.conn.get_database_backend();
+        let sql = match backend {
+            DatabaseBackend::Postgres => format!(
+                "INSERT INTO {} (id, name, state_json, updated_at) VALUES ($1, $2, $3, $4) \
+                 ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, state_json = EXCLUDED.state_json, updated_at = EXCLUDED.updated_at",
+                self.table
+            ),
+            DatabaseBackend::MySql => format!(
+                "INSERT INTO {} (id, name, state_json, updated_at) VALUES (?, ?, ?, ?) \
+                 ON DUPLICATE KEY UPDATE name = VALUES(name), state_json = VALUES(state_json), updated_at = VALUES(updated_at)",
+                self.table
+            ),
+            DatabaseBackend::Sqlite => format!(
+                "INSERT INTO {} (id, name, state_json, updated_at) VALUES (?, ?, ?, ?) \
+                 ON CONFLICT (id) DO UPDATE SET name = excluded.name, state_json = excluded.state_json, updated_at = excluded.updated_at",
+                self.table
+            ),
+        };
         self.db
             .exec(
                 &sql,
@@ -197,9 +215,45 @@ impl WorkflowStore for DatabaseWorkflowStore {
     }
 
     async fn deliver_signal(&self, id: &str, signal: &str, payload: Value) -> Result<bool> {
-        let Some(mut state) = self.load(id).await? else {
+        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+        let backend = self.db.conn.get_database_backend();
+        let txn = self
+            .db
+            .conn
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(format!("Workflow signal tx begin failed: {e}")))?;
+
+        let select_sql = match backend {
+            DatabaseBackend::Postgres => {
+                format!("SELECT state_json FROM {} WHERE id = $1 FOR UPDATE", self.table)
+            }
+            DatabaseBackend::MySql => {
+                format!("SELECT state_json FROM {} WHERE id = ? FOR UPDATE", self.table)
+            }
+            DatabaseBackend::Sqlite => {
+                format!("SELECT state_json FROM {} WHERE id = ?", self.table)
+            }
+        };
+        let row = txn
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &select_sql,
+                [id.into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+
+        let Some(row) = row else {
+            let _ = txn.rollback().await;
             return Ok(false);
         };
+        let raw: String = row
+            .try_get("", "state_json")
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let mut state: WorkflowState = serde_json::from_str(&raw)
+            .map_err(|e| SyathirError::Internal(format!("Workflow state decode failed: {e}")))?;
+
         state.signals.insert(signal.to_string(), payload);
         if matches!(
             &state.status,
@@ -208,7 +262,30 @@ impl WorkflowStore for DatabaseWorkflowStore {
         ) {
             state.status = WorkflowStatus::Running;
         }
-        self.save(&state).await?;
+
+        let encoded = serde_json::to_string(&state)
+            .map_err(|e| SyathirError::Internal(format!("Workflow state encode failed: {e}")))?;
+        let now_ms = syathir_core::current_timestamp_ms();
+        let update_sql = match backend {
+            DatabaseBackend::Postgres => format!(
+                "UPDATE {} SET state_json = $1, updated_at = $2 WHERE id = $3",
+                self.table
+            ),
+            _ => format!(
+                "UPDATE {} SET state_json = ?, updated_at = ? WHERE id = ?",
+                self.table
+            ),
+        };
+        txn.execute(Statement::from_sql_and_values(
+            backend,
+            &update_sql,
+            [encoded.into(), now_ms.into(), id.into()],
+        ))
+        .await
+        .map_err(|e| SyathirError::Database(e.to_string()))?;
+        txn.commit()
+            .await
+            .map_err(|e| SyathirError::Database(format!("Workflow signal tx commit failed: {e}")))?;
         Ok(true)
     }
 }
@@ -410,6 +487,9 @@ impl WorkflowRunner {
                     return Ok(WorkflowOutcome::Completed(decoded));
                 }
             }
+            if let WorkflowStatus::Failed(ref reason) = st.status {
+                return Err(SyathirError::Internal(reason.clone()));
+            }
         }
 
         let initial = existing.unwrap_or_else(|| WorkflowState::new(workflow_id, workflow_name));
@@ -470,7 +550,13 @@ impl WorkflowRunner {
                     st.status = WorkflowStatus::Failed(err.to_string());
                     st.clone()
                 };
-                let _ = self.store.save(&snapshot).await;
+                if let Err(save_err) = self.store.save(&snapshot).await {
+                    tracing::error!(
+                        workflow_id = %snapshot.id,
+                        error = %save_err,
+                        "Failed to persist failed workflow snapshot"
+                    );
+                }
                 Err(err)
             }
         }
