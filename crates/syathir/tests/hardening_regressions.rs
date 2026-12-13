@@ -1,0 +1,297 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::json;
+use syathir::auth::{auth_router, Auth, AuthUser, RbacPolicy, User};
+use syathir::http::axum::body::Body;
+use syathir::http::axum::http::{Request, StatusCode};
+use syathir::http::ws::{Message as WsMessage, WebSocketHub};
+use syathir::http::{SseEvent, SseReplayBuffer};
+use syathir::orm::chrono::{DateTime, NaiveDate, Utc};
+use syathir::orm::{
+    Db, Decimal, EncryptionKeyring, Record as RecordTrait, ReplicatedDb, SqlExt, Uuid,
+};
+use syathir::storage::{Driver, EncryptedDisk, MemoryDisk};
+use syathir::workflow::{WorkflowOutcome, WorkflowRunner};
+use syathir::{App, AppBootExt, OpenApiSchema, Record};
+use tower::ServiceExt;
+
+#[derive(Debug, Clone, Record)]
+#[table("scoped_docs")]
+struct ScopedDoc {
+    #[pk]
+    id: i64,
+    #[scope("tenant")]
+    tenant_id: i64,
+    title: String,
+}
+
+#[tokio::test]
+async fn orm_record_save_blocks_cross_tenant_pk_takeover() {
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE scoped_docs (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, title TEXT NOT NULL)",
+        (),
+    )
+    .await
+    .unwrap();
+
+    let t1 = db.scoped(&[("tenant", "1")]).unwrap();
+    let t2 = db.scoped(&[("tenant", "2")]).unwrap();
+
+    let mut doc1 = ScopedDoc {
+        id: 1,
+        tenant_id: 1,
+        title: "Tenant 1 Secret".into(),
+    };
+    doc1.save(&t1).await.expect("tenant 1 save");
+
+    let mut hijack = ScopedDoc {
+        id: 1,
+        tenant_id: 2,
+        title: "Hijacked By Tenant 2".into(),
+    };
+    let err = hijack.save(&t2).await.expect_err("cross-tenant PK save must fail");
+    assert!(matches!(err, syathir::SyathirError::Forbidden));
+
+    let still_t1 = ScopedDoc::find(&t1, 1).await.unwrap().expect("row must still belong to tenant 1");
+    assert_eq!(still_t1.tenant_id, 1);
+    assert_eq!(still_t1.title, "Tenant 1 Secret");
+}
+
+#[tokio::test]
+async fn orm_record_update_blocks_cross_tenant_scope_mutation() {
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE scoped_docs (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, title TEXT NOT NULL)",
+        (),
+    )
+    .await
+    .unwrap();
+
+    let t1 = db.scoped(&[("tenant", "1")]).unwrap();
+    let mut doc1 = ScopedDoc {
+        id: 10,
+        tenant_id: 1,
+        title: "Original".into(),
+    };
+    doc1.save(&t1).await.unwrap();
+
+    let mutated = ScopedDoc {
+        id: 10,
+        tenant_id: 2,
+        title: "Moved".into(),
+    };
+    let res = mutated.update(&t1).await;
+    assert!(res.is_err(), "updating scope column to another tenant must be rejected");
+
+    let after = ScopedDoc::find(&t1, 10).await.unwrap().expect("row stays in tenant 1");
+    assert_eq!(after.tenant_id, 1);
+    assert_eq!(after.title, "Original");
+}
+
+#[derive(Debug, Clone, Record)]
+#[table("plain_docs")]
+struct PlainDoc {
+    #[pk]
+    id: i64,
+    title: String,
+}
+
+#[tokio::test]
+async fn orm_replicated_db_supports_db_exec_for_record_and_query_builder() {
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE plain_docs (id INTEGER PRIMARY KEY, title TEXT NOT NULL)",
+        (),
+    )
+    .await
+    .unwrap();
+
+    let replicated = ReplicatedDb::new(db, None);
+    let mut doc = PlainDoc {
+        id: 7,
+        title: "Via ReplicatedDb".into(),
+    };
+    let saved = doc.save(&replicated).await.unwrap();
+    assert_eq!(saved.id, 7);
+    let found = PlainDoc::find(&replicated, 7)
+        .await
+        .unwrap()
+        .expect("found via ReplicatedDb");
+    assert_eq!(found.title, "Via ReplicatedDb");
+}
+
+#[test]
+fn orm_encryption_keyring_detects_same_version_key_rotation() {
+    let old_key = "old-enterprise-key-at-least-32-chars!!";
+    let new_key = "new-enterprise-key-at-least-32-chars!!";
+
+    let old_ring = EncryptionKeyring::new(old_key).unwrap();
+    let ct_old = old_ring.encrypt("sensitive-pii").unwrap();
+    assert!(ct_old.starts_with("enc:v2:"));
+
+    let rotated_ring = EncryptionKeyring::new(new_key)
+        .unwrap()
+        .with_previous_key(old_key);
+
+    assert!(
+        rotated_ring.needs_reencryption(&ct_old),
+        "ciphertext encrypted with previous key at same v2 version must report needs_reencryption=true"
+    );
+    assert_eq!(rotated_ring.decrypt(&ct_old).unwrap(), "sensitive-pii");
+
+    let ct_new = rotated_ring.rotate(&ct_old).unwrap();
+    assert!(!rotated_ring.needs_reencryption(&ct_new));
+    assert_eq!(rotated_ring.decrypt(&ct_new).unwrap(), "sensitive-pii");
+}
+
+#[test]
+fn auth_rbac_explicit_deny_overrides_direct_positive_permission() {
+    let mut user = User::new(1, "staff@example.com", "Staff");
+    user.permissions = vec!["sales:delete".to_string(), "!sales:delete".to_string()];
+
+    let res = AuthUser(user).ensure_permission_with(&RbacPolicy::default(), "sales:delete");
+    assert!(
+        matches!(res, Err(syathir::SyathirError::Forbidden)),
+        "explicit deny !sales:delete must override positive sales:delete"
+    );
+}
+
+#[tokio::test]
+async fn auth_oauth_callback_fails_closed_without_state_store() {
+    let auth = Auth::memory_user("user@example.com", "User", "Password123!");
+    let router = auth_router().layer(syathir::http::axum::Extension(auth));
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/oauth/callback")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "code": "auth-code",
+                "state": "attacker-state",
+                "expected_state": "attacker-state"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_IMPLEMENTED);
+}
+
+#[tokio::test]
+async fn ws_hub_concurrent_disconnect_and_broadcast_no_deadlock() {
+    let hub = Arc::new(WebSocketHub::new());
+    let mut handles = Vec::new();
+
+    for worker in 0..8 {
+        let h = hub.clone();
+        handles.push(tokio::spawn(async move {
+            for i in 0..200 {
+                let cid = format!("c-{worker}-{i}");
+                let (tx, _rx) = tokio::sync::mpsc::channel(4);
+                h.connect(&cid, tx).await;
+                h.join("room-1", &cid).await;
+                h.disconnect(&cid).await;
+            }
+        }));
+    }
+    for _ in 0..8 {
+        let h = hub.clone();
+        handles.push(tokio::spawn(async move {
+            for _ in 0..200 {
+                let _ = h.broadcast_local("room-1", WsMessage::Text("ping".into())).await;
+            }
+        }));
+    }
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for handle in handles {
+            handle.await.unwrap();
+        }
+    })
+    .await
+    .expect("WebSocketHub deadlocked under concurrent disconnect + broadcast_local");
+}
+
+#[tokio::test]
+async fn sse_replay_buffer_handles_high_cardinality_channels_bounded() {
+    let buf = SseReplayBuffer::new(8);
+    for i in 0..4_500 {
+        buf.push(&format!("ch-{i}"), SseEvent::new("hi")).await;
+    }
+    let last = syathir::http::LastEventId(Some("0".into()));
+    let replayed = buf.replay_since("ch-4499", &last).await;
+    assert_eq!(replayed.len(), 1);
+}
+
+#[tokio::test]
+async fn storage_encrypted_disk_rejects_presigned_urls() {
+    let disk = EncryptedDisk::new(MemoryDisk::default(), [7u8; 32]);
+    assert!(disk.temporary_url("secret.pdf", Duration::from_secs(60)).await.is_err());
+    assert!(disk.temporary_upload_url("secret.pdf", Duration::from_secs(60)).await.is_err());
+}
+
+#[tokio::test]
+async fn workflow_failed_status_short_circuits_without_replaying() {
+    let runner = WorkflowRunner::memory();
+    let runs = Arc::new(AtomicUsize::new(0));
+
+    let r1 = runs.clone();
+    let first: syathir::Result<WorkflowOutcome<String>> = runner
+        .run("wf-fail-once", "order_flow", move |ctx| async move {
+            r1.fetch_add(1, Ordering::SeqCst);
+            ctx.step("charge", || async { Ok("charged".to_string()) }).await?;
+            Err(syathir::SyathirError::Internal("downstream failed".into()))
+        })
+        .await;
+    assert!(first.is_err());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    let r2 = runs.clone();
+    let second: syathir::Result<WorkflowOutcome<String>> = runner
+        .run("wf-fail-once", "order_flow", move |_ctx| async move {
+            r2.fetch_add(1, Ordering::SeqCst);
+            Ok(WorkflowOutcome::Completed("should-not-run".into()))
+        })
+        .await;
+    assert!(second.is_err());
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "failed workflow must short-circuit and not re-execute workflow body"
+    );
+}
+
+#[tokio::test]
+async fn boot_accepts_feature_driver_memory() {
+    std::env::set_var("FEATURE_DRIVER", "memory");
+    let mut cfg = syathir::core::config::AppConfig::default();
+    cfg.database.url = None;
+    let app = App::boot_with_config(cfg).await;
+    std::env::remove_var("FEATURE_DRIVER");
+    assert!(app.is_ok(), "FEATURE_DRIVER=memory must boot cleanly: {:?}", app.err());
+}
+
+#[derive(OpenApiSchema)]
+#[allow(dead_code)]
+struct SampleDto {
+    id: Uuid,
+    note: Option<String>,
+    created_at: DateTime<Utc>,
+    due_date: NaiveDate,
+    amount: Decimal,
+}
+
+#[test]
+fn openapi_schema_emits_nullable_and_standard_formats() {
+    let schema = SampleDto::json_schema();
+    assert_eq!(schema["properties"]["id"]["format"], "uuid");
+    assert_eq!(schema["properties"]["note"]["nullable"], true);
+    assert_eq!(schema["properties"]["created_at"]["format"], "date-time");
+    assert_eq!(schema["properties"]["due_date"]["format"], "date");
+    assert_eq!(schema["properties"]["amount"]["type"], "string");
+}
