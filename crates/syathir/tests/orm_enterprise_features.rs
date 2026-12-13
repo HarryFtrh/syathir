@@ -189,3 +189,70 @@ fn test_postgres_partitioning_and_materialized_view_ddl() {
         .unwrap();
     assert_eq!(mv_drop[0], "DROP MATERIALIZED VIEW IF EXISTS mv_daily_sales");
 }
+
+#[tokio::test]
+async fn test_migrator_no_transaction_directive_and_sql_seeder_idempotency() {
+    use syathir::orm::{Migrator, RowExt, SqlSeeder};
+
+    let dir = std::env::temp_dir().join(format!("syathir_orm_ent_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mig_dir = dir.join("migrations");
+    let seed_dir = dir.join("seeders");
+    std::fs::create_dir_all(&mig_dir).unwrap();
+    std::fs::create_dir_all(&seed_dir).unwrap();
+
+    std::fs::write(
+        mig_dir.join("20261214000001_create_widgets.sql"),
+        "-- migrate:up\n-- migrate:no-transaction\nCREATE TABLE widgets (id INTEGER PRIMARY KEY, code TEXT NOT NULL);\n-- migrate:down\nDROP TABLE widgets;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        seed_dir.join("001_widgets.sql"),
+        "INSERT OR IGNORE INTO widgets (id, code) VALUES (1, 'W-1');\n",
+    )
+    .unwrap();
+
+    let db = Db::memory().await.unwrap();
+    let ran = Migrator::new(&mig_dir).up(&db).await.unwrap();
+    assert_eq!(ran, vec!["20261214000001_create_widgets"]);
+
+    let seeder = SqlSeeder::new(&seed_dir);
+    assert_eq!(seeder.run(&db, false).await.unwrap(), vec!["001_widgets"]);
+    assert!(seeder.run(&db, false).await.unwrap().is_empty());
+    assert_eq!(seeder.run(&db, true).await.unwrap(), vec!["001_widgets"]);
+
+    let row = db
+        .query_one("SELECT code FROM widgets WHERE id = 1", ())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.s("code"), "W-1");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_encryption_keyring_rotation_and_blind_index_domain_separation() {
+    use syathir::orm::{blind_index, encrypt_field, EncryptionKeyring};
+
+    let key_v1 = "legacy-secret-key-at-least-32-chars!!";
+    let key_v2 = "rotated-secret-key-at-least-32-chars!";
+
+    let legacy_ct = encrypt_field("3201010101010001", key_v1).unwrap();
+    let ring = EncryptionKeyring::new(key_v2)
+        .unwrap()
+        .with_versioned_previous_key(1, key_v1);
+
+    assert!(ring.needs_reencryption(&legacy_ct));
+    assert_eq!(ring.decrypt(&legacy_ct).unwrap(), "3201010101010001");
+
+    let rotated = ring.rotate(&legacy_ct).unwrap();
+    assert!(!ring.needs_reencryption(&rotated));
+    assert_eq!(ring.decrypt(&rotated).unwrap(), "3201010101010001");
+
+    let b1 = blind_index("users.nik", " 3201010101010001 ", key_v2).unwrap();
+    let b2 = blind_index("users.nik", "3201010101010001", key_v2).unwrap();
+    let b_other_col = blind_index("employees.nik", "3201010101010001", key_v2).unwrap();
+    assert_eq!(b1, b2);
+    assert_ne!(b1, b_other_col);
+}

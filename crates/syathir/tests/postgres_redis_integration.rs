@@ -190,3 +190,127 @@ async fn test_redis_cache_feature_and_limiter_roundtrip() {
         .unwrap();
     assert!(status.allowed);
 }
+
+#[cfg(all(feature = "postgres", feature = "database-queue", feature = "database-auth"))]
+#[tokio::test]
+async fn test_postgres_migrator_seeder_outbox_and_rbac_integration() {
+    let Ok(db_url) = std::env::var("TEST_DATABASE_URL") else {
+        return;
+    };
+
+    use syathir::auth::{DatabaseRbacStore, RbacPolicy};
+    use syathir::event::DatabaseOutbox;
+    use syathir::orm::{Db, Migrator, SqlExt, SqlSeeder};
+
+    let db = Db::connect(&db_url).await.expect("connect live postgres");
+
+    let tmp = std::env::temp_dir().join(format!("syathir_pg_ext_{}", std::process::id()));
+    let mig_dir = tmp.join("migrations");
+    let seed_dir = tmp.join("seeders");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&mig_dir).unwrap();
+    std::fs::create_dir_all(&seed_dir).unwrap();
+
+    std::fs::write(
+        mig_dir.join("20261214000001_ci_items.sql"),
+        "-- migrate:up\nCREATE TABLE IF NOT EXISTS ci_items (id SERIAL PRIMARY KEY, code TEXT NOT NULL UNIQUE);\n-- migrate:down\nDROP TABLE IF EXISTS ci_items;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mig_dir.join("20261214000002_ci_items_idx.sql"),
+        "-- migrate:up\n-- migrate:no-transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ci_items_code ON ci_items (code);\n-- migrate:down\nDROP INDEX IF EXISTS idx_ci_items_code;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        seed_dir.join("001_ci_seed.sql"),
+        "INSERT INTO ci_items (code) VALUES ('CI-001') ON CONFLICT (code) DO NOTHING;\n",
+    )
+    .unwrap();
+
+    let migrator = Migrator::new(&mig_dir).with_table("ci_syathir_migrations");
+    let _ = db.exec("DROP TABLE IF EXISTS ci_syathir_migrations", ()).await;
+    let _ = db.exec("DROP TABLE IF EXISTS ci_items", ()).await;
+    let ran = migrator.up(&db).await.expect("pg migrator up");
+    assert_eq!(ran.len(), 2);
+
+    let seeder = SqlSeeder::new(&seed_dir);
+    let _ = db.exec("DELETE FROM syathir_seeders WHERE seeder = '001_ci_seed'", ()).await;
+    assert_eq!(seeder.run(&db, false).await.unwrap(), vec!["001_ci_seed"]);
+    assert!(seeder.run(&db, false).await.unwrap().is_empty());
+
+    let outbox = DatabaseOutbox::from_db(&db).with_table("ci_event_outbox").unwrap();
+    outbox.ensure_table().await.unwrap();
+    let tx = db.begin().await.unwrap();
+    outbox
+        .record_in_tx(&tx, "order.created", &serde_json::json!({ "id": 1 }))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let report = outbox
+        .poll_and_dispatch(10, |_msg| async { Ok(()) })
+        .await
+        .unwrap();
+    assert!(report.dispatched >= 1);
+
+    let rbac = DatabaseRbacStore::from_db(&db);
+    rbac.ensure_tables().await.unwrap();
+    let role_id = rbac
+        .upsert_role("CI_MANAGER", "CI Manager", None, false)
+        .await
+        .unwrap();
+    rbac.seed_permissions(&[("ci:read", "ci", "Read CI"), ("ci:delete", "ci", "Delete CI")])
+        .await
+        .unwrap();
+    rbac.set_role_permissions(role_id, &["ci:read".into(), "ci:delete".into()])
+        .await
+        .unwrap();
+    rbac.assign_scoped_role(9001, "CI_MANAGER", "branch", "B1")
+        .await
+        .unwrap();
+    rbac.deny_permission_for_user(9001, "ci:delete", "branch", "B1")
+        .await
+        .unwrap();
+    let eff = rbac
+        .effective_user_permissions(9001, Some(("branch", "B1")))
+        .await
+        .unwrap();
+    let policy = RbacPolicy::default();
+    assert!(policy.allows_multi(&eff.roles, &eff.permissions, "ci:read"));
+    assert!(!policy.allows_multi(&eff.roles, &eff.permissions, "ci:delete"));
+
+    let _ = db.exec("DROP TABLE IF EXISTS ci_event_outbox", ()).await;
+    let _ = db.exec("DROP TABLE IF EXISTS ci_items", ()).await;
+    let _ = db.exec("DROP TABLE IF EXISTS ci_syathir_migrations", ()).await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(all(feature = "redis", feature = "auth"))]
+#[tokio::test]
+async fn test_redis_token_store_roundtrip_and_revoke_all() {
+    let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
+        return;
+    };
+
+    use std::time::Duration;
+    use syathir::auth::{RedisTokenStore, TokenStore};
+
+    let store = RedisTokenStore::new(&redis_url)
+        .expect("connect redis token store")
+        .with_prefix("syathir:ci:tok");
+
+    let long_tok = store
+        .issue_with_ttl("ci-user-1", Some(Duration::from_secs(300)))
+        .await
+        .unwrap();
+    let short_tok = store
+        .issue_with_ttl("ci-user-1", Some(Duration::from_secs(30)))
+        .await
+        .unwrap();
+
+    assert_eq!(store.subject(&long_tok).await.unwrap().as_deref(), Some("ci-user-1"));
+    assert_eq!(store.subject(&short_tok).await.unwrap().as_deref(), Some("ci-user-1"));
+
+    let revoked = store.revoke_all_for_subject("ci-user-1").await.unwrap();
+    assert!(revoked >= 2);
+    assert_eq!(store.subject(&long_tok).await.unwrap(), None);
+}
