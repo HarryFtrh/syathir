@@ -101,16 +101,6 @@ impl Default for ViewEngine {
     fn default() -> Self {
         let engine = Self::new();
         engine.register("app", include_str!("templates/app.html"));
-        engine.register("welcome", include_str!("templates/welcome.html"));
-        engine.register("404", include_str!("templates/404.html"));
-        engine.register("errors/404", include_str!("templates/404.html"));
-        engine.register("errors.404", include_str!("templates/404.html"));
-        engine.register("500", include_str!("templates/500.html"));
-        engine.register("errors/500", include_str!("templates/500.html"));
-        engine.register("errors.500", include_str!("templates/500.html"));
-        engine.register("login", include_str!("templates/login.html"));
-        engine.register("auth/login", include_str!("templates/login.html"));
-        engine.register("auth.login", include_str!("templates/login.html"));
         if let Ok(raw) = std::env::var("VIEW_DIRS") {
             for dir in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 engine.load_directory(dir);

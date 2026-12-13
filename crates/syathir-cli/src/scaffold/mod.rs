@@ -334,14 +334,6 @@ async fn main() -> Result<()> {
     }
 
     if !is_api {
-
-        let views_dir = root.join("views");
-        fs::create_dir_all(&views_dir)?;
-        fs::write(
-            views_dir.join("welcome.html"),
-            include_str!("../../../syathir-http/src/inertia/templates/welcome.html"),
-        )?;
-
         let public_dir = root.join("public");
         fs::create_dir_all(&public_dir)?;
         fs::write(
