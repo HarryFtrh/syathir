@@ -448,6 +448,126 @@ fn db_err(e: impl ToString) -> SyathirError {
     SyathirError::Database(e.to_string())
 }
 
+#[derive(Debug, Clone)]
+pub struct SqlSeeder {
+    dir: PathBuf,
+}
+
+impl SqlSeeder {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn discover(&self) -> Result<Vec<(String, PathBuf)>> {
+        if !self.dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut files: Vec<(String, PathBuf)> = fs::read_dir(&self.dir)?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("sql"))
+            .filter_map(|p| {
+                let name = p.file_stem()?.to_string_lossy().to_string();
+                Some((name, p))
+            })
+            .collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(files)
+    }
+
+    async fn ensure_table(&self, db: &Db) -> Result<()> {
+        let sql = match db.backend() {
+            Backend::Postgres => {
+                "CREATE TABLE IF NOT EXISTS syathir_seeders (seeder VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
+            }
+            Backend::MySql => {
+                "CREATE TABLE IF NOT EXISTS syathir_seeders (seeder VARCHAR(255) PRIMARY KEY, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+            }
+            Backend::Sqlite => {
+                "CREATE TABLE IF NOT EXISTS syathir_seeders (seeder TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+            }
+        };
+        exec(db, sql).await
+    }
+
+    pub async fn applied(&self, db: &Db) -> Result<std::collections::HashSet<String>> {
+        self.ensure_table(db).await?;
+        let rows = db
+            .conn
+            .query_all(Statement::from_string(
+                db.conn.get_database_backend(),
+                "SELECT seeder FROM syathir_seeders".to_string(),
+            ))
+            .await
+            .map_err(db_err)?;
+        let mut out = std::collections::HashSet::new();
+        for row in rows {
+            out.insert(row.try_get::<String>("", "seeder").map_err(db_err)?);
+        }
+        Ok(out)
+    }
+
+    pub async fn run(&self, db: &Db, force: bool) -> Result<Vec<String>> {
+        let lock_key = migrator_lock_key(&[self.dir.join("__syathir_seed__")]);
+        let lock_conn = acquire_pg_migration_lock(db, lock_key).await?;
+        let res = self.run_unlocked(db, force).await;
+        release_pg_migration_lock(lock_conn, lock_key).await;
+        res
+    }
+
+    async fn run_unlocked(&self, db: &Db, force: bool) -> Result<Vec<String>> {
+        let applied = self.applied(db).await?;
+        let mut ran = Vec::new();
+        for (name, path) in self.discover()? {
+            if !force && applied.contains(&name) {
+                continue;
+            }
+            let body = fs::read_to_string(&path)?;
+            let script = body.trim_start_matches('\u{feff}').trim();
+            tracing::info!("Seeding: {name}");
+            let txn = db.conn.begin().await.map_err(db_err)?;
+            if !script.is_empty() {
+                txn.execute_unprepared(script).await.map_err(db_err)?;
+            }
+            let backend = txn.get_database_backend();
+            let (del, ins) = match backend {
+                DatabaseBackend::Postgres => (
+                    "DELETE FROM syathir_seeders WHERE seeder = $1",
+                    "INSERT INTO syathir_seeders (seeder) VALUES ($1)",
+                ),
+                _ => (
+                    "DELETE FROM syathir_seeders WHERE seeder = ?",
+                    "INSERT INTO syathir_seeders (seeder) VALUES (?)",
+                ),
+            };
+            txn.execute(Statement::from_sql_and_values(backend, del, [name.clone().into()]))
+                .await
+                .map_err(db_err)?;
+            txn.execute(Statement::from_sql_and_values(backend, ins, [name.clone().into()]))
+                .await
+                .map_err(db_err)?;
+            txn.commit().await.map_err(db_err)?;
+            ran.push(name);
+        }
+        Ok(ran)
+    }
+}
+
+pub fn default_seeder(app_root: impl AsRef<Path>) -> SqlSeeder {
+    SqlSeeder::new(app_root.as_ref().join("database/seeders"))
+}
+
+pub fn env_flag(name: &str) -> bool {
+    matches!(
+        std::env::var(name).unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
 pub async fn boot_sqlite(app_root: impl AsRef<Path>) -> Result<crate::Db> {
     let root = app_root.as_ref();
     if std::env::var("DATABASE_URL").is_err() {
@@ -552,6 +672,36 @@ pub fn build_sqlite_url(path: impl AsRef<Path>) -> String {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn sql_seeder_runs_once_and_force_reruns() {
+        let dir = tempdir().unwrap();
+        let seed_dir = dir.path().join("seeders");
+        fs::create_dir_all(&seed_dir).unwrap();
+        fs::write(seed_dir.join("002_more.sql"), "INSERT INTO tags (label) VALUES ('b');").unwrap();
+        fs::write(
+            seed_dir.join("001_base.sql"),
+            "CREATE TABLE IF NOT EXISTS tags (label TEXT NOT NULL);\nINSERT INTO tags (label) VALUES ('a');",
+        )
+        .unwrap();
+        fs::write(seed_dir.join("notes.txt"), "ignored").unwrap();
+
+        let db = Db::memory().await.unwrap();
+        let seeder = SqlSeeder::new(&seed_dir);
+        assert_eq!(seeder.run(&db, false).await.unwrap(), vec!["001_base", "002_more"]);
+        assert!(seeder.run(&db, false).await.unwrap().is_empty());
+        assert_eq!(seeder.run(&db, true).await.unwrap().len(), 2);
+        let rows = db
+            .conn
+            .query_all(Statement::from_string(
+                db.conn.get_database_backend(),
+                "SELECT label FROM tags".to_string(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 4);
+        assert!(SqlSeeder::new(dir.path().join("missing")).run(&db, false).await.unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn migrate_up_and_down() {

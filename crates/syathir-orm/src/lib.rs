@@ -70,8 +70,8 @@ pub use pg_ext::{
     pg_copy_csv_out, pg_lock_key, pg_try_advisory_lock, pg_try_advisory_xact_lock,
 };
 pub use migrate::{
-    boot_database, boot_database_url, boot_sqlite, default_migrator, resolve_database_url,
-    MigrationFile, MigrationStatus, Migrator,
+    boot_database, boot_database_url, boot_sqlite, default_migrator, default_seeder, env_flag,
+    resolve_database_url, MigrationFile, MigrationStatus, Migrator, SqlSeeder,
 };
 pub use replicated::{classify_statement, QueryIntent, ReplicatedDb};
 

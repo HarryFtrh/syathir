@@ -12,11 +12,16 @@ type ShutdownHook = Box<
     dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send,
 >;
 
+pub type CliCommandFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>;
+
+type CliCommand = Arc<dyn Fn(Arc<AppState>, Vec<String>) -> CliCommandFuture + Send + Sync>;
+
 pub struct App {
     state: Arc<AppState>,
     router: Router,
     middleware_stack: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
     shutdown_hooks: Vec<ShutdownHook>,
+    cli_commands: Vec<(String, String, CliCommand)>,
     openapi_entries: Vec<crate::routing::RouteEntry>,
     defaults_applied: bool,
     body_limit_bytes: Option<usize>,
@@ -50,6 +55,7 @@ impl App {
             router: Router::new(),
             middleware_stack: Vec::new(),
             shutdown_hooks: Vec::new(),
+            cli_commands: Vec::new(),
             openapi_entries: Vec::new(),
             defaults_applied: false,
             body_limit_bytes: None,
@@ -65,6 +71,7 @@ impl App {
             router: Router::new(),
             middleware_stack: Vec::new(),
             shutdown_hooks: Vec::new(),
+            cli_commands: Vec::new(),
             openapi_entries: Vec::new(),
             defaults_applied: false,
             body_limit_bytes: None,
@@ -363,6 +370,11 @@ impl App {
         let limiter = RateLimiter::new(max_requests, window);
         self.layer(axum::middleware::from_fn(rate_limit_middleware))
             .layer(axum::Extension(limiter))
+    }
+
+    pub fn with_rate_limit_from_env(self) -> Self {
+        let cfg = syathir_core::config::LimiterConfig::default();
+        self.with_rate_limit(cfg.max.max(1), std::time::Duration::from_secs(cfg.window_secs.max(1)))
     }
 
     pub fn with_rate_limit_config(self, config: RateLimiterConfig) -> Self {
@@ -924,6 +936,22 @@ impl App {
             .layer(Extension(self.state))
     }
 
+    pub fn command<F, Fut>(mut self, name: impl Into<String>, about: impl Into<String>, handler: F) -> Self
+    where
+        F: Fn(Arc<AppState>, Vec<String>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+    {
+        let name = name.into();
+        self.cli_commands.retain(|(n, _, _)| n != &name);
+        let handler: CliCommand = Arc::new(move |state, args| Box::pin(handler(state, args)));
+        self.cli_commands.push((name, about.into(), handler));
+        self
+    }
+
+    pub fn has_command(&self, name: &str) -> bool {
+        self.cli_commands.iter().any(|(n, _, _)| n == name)
+    }
+
     pub fn on_shutdown<F, Fut>(mut self, hook: F) -> Self
     where
         F: FnOnce() -> Fut + Send + 'static,
@@ -963,7 +991,15 @@ impl App {
         F: FnOnce(Arc<AppState>) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
-        match std::env::args().nth(1).as_deref() {
+        let cmd = std::env::args().nth(1);
+        if let Some(name) = cmd.as_deref() {
+            if let Some((_, _, handler)) = self.cli_commands.iter().find(|(n, _, _)| n == name) {
+                let handler = handler.clone();
+                let args: Vec<String> = std::env::args().skip(2).collect();
+                return handler(self.state.clone(), args).await;
+            }
+        }
+        match cmd.as_deref() {
             None | Some("serve") => self.serve().await,
             Some("work") => match worker {
                 Some(w) => w(self.state).await,
@@ -1018,10 +1054,17 @@ impl App {
                 println!("  down      Put the application into maintenance mode (HTTP 503)");
                 println!("  up        Bring the application out of maintenance mode");
                 println!("  version   Show application and Syathir framework version");
+                for (name, about, _) in &self.cli_commands {
+                    println!("  {name:<9} {about}");
+                }
                 Ok(())
             }
             Some(other) => Err(syathir_core::SyathirError::Config(format!(
-                "Unknown runtime command '{other}'. Valid commands: serve, work, down, up, version, help."
+                "Unknown runtime command '{other}'. Valid commands: serve, work, down, up, version, help{}.",
+                self.cli_commands
+                    .iter()
+                    .map(|(n, _, _)| format!(", {n}"))
+                    .collect::<String>()
             ))),
         }
     }

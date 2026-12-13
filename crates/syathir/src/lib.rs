@@ -592,6 +592,8 @@ pub mod prelude {
         boot_database,
         boot_database_url,
         boot_sqlite,
+        default_migrator,
+        default_seeder,
         migration_status,
         rollback,
 
@@ -611,6 +613,7 @@ pub mod prelude {
         DatabaseAuditStore,
         Decimal,
         SqlBuilder,
+        SqlSeeder,
         Auditable,
         Backend,
         Blueprint,
