@@ -441,4 +441,22 @@ mod tests {
 
         assert!(run_restore(dir.path(), &b3, &restored, Some("wrong-secret-key-1234567890")).is_err());
     }
+
+    #[test]
+    fn backup_decrypt_supports_hkdf_and_legacy_sha256_fallback() {
+        let secret = "test-backup-secret-key-at-least-32-bytes";
+        let plain = b"important-pg-dump-sql";
+        let hkdf_ct = encrypt_backup_bytes(plain, secret).unwrap();
+        assert_eq!(decrypt_backup_bytes(&hkdf_ct, secret).unwrap(), plain);
+
+        let legacy_key = derive_legacy_sha256_key(secret);
+        let cipher = Aes256Gcm::new_from_slice(&legacy_key).unwrap();
+        let nonce_bytes = [9u8; 12];
+        let legacy_body = cipher.encrypt(Nonce::from_slice(&nonce_bytes), plain.as_ref()).unwrap();
+        let mut legacy_payload = Vec::new();
+        legacy_payload.extend_from_slice(BACKUP_MAGIC);
+        legacy_payload.extend_from_slice(&nonce_bytes);
+        legacy_payload.extend_from_slice(&legacy_body);
+        assert_eq!(decrypt_backup_bytes(&legacy_payload, secret).unwrap(), plain);
+    }
 }

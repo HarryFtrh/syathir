@@ -472,3 +472,226 @@ async fn workflow_database_store_save_preserves_concurrently_delivered_signals()
     let loaded = store.load("wf-sig-merge").await.unwrap().unwrap();
     assert_eq!(loaded.signals.get("mgr_ok"), Some(&json!({ "approved": true })));
 }
+
+#[tokio::test]
+async fn auth_passkey_rejects_mismatched_rp_id_and_cross_user_overwrite() {
+    use syathir::auth::passkey::{
+        MemoryPasskeyStore, PasskeyRecord, PasskeyStore, StoredPasskeyCredential,
+    };
+
+    let store: Arc<dyn PasskeyStore> = Arc::new(MemoryPasskeyStore::new());
+    let rec1 = PasskeyRecord {
+        credential: StoredPasskeyCredential {
+            credential_id: "cred-shared-1".into(),
+            public_key_spki: "AAAA".into(),
+            counter: 0,
+            user_id: "1".into(),
+            created_at_ms: 1,
+        },
+        alg: -7,
+    };
+    store.save_credential(rec1).await.unwrap();
+
+    let rec2 = PasskeyRecord {
+        credential: StoredPasskeyCredential {
+            credential_id: "cred-shared-1".into(),
+            public_key_spki: "BBBB".into(),
+            counter: 0,
+            user_id: "2".into(),
+            created_at_ms: 2,
+        },
+        alg: -7,
+    };
+    let err = store.save_credential(rec2).await.unwrap_err();
+    assert!(
+        matches!(err, syathir::SyathirError::Conflict(_)),
+        "overwriting another user's passkey credential_id must fail with Conflict"
+    );
+
+    std::env::set_var("PASSKEY_RP_ID", "erp.example.com");
+    let router = auth_router().layer(syathir::http::axum::Extension(store));
+    let bad_rp = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/passkeys/login/start")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "rp_id": "evil.attacker.com", "allowed_credential_ids": [] })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    std::env::remove_var("PASSKEY_RP_ID");
+    assert_eq!(bad_rp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn auth_change_password_revokes_existing_bearer_sessions() {
+    use syathir::auth::bearer_auth;
+
+    let auth = Auth::memory_user("cpw@example.com", "CPW", "OldPass123!");
+    let router = auth_router()
+        .layer(syathir::http::axum::middleware::from_fn(bearer_auth))
+        .layer(syathir::http::axum::Extension(auth));
+
+    let login_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "email": "cpw@example.com", "password": "OldPass123!" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let bytes = syathir::http::axum::body::to_bytes(login_resp.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let token = v["token"].as_str().unwrap().to_string();
+
+    let chg_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/change-password")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "current_password": "OldPass123!",
+                        "new_password": "NewStrongPass456!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(chg_resp.status(), StatusCode::OK);
+
+    let me_after = router
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/me")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        me_after.status(),
+        StatusCode::UNAUTHORIZED,
+        "old bearer token must be revoked after password change"
+    );
+}
+
+#[tokio::test]
+async fn http_csrf_rejects_cross_origin_even_with_matching_cookie_and_header() {
+    use syathir::http::csrf_middleware;
+
+    let router = App::new()
+        .post("/mutate", || async { "ok" })
+        .layer(syathir::http::axum::middleware::from_fn(csrf_middleware))
+        .into_router();
+
+    let evil_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mutate")
+                .header("host", "app.example.com")
+                .header("origin", "https://evil.example.com")
+                .header("cookie", "_syathir_csrf=tok123")
+                .header("x-csrf-token", "tok123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(evil_resp.status(), StatusCode::FORBIDDEN);
+
+    let same_origin_resp = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mutate")
+                .header("host", "app.example.com")
+                .header("origin", "https://app.example.com")
+                .header("cookie", "_syathir_csrf=tok123")
+                .header("x-csrf-token", "tok123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(same_origin_resp.status(), StatusCode::OK);
+}
+
+#[test]
+fn http_app_routes_preserves_route_group_openapi_schemas() {
+    let group = syathir::http::RouteGroup::prefix("/v1")
+        .get("/items", || async { "ok" })
+        .with_response_schema::<SampleDto>();
+    let app = App::new().routes(group);
+    let doc = app.openapi_builder().build();
+    assert!(
+        doc["components"]["schemas"].get("SampleDto").is_some(),
+        "App::routes() must preserve RouteGroup OpenAPI component schemas"
+    );
+}
+
+#[tokio::test]
+async fn services_database_limiter_and_search_fail_closed_and_outbox_lease() {
+    use syathir::event::DatabaseOutbox;
+    use syathir::limiter::{DatabaseLimiter, LimiterDriver};
+    use syathir::search::Search;
+
+    let db = Db::memory().await.unwrap();
+    let limiter = DatabaseLimiter::new(db.conn.clone());
+    limiter.ensure_table().await.unwrap();
+    for _ in 0..3 {
+        let st = limiter.hit("k1", 3, Duration::from_secs(60)).await.unwrap();
+        assert!(st.allowed);
+    }
+    let blocked = limiter.hit("k1", 3, Duration::from_secs(60)).await.unwrap();
+    assert!(!blocked.allowed);
+
+    let bad_search = syathir::core::config::SearchConfig {
+        driver: "nonexistent_engine".into(),
+        ..Default::default()
+    };
+    assert!(Search::try_from_config(&bad_search).is_err());
+
+    let outbox = DatabaseOutbox::from_db(&db);
+    outbox.ensure_table().await.unwrap();
+    let tx = db.begin().await.unwrap();
+    outbox.record_in_tx(&tx, "invoice.paid", &json!({ "id": 99 })).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let first = outbox
+        .poll_and_dispatch(10, |_m| async {
+            Err(syathir::SyathirError::Internal("temp fail".into()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(first.retried, 1);
+
+    let immediate_second = outbox.poll_and_dispatch(10, |_m| async { Ok(()) }).await.unwrap();
+    assert_eq!(
+        immediate_second.dispatched, 0,
+        "backoff/lease must prevent immediate duplicate dispatch"
+    );
+}

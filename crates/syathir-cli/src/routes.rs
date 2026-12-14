@@ -594,4 +594,21 @@ mod tests {
         assert_eq!(routes[0].scope, "Tenant Scoped");
         assert_eq!(routes[2].path, "/api/orders/{id}");
     }
+
+    #[test]
+    fn test_parse_direct_route_group_and_app_methods() {
+        let content = r#"
+            let _ = map.get("not_a_route");
+            RouteGroup::prefix("/v1")
+                .get("/items", list_items)
+                .post("/items", create_item)
+                .delete("/items/{id}", delete_item);
+        "#;
+        let mut routes = Vec::new();
+        parse_route_calls(content, "api", &mut routes);
+        assert!(has(&routes, "GET", "/items"));
+        assert!(has(&routes, "POST", "/items"));
+        assert!(has(&routes, "DELETE", "/items/{id}"));
+        assert!(!has(&routes, "GET", "not_a_route"));
+    }
 }
