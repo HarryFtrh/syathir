@@ -66,7 +66,6 @@ impl RedisDriver {
         Ok(fresh)
     }
 
-    #[allow(dead_code)]
     async fn reset_conn(&self) {
         *self.conn.lock().await = None;
     }
@@ -79,24 +78,38 @@ impl CacheDriver for RedisDriver {
     }
 
     async fn get(&self, key: &str) -> Result<Option<String>> {
-        let mut conn = self.get_conn().await?;
         let full_key = self.scoped_key(key);
-        let res: Option<String> = conn
-            .get(&full_key)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis GET '{full_key}' failed: {e}")))?;
-        Ok(res)
+        let mut conn = self.get_conn().await?;
+        match conn.get::<_, Option<String>>(&full_key).await {
+            Ok(res) => Ok(res),
+            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                self.reset_conn().await;
+                let mut fresh = self.get_conn().await?;
+                fresh
+                    .get(&full_key)
+                    .await
+                    .map_err(|err| SyathirError::Internal(format!("Redis GET '{full_key}' failed: {err}")))
+            }
+            Err(e) => Err(SyathirError::Internal(format!("Redis GET '{full_key}' failed: {e}"))),
+        }
     }
 
     async fn set(&self, key: &str, value: &str, ttl: Duration) -> Result<()> {
-        let mut conn = self.get_conn().await?;
         let full_key = self.scoped_key(key);
         let millis = ttl.as_millis().max(1) as u64;
-        let () = conn
-            .pset_ex(&full_key, value, millis)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis PSETEX '{full_key}' failed: {e}")))?;
-        Ok(())
+        let mut conn = self.get_conn().await?;
+        match conn.pset_ex::<_, _, ()>(&full_key, value, millis).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                self.reset_conn().await;
+                let mut fresh = self.get_conn().await?;
+                fresh
+                    .pset_ex(&full_key, value, millis)
+                    .await
+                    .map_err(|err| SyathirError::Internal(format!("Redis PSETEX '{full_key}' failed: {err}")))
+            }
+            Err(e) => Err(SyathirError::Internal(format!("Redis PSETEX '{full_key}' failed: {e}"))),
+        }
     }
 
     async fn add(&self, key: &str, value: &str, ttl: Duration) -> Result<bool> {

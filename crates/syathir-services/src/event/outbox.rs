@@ -126,21 +126,34 @@ impl OutboxRelay {
 }
 
 #[cfg(feature = "database-queue")]
+pub const DEFAULT_OUTBOX_LEASE_MS: i64 = 30_000;
+
+#[cfg(feature = "database-queue")]
 #[derive(Clone)]
 pub struct DatabaseOutbox {
     db: syathir_orm::Db,
     table: String,
     max_attempts: i32,
+    lease_ms: i64,
 }
 
 #[cfg(feature = "database-queue")]
 impl DatabaseOutbox {
     pub fn from_db(db: &syathir_orm::Db) -> Self {
+        let lease_ms = syathir_core::env_parse("OUTBOX_LEASE_MS", DEFAULT_OUTBOX_LEASE_MS)
+            .unwrap_or(DEFAULT_OUTBOX_LEASE_MS)
+            .max(1_000);
         Self {
             db: db.clone(),
             table: DEFAULT_OUTBOX_TABLE.to_string(),
             max_attempts: 5,
+            lease_ms,
         }
+    }
+
+    pub fn with_lease_ms(mut self, lease_ms: i64) -> Self {
+        self.lease_ms = lease_ms.max(1_000);
+        self
     }
 
     pub fn with_table(mut self, table: impl Into<String>) -> Result<Self> {
@@ -315,7 +328,7 @@ impl DatabaseOutbox {
         let table = syathir_orm::validate_sql_ident(&self.table)?;
         let b = self.db.conn.get_database_backend();
         let now_ms = syathir_core::current_timestamp_ms();
-        let lease_until_ms = now_ms.saturating_add(30_000);
+        let lease_until_ms = now_ms.saturating_add(self.lease_ms);
         let tx = self
             .db
             .begin()

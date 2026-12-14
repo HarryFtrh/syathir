@@ -1524,6 +1524,14 @@ pub struct PasskeyRegisterStartRequest {
     pub rp_name: String,
 }
 
+pub const DEFAULT_PASSKEY_CHALLENGE_TTL_SECS: u64 = 300;
+
+fn passkey_challenge_ttl_secs() -> u64 {
+    syathir_core::env_parse("PASSKEY_CHALLENGE_TTL_SECS", DEFAULT_PASSKEY_CHALLENGE_TTL_SECS)
+        .unwrap_or(DEFAULT_PASSKEY_CHALLENGE_TTL_SECS)
+        .max(30)
+}
+
 fn configured_passkey_rp_id() -> Option<String> {
     if let Ok(rp) = std::env::var("PASSKEY_RP_ID") {
         let trimmed = rp.trim();
@@ -1625,7 +1633,10 @@ pub async fn passkey_register_start(
     ) {
         Ok(challenge) => {
             if let Some(Extension(store)) = passkey_store {
-                if let Err(e) = store.store_challenge(&challenge.challenge, &rp_id, 300).await {
+                if let Err(e) = store
+                    .store_challenge(&challenge.challenge, &rp_id, passkey_challenge_ttl_secs())
+                    .await
+                {
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(serde_json::json!({ "error": e.to_string() })),
@@ -1769,7 +1780,10 @@ pub async fn passkey_login_start(
     ) {
         Ok(challenge) => {
             if let Some(Extension(store)) = passkey_store {
-                if let Err(e) = store.store_challenge(&challenge.challenge, &rp_id, 300).await {
+                if let Err(e) = store
+                    .store_challenge(&challenge.challenge, &rp_id, passkey_challenge_ttl_secs())
+                    .await
+                {
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(serde_json::json!({ "error": e.to_string() })),

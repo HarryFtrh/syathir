@@ -77,7 +77,7 @@ impl ClickHouseClient {
     fn base_url(&self) -> String {
         let raw = self.config.url.trim().trim_end_matches('/');
         if raw.is_empty() {
-            "http://localhost:8123".to_string()
+            crate::clickhouse::config::DEFAULT_CLICKHOUSE_URL.to_string()
         } else if raw.starts_with("http://") || raw.starts_with("https://") {
             raw.to_string()
         } else {

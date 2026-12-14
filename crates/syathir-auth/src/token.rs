@@ -493,10 +493,18 @@ impl TokenStore for RedisTokenStore {
         let tok_key = format!("{}:t:{hashed}", self.prefix);
         let mut conn = self.conn().await?;
         let subj: Option<String> = conn.get(&tok_key).await.ok().flatten();
-        let _: () = conn
-            .del(&tok_key)
-            .await
-            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        match conn.del::<_, ()>(&tok_key).await {
+            Ok(()) => {}
+            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                self.reset_conn().await;
+                let mut fresh = self.conn().await?;
+                let _: () = fresh
+                    .del(&tok_key)
+                    .await
+                    .map_err(|err| syathir_core::SyathirError::Database(err.to_string()))?;
+            }
+            Err(e) => return Err(syathir_core::SyathirError::Database(e.to_string())),
+        }
         if let Some(s) = subj {
             let subj_key = format!("{}:s:{s}", self.prefix);
             let _: () = conn.srem(&subj_key, &hashed).await.unwrap_or(());
@@ -508,10 +516,17 @@ impl TokenStore for RedisTokenStore {
         use redis::AsyncCommands;
         let subj_key = format!("{}:s:{subject}", self.prefix);
         let mut conn = self.conn().await?;
-        let hashes: Vec<String> = conn
-            .smembers(&subj_key)
-            .await
-            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        let hashes: Vec<String> = match conn.smembers(&subj_key).await {
+            Ok(h) => h,
+            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                self.reset_conn().await;
+                conn = self.conn().await?;
+                conn.smembers(&subj_key)
+                    .await
+                    .map_err(|err| syathir_core::SyathirError::Database(err.to_string()))?
+            }
+            Err(e) => return Err(syathir_core::SyathirError::Database(e.to_string())),
+        };
         let count = hashes.len();
         if !hashes.is_empty() {
             let keys: Vec<String> = hashes
@@ -551,13 +566,25 @@ pub struct RefreshTokenStore {
     records: Arc<RwLock<HashMap<String, RefreshRecord>>>,
 }
 
+pub const DEFAULT_ACCESS_TOKEN_TTL_SECS: u64 = 900;
+pub const DEFAULT_REFRESH_TOKEN_TTL_SECS: u64 = 30 * 86_400;
+
 impl Default for RefreshTokenStore {
     fn default() -> Self {
-        Self::new(Duration::from_secs(900), Duration::from_secs(30 * 86_400))
+        Self::from_env()
     }
 }
 
 impl RefreshTokenStore {
+    pub fn from_env() -> Self {
+        let access_secs = syathir_core::env_parse("AUTH_ACCESS_TOKEN_TTL_SECS", DEFAULT_ACCESS_TOKEN_TTL_SECS)
+            .unwrap_or(DEFAULT_ACCESS_TOKEN_TTL_SECS)
+            .max(60);
+        let refresh_secs = syathir_core::env_parse("AUTH_REFRESH_TOKEN_TTL_SECS", DEFAULT_REFRESH_TOKEN_TTL_SECS)
+            .unwrap_or(DEFAULT_REFRESH_TOKEN_TTL_SECS)
+            .max(access_secs);
+        Self::new(Duration::from_secs(access_secs), Duration::from_secs(refresh_secs))
+    }
     pub fn new(access_ttl: Duration, refresh_ttl: Duration) -> Self {
         Self {
             access_ttl,
@@ -587,7 +614,7 @@ impl RefreshTokenStore {
         let refresh_token = generate_secure_token();
         let hash = hash_token(&refresh_token);
         let mut map = self.records.write().await;
-        if map.len() >= 10_000 {
+        if map.len() >= MAX_TOKEN_CACHE_SIZE {
             let now = Instant::now();
             map.retain(|_, r| r.expires_at > now);
         }

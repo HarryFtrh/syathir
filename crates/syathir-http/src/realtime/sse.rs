@@ -224,17 +224,22 @@ where
 
 type ReplayChannels = HashMap<String, VecDeque<(u64, SseEvent)>>;
 
+pub const DEFAULT_SSE_MAX_CHANNELS: usize = 4096;
+
 #[derive(Clone)]
 pub struct SseReplayBuffer {
     channels: Arc<tokio::sync::RwLock<ReplayChannels>>,
     seq: Arc<AtomicU64>,
     max_per_channel: usize,
+    max_channels: usize,
 }
 
 impl Default for SseReplayBuffer {
     fn default() -> Self {
         let cap = syathir_core::env_parse("SSE_REPLAY_CAPACITY", 256usize).unwrap_or(256);
-        Self::new(cap)
+        let max_ch = syathir_core::env_parse("SSE_MAX_CHANNELS", DEFAULT_SSE_MAX_CHANNELS)
+            .unwrap_or(DEFAULT_SSE_MAX_CHANNELS);
+        Self::new(cap).with_max_channels(max_ch)
     }
 }
 
@@ -244,7 +249,13 @@ impl SseReplayBuffer {
             channels: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             seq: Arc::new(AtomicU64::new(1)),
             max_per_channel: max_per_channel.max(16),
+            max_channels: DEFAULT_SSE_MAX_CHANNELS,
         }
+    }
+
+    pub fn with_max_channels(mut self, max_channels: usize) -> Self {
+        self.max_channels = max_channels.max(16);
+        self
     }
 
     pub async fn push(&self, channel: &str, mut event: SseEvent) -> SseEvent {
@@ -254,7 +265,7 @@ impl SseReplayBuffer {
             event.id = Some(id_str);
         }
         let mut map = self.channels.write().await;
-        if map.len() >= 4096 && !map.contains_key(channel) {
+        if map.len() >= self.max_channels && !map.contains_key(channel) {
             if let Some(evict_key) = map.keys().next().cloned() {
                 map.remove(&evict_key);
             }

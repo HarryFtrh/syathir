@@ -1066,14 +1066,16 @@ impl AppBootExt for App {
                     if let Some(ref db) = maybe_db {
                         syathir_services::search::Search::database(db.conn.clone())
                     } else {
-                        syathir_services::search::Search::from_config(&config.search)
+                        return Err(syathir_core::SyathirError::Config(
+                            "SEARCH_DRIVER=database requires DATABASE_URL to be configured".into(),
+                        ));
                     }
                 } else {
-                    syathir_services::search::Search::from_config(&config.search)
+                    syathir_services::search::Search::try_from_config(&config.search)?
                 };
 
                 #[cfg(not(feature = "orm"))]
-                let search = syathir_services::search::Search::from_config(&config.search);
+                let search = syathir_services::search::Search::try_from_config(&config.search)?;
 
                 #[cfg(feature = "queue")]
                 syathir_services::search::jobs::register_search_jobs(

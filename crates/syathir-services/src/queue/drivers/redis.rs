@@ -61,7 +61,6 @@ impl RedisQueue {
         Ok(fresh)
     }
 
-    #[allow(dead_code)]
     async fn reset_conn(&self) {
         *self.conn.lock().await = None;
     }
@@ -185,10 +184,18 @@ impl RedisQueue {
             .map_err(|e| SyathirError::Internal(format!("Failed to serialize job: {e}")))?;
 
         let key = self.redis_key();
-        let _: () = conn
-            .rpush(key, json)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis RPUSH error: {e}")))?;
+        match conn.rpush::<_, _, ()>(&key, &json).await {
+            Ok(()) => {}
+            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                self.reset_conn().await;
+                let mut fresh = self.get_conn().await?;
+                let _: () = fresh
+                    .rpush(&key, &json)
+                    .await
+                    .map_err(|err| SyathirError::Internal(format!("Redis RPUSH error: {err}")))?;
+            }
+            Err(e) => return Err(SyathirError::Internal(format!("Redis RPUSH error: {e}"))),
+        }
 
         Ok(id)
     }

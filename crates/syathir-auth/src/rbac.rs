@@ -495,12 +495,16 @@ impl RbacTables {
 }
 
 #[cfg(feature = "database")]
+pub const DEFAULT_RBAC_CACHE_MAX_ENTRIES: usize = 10_000;
+
+#[cfg(feature = "database")]
 #[derive(Clone)]
 pub struct DatabaseRbacStore {
     db: syathir_orm::Db,
     tables: RbacTables,
     cache: std::sync::Arc<tokio::sync::RwLock<EffectiveCache>>,
     cache_ttl: std::time::Duration,
+    cache_max_entries: usize,
     #[cfg(feature = "redis")]
     redis_client: Option<redis::Client>,
     #[cfg(feature = "redis")]
@@ -515,11 +519,17 @@ impl DatabaseRbacStore {
             tables: RbacTables::default(),
             cache: std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
             cache_ttl: std::time::Duration::from_secs(60),
+            cache_max_entries: DEFAULT_RBAC_CACHE_MAX_ENTRIES,
             #[cfg(feature = "redis")]
             redis_client: None,
             #[cfg(feature = "redis")]
             redis_prefix: "syathir:rbac".to_string(),
         }
+    }
+
+    pub fn with_cache_max_entries(mut self, max: usize) -> Self {
+        self.cache_max_entries = max.max(1);
+        self
     }
 
     pub fn with_tables(mut self, tables: RbacTables) -> Self {
@@ -1241,10 +1251,10 @@ impl DatabaseRbacStore {
         };
         if !self.cache_ttl.is_zero() {
             let mut cache = self.cache.write().await;
-            if cache.len() >= 10_000 {
+            if cache.len() >= self.cache_max_entries {
                 let now = std::time::Instant::now();
                 cache.retain(|_, v| v.expires_at > now);
-                if cache.len() >= 10_000 {
+                if cache.len() >= self.cache_max_entries {
                     cache.clear();
                 }
             }

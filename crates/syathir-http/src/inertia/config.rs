@@ -13,6 +13,7 @@ pub struct InertiaConfig {
 }
 
 pub const DEFAULT_INERTIA_VERSION: &str = syathir_core::config::DEFAULT_INERTIA_VERSION;
+pub const DEFAULT_VITE_DEV_URL: &str = "http://localhost:5173";
 pub const DEFAULT_SSR_URL: &str = "http://127.0.0.1:13714/render";
 
 impl Default for InertiaConfig {
@@ -75,7 +76,7 @@ pub fn resolve_vite_assets() -> String {
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "http://localhost:5173".to_string());
+        .unwrap_or_else(|| DEFAULT_VITE_DEV_URL.to_string());
 
     let entry = if std::path::Path::new("resources/js/app.tsx").exists() {
         "resources/js/app.tsx"
