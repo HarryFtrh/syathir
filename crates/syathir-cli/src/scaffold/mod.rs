@@ -417,7 +417,6 @@ export default defineConfig({
             r#"/** @type {import('tailwindcss').Config} */
 export default {
   content: [
-    './views/**/*.html',
     './resources/**/*.{svelte,js,ts}',
   ],
   theme: {
@@ -486,7 +485,6 @@ export default defineConfig({
             r#"/** @type {import('tailwindcss').Config} */
 export default {
   content: [
-    './views/**/*.html',
     './resources/**/*.{js,ts,jsx,tsx}',
   ],
   theme: {
@@ -551,7 +549,6 @@ export default defineConfig({
             r#"/** @type {import('tailwindcss').Config} */
 export default {
   content: [
-    './views/**/*.html',
     './resources/**/*.{vue,js,ts,jsx,tsx}',
   ],
   theme: {
