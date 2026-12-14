@@ -295,3 +295,180 @@ fn openapi_schema_emits_nullable_and_standard_formats() {
     assert_eq!(schema["properties"]["due_date"]["format"], "date");
     assert_eq!(schema["properties"]["amount"]["type"], "string");
 }
+
+#[tokio::test]
+async fn auth_login_enforces_2fa_totp_and_recovery_codes() {
+    use syathir::auth::totp::{MemoryTotpStore, RecoveryCodeSet, Totp, TotpStore, UserTotpState};
+
+    let auth = Auth::memory_user("2fa@example.com", "TwoFA", "Password123!");
+    let store: Arc<dyn TotpStore> = Arc::new(MemoryTotpStore::new());
+    let secret = Totp::try_generate_secret().unwrap();
+    let (plain_codes, code_set) = RecoveryCodeSet::generate(4).unwrap();
+    store
+        .save(
+            1,
+            UserTotpState {
+                secret_base32: secret.clone(),
+                enabled: true,
+                recovery_codes: code_set,
+            },
+        )
+        .await
+        .unwrap();
+
+    let router = auth_router()
+        .layer(syathir::http::axum::Extension(auth))
+        .layer(syathir::http::axum::Extension(store));
+
+    let missing_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "email": "2fa@example.com", "password": "Password123!" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_resp.status(), StatusCode::FORBIDDEN);
+
+    let bad_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": "2fa@example.com",
+                        "password": "Password123!",
+                        "totp_code": "000000"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let valid_code = Totp::new(&secret).unwrap().generate_current_code().unwrap();
+    let ok_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": "2fa@example.com",
+                        "password": "Password123!",
+                        "totp_code": valid_code
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    let recovery_resp = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": "2fa@example.com",
+                        "password": "Password123!",
+                        "totp_code": plain_codes[0]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recovery_resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn http_default_fallback_returns_problem_json_without_html() {
+    let router = App::new().with_public_dir().with_defaults().into_router();
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/nonexistent-page")
+                .header("accept", "text/html,application/xhtml+xml")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ct.contains("application/problem+json"), "unexpected content-type: {ct}");
+    let bytes = syathir::http::axum::body::to_bytes(resp.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let body = String::from_utf8_lossy(&bytes);
+    assert!(!body.contains("<html") && !body.contains("<!DOCTYPE"));
+}
+
+#[tokio::test]
+async fn boot_without_auth_routes_keeps_auth_service_without_mounting_login() {
+    use syathir::AppAuthExt;
+    let auth = Auth::memory_user("u@example.com", "U", "Password123!");
+    let app = App::new().with_auth_without_routes(auth);
+    assert!(
+        app.services().get::<Auth>().is_some(),
+        "Auth service must be wired when with_auth_without_routes() is used"
+    );
+    let resp = app
+        .into_router()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/login")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn workflow_database_store_save_preserves_concurrently_delivered_signals() {
+    use syathir::workflow::{DatabaseWorkflowStore, WorkflowState, WorkflowStore};
+
+    let db = Db::memory().await.unwrap();
+    let store = DatabaseWorkflowStore::from_db(&db);
+    store.ensure_table().await.unwrap();
+
+    let stale = WorkflowState::new("wf-sig-merge", "approval");
+    store.save(&stale).await.unwrap();
+
+    assert!(store
+        .deliver_signal("wf-sig-merge", "mgr_ok", json!({ "approved": true }))
+        .await
+        .unwrap());
+
+    store.save(&stale).await.unwrap();
+
+    let loaded = store.load("wf-sig-merge").await.unwrap().unwrap();
+    assert_eq!(loaded.signals.get("mgr_ok"), Some(&json!({ "approved": true })));
+}

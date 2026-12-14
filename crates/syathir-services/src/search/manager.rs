@@ -107,6 +107,40 @@ impl Search {
         Self::memory()
     }
 
+    pub fn try_from_config(config: &syathir_core::config::SearchConfig) -> syathir_core::Result<Self> {
+        let driver = config.driver.trim().to_ascii_lowercase();
+        match driver.as_str() {
+            "" | "memory" => Ok(Self::memory()),
+            "meilisearch" => {
+                #[cfg(feature = "meilisearch")]
+                {
+                    Ok(Self::meilisearch(&config.meilisearch_host, config.meilisearch_api_key.clone()))
+                }
+                #[cfg(not(feature = "meilisearch"))]
+                {
+                    Err(syathir_core::SyathirError::Config(
+                        "SEARCH_DRIVER=meilisearch requires the `meilisearch` Cargo feature".into(),
+                    ))
+                }
+            }
+            "elasticsearch" | "opensearch" => {
+                #[cfg(feature = "elasticsearch")]
+                {
+                    Ok(Self::new(Arc::new(ElasticsearchEngine::from_config(config))))
+                }
+                #[cfg(not(feature = "elasticsearch"))]
+                {
+                    Err(syathir_core::SyathirError::Config(
+                        "SEARCH_DRIVER=elasticsearch requires the `elasticsearch` Cargo feature".into(),
+                    ))
+                }
+            }
+            other => Err(syathir_core::SyathirError::Config(format!(
+                "Unsupported SEARCH_DRIVER '{other}'. Valid values are 'memory', 'database', 'meilisearch', or 'elasticsearch'."
+            ))),
+        }
+    }
+
     pub fn engine(&self) -> &Arc<dyn SearchEngine> {
         &self.engine
     }

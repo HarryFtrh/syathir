@@ -149,6 +149,8 @@ pub struct LoginRequest {
     pub password: String,
     #[serde(default)]
     pub remember_me: bool,
+    #[serde(default)]
+    pub totp_code: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -214,6 +216,7 @@ fn resolve_client_ip(
 
 pub async fn login(
     Extension(auth): Extension<Auth>,
+    totp_store: Option<Extension<Arc<dyn crate::totp::TotpStore>>>,
     connect_info: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     app_state: Option<Extension<std::sync::Arc<syathir_core::AppState>>>,
     headers: HeaderMap,
@@ -254,6 +257,56 @@ pub async fn login(
         .await
     {
         Ok((token, user)) => {
+            if let Some(Extension(store)) = totp_store {
+                if let Ok(Some(mut state)) = store.load(user.id).await {
+                    if state.enabled {
+                        let supplied = body.totp_code.as_deref().map(str::trim).unwrap_or("");
+                        if supplied.is_empty() {
+                            let _ = auth.logout(&token).await;
+                            return (
+                                StatusCode::FORBIDDEN,
+                                Json(json!({
+                                    "success": false,
+                                    "code": "TOTP_REQUIRED",
+                                    "error": "Two-factor authentication code is required"
+                                })),
+                            )
+                                .into_response();
+                        }
+                        let totp_ok = crate::totp::Totp::new(&state.secret_base32)
+                            .ok()
+                            .map(|t| t.verify(supplied))
+                            .unwrap_or(false);
+                        let recovery_ok = if totp_ok {
+                            false
+                        } else {
+                            crate::totp::RecoveryCodeSet::verify_and_consume(
+                                &mut state.recovery_codes,
+                                supplied,
+                            )
+                        };
+                        if !totp_ok && !recovery_ok {
+                            let _ = auth.logout(&token).await;
+                            if has_known_ip {
+                                auth.throttler().record_failure(&ip_key).await;
+                            }
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                Json(json!({
+                                    "success": false,
+                                    "code": "INVALID_TOTP",
+                                    "error": "Invalid two-factor authentication code"
+                                })),
+                            )
+                                .into_response();
+                        }
+                        if recovery_ok {
+                            let _ = store.save(user.id, state).await;
+                        }
+                    }
+                }
+            }
+
             if has_known_ip {
                 auth.throttler().clear(&ip_key).await;
             }
@@ -943,8 +996,29 @@ pub struct RegisterRequest {
 
 pub async fn register(
     Extension(auth): Extension<Auth>,
+    connect_info: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    app_state: Option<Extension<std::sync::Arc<syathir_core::AppState>>>,
+    headers: HeaderMap,
     Json(body): Json<RegisterRequest>,
 ) -> Response {
+    let (client_ip, has_known_ip) =
+        resolve_client_ip(&headers, connect_info.as_ref(), app_state.as_ref());
+    let reg_ip_key = format!("register:{client_ip}");
+    if has_known_ip {
+        if let Err(retry_after) = auth.throttler().check(&reg_ip_key).await {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+                Json(json!({
+                    "code": ERR_CODE_TOO_MANY_REQUESTS,
+                    "error": "Too many registration attempts. Please try again later.",
+                    "retry_after": retry_after
+                })),
+            )
+                .into_response();
+        }
+        auth.throttler().record_failure(&reg_ip_key).await;
+    }
     let email = body.email.trim().to_lowercase();
     let name = body.name.trim();
     if name.is_empty() || !email.contains('@') || email.len() > 254 {
@@ -1100,6 +1174,15 @@ pub async fn totp_setup(
         )
             .into_response();
     };
+    if let Ok(Some(existing)) = store.load(user.id).await {
+        if existing.enabled {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "2FA is already enabled; disable it before reconfiguring" })),
+            )
+                .into_response();
+        }
+    }
     let secret = match crate::totp::Totp::try_generate_secret() {
         Ok(s) => s,
         Err(e) => {
@@ -1205,9 +1288,19 @@ pub async fn totp_verify(
     (StatusCode::OK, Json(json!({ "verified": true, "enabled": true }))).into_response()
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct TotpDisableRequest {
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
 pub async fn totp_disable(
     AuthUser(user): AuthUser,
+    Extension(auth): Extension<Auth>,
     totp_store: Option<Extension<Arc<dyn crate::totp::TotpStore>>>,
+    body: Option<Json<TotpDisableRequest>>,
 ) -> Response {
     let Some(Extension(store)) = totp_store else {
         return (
@@ -1216,6 +1309,37 @@ pub async fn totp_disable(
         )
             .into_response();
     };
+    if let Ok(Some(mut state)) = store.load(user.id).await {
+        if state.enabled {
+            let payload = body.map(|Json(b)| b).unwrap_or_default();
+            let mut verified = false;
+            if let Some(code) = payload.code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let totp_ok = crate::totp::Totp::new(&state.secret_base32)
+                    .ok()
+                    .map(|t| t.verify(code))
+                    .unwrap_or(false);
+                verified = totp_ok
+                    || crate::totp::RecoveryCodeSet::verify_and_consume(
+                        &mut state.recovery_codes,
+                        code,
+                    );
+            }
+            if !verified {
+                if let Some(pw) = payload.password.as_deref().filter(|s| !s.is_empty()) {
+                    if let Ok(Some(rec)) = auth.users().find_by_email(&user.email).await {
+                        verified = auth.users().verify_password(&rec, pw).await.unwrap_or(false);
+                    }
+                }
+            }
+            if !verified {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": "Current password or valid 2FA code is required to disable 2FA" })),
+                )
+                    .into_response();
+            }
+        }
+    }
     match store.delete(user.id).await {
         Ok(removed) => (StatusCode::OK, Json(json!({ "disabled": removed }))).into_response(),
         Err(e) => (
@@ -1400,20 +1524,108 @@ pub struct PasskeyRegisterStartRequest {
     pub rp_name: String,
 }
 
+fn configured_passkey_rp_id() -> Option<String> {
+    if let Ok(rp) = std::env::var("PASSKEY_RP_ID") {
+        let trimmed = rp.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_ascii_lowercase());
+        }
+    }
+    if let Ok(url) = std::env::var("APP_URL") {
+        let stripped = url
+            .trim()
+            .strip_prefix("https://")
+            .or_else(|| url.trim().strip_prefix("http://"))
+            .unwrap_or(url.trim());
+        let host = stripped
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !host.is_empty() {
+            return Some(host.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn validate_passkey_rp_id(requested: &str) -> std::result::Result<String, &'static str> {
+    let req = requested.trim().to_ascii_lowercase();
+    if let Some(expected) = configured_passkey_rp_id() {
+        if req.is_empty() || req == expected {
+            return Ok(expected);
+        }
+        return Err("Passkey rp_id does not match server PASSKEY_RP_ID / APP_URL");
+    }
+    if syathir_core::is_production() {
+        return Err("PASSKEY_RP_ID or APP_URL must be configured in production");
+    }
+    if req.is_empty() {
+        Ok("localhost".to_string())
+    } else {
+        Ok(req)
+    }
+}
+
+fn validate_passkey_origin(client_json: &serde_json::Value, expected_rp_id: &str) -> std::result::Result<(), &'static str> {
+    let explicit_origin = std::env::var("PASSKEY_ORIGIN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("APP_URL").ok().filter(|s| !s.trim().is_empty()));
+    let origin = client_json.get("origin").and_then(|v| v.as_str()).map(str::trim);
+    match (explicit_origin, origin) {
+        (Some(expected), Some(actual)) => {
+            if actual.trim_end_matches('/').eq_ignore_ascii_case(expected.trim_end_matches('/')) {
+                Ok(())
+            } else {
+                Err("clientDataJSON origin mismatch")
+            }
+        }
+        (Some(_), None) => Err("clientDataJSON missing required origin"),
+        (None, Some(actual)) => {
+            let https_ok = actual
+                .strip_prefix("https://")
+                .map(|h| h.split(':').next().unwrap_or("").eq_ignore_ascii_case(expected_rp_id))
+                .unwrap_or(false);
+            let dev_http_ok = !syathir_core::is_production()
+                && actual
+                    .strip_prefix("http://")
+                    .map(|h| h.split(':').next().unwrap_or("").eq_ignore_ascii_case(expected_rp_id))
+                    .unwrap_or(false);
+            if https_ok || dev_http_ok {
+                Ok(())
+            } else {
+                Err("clientDataJSON origin does not match rp_id")
+            }
+        }
+        (None, None) if syathir_core::is_production() => Err("clientDataJSON missing required origin"),
+        (None, None) => Ok(()),
+    }
+}
+
 pub async fn passkey_register_start(
     AuthUser(user): AuthUser,
     passkey_store: Option<Extension<Arc<dyn crate::passkey::PasskeyStore>>>,
     Json(body): Json<PasskeyRegisterStartRequest>,
 ) -> Response {
+    let rp_id = match validate_passkey_rp_id(&body.rp_id) {
+        Ok(id) => id,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg }))).into_response();
+        }
+    };
     match crate::passkey::PasskeyRegistrationChallenge::new(
-        body.rp_id.clone(),
+        rp_id.clone(),
         body.rp_name,
         user.id.to_string(),
         user.email,
     ) {
         Ok(challenge) => {
             if let Some(Extension(store)) = passkey_store {
-                if let Err(e) = store.store_challenge(&challenge.challenge, &body.rp_id, 300).await {
+                if let Err(e) = store.store_challenge(&challenge.challenge, &rp_id, 300).await {
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(serde_json::json!({ "error": e.to_string() })),
@@ -1494,8 +1706,8 @@ pub async fn passkey_register_finish(
         )
             .into_response();
     }
-    match store.consume_challenge(challenge).await {
-        Ok(Some(_rp_id)) => {}
+    let expected_rp_id = match store.consume_challenge(challenge).await {
+        Ok(Some(rp_id)) => rp_id,
         _ => {
             return (
                 StatusCode::UNAUTHORIZED,
@@ -1503,6 +1715,9 @@ pub async fn passkey_register_finish(
             )
                 .into_response();
         }
+    };
+    if let Err(msg) = validate_passkey_origin(&client_json, &expected_rp_id) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
     }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1519,11 +1734,11 @@ pub async fn passkey_register_finish(
         alg: body.alg,
     };
     if let Err(e) = store.save_credential(rec).await {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        let status = match e {
+            syathir_core::SyathirError::Conflict(_) => StatusCode::CONFLICT,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        return (status, Json(json!({ "error": e.to_string() }))).into_response();
     }
     (
         StatusCode::CREATED,
@@ -1542,13 +1757,19 @@ pub async fn passkey_login_start(
     passkey_store: Option<Extension<Arc<dyn crate::passkey::PasskeyStore>>>,
     Json(body): Json<PasskeyLoginStartRequest>,
 ) -> Response {
+    let rp_id = match validate_passkey_rp_id(&body.rp_id) {
+        Ok(id) => id,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg }))).into_response();
+        }
+    };
     match crate::passkey::PasskeyAuthenticationChallenge::new(
-        body.rp_id.clone(),
+        rp_id.clone(),
         &body.allowed_credential_ids,
     ) {
         Ok(challenge) => {
             if let Some(Extension(store)) = passkey_store {
-                if let Err(e) = store.store_challenge(&challenge.challenge, &body.rp_id, 300).await {
+                if let Err(e) = store.store_challenge(&challenge.challenge, &rp_id, 300).await {
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(serde_json::json!({ "error": e.to_string() })),
@@ -1638,6 +1859,9 @@ pub async fn passkey_login_finish(
         )
             .into_response();
     };
+    if let Err(msg) = validate_passkey_origin(&client_json, &expected_rp_id) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
+    }
     let expected_rp_hash = Sha256::digest(expected_rp_id.as_bytes());
     if auth_data[..32] != expected_rp_hash[..] {
         return (
@@ -1721,6 +1945,9 @@ mod route_lifecycle_tests {
         // 1. Register new user
         let reg_resp = register(
             Extension(auth.clone()),
+            None,
+            None,
+            HeaderMap::new(),
             Json(RegisterRequest {
                 email: "newuser@example.com".into(),
                 password: "StrongPassword123!".into(),
@@ -1730,9 +1957,11 @@ mod route_lifecycle_tests {
         .await;
         assert_eq!(reg_resp.status(), StatusCode::CREATED);
 
-        // Duplicate registration returns 409 Conflict
         let dup_resp = register(
             Extension(auth.clone()),
+            None,
+            None,
+            HeaderMap::new(),
             Json(RegisterRequest {
                 email: "newuser@example.com".into(),
                 password: "StrongPassword123!".into(),
@@ -1793,9 +2022,30 @@ mod route_lifecycle_tests {
         assert_eq!(verify_resp.status(), StatusCode::OK);
         assert!(totp_store.load(user.id).await.unwrap().unwrap().enabled);
 
-        let disable_resp = totp_disable(
+        let re_setup_resp = totp_setup(
             AuthUser(user.clone()),
             Some(Extension(totp_store.clone())),
+        )
+        .await;
+        assert_eq!(re_setup_resp.status(), StatusCode::CONFLICT);
+
+        let unauth_disable = totp_disable(
+            AuthUser(user.clone()),
+            Extension(auth.clone()),
+            Some(Extension(totp_store.clone())),
+            None,
+        )
+        .await;
+        assert_eq!(unauth_disable.status(), StatusCode::UNAUTHORIZED);
+
+        let disable_resp = totp_disable(
+            AuthUser(user.clone()),
+            Extension(auth.clone()),
+            Some(Extension(totp_store.clone())),
+            Some(Json(TotpDisableRequest {
+                password: Some("EvenStrongerPassword456!".into()),
+                code: None,
+            })),
         )
         .await;
         assert_eq!(disable_resp.status(), StatusCode::OK);

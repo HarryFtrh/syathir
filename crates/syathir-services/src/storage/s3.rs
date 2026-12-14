@@ -235,6 +235,26 @@ impl Driver for S3Driver {
             ))),
         }
     }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        let clean = if prefix.trim().is_empty() {
+            String::new()
+        } else {
+            validate_relative_path(prefix)?.to_string()
+        };
+        let pages = self
+            .bucket
+            .list(clean, None)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("S3 list error: {e}")))?;
+        let mut keys = Vec::new();
+        for page in pages {
+            for item in page.contents {
+                keys.push(item.key);
+            }
+        }
+        Ok(keys)
+    }
 }
 
 #[cfg(feature = "s3")]

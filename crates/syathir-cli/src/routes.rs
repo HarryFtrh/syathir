@@ -153,10 +153,20 @@ fn parse_route_calls_with_prefix(
     while i < bytes.len() {
 
         let rest = &bytes[i..];
-        let (is_route, kw_len) = if rest.starts_with(b".route(") {
-            (true, ".route(".len())
+        let (direct_method, is_route, kw_len) = if rest.starts_with(b".route(") {
+            (None, true, ".route(".len())
         } else if rest.starts_with(b".nest(") {
-            (false, ".nest(".len())
+            (None, false, ".nest(".len())
+        } else if rest.starts_with(b".get(") {
+            (Some("GET"), true, ".get(".len())
+        } else if rest.starts_with(b".post(") {
+            (Some("POST"), true, ".post(".len())
+        } else if rest.starts_with(b".put(") {
+            (Some("PUT"), true, ".put(".len())
+        } else if rest.starts_with(b".patch(") {
+            (Some("PATCH"), true, ".patch(".len())
+        } else if rest.starts_with(b".delete(") {
+            (Some("DELETE"), true, ".delete(".len())
         } else {
             i += 1;
             continue;
@@ -172,11 +182,20 @@ fn parse_route_calls_with_prefix(
         let (first_arg_len, second_start) = split_first_arg(args_code);
 
         if let Some(path) = extract_first_quoted_string(&args_src[..first_arg_len]) {
+            if direct_method.is_some() && !path.starts_with('/') {
+                i = close + 1;
+                continue;
+            }
             let full = join_paths(prefix, &path);
             let second_code = second_start.map(|s| &args_code[s..]).unwrap_or("");
             let second_src = second_start.map(|s| &args_src[s..]).unwrap_or("");
 
-            if is_route {
+            if let Some(method) = direct_method {
+                let handler = second_src.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !handler.is_empty() {
+                    push_unique(routes, method, &full, truncate(&handler, 30));
+                }
+            } else if is_route {
                 let mut methods = top_level_methods(second_code);
                 if methods.is_empty() {
                     methods.push("ANY".to_string());

@@ -217,6 +217,43 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
 
         resp
     } else {
+        if let Some(origin) = req
+            .headers()
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "null")
+        {
+            let origin_host = origin
+                .strip_prefix("https://")
+                .or_else(|| origin.strip_prefix("http://"))
+                .unwrap_or(origin)
+                .split('/')
+                .next()
+                .unwrap_or("");
+            let host_matches = req
+                .headers()
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(|h| h.trim().eq_ignore_ascii_case(origin_host))
+                .unwrap_or(false);
+            let allowed_cors = std::env::var("CORS_ALLOWED_ORIGINS")
+                .ok()
+                .map(|raw| {
+                    raw.split(',')
+                        .map(str::trim)
+                        .any(|o| !o.is_empty() && o != "*" && o.eq_ignore_ascii_case(origin))
+                })
+                .unwrap_or(false);
+            if !host_matches && !allowed_cors {
+                return crate::problem::ProblemDetails::new(StatusCode::FORBIDDEN, "Forbidden")
+                    .r#type(syathir_core::problem_type_uri("csrf-origin-mismatch"))
+                    .detail("CSRF origin mismatch")
+                    .with_api_envelope()
+                    .extension("error", serde_json::json!("CSRF origin mismatch"))
+                    .into_response();
+            }
+        }
 
         let cookie_token = match existing_cookie_token {
             Some(tok) if !tok.is_empty() => tok,

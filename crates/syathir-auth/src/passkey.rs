@@ -288,10 +288,15 @@ impl PasskeyStore for MemoryPasskeyStore {
     }
 
     async fn save_credential(&self, record: PasskeyRecord) -> syathir_core::Result<()> {
-        self.credentials
-            .write()
-            .await
-            .insert(record.credential.credential_id.clone(), record);
+        let mut creds = self.credentials.write().await;
+        if let Some(existing) = creds.get(&record.credential.credential_id) {
+            if existing.credential.user_id != record.credential.user_id {
+                return Err(syathir_core::SyathirError::Conflict(
+                    "Passkey credential_id is already registered to another user".into(),
+                ));
+            }
+        }
+        creds.insert(record.credential.credential_id.clone(), record);
         Ok(())
     }
 

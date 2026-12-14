@@ -387,6 +387,7 @@ impl AppBootExt for App {
                     }
                     _ => syathir_services::cache::Cache::from_config(&config.cache)?,
                 };
+                let cache_for_probe = cache.clone();
                 app = app.with_cache(cache);
 
                 #[cfg(feature = "redis-cache")]
@@ -394,12 +395,9 @@ impl AppBootExt for App {
                     if !redis_url.trim().is_empty()
                         && config.cache.driver.eq_ignore_ascii_case("redis")
                     {
-                        let rurl = redis_url.clone();
                         app = app.with_named_readiness_probe("redis", move || {
-                            let url = rurl.clone();
+                            let cache_probe = cache_for_probe.clone();
                             async move {
-                                let cache_probe = syathir_services::cache::Cache::redis(&url)
-                                    .map_err(|e| format!("redis config error: {e}"))?;
                                 cache_probe
                                     .get::<String>("__syathir_ready_ping")
                                     .await
@@ -758,8 +756,12 @@ impl AppBootExt for App {
 
                         app = app
                             .with_extension(syathir_auth::RefreshTokenStore::default())
-                            .with_extension(syathir_auth::OAuthStateStore::default())
-                            .with_auth(auth);
+                            .with_extension(syathir_auth::OAuthStateStore::default());
+                        app = if _mount_auth_routes {
+                            app.with_auth(auth)
+                        } else {
+                            app.with_auth_without_routes(auth)
+                        };
                         auth_wired = true;
                     } else if auth_driver == "database" || auth_driver == "db" {
                         return Err(syathir_core::SyathirError::Config(
@@ -778,7 +780,11 @@ impl AppBootExt for App {
                         );
                         let auth = syathir_auth::Auth::memory_user("dev@localhost", "Dev", "password")
                             .with_config(config.auth.clone());
-                        app = app.with_auth(auth);
+                        app = if _mount_auth_routes {
+                            app.with_auth(auth)
+                        } else {
+                            app.with_auth_without_routes(auth)
+                        };
                     } else {
                         tracing::warn!("Production environment detected without DATABASE_URL: skipping ephemeral dev memory_user in boot(). Configure DATABASE_URL or wire a production UserProvider via with_auth().");
                     }

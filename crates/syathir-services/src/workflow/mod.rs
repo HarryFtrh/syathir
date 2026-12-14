@@ -182,11 +182,48 @@ impl WorkflowStore for DatabaseWorkflowStore {
     }
 
     async fn save(&self, state: &WorkflowState) -> Result<()> {
-        use syathir_orm::{ConnectionTrait, DatabaseBackend, SqlExt};
-        let encoded = serde_json::to_string(state)
-            .map_err(|e| SyathirError::Internal(format!("Workflow state encode failed: {e}")))?;
+        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
         let now_ms = syathir_core::current_timestamp_ms();
         let backend = self.db.conn.get_database_backend();
+        let txn = self
+            .db
+            .conn
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(format!("Workflow save tx begin failed: {e}")))?;
+
+        let select_sql = match backend {
+            DatabaseBackend::Postgres => {
+                format!("SELECT state_json FROM {} WHERE id = $1 FOR UPDATE", self.table)
+            }
+            DatabaseBackend::MySql => {
+                format!("SELECT state_json FROM {} WHERE id = ? FOR UPDATE", self.table)
+            }
+            DatabaseBackend::Sqlite => {
+                format!("SELECT state_json FROM {} WHERE id = ?", self.table)
+            }
+        };
+        let mut merged = state.clone();
+        if let Some(row) = txn
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                &select_sql,
+                [state.id.clone().into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?
+        {
+            if let Ok(raw) = row.try_get::<String>("", "state_json") {
+                if let Ok(existing) = serde_json::from_str::<WorkflowState>(&raw) {
+                    for (sig_k, sig_v) in existing.signals {
+                        merged.signals.entry(sig_k).or_insert(sig_v);
+                    }
+                }
+            }
+        }
+
+        let encoded = serde_json::to_string(&merged)
+            .map_err(|e| SyathirError::Internal(format!("Workflow state encode failed: {e}")))?;
         let sql = match backend {
             DatabaseBackend::Postgres => format!(
                 "INSERT INTO {} (id, name, state_json, updated_at) VALUES ($1, $2, $3, $4) \
@@ -204,11 +241,19 @@ impl WorkflowStore for DatabaseWorkflowStore {
                 self.table
             ),
         };
-        self.db
-            .exec(
-                &sql,
-                syathir_orm::params![state.id.clone(), state.name.clone(), encoded, now_ms],
-            )
+        txn.execute(Statement::from_sql_and_values(
+            backend,
+            &sql,
+            [
+                merged.id.clone().into(),
+                merged.name.clone().into(),
+                encoded.into(),
+                now_ms.into(),
+            ],
+        ))
+        .await
+        .map_err(|e| SyathirError::Database(e.to_string()))?;
+        txn.commit()
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(())

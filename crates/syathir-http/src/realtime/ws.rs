@@ -504,15 +504,22 @@ impl WebSocketHub {
                     serde_json::from_str::<crate::realtime::broadcast::ClusterEnvelope>(&payload)
                 {
                     if env.origin_node != hub.node_id {
-                        if let Some(text) = env.message.data.as_str() {
-                            if env.message.channel == "__ws:__all__" {
-                                let _ = hub
-                                    .broadcast_all_local(Message::Text(text.to_string()))
-                                    .await;
-                            } else if let Some(room) = env.message.channel.strip_prefix("__ws:") {
-                                let _ = hub
-                                    .broadcast_local(room, Message::Text(text.to_string()))
-                                    .await;
+                        if let Some(payload_str) = env.message.data.as_str() {
+                            let ws_msg = if env.message.event.ends_with("binary") {
+                                use base64::Engine as _;
+                                base64::engine::general_purpose::STANDARD
+                                    .decode(payload_str)
+                                    .ok()
+                                    .map(Message::Binary)
+                            } else {
+                                Some(Message::Text(payload_str.to_string()))
+                            };
+                            if let Some(msg) = ws_msg {
+                                if env.message.channel == "__ws:__all__" {
+                                    let _ = hub.broadcast_all_local(msg).await;
+                                } else if let Some(room) = env.message.channel.strip_prefix("__ws:") {
+                                    let _ = hub.broadcast_local(room, msg).await;
+                                }
                             }
                         }
                     }
@@ -571,16 +578,20 @@ impl WebSocketHub {
     pub async fn broadcast(&self, room: &str, msg: Message) -> usize {
         let delivered = self.broadcast_local(room, msg.clone()).await;
         if let Some(ref cluster) = self.cluster {
-            let text = match &msg {
-                Message::Text(t) => Some(t.clone()),
+            let encoded = match &msg {
+                Message::Text(t) => Some(("ws.message", t.clone())),
+                Message::Binary(b) => {
+                    use base64::Engine as _;
+                    Some(("ws.binary", base64::engine::general_purpose::STANDARD.encode(b)))
+                }
                 _ => None,
             };
-            if let Some(t) = text {
+            if let Some((event, data)) = encoded {
                 let channel = format!("__ws:{room}");
                 let bmsg = crate::realtime::broadcast::BroadcastMessage {
                     channel: channel.clone(),
-                    event: "ws.message".to_string(),
-                    data: serde_json::Value::String(t),
+                    event: event.to_string(),
+                    data: serde_json::Value::String(data),
                 };
                 if let Err(err) = cluster.publish(&channel, &bmsg).await {
                     tracing::warn!(error = %err, room = %room, "Failed to publish WebSocket room message to cluster");
@@ -615,12 +626,20 @@ impl WebSocketHub {
     pub async fn broadcast_all(&self, msg: Message) -> usize {
         let delivered = self.broadcast_all_local(msg.clone()).await;
         if let Some(ref cluster) = self.cluster {
-            if let Message::Text(ref t) = msg {
+            let encoded = match &msg {
+                Message::Text(t) => Some(("ws.broadcast_all", t.clone())),
+                Message::Binary(b) => {
+                    use base64::Engine as _;
+                    Some(("ws.broadcast_all_binary", base64::engine::general_purpose::STANDARD.encode(b)))
+                }
+                _ => None,
+            };
+            if let Some((event, data)) = encoded {
                 let channel = "__ws:__all__";
                 let bmsg = crate::realtime::broadcast::BroadcastMessage {
                     channel: channel.to_string(),
-                    event: "ws.broadcast_all".to_string(),
-                    data: serde_json::Value::String(t.clone()),
+                    event: event.to_string(),
+                    data: serde_json::Value::String(data),
                 };
                 if let Err(err) = cluster.publish(channel, &bmsg).await {
                     tracing::warn!(error = %err, "Failed to publish WebSocket broadcast_all to cluster");

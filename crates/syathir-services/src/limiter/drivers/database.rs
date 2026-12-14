@@ -97,14 +97,21 @@ impl LimiterDriver for DatabaseLimiter {
             tracing::warn!(key = %key, error = %e, "Failed to prune expired database rate-limit records");
         }
 
+        let key_col = if matches!(backend, syathir_orm::DatabaseBackend::MySql) { "`key`" } else { "\"key\"" };
         let count_sql = if pg {
-            format!("SELECT COUNT(*) AS cnt, MIN(timestamp_ms) AS oldest_ts FROM {table} WHERE key = $1 AND timestamp_ms >= $2")
+            format!("SELECT COUNT(*) AS cnt, MIN(timestamp_ms) AS oldest_ts FROM {table} WHERE {key_col} = $1 AND timestamp_ms >= $2")
         } else {
-            format!("SELECT COUNT(*) AS cnt, MIN(timestamp_ms) AS oldest_ts FROM {table} WHERE key = ? AND timestamp_ms >= ?")
+            format!("SELECT COUNT(*) AS cnt, MIN(timestamp_ms) AS oldest_ts FROM {table} WHERE {key_col} = ? AND timestamp_ms >= ?")
         };
 
-        let opt_row = self
+        use syathir_orm::TransactionTrait;
+        let txn = self
             .db
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(format!("Database limiter tx begin error: {e}")))?;
+
+        let opt_row = txn
             .query_one(Statement::from_sql_and_values(
                 backend,
                 &count_sql,
@@ -126,6 +133,7 @@ impl LimiterDriver for DatabaseLimiter {
         let reset_after_secs = time_until_oldest_expires_ms.div_ceil(1000).max(1);
 
         if current_count >= limit {
+            let _ = txn.commit().await;
             Ok(RateLimitStatus {
                 allowed: false,
                 limit,
@@ -133,21 +141,22 @@ impl LimiterDriver for DatabaseLimiter {
                 reset_after_secs,
             })
         } else {
-
             let ins_sql = if pg {
-                format!("INSERT INTO {table} (key, timestamp_ms) VALUES ($1, $2)")
+                format!("INSERT INTO {table} ({key_col}, timestamp_ms) VALUES ($1, $2)")
             } else {
-                format!("INSERT INTO {table} (key, timestamp_ms) VALUES (?, ?)")
+                format!("INSERT INTO {table} ({key_col}, timestamp_ms) VALUES (?, ?)")
             };
 
-            self.db
-                .execute(Statement::from_sql_and_values(
-                    backend,
-                    &ins_sql,
-                    [key.to_string().into(), now.into()],
-                ))
+            txn.execute(Statement::from_sql_and_values(
+                backend,
+                &ins_sql,
+                [key.to_string().into(), now.into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Database limiter insert error: {e}")))?;
+            txn.commit()
                 .await
-                .map_err(|e| SyathirError::Database(format!("Database limiter insert error: {e}")))?;
+                .map_err(|e| SyathirError::Database(format!("Database limiter tx commit error: {e}")))?;
 
             let remaining = limit.saturating_sub(current_count + 1);
 

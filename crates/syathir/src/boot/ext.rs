@@ -23,6 +23,8 @@ impl AppCoreExt for App {
 pub trait AppAuthExt {
 
     fn with_auth(self, auth: Auth) -> Self;
+
+    fn with_auth_without_routes(self, auth: Auth) -> Self;
 }
 
 #[cfg(feature = "auth")]
@@ -132,6 +134,12 @@ impl AppAuthExt for App {
                 "/.well-known/jwks.json",
                 axum::routing::get(syathir_auth::jwks_handler),
             )
+            .layer(axum::middleware::from_fn(bearer_auth))
+            .layer(Extension(auth))
+    }
+
+    fn with_auth_without_routes(self, auth: Auth) -> Self {
+        self.set_service(auth.clone())
             .layer(axum::middleware::from_fn(bearer_auth))
             .layer(Extension(auth))
     }

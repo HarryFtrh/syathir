@@ -10,6 +10,10 @@ use sha2::{Digest, Sha256};
 const BACKUP_MAGIC: &[u8; 5] = b"SYBK1";
 
 fn derive_key(secret: &str) -> [u8; 32] {
+    syathir_core::derive_domain_key(secret, syathir_core::KeyDomain::Storage)
+}
+
+fn derive_legacy_sha256_key(secret: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(secret.as_bytes());
     let digest = hasher.finalize();
@@ -50,7 +54,13 @@ pub fn decrypt_backup_bytes(payload: &[u8], secret: &str) -> Result<Vec<u8>> {
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM cipher"))?;
     let nonce = Nonce::from_slice(&payload[5..17]);
-    cipher
+    if let Ok(plain) = cipher.decrypt(nonce, &payload[17..]) {
+        return Ok(plain);
+    }
+    let legacy_key = derive_legacy_sha256_key(secret);
+    let legacy_cipher = Aes256Gcm::new_from_slice(&legacy_key)
+        .map_err(|_| anyhow::anyhow!("Failed to initialize legacy AES-256-GCM cipher"))?;
+    legacy_cipher
         .decrypt(nonce, &payload[17..])
         .map_err(|_| anyhow::anyhow!("Backup decryption failed (wrong key or tampered file)"))
 }
