@@ -596,25 +596,47 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
 
         .route(
             "/api/webhooks/standard",
-            post(|headers: HeaderMap, body: Bytes| async move {
-                let msg_id = headers
-                    .get(HEADER_WEBHOOK_ID)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default();
-                let timestamp = headers
-                    .get(HEADER_WEBHOOK_TIMESTAMP)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or_default();
-                let sig = headers
-                    .get(HEADER_WEBHOOK_SIGNATURE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default();
+            post({
+                let replay_guard = syathir::WebhookReplayGuard::new(300);
+                move |headers: HeaderMap, body: Bytes| {
+                    let replay_guard = replay_guard.clone();
+                    async move {
+                        let msg_id = headers
+                            .get(HEADER_WEBHOOK_ID)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default();
+                        let timestamp = headers
+                            .get(HEADER_WEBHOOK_TIMESTAMP)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .unwrap_or_default();
+                        let sig = headers
+                            .get(HEADER_WEBHOOK_SIGNATURE)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default();
 
-                let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
-                match WebhookVerifier::verify_standard_webhook(secret, msg_id, timestamp, &body, sig, 300) {
-                    Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "verified": true }))).into_response(),
-                    _ => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "verified": false }))).into_response(),
+                        let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+                        match WebhookVerifier::verify_standard_webhook(
+                            secret, msg_id, timestamp, &body, sig, 300,
+                        ) {
+                            Ok(true) => {
+                                if !replay_guard.check_and_record(msg_id) {
+                                    return (
+                                        StatusCode::CONFLICT,
+                                        Json(serde_json::json!({ "verified": false, "error": "replay_detected" })),
+                                    )
+                                        .into_response();
+                                }
+                                (StatusCode::OK, Json(serde_json::json!({ "verified": true })))
+                                    .into_response()
+                            }
+                            _ => (
+                                StatusCode::UNAUTHORIZED,
+                                Json(serde_json::json!({ "verified": false })),
+                            )
+                                .into_response(),
+                        }
+                    }
                 }
             }),
         )
