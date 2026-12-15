@@ -73,7 +73,7 @@ pub struct WebhookDeliveryResult {
 }
 
 #[cfg(feature = "http-client")]
-fn sign_outgoing_standard_webhook(
+pub(super) fn sign_outgoing_standard_webhook(
     secrets: &[String],
     msg_id: &str,
     timestamp: u64,
