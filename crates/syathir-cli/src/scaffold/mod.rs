@@ -55,7 +55,7 @@ syathir = {{ path = "{clean}", default-features = false, features = ["auth", "da
                     r#"syathir = {{ path = "{clean}", default-features = false, features = ["testing", "orm", "sqlite", "macros"] }}"#
                 )
             } else {
-                format!(r#"syathir = {{ path = "{clean}", features = ["testing"] }}"#)
+                format!(r#"syathir = {{ path = "{clean}", features = ["testing", "sqlite"] }}"#)
             };
             (main_dep, dev_dep)
         } else {
@@ -79,7 +79,7 @@ syathir = {{ version = "{ver}", default-features = false, features = ["auth", "d
                     r#"syathir = {{ version = "{ver}", default-features = false, features = ["testing", "orm", "sqlite", "macros"] }}"#
                 )
             } else {
-                format!(r#"syathir = {{ version = "{ver}", features = ["testing"] }}"#)
+                format!(r#"syathir = {{ version = "{ver}", features = ["testing", "sqlite"] }}"#)
             };
             (main_dep, dev_dep)
         }

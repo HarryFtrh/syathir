@@ -16,41 +16,50 @@ description = "Syathir — opinionated fullstack app kit for Rust on Axum"
 workspace = true
 
 [features]
+# Lean PostgreSQL-first default stack for fast builds.
+# Opt-in extra subsystems per app: features = ["queue", "mail", "storage", "search", "clickhouse", "sqlite", "full"]
 default = [
-    "http-client",
     "orm",
-    "sqlite",
     "postgres",
     "auth",
+    "database-auth",
     "validation",
     "module",
     "view",
     "inertia",
+    "cache",
+    "limiter",
+    "telemetry",
+    "macros",
+]
+full = [
+    "default",
+    "http-client",
+    "sqlite",
+    "clickhouse",
     "mail",
     "notify",
     "queue",
     "schedule",
     "storage",
     "search",
-    "cache",
-    "telemetry",
-    "limiter",
     "event",
     "seeder",
     "i18n",
     "feature",
-    "clickhouse",
-    "macros",
     "audit-sink",
     "database-queue",
     "database-notification",
-    "database-auth",
     "database-feature",
     "database-schedule",
     "database-cache",
     "database-limiter",
+    "production-drivers",
+    "oauth",
+    "redis-schedule",
+    "redis-feature",
+    "testing",
 ]
-full = ["default", "production-drivers", "oauth", "redis-schedule", "redis-feature", "testing"]
 
 minimal = ["orm", "sqlite", "postgres", "macros", "validation", "module"]
 api-slim = [

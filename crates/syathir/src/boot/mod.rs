@@ -636,6 +636,7 @@ impl AppBootExt for App {
                     .map(|s| s.trim().to_ascii_lowercase())
                     .unwrap_or_default();
 
+                #[allow(unused_mut)]
                 let mut limiter = syathir_services::limiter::Limiter::from_config(&config.limiter);
                 match limiter_driver.as_str() {
                     "" | "memory" => {}
