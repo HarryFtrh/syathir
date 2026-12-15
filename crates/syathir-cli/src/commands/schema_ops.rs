@@ -22,10 +22,13 @@ pub(crate) fn detect_migration_dialect(root: &Path, explicit: Option<&str>) -> &
                 if v.starts_with("mysql://") || v.starts_with("mariadb://") {
                     return "mysql";
                 }
+                if v.starts_with("sqlite://") || v.starts_with("sqlite:") {
+                    return "sqlite";
+                }
             }
         }
     }
-    "sqlite"
+    "postgres"
 }
 
 pub(crate) fn add_migration(name: &str, root: &Path) -> Result<()> {

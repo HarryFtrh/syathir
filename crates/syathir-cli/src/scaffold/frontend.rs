@@ -30,9 +30,24 @@ pub(super) fn scaffold_frontend_pages(root: &Path, is_svelte: bool, is_react: bo
     if is_svelte {
         fs::write(
             res_js.join("app.js"),
-            r#"import { createInertiaApp } from '@inertiajs/svelte';
+            r#"import { createInertiaApp, router } from '@inertiajs/svelte';
 import { mount } from 'svelte';
 import '../css/app.css';
+
+function readCookie(name) {
+  const match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+router.on('before', event => {
+  const token = readCookie('_syathir_csrf');
+  if (token) {
+    event.detail.visit.headers = {
+      ...event.detail.visit.headers,
+      'csrf-token': token,
+    };
+  }
+});
 
 createInertiaApp({
   resolve: name => {
@@ -108,7 +123,7 @@ createInertiaApp({
 
   function csrfHeaders() {
     const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
-    return match ? { 'X-CSRF-Token': decodeURIComponent(match[1]) } : {};
+    return match ? { 'csrf-token': decodeURIComponent(match[1]) } : {};
   }
 
   async function logout() {
@@ -200,7 +215,7 @@ createInertiaApp({
     try {
       const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
       const headers = { 'Content-Type': 'application/json' };
-      if (match) headers['X-CSRF-Token'] = decodeURIComponent(match[1]);
+      if (match) headers['csrf-token'] = decodeURIComponent(match[1]);
       const response = await fetch('/auth/login', {
         method: 'POST',
         credentials: 'same-origin',
@@ -270,8 +285,23 @@ createInertiaApp({
     } else if is_react {
         let react_app_entry = r#"import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { createInertiaApp } from '@inertiajs/react';
+import { createInertiaApp, router } from '@inertiajs/react';
 import '../css/app.css';
+
+function readCookie(name: string): string | null {
+  const match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+router.on('before', (event) => {
+  const token = readCookie('_syathir_csrf');
+  if (token) {
+    event.detail.visit.headers = {
+      ...event.detail.visit.headers,
+      'csrf-token': token,
+    };
+  }
+});
 
 createInertiaApp({
   resolve: (name) => {
@@ -374,7 +404,7 @@ export default function Login() {
     try {
       const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (match) headers['X-CSRF-Token'] = decodeURIComponent(match[1]);
+      if (match) headers['csrf-token'] = decodeURIComponent(match[1]);
       const response = await fetch('/auth/login', {
         method: 'POST',
         credentials: 'same-origin',
@@ -425,9 +455,24 @@ export default function Login() {
         fs::write(
             res_js.join("app.js"),
             r#"import { createApp, h } from 'vue';
-import { createInertiaApp } from '@inertiajs/vue3';
+import { createInertiaApp, router } from '@inertiajs/vue3';
 import can from './directives/can';
 import '../css/app.css';
+
+function readCookie(name) {
+  const match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+router.on('before', event => {
+  const token = readCookie('_syathir_csrf');
+  if (token) {
+    event.detail.visit.headers = {
+      ...event.detail.visit.headers,
+      'csrf-token': token,
+    };
+  }
+});
 
 createInertiaApp({
   resolve: name => {
@@ -524,7 +569,7 @@ defineProps({
 
 async function logout() {
   const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
-  const headers = match ? { 'X-CSRF-Token': decodeURIComponent(match[1]) } : {};
+  const headers = match ? { 'csrf-token': decodeURIComponent(match[1]) } : {};
   await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin', headers });
   window.location.href = '/login';
 }
@@ -612,7 +657,7 @@ async function submit() {
   try {
     const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
     const headers = { 'Content-Type': 'application/json' };
-    if (match) headers['X-CSRF-Token'] = decodeURIComponent(match[1]);
+    if (match) headers['csrf-token'] = decodeURIComponent(match[1]);
     const response = await fetch('/auth/login', {
       method: 'POST',
       credentials: 'same-origin',

@@ -347,7 +347,7 @@ pub fn run() -> Result<()> {
         Commands::Split { kind, name, path } => match kind {
             SplitKind::Module => split_module(&name, &path)?,
         },
-        Commands::Seed { path } => seed_cmd(&path)?,
+        Commands::Seed { force, path } => pollster_run(seed_cmd(path, force))?,
         Commands::DbFixtures { dir, path } => pollster_run(fixtures_cmd(path, dir))?,
         Commands::ClickHouse {
             database,
@@ -377,9 +377,22 @@ pub fn run() -> Result<()> {
                 path,
                 dialect,
             } => migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?,
-            DbCmd::Seed { path } => seed_cmd(&path)?,
+            DbCmd::Seed { force, path } => pollster_run(seed_cmd(path, force))?,
             DbCmd::Fixtures { dir, path } => pollster_run(fixtures_cmd(path, dir))?,
             DbCmd::Wipe { force, path } => pollster_run(db_wipe_cmd(path, force))?,
+            DbCmd::InitSystem { path } => {
+                db_init_system_cmd(&path)?;
+            }
+            DbCmd::Setup { path } => pollster_run(db_setup_cmd(path))?,
+        },
+        Commands::Auth { action } => match *action {
+            AuthCmd::CreateAdmin {
+                email,
+                name,
+                password,
+                role,
+                path,
+            } => pollster_run(auth_create_admin_cmd(email, name, password, role, path))?,
         },
         Commands::Queue { action } => match *action {
             QueueCmd::Work {

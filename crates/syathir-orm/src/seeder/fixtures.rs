@@ -24,14 +24,24 @@ pub struct FixtureTable {
 
 impl FixtureTable {
 
+    fn extract_table_name(path: &Path) -> String {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("fixture");
+        // Support numeric ordering prefixes like `01_roles.json` or `02-role_permissions.json` -> `roles`
+        if let Some((prefix, rest)) = stem.split_once(['_', '-']) {
+            if !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_digit()) && !rest.is_empty() {
+                return rest.to_string();
+            }
+        }
+        stem.to_string()
+    }
+
     pub fn from_json_file(path: &Path) -> Result<Self> {
         let content = fs::read_to_string(path)
             .map_err(|e| SyathirError::Config(format!("Failed to read fixture file {:?}: {e}", path)))?;
-        let table_name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("fixture")
-            .to_string();
+        let table_name = Self::extract_table_name(path);
 
         let val: JsonValue = serde_json::from_str(&content)
             .map_err(|e| SyathirError::Config(format!("Invalid JSON in {:?}: {e}", path)))?;
@@ -60,11 +70,7 @@ impl FixtureTable {
     pub fn from_csv_file(path: &Path) -> Result<Self> {
         let content = fs::read_to_string(path)
             .map_err(|e| SyathirError::Config(format!("Failed to read CSV {:?}: {e}", path)))?;
-        let table_name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("fixture")
-            .to_string();
+        let table_name = Self::extract_table_name(path);
 
         let mut lines = content.lines().filter(|l| !l.trim().is_empty());
         let header_line = match lines.next() {
@@ -258,19 +264,28 @@ impl FixtureLoader {
                 DatabaseBackend::MySql => format!("`{table_ident}`"),
                 _ => format!("\"{table_ident}\""),
             };
-            let sql = format!(
-                "INSERT INTO {} ({}) VALUES ({})",
-                table_quoted,
-                validated_cols.join(", "),
-                placeholders.join(", ")
-            );
+            let sql = match backend {
+                DatabaseBackend::MySql => format!(
+                    "INSERT IGNORE INTO {} ({}) VALUES ({})",
+                    table_quoted,
+                    validated_cols.join(", "),
+                    placeholders.join(", ")
+                ),
+                _ => format!(
+                    "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT DO NOTHING",
+                    table_quoted,
+                    validated_cols.join(", "),
+                    placeholders.join(", ")
+                ),
+            };
 
             let stmt = Statement::from_sql_and_values(backend, sql, values);
-            db.execute(stmt)
+            let exec_res = db
+                .execute(stmt)
                 .await
                 .map_err(|e| SyathirError::Database(format!("Failed to insert fixture into '{}': {e}", table.table_name)))?;
 
-            count += 1;
+            count += exec_res.rows_affected() as usize;
         }
 
         Ok(count)
@@ -280,6 +295,57 @@ impl FixtureLoader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_extract_table_name_strips_numeric_prefix() {
+        assert_eq!(
+            FixtureTable::extract_table_name(Path::new("01_roles.json")),
+            "roles"
+        );
+        assert_eq!(
+            FixtureTable::extract_table_name(Path::new("02-role_permissions.json")),
+            "role_permissions"
+        );
+        assert_eq!(
+            FixtureTable::extract_table_name(Path::new("permissions.json")),
+            "permissions"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_fixture_loader_ordered_and_idempotent() {
+        let db = crate::Db::connect("sqlite::memory:").await.unwrap();
+        db.conn
+            .execute_unprepared(
+                "CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);",
+            )
+            .await
+            .unwrap();
+
+        let dir = std::env::temp_dir().join(format!(
+            "syathir_fixture_idem_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("01_roles.json"),
+            r#"[{"id": 1, "name": "super_admin"}, {"id": 2, "name": "viewer"}]"#,
+        )
+        .unwrap();
+
+        let first = FixtureLoader::load_directory(&db.conn, &dir).await.unwrap();
+        assert_eq!(first.tables_count, 1);
+        assert_eq!(first.total_rows, 2);
+
+        let second = FixtureLoader::load_directory(&db.conn, &dir).await.unwrap();
+        assert_eq!(second.tables_count, 1);
+        assert_eq!(second.total_rows, 0, "re-running fixtures must be idempotent");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_parse_csv_lines() {

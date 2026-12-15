@@ -34,6 +34,7 @@ dotenvy = { workspace = true }
 getrandom = { workspace = true }
 sha2 = { workspace = true }
 syathir-core = { workspace = true }
+syathir-auth = { workspace = true, features = ["database"] }
 syathir-orm = { workspace = true, features = ["sqlite", "postgres", "clickhouse"] }
 syathir-services = { workspace = true, default-features = false, features = ["queue", "database-queue", "schedule", "database-schedule", "search", "database-search", "meilisearch", "opensearch", "elasticsearch"] }
 serde = { workspace = true }

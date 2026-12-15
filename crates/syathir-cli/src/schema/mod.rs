@@ -41,7 +41,7 @@ impl Default for GeneratorOptions {
             inertia: false,
             factories: true,
             api_only: false,
-            modular: false,
+            modular: true,
             flutter: false,
             stubs_dir: None,
         }

@@ -2866,6 +2866,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "syathir-auth",
  "syathir-core",
  "syathir-orm",
  "syathir-services",

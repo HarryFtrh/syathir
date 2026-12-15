@@ -122,7 +122,7 @@ pub(crate) enum Commands {
         #[arg(long, default_value = ".")]
         path: PathBuf,
 
-        #[arg(long, default_value = "svelte")]
+        #[arg(long, default_value = "vue")]
         frontend: String,
 
         #[arg(long)]
@@ -211,7 +211,7 @@ pub(crate) enum Commands {
         path: PathBuf,
     },
 
-    #[command(name = "migrate:fresh")]
+    #[command(name = "migrate:fresh", hide = true)]
     MigrateFresh {
 
         #[arg(long)]
@@ -220,7 +220,7 @@ pub(crate) enum Commands {
         path: PathBuf,
     },
 
-    #[command(name = "db:wipe", alias = "migrate:wipe")]
+    #[command(name = "db:wipe", alias = "migrate:wipe", hide = true)]
     DbWipe {
 
         #[arg(long, short)]
@@ -332,12 +332,13 @@ pub(crate) enum Commands {
         action: SchemaCmd,
     },
 
+    #[command(hide = true)]
     Migrate {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    #[command(name = "migrate:diff", alias = "migrate-diff")]
+    #[command(name = "migrate:diff", alias = "migrate-diff", hide = true)]
     MigrateDiff {
 
         #[arg(short, long)]
@@ -353,13 +354,13 @@ pub(crate) enum Commands {
         dialect: String,
     },
 
-    #[command(name = "migration:status", alias = "migration-status", alias = "migrate:status")]
+    #[command(name = "migration:status", alias = "migration-status", alias = "migrate:status", hide = true)]
     MigrationStatus {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    #[command(name = "rollback", alias = "migrate:rollback")]
+    #[command(name = "rollback", alias = "migrate:rollback", hide = true)]
     Rollback {
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -405,13 +406,15 @@ pub(crate) enum Commands {
         path: PathBuf,
     },
 
-    #[command(name = "db:seed", alias = "seed")]
+    #[command(name = "db:seed", alias = "seed", hide = true)]
     Seed {
+        #[arg(long)]
+        force: bool,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
 
-    #[command(name = "db:fixtures", alias = "fixtures")]
+    #[command(name = "db:fixtures", alias = "fixtures", hide = true)]
     DbFixtures {
 
         #[arg(long, default_value = "database/fixtures")]
@@ -487,6 +490,12 @@ pub(crate) enum Commands {
     Db {
         #[command(subcommand)]
         action: Box<DbCmd>,
+    },
+
+    /// Authentication and admin provisioning commands.
+    Auth {
+        #[command(subcommand)]
+        action: Box<AuthCmd>,
     },
 
     Queue {
@@ -644,6 +653,9 @@ pub(crate) enum DbCmd {
     },
 
     Seed {
+        /// Re-run all SQL seeders even if already recorded in `syathir_seeders`.
+        #[arg(long)]
+        force: bool,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -661,6 +673,35 @@ pub(crate) enum DbCmd {
 
         #[arg(long, short)]
         force: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Generate official PostgreSQL migration for Syathir system tables (Auth, RBAC, Queue, Outbox, Cache, Sessions).
+    InitSystem {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Run migrations and SQL seeders in one command.
+    Setup {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum AuthCmd {
+    /// Provision or update an admin user securely in the database (Argon2id hash, zero plaintext files).
+    CreateAdmin {
+        #[arg(long, env = "ADMIN_EMAIL")]
+        email: String,
+        #[arg(long, default_value = "Administrator")]
+        name: String,
+        #[arg(long, env = "ADMIN_PASSWORD")]
+        password: String,
+        #[arg(long, default_value = "super_admin")]
+        role: String,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },

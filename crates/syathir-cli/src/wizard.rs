@@ -31,8 +31,8 @@ pub fn prompt_wizard(default_name: Option<&str>, default_path: &Path) -> Result<
     };
 
     println!("\n\x1b[1;32m? Select Frontend Stack:\x1b[0m");
-    println!("  1) Svelte 5 Runes (Recommended — high-performance compiled UI)");
-    println!("  2) Vue 3 (Composition API + Inertia.js v2)");
+    println!("  1) Vue 3 (Recommended — Composition API + Inertia.js v2)");
+    println!("  2) Svelte 5 Runes (high-performance compiled UI)");
     println!("  3) React 18 (TypeScript + Inertia.js v2)");
     println!("  4) Headless API Only (No frontend bundle)");
     print!("Choice [1]: ");
@@ -40,10 +40,10 @@ pub fn prompt_wizard(default_name: Option<&str>, default_path: &Path) -> Result<
     let mut fe_input = String::new();
     reader.read_line(&mut fe_input)?;
     let frontend = match fe_input.trim() {
-        "2" => "vue",
+        "2" => "svelte",
         "3" => "react",
         "4" => "none",
-        _ => "svelte",
+        _ => "vue",
     }
     .to_string();
 

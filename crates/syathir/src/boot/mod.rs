@@ -212,6 +212,10 @@ impl AppBootExt for App {
             let _mount_auth_routes = options.mount_auth_routes;
             let mut app = App::with_app_config(config.clone()).with_health_checks();
 
+            #[allow(unused_variables)]
+            let auto_ensure_tables =
+                syathir_core::env_bool("DB_AUTO_ENSURE_TABLES", !syathir_core::is_production());
+
             #[cfg(feature = "storage")]
             {
                 let mut storage = syathir_services::storage::Storage::with_local(&config.storage.local_root);
@@ -380,7 +384,9 @@ impl AppBootExt for App {
                             );
                             let driver = syathir_services::cache::DatabaseDriver::new(db.conn.clone())
                                 .with_table(cache_table);
-                            driver.ensure_table().await?;
+                            if auto_ensure_tables {
+                                driver.ensure_table().await?;
+                            }
                             syathir_services::cache::Cache::new(std::sync::Arc::new(driver))
                                 .with_prefix(&config.cache.prefix)
                                 .with_default_ttl(std::time::Duration::from_secs(
@@ -465,7 +471,9 @@ impl AppBootExt for App {
                                 .with_queue(&config.queue.default_queue)
                                 .with_table(&config.queue.table_name)
                                 .with_registry(std::sync::Arc::new(job_registry.clone()));
-                            queue.ensure_table().await?;
+                            if auto_ensure_tables {
+                                queue.ensure_table().await?;
+                            }
                             app = app.with_database_queue(queue);
                         }
                         #[cfg(not(all(feature = "database-queue", feature = "orm")))]
@@ -646,7 +654,9 @@ impl AppBootExt for App {
                             );
                             let driver = syathir_services::limiter::DatabaseLimiter::new(db.conn.clone())
                                 .with_table(limiter_table);
-                            driver.ensure_table().await?;
+                            if auto_ensure_tables {
+                                driver.ensure_table().await?;
+                            }
                             limiter = limiter.with_driver(std::sync::Arc::new(driver));
                         }
                         #[cfg(not(all(feature = "database-limiter", feature = "orm")))]
@@ -720,7 +730,9 @@ impl AppBootExt for App {
                     let rbac_tables = syathir_auth::RbacTables::default();
                     let rbac_store = syathir_auth::DatabaseRbacStore::from_db(db)
                         .with_tables(rbac_tables);
-                    rbac_store.ensure_tables().await?;
+                    if auto_ensure_tables {
+                        rbac_store.ensure_tables().await?;
+                    }
                     #[cfg(feature = "redis-auth")]
                     let rbac_store = if let Some(ref rurl) = redis_url_opt {
                         rbac_store.clone().with_redis_url(rurl).unwrap_or(rbac_store)
@@ -819,7 +831,9 @@ impl AppBootExt for App {
                 if let Some(ref db) = maybe_db {
                     let channel = syathir_services::notify::SqlDatabaseChannel::new(db.conn.clone())
                         .with_table(&config.notifications.table_name);
-                    channel.ensure_table().await?;
+                    if auto_ensure_tables {
+                        channel.ensure_table().await?;
+                    }
                     let channel = std::sync::Arc::new(channel);
                     notifier = notifier.with_database(channel.clone());
                     app = app.with_extension(channel);
@@ -862,9 +876,11 @@ impl AppBootExt for App {
                                 ));
                             };
                             let drv = syathir_services::feature::DatabaseFeatureDriver::new(db.conn.clone());
-                            drv.ensure_table()
-                                .await
-                                .map_err(syathir_core::SyathirError::Database)?;
+                            if auto_ensure_tables {
+                                drv.ensure_table()
+                                    .await
+                                    .map_err(syathir_core::SyathirError::Database)?;
+                            }
                             syathir_services::feature::FeatureManager::with_driver(std::sync::Arc::new(drv))
                         }
                         #[cfg(not(all(feature = "database-feature", feature = "orm")))]
@@ -881,9 +897,11 @@ impl AppBootExt for App {
                         {
                             if let Some(ref db) = maybe_db {
                                 let drv = syathir_services::feature::DatabaseFeatureDriver::new(db.conn.clone());
-                                drv.ensure_table()
-                                    .await
-                                    .map_err(syathir_core::SyathirError::Database)?;
+                                if auto_ensure_tables {
+                                    drv.ensure_table()
+                                        .await
+                                        .map_err(syathir_core::SyathirError::Database)?;
+                                }
                                 syathir_services::feature::FeatureManager::with_driver(std::sync::Arc::new(drv))
                             } else {
                                 syathir_services::feature::FeatureManager::new()
@@ -969,7 +987,9 @@ impl AppBootExt for App {
                             );
                             let driver = syathir_services::schedule::DatabaseScheduleLockDriver::new(db.conn.clone())
                                 .with_table(locks_table);
-                            driver.ensure_table().await?;
+                            if auto_ensure_tables {
+                                driver.ensure_table().await?;
+                            }
                             scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
                         }
                         #[cfg(not(all(feature = "database-schedule", feature = "orm")))]
@@ -989,7 +1009,9 @@ impl AppBootExt for App {
                             );
                             let driver = syathir_services::schedule::DatabaseScheduleLockDriver::new(db.conn.clone())
                                 .with_table(locks_table);
-                            driver.ensure_table().await?;
+                            if auto_ensure_tables {
+                                driver.ensure_table().await?;
+                            }
                             scheduler = scheduler.with_lock_driver(std::sync::Arc::new(driver));
                         }
                     }
@@ -1011,7 +1033,9 @@ impl AppBootExt for App {
                     );
                     let store = syathir_services::schedule::DatabaseScheduleStore::new(db.conn.clone())
                         .with_tables(runs_table, dlq_table);
-                    store.ensure_tables().await?;
+                    if auto_ensure_tables {
+                        store.ensure_tables().await?;
+                    }
                     scheduler = scheduler.with_store(std::sync::Arc::new(store));
                 }
                 app = app.with_scheduler(scheduler).command(
@@ -1072,7 +1096,9 @@ impl AppBootExt for App {
                 let search = if config.search.driver.eq_ignore_ascii_case("database") {
                     if let Some(ref db) = maybe_db {
                         let engine = syathir_services::search::DatabaseEngine::new(db.conn.clone());
-                        engine.ensure_table().await?;
+                        if auto_ensure_tables {
+                            engine.ensure_table().await?;
+                        }
                         syathir_services::search::Search::new(std::sync::Arc::new(engine))
                     } else {
                         return Err(syathir_core::SyathirError::Config(

@@ -32,10 +32,7 @@ pub(crate) fn add(kind: AddKind, name: &str, root: &Path) -> Result<()> {
         AddKind::Policy => add_policy(name, root)?,
         AddKind::Resource => add_resource(name, root)?,
         AddKind::Factory => add_factory(name, root)?,
-        AddKind::Seeder => {
-            warn_if_missing_feature(root, "seeder", "seeder");
-            add_seeder(name, root)?;
-        }
+        AddKind::Seeder => add_seeder(name, root)?,
         AddKind::Module => add_module(name, root)?,
         AddKind::Command => add_command(name, root)?,
         AddKind::Contract => add_contract(name, root)?,
@@ -828,42 +825,31 @@ impl {type_name} {{
 }
 
 pub(crate) fn add_seeder(name: &str, root: &Path) -> Result<()> {
-    let (dir, clean_name) = resolve_target_dir(name, "database/seeders", root);
-    let mut type_name: String = to_pascal(&clean_name);
-    if !type_name.ends_with("Seeder") {
-        type_name.push_str("Seeder");
-    }
-    let file_stem = to_snake(&type_name);
+    let dir = root.join("database/seeders");
     fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{file_stem}.rs"));
+    let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
+    let slug = to_snake(name);
+    let path = dir.join(format!("{stamp}_{slug}.sql"));
     if path.exists() {
         bail!("already exists: {}", path.display());
     }
     fs::write(
         &path,
         format!(
-            r#"use async_trait::async_trait;
-use syathir::orm::DatabaseConnection;
-use syathir::prelude::*;
-use syathir::seeder::Seeder;
+            r#"-- seeder: {slug}
+-- dialect: postgres
+-- Executed transactionally by `syathir db seed` (tracked in `syathir_seeders`).
+-- IMPORTANT: Never place plaintext passwords or user credentials here;
+-- use `syathir auth create-admin` for initial admin provisioning.
 
-#[derive(Default)]
-pub struct {type_name};
-
-#[async_trait]
-impl Seeder for {type_name} {{
-    fn seeder_name(&self) -> &'static str {{
-        "{type_name}"
-    }}
-
-    async fn run(&self, _db: &DatabaseConnection) -> Result<()> {{
-        Ok(())
-    }}
-}}
+-- Example idempotent master data insert:
+-- INSERT INTO roles (code, name, is_system) VALUES
+--     ('super_admin', 'Super Admin', TRUE)
+-- ON CONFLICT (code) DO NOTHING;
 "#
         ),
     )?;
-    println!("Added seeder {}", path.display());
+    println!("Added SQL seeder {}", path.display());
     Ok(())
 }
 

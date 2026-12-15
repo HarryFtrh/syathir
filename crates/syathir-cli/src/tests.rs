@@ -17,6 +17,7 @@ fn test_new_app_creates_all_bins() {
     assert!(app_dir.join("src/config.rs").exists());
     assert!(app_dir.join("src/modules/mod.rs").exists());
     assert!(app_dir.join("database/migrations/.gitkeep").exists());
+    assert!(!app_dir.join("database/fixtures").exists());
     assert!(app_dir.join("database/seeders/.gitkeep").exists());
     assert!(app_dir.join("public/.gitkeep").exists());
     assert!(app_dir.join("schema.syathir").exists());
@@ -30,7 +31,9 @@ fn test_new_app_creates_all_bins() {
     assert!(app_dir.join("resources/js/Pages/Auth/Login.svelte").exists());
     assert!(app_dir.join("resources/css/app.css").exists());
 
-    assert!(app_dir.join("src/bin/seed.rs").exists());
+    assert!(!app_dir.join("src/bin").exists());
+    let env_content = fs::read_to_string(app_dir.join(".env")).unwrap();
+    assert!(env_content.contains("CSRF_HEADER_NAME=csrf-token"));
     assert!(!app_dir.join("deploy").exists());
     assert!(!app_dir.join("Dockerfile").exists());
 
@@ -449,6 +452,7 @@ fn test_new_api_app_has_no_inertia_or_postcss_junk() {
     assert!(app_dir.join("src/config.rs").exists());
     assert!(app_dir.join("src/modules/mod.rs").exists());
     assert!(app_dir.join("database/migrations/.gitkeep").exists());
+    assert!(!app_dir.join("database/fixtures").exists());
     assert!(app_dir.join("database/seeders/.gitkeep").exists());
     assert!(!app_dir.join("resources").exists(), "--api must not create resources/");
     assert!(!app_dir.join("postcss.config.js").exists(), "--api must not create postcss.config.js");
@@ -644,4 +648,102 @@ fn test_api_scaffold_includes_macros_and_split_module_rewrites_path() {
     assert!(svc_toml.contains("\"macros\""));
     let split_md = fs::read_to_string(root.join("services/billing/SPLIT.md")).unwrap();
     assert!(!split_md.contains("Uncomment `.module("));
+}
+
+#[test]
+fn test_db_init_system_generates_postgres_ddl_and_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = db_init_system_cmd(dir.path()).unwrap();
+    assert!(first.exists());
+    let sql = fs::read_to_string(&first).unwrap();
+    assert!(sql.contains("-- dialect: postgres"));
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS users"));
+    assert!(sql.contains("password VARCHAR(255) NOT NULL"));
+    assert!(sql.contains("token_hash VARCHAR(64) PRIMARY KEY"));
+    assert!(sql.contains("session_id VARCHAR(128) PRIMARY KEY"));
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS _syathir_auth_throttles"));
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS roles"));
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS _syathir_jobs"));
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS _syathir_jobs_failed"));
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS _syathir_event_outbox"));
+    assert!(sql.contains("CREATE TABLE IF NOT EXISTS _syathir_cache"));
+    assert!(sql.contains("expiration_ms BIGINT NOT NULL"));
+    assert!(sql.contains("-- migrate:down"));
+
+    let second = db_init_system_cmd(dir.path()).unwrap();
+    assert_eq!(first, second, "db init-system should not duplicate existing system migration");
+}
+
+#[test]
+fn test_cli_new_defaults_to_vue_and_all_frontends_use_rfc6648_csrf() {
+    let cli = Cli::parse_from(["syathir", "new", "demo_app"]);
+    match cli.command {
+        Commands::New { frontend, .. } => assert_eq!(frontend, "vue"),
+        _ => panic!("expected Commands::New"),
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    for (name, fe, entry, login) in [
+        ("vue_app", "vue", "resources/js/app.js", "resources/js/Pages/Auth/Login.vue"),
+        ("svelte_app", "svelte", "resources/js/app.js", "resources/js/Pages/Auth/Login.svelte"),
+        ("react_app", "react", "resources/js/app.tsx", "resources/js/Pages/Auth/Login.tsx"),
+    ] {
+        scaffold::new_app(name, dir.path(), fe).unwrap();
+        let app_root = dir.path().join(name);
+        let entry_js = fs::read_to_string(app_root.join(entry)).unwrap();
+        assert!(entry_js.contains("router.on('before'"), "{fe} missing CSRF interceptor");
+        assert!(entry_js.contains("'csrf-token': token"), "{fe} missing RFC 6648 csrf-token");
+        let login_src = fs::read_to_string(app_root.join(login)).unwrap();
+        assert!(!login_src.contains("X-CSRF-Token"), "{fe} Login still contains legacy X-CSRF-Token");
+        assert!(login_src.contains("csrf-token"), "{fe} Login missing csrf-token");
+    }
+}
+
+#[test]
+fn test_add_seeder_generates_sql_and_default_dialect_is_postgres() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(detect_migration_dialect(dir.path(), None), "postgres");
+    add_seeder("rbac_master", dir.path()).unwrap();
+    let seeders_dir = dir.path().join("database/seeders");
+    let files: Vec<_> = fs::read_dir(&seeders_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ends_with("_rbac_master.sql"), "expected .sql seeder, got {:?}", files);
+}
+
+#[test]
+fn test_auth_create_admin_hashes_password_with_argon2() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("admin_test.sqlite");
+    fs::write(
+        dir.path().join(".env"),
+        format!("DATABASE_URL=sqlite://{}?mode=rwc\n", db_path.display()),
+    )
+    .unwrap();
+
+    pollster_run(auth_create_admin_cmd(
+        "admin@example.com".to_string(),
+        "Super Admin".to_string(),
+        "S3curePass!2026".to_string(),
+        "super_admin".to_string(),
+        dir.path().to_path_buf(),
+    ))
+    .unwrap();
+
+    pollster_run(async move {
+        use syathir_auth::{DatabaseUserProvider, UserProvider};
+        let db = syathir_orm::Db::connect(&format!("sqlite://{}", db_path.display()))
+            .await
+            .unwrap();
+        let users = DatabaseUserProvider::from_db(&db);
+        let rec = users.find_by_email("admin@example.com").await.unwrap().unwrap();
+        assert_eq!(rec.user.role, "super_admin");
+        assert!(rec.password().starts_with("$argon2"), "password must be hashed with Argon2");
+        assert_ne!(rec.password(), "S3curePass!2026");
+        Ok::<(), anyhow::Error>(())
+    })
+    .unwrap();
 }
