@@ -291,7 +291,8 @@ impl DatabaseUserProvider {
                     {name_col} VARCHAR(255) NOT NULL,
                     {password_col} VARCHAR(255) NOT NULL,
                     {role_col} VARCHAR(64) NOT NULL DEFAULT '{default_role_sql}',
-                    {is_active_col} BOOLEAN NOT NULL DEFAULT TRUE
+                    {is_active_col} BOOLEAN NOT NULL DEFAULT TRUE,
+                    email_verified_at TIMESTAMPTZ NULL
                 )"
             ),
             syathir_orm::DatabaseBackend::MySql => format!(
@@ -301,7 +302,8 @@ impl DatabaseUserProvider {
                     {name_col} VARCHAR(255) NOT NULL,
                     {password_col} VARCHAR(255) NOT NULL,
                     {role_col} VARCHAR(64) NOT NULL DEFAULT '{default_role_sql}',
-                    {is_active_col} BOOLEAN NOT NULL DEFAULT TRUE
+                    {is_active_col} BOOLEAN NOT NULL DEFAULT TRUE,
+                    email_verified_at DATETIME NULL
                 )"
             ),
             _ => format!(
@@ -311,7 +313,8 @@ impl DatabaseUserProvider {
                     {name_col} TEXT NOT NULL,
                     {password_col} TEXT NOT NULL,
                     {role_col} TEXT NOT NULL DEFAULT '{default_role_sql}',
-                    {is_active_col} INTEGER NOT NULL DEFAULT 1
+                    {is_active_col} INTEGER NOT NULL DEFAULT 1,
+                    email_verified_at TEXT NULL
                 )"
             ),
         };
@@ -323,6 +326,31 @@ impl DatabaseUserProvider {
 
         Ok(())
     }
+}
+
+#[cfg(feature = "database")]
+fn decode_email_verified_at(row: &syathir_orm::QueryResult) -> Option<chrono::DateTime<chrono::Utc>> {
+    if let Ok(Some(dt)) = row.try_get::<Option<chrono::DateTime<chrono::Utc>>>("", "email_verified_at") {
+        return Some(dt);
+    }
+    if let Ok(Some(ndt)) = row.try_get::<Option<chrono::NaiveDateTime>>("", "email_verified_at") {
+        return Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc));
+    }
+    if let Ok(Some(s)) = row.try_get::<Option<String>>("", "email_verified_at") {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+            return Some(dt.with_timezone(&chrono::Utc));
+        }
+        if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S")
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f"))
+        {
+            return Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc));
+        }
+    }
+    None
 }
 
 #[cfg(feature = "database")]
@@ -364,25 +392,45 @@ impl UserProvider for DatabaseUserProvider {
         };
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
-        let sql = if pg {
+        let sql_with_verified = if pg {
             format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER($1){deleted_filter} LIMIT 1"
+                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col}, email_verified_at FROM {table} WHERE LOWER({email_col}) = LOWER($1){deleted_filter} LIMIT 1"
             )
         } else {
             format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER(?){deleted_filter} LIMIT 1"
+                "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col}, email_verified_at FROM {table} WHERE LOWER({email_col}) = LOWER(?){deleted_filter} LIMIT 1"
             )
         };
-
-        let opt_row = self
+        let opt_row = match self
             .db
             .query_one(Statement::from_sql_and_values(
                 backend,
-                &sql,
+                &sql_with_verified,
                 [email.trim().to_string().into()],
             ))
             .await
-            .map_err(|e| syathir_core::SyathirError::Database(format!("Database user lookup error: {e}")))?;
+        {
+            Ok(r) => r,
+            Err(_) => {
+                let sql_legacy = if pg {
+                    format!(
+                        "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER($1){deleted_filter} LIMIT 1"
+                    )
+                } else {
+                    format!(
+                        "SELECT {id_col}, {email_col}, {name_col}, {password_col}, {role_col}, {is_active_col} FROM {table} WHERE LOWER({email_col}) = LOWER(?){deleted_filter} LIMIT 1"
+                    )
+                };
+                self.db
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        &sql_legacy,
+                        [email.trim().to_string().into()],
+                    ))
+                    .await
+                    .map_err(|e| syathir_core::SyathirError::Database(format!("Database user lookup error: {e}")))?
+            }
+        };
 
         let Some(row) = opt_row else {
             return Ok(None);
@@ -417,6 +465,7 @@ impl UserProvider for DatabaseUserProvider {
         user.role = role.clone();
         user.roles = vec![role];
         user.is_active = is_active;
+        user.email_verified_at = decode_email_verified_at(&row);
 
         Ok(Some(UserRecord::new(user, password)))
     }
@@ -439,21 +488,37 @@ impl UserProvider for DatabaseUserProvider {
         };
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
-        let sql = if pg {
+        let sql_with_verified = if pg {
             format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = $1{deleted_filter} LIMIT 1"
+                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col}, email_verified_at FROM {table} WHERE {id_col} = $1{deleted_filter} LIMIT 1"
             )
         } else {
             format!(
-                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = ?{deleted_filter} LIMIT 1"
+                "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col}, email_verified_at FROM {table} WHERE {id_col} = ?{deleted_filter} LIMIT 1"
             )
         };
-
-        let opt_row = self
+        let opt_row = match self
             .db
-            .query_one(Statement::from_sql_and_values(backend, &sql, [id.into()]))
+            .query_one(Statement::from_sql_and_values(backend, &sql_with_verified, [id.into()]))
             .await
-            .map_err(|e| syathir_core::SyathirError::Database(format!("Database user find_by_id error: {e}")))?;
+        {
+            Ok(r) => r,
+            Err(_) => {
+                let sql_legacy = if pg {
+                    format!(
+                        "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = $1{deleted_filter} LIMIT 1"
+                    )
+                } else {
+                    format!(
+                        "SELECT {id_col}, {email_col}, {name_col}, {role_col}, {is_active_col} FROM {table} WHERE {id_col} = ?{deleted_filter} LIMIT 1"
+                    )
+                };
+                self.db
+                    .query_one(Statement::from_sql_and_values(backend, &sql_legacy, [id.into()]))
+                    .await
+                    .map_err(|e| syathir_core::SyathirError::Database(format!("Database user find_by_id error: {e}")))?
+            }
+        };
 
         let Some(row) = opt_row else {
             return Ok(None);
@@ -485,6 +550,7 @@ impl UserProvider for DatabaseUserProvider {
         user.role = role.clone();
         user.roles = vec![role];
         user.is_active = is_active;
+        user.email_verified_at = decode_email_verified_at(&row);
 
         Ok(Some(user))
     }

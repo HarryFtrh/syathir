@@ -284,15 +284,29 @@ impl RbacPolicy {
             return vec![CaslRule {
                 action: cfg.super_action.clone(),
                 subject: cfg.super_subject.clone(),
+                inverted: false,
             }];
         }
         let mut rules = Vec::new();
         for perm in granted_permissions {
-            let p = perm.as_ref().trim();
+            let raw = perm.as_ref().trim();
+            let (inverted, p) = match raw.strip_prefix('!') {
+                Some(rest) => (true, rest.trim()),
+                None => (false, raw),
+            };
             if p == "*" {
+                if inverted {
+                    rules.push(CaslRule {
+                        action: cfg.super_action.clone(),
+                        subject: cfg.super_subject.clone(),
+                        inverted: true,
+                    });
+                    continue;
+                }
                 return vec![CaslRule {
                     action: cfg.super_action.clone(),
                     subject: cfg.super_subject.clone(),
+                    inverted: false,
                 }];
             }
             if let Some(subject) = cfg.read_prefixes.iter().find_map(|pfx| p.strip_prefix(pfx.as_str())) {
@@ -300,6 +314,7 @@ impl RbacPolicy {
                     rules.push(CaslRule {
                         action: cfg.read_action.clone(),
                         subject: subject.to_string(),
+                        inverted,
                     });
                 }
             } else if let Some((subject, action)) = p.split_once(':') {
@@ -309,12 +324,14 @@ impl RbacPolicy {
                             rules.push(CaslRule {
                                 action: act.clone(),
                                 subject: subject.to_string(),
+                                inverted,
                             });
                         }
                     } else {
                         rules.push(CaslRule {
                             action: action.to_string(),
                             subject: subject.to_string(),
+                            inverted,
                         });
                     }
                 }
@@ -358,6 +375,8 @@ impl Default for CaslMappingConfig {
 pub struct CaslRule {
     pub action: String,
     pub subject: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inverted: bool,
 }
 
 /// Declarative route-level RBAC rule (single source of truth for HTTP middleware).
@@ -1341,17 +1360,25 @@ mod tests {
             vec![CaslRule {
                 action: "manage".into(),
                 subject: "all".into(),
+                inverted: false,
             }]
         );
 
-        let sales_rules = policy.export_casl_rules("SALES", &["menu:sales", "sales:write"]);
+        let sales_rules = policy.export_casl_rules("SALES", &["menu:sales", "sales:write", "!sales:delete"]);
         assert!(sales_rules.contains(&CaslRule {
             action: "read".into(),
             subject: "sales".into(),
+            inverted: false,
         }));
         assert!(sales_rules.contains(&CaslRule {
             action: "create".into(),
             subject: "sales".into(),
+            inverted: false,
+        }));
+        assert!(sales_rules.contains(&CaslRule {
+            action: "delete".into(),
+            subject: "sales".into(),
+            inverted: true,
         }));
 
         let registry = RbacRegistry::new()
@@ -1450,9 +1477,9 @@ mod tests {
             super_subject: "everything".to_string(),
         };
         let rules = policy.export_casl_rules_with("USER", &["nav:reports", "reports:manage"], &cfg);
-        assert!(rules.contains(&CaslRule { action: "view".into(), subject: "reports".into() }));
-        assert!(rules.contains(&CaslRule { action: "add".into(), subject: "reports".into() }));
-        assert!(rules.contains(&CaslRule { action: "modify".into(), subject: "reports".into() }));
+        assert!(rules.contains(&CaslRule { action: "view".into(), subject: "reports".into(), inverted: false }));
+        assert!(rules.contains(&CaslRule { action: "add".into(), subject: "reports".into(), inverted: false }));
+        assert!(rules.contains(&CaslRule { action: "modify".into(), subject: "reports".into(), inverted: false }));
     }
 
     #[cfg(feature = "database")]

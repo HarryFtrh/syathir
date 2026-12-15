@@ -720,6 +720,7 @@ impl SchemaStatement {
         let backend = match conn {
             QueryConn::Db(c) => c.get_database_backend(),
             QueryConn::Tx(t) => t.get_database_backend(),
+            QueryConn::Replicated(r) => r.write().conn.get_database_backend(),
         };
         let statements = self.to_sql(backend)?;
         for sql in statements {
@@ -727,6 +728,10 @@ impl SchemaStatement {
             match conn {
                 QueryConn::Db(c) => c.execute(stmt).await,
                 QueryConn::Tx(t) => t.execute(stmt).await,
+                QueryConn::Replicated(r) => {
+                    r.mark_written();
+                    r.write().conn.execute(stmt).await
+                }
             }
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         }
@@ -842,6 +847,7 @@ impl Schema {
         let backend = match conn {
             QueryConn::Db(c) => c.get_database_backend(),
             QueryConn::Tx(t) => t.get_database_backend(),
+            QueryConn::Replicated(r) => r.write().conn.get_database_backend(),
         };
         let (sql, vals) = match backend {
             DatabaseBackend::Sqlite => (
@@ -853,7 +859,7 @@ impl Schema {
                 vec![tbl.to_string().into()],
             ),
             DatabaseBackend::MySql => (
-                "SELECT 1 AS ok FROM information_schema.tables WHERE table_name = ? LIMIT 1",
+                "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ? LIMIT 1",
                 vec![tbl.to_string().into()],
             ),
         };
@@ -861,6 +867,7 @@ impl Schema {
         let row = match conn {
             QueryConn::Db(c) => c.query_one(stmt).await,
             QueryConn::Tx(t) => t.query_one(stmt).await,
+            QueryConn::Replicated(r) => r.read().conn.query_one(stmt).await,
         }
         .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(row.is_some())

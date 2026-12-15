@@ -30,9 +30,9 @@ pub trait SoftDeleteQuery: Sized {
         self.filter_trashed(deleted_at_col)
     }
 
-    fn with_trashed(self) -> Self {
-        self
-    }
+    fn with_trashed(self) -> Self;
+
+    fn with_trashed_col(self, deleted_at_col: &str) -> Self;
 }
 
 impl<'a> SoftDeleteQuery for QueryBuilder<'a> {
@@ -43,6 +43,14 @@ impl<'a> SoftDeleteQuery for QueryBuilder<'a> {
     fn filter_trashed(self, deleted_at_col: &str) -> Self {
         self.with_global_scope_not_null(deleted_at_col)
     }
+
+    fn with_trashed(self) -> Self {
+        self.without_global_scope("deleted_at")
+    }
+
+    fn with_trashed_col(self, deleted_at_col: &str) -> Self {
+        self.without_global_scope(deleted_at_col)
+    }
 }
 
 impl<'a, M: Record> SoftDeleteQuery for ModelQuery<'a, M> {
@@ -52,6 +60,15 @@ impl<'a, M: Record> SoftDeleteQuery for ModelQuery<'a, M> {
 
     fn filter_trashed(self, deleted_at_col: &str) -> Self {
         self.with_global_scope_not_null(deleted_at_col)
+    }
+
+    fn with_trashed(self) -> Self {
+        let col = M::SOFT_DELETE_COL.unwrap_or("deleted_at");
+        self.without_global_scope(col)
+    }
+
+    fn with_trashed_col(self, deleted_at_col: &str) -> Self {
+        self.without_global_scope(deleted_at_col)
     }
 }
 

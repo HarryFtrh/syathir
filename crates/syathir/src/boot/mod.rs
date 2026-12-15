@@ -233,11 +233,18 @@ impl AppBootExt for App {
                             let s3_key = std::env::var("AWS_ACCESS_KEY_ID").or_else(|_| std::env::var("S3_ACCESS_KEY_ID"));
                             let s3_secret = std::env::var("AWS_SECRET_ACCESS_KEY").or_else(|_| std::env::var("S3_SECRET_ACCESS_KEY"));
                             let s3_endpoint = std::env::var("AWS_ENDPOINT").or_else(|_| std::env::var("S3_ENDPOINT")).ok();
+                            let s3_path_style = std::env::var("AWS_USE_PATH_STYLE_ENDPOINT")
+                                .or_else(|_| std::env::var("S3_PATH_STYLE"))
+                                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                                .unwrap_or(false);
 
                             if let (Ok(bucket), Ok(key), Ok(secret)) = (s3_bucket, s3_key, s3_secret) {
                                 let mut s3_conf = syathir_services::storage::S3Config::new(bucket, s3_region, key, secret);
                                 if let Some(endpoint) = s3_endpoint {
                                     s3_conf = s3_conf.endpoint(endpoint);
+                                }
+                                if s3_path_style {
+                                    s3_conf = s3_conf.path_style(true);
                                 }
                                 let s3_driver = syathir_services::storage::S3Driver::new(s3_conf)?;
                                 storage.register("s3", syathir_services::storage::Disk::new(std::sync::Arc::new(s3_driver)));
@@ -272,10 +279,13 @@ impl AppBootExt for App {
                             match tokio::fs::metadata(&p).await {
                                 Ok(m) if m.is_dir() => Ok(()),
                                 Ok(_) => Err(format!("Storage path '{}' is not a directory", p.display())),
-                                Err(_) => {
-                                    // Local storage directory may be created lazily; verify parent or writability.
-                                    Ok(())
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                    // Local storage directory may be created lazily; ensure it can be created.
+                                    tokio::fs::create_dir_all(&p)
+                                        .await
+                                        .map_err(|ce| format!("Storage path '{}' not creatable: {ce}", p.display()))
                                 }
+                                Err(e) => Err(format!("Storage path '{}' inaccessible: {e}", p.display())),
                             }
                         }
                     });
@@ -512,9 +522,7 @@ impl AppBootExt for App {
                                 .with_drain_timeout(std::time::Duration::from_secs(drain_timeout_secs));
                             syathir_services::queue::WorkerSupervisor::new()
                                 .add_pool("default", worker, concurrency)
-                                .run_until(async {
-                                    let _ = tokio::signal::ctrl_c().await;
-                                })
+                                .run_until(shutdown_signal())
                                 .await
                         },
                     );
@@ -1022,9 +1030,7 @@ impl AppBootExt for App {
                             }
                             "work" => {
                                 sched
-                                    .run_until(async {
-                                        let _ = tokio::signal::ctrl_c().await;
-                                    })
+                                    .run_until(shutdown_signal())
                                     .await?;
                             }
                             "run" => {
@@ -1064,7 +1070,9 @@ impl AppBootExt for App {
                 #[cfg(feature = "orm")]
                 let search = if config.search.driver.eq_ignore_ascii_case("database") {
                     if let Some(ref db) = maybe_db {
-                        syathir_services::search::Search::database(db.conn.clone())
+                        let engine = syathir_services::search::DatabaseEngine::new(db.conn.clone());
+                        engine.ensure_table().await?;
+                        syathir_services::search::Search::new(std::sync::Arc::new(engine))
                     } else {
                         return Err(syathir_core::SyathirError::Config(
                             "SEARCH_DRIVER=database requires DATABASE_URL to be configured".into(),
@@ -1102,6 +1110,28 @@ impl AppBootExt for App {
     }
 }
 
+
+#[cfg(any(feature = "queue", feature = "schedule"))]
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
 
 #[cfg(test)]
 mod tests;

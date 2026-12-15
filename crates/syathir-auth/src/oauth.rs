@@ -346,8 +346,11 @@ impl OAuth {
         } else {
             format!("{issuer}/.well-known/openid-configuration")
         };
+        syathir_core::proxy::validate_outbound_url(&discovery_url)?;
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
+            .dns_resolver(std::sync::Arc::new(SafeOAuthDnsResolver))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| SyathirError::Internal(format!("OIDC HTTP client init failed: {e}")))?;
         let resp = client
@@ -538,7 +541,9 @@ impl OAuth {
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
 
-        let email = if profile["email_verified"].as_bool() == Some(true) {
+        let email_verified = profile["email_verified"].as_bool() == Some(true)
+            || profile["verified"].as_bool() == Some(true);
+        let email = if email_verified {
             profile["email"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -607,7 +612,9 @@ impl OAuth {
         let id = extract_profile_id(&profile)?;
         let name = profile["name"].as_str().map(|s| s.to_string());
 
-        let email = if profile["email_verified"].as_bool() == Some(true) {
+        let email_verified = profile["email_verified"].as_bool() == Some(true)
+            || profile["verified"].as_bool() == Some(true);
+        let email = if email_verified {
             profile["email"].as_str().map(|s| s.to_string())
         } else {
             None

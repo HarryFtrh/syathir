@@ -470,8 +470,22 @@ impl ClickHouseClient {
     }
 
     pub fn spawn_worker(&self) -> tokio::task::JoinHandle<()> {
-        let (_tx, rx) = tokio::sync::watch::channel(false);
-        self.spawn_worker_with_shutdown(rx)
+        let client = self.clone();
+        let interval = client
+            .config
+            .flush_interval
+            .max(Duration::from_millis(100));
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            loop {
+                ticker.tick().await;
+                if client.pending_count().await > 0 {
+                    if let Err(err) = client.flush().await {
+                        tracing::error!(error = %err, "ClickHouse background batch flush failed");
+                    }
+                }
+            }
+        })
     }
 
     pub fn spawn_worker_with_shutdown(

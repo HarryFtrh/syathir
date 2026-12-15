@@ -29,6 +29,7 @@ use types::{
 pub enum QueryConn<'a> {
     Db(&'a DatabaseConnection),
     Tx(&'a DatabaseTransaction),
+    Replicated(&'a crate::replicated::ReplicatedDb),
 }
 
 impl<'a> QueryConn<'a> {
@@ -36,6 +37,7 @@ impl<'a> QueryConn<'a> {
         match self {
             Self::Db(c) => c.get_database_backend(),
             Self::Tx(t) => t.get_database_backend(),
+            Self::Replicated(r) => r.write().conn.get_database_backend(),
         }
     }
 
@@ -43,6 +45,16 @@ impl<'a> QueryConn<'a> {
         match self {
             Self::Db(c) => c.query_all(stmt).await,
             Self::Tx(t) => t.query_all(stmt).await,
+            Self::Replicated(r) => {
+                if crate::replicated::classify_statement(&stmt.sql)
+                    == crate::replicated::QueryIntent::Read
+                {
+                    r.read().conn.query_all(stmt).await
+                } else {
+                    r.mark_written();
+                    r.write().conn.query_all(stmt).await
+                }
+            }
         }
         .map_err(|e| SyathirError::Database(e.to_string()))
     }
@@ -51,6 +63,16 @@ impl<'a> QueryConn<'a> {
         match self {
             Self::Db(c) => c.query_one(stmt).await,
             Self::Tx(t) => t.query_one(stmt).await,
+            Self::Replicated(r) => {
+                if crate::replicated::classify_statement(&stmt.sql)
+                    == crate::replicated::QueryIntent::Read
+                {
+                    r.read().conn.query_one(stmt).await
+                } else {
+                    r.mark_written();
+                    r.write().conn.query_one(stmt).await
+                }
+            }
         }
         .map_err(|e| SyathirError::Database(e.to_string()))
     }
@@ -59,6 +81,10 @@ impl<'a> QueryConn<'a> {
         match self {
             Self::Db(c) => c.execute(stmt).await,
             Self::Tx(t) => t.execute(stmt).await,
+            Self::Replicated(r) => {
+                r.mark_written();
+                r.write().conn.execute(stmt).await
+            }
         }
         .map_err(|e| SyathirError::Database(e.to_string()))
     }

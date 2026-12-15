@@ -77,7 +77,7 @@ pub(crate) fn validate_es_field(field: &str) -> Result<&str> {
 }
 
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
-fn validate_es_scope_key(key: &str) -> Result<&str> {
+pub(crate) fn validate_es_scope_key(key: &str) -> Result<&str> {
     let trimmed = key.trim();
     if trimmed.is_empty()
         || trimmed.len() > 64

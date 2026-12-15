@@ -258,7 +258,23 @@ pub async fn login(
     {
         Ok((token, user)) => {
             if let Some(Extension(store)) = totp_store {
-                if let Ok(Some(mut state)) = store.load(user.id).await {
+                let loaded = match store.load(user.id).await {
+                    Ok(opt) => opt,
+                    Err(e) => {
+                        let _ = auth.logout(&token).await;
+                        tracing::error!(user_id = user.id, error = %e, "TotpStore load failed during login; failing closed");
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({
+                                "success": false,
+                                "code": "TOTP_STORE_UNAVAILABLE",
+                                "error": "Two-factor verification is temporarily unavailable"
+                            })),
+                        )
+                            .into_response();
+                    }
+                };
+                if let Some(mut state) = loaded {
                     if state.enabled {
                         let supplied = body.totp_code.as_deref().map(str::trim).unwrap_or("");
                         if supplied.is_empty() {

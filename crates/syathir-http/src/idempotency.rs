@@ -25,7 +25,22 @@ pub enum IdempotencyRecord {
 #[derive(Clone, Debug)]
 pub struct StoredRecord {
     pub record: IdempotencyRecord,
+    pub request_hash: Option<String>,
     pub created_at: std::time::Instant,
+}
+
+#[derive(Clone, Debug)]
+pub enum IdempotencyLookup {
+    Acquired,
+    Processing,
+    Completed(IdempotencyRecord),
+    PayloadMismatch,
+    CapacityFull,
+}
+
+fn fallback_store() -> IdempotencyStore {
+    static FALLBACK: std::sync::OnceLock<IdempotencyStore> = std::sync::OnceLock::new();
+    FALLBACK.get_or_init(IdempotencyStore::default).clone()
 }
 
 pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 =
@@ -124,17 +139,40 @@ impl IdempotencyStore {
     }
 
     pub async fn get_or_acquire(&self, key: &str) -> Result<Option<IdempotencyRecord>, ()> {
+        match self.get_or_acquire_with_hash(key, None).await {
+            IdempotencyLookup::Acquired => Ok(None),
+            IdempotencyLookup::Processing => Ok(Some(IdempotencyRecord::Processing)),
+            IdempotencyLookup::Completed(rec) => Ok(Some(rec)),
+            IdempotencyLookup::PayloadMismatch | IdempotencyLookup::CapacityFull => Err(()),
+        }
+    }
+
+    pub async fn get_or_acquire_with_hash(
+        &self,
+        key: &str,
+        request_hash: Option<&str>,
+    ) -> IdempotencyLookup {
         let mut state = self.inner.write().await;
         let now = std::time::Instant::now();
         state.prune_expired(self.ttl);
 
         if let Some(existing) = state.records.get(key) {
-            return Ok(Some(existing.record.clone()));
+            if let (Some(req_h), Some(ref stored_h)) = (request_hash, &existing.request_hash) {
+                if req_h != stored_h {
+                    return IdempotencyLookup::PayloadMismatch;
+                }
+            }
+            return match &existing.record {
+                IdempotencyRecord::Processing => IdempotencyLookup::Processing,
+                rec @ IdempotencyRecord::Completed { .. } => {
+                    IdempotencyLookup::Completed(rec.clone())
+                }
+            };
         }
 
         while state.records.len() >= MAX_IDEMPOTENCY_ENTRIES {
             if !state.evict_oldest_completed() {
-                return Err(());
+                return IdempotencyLookup::CapacityFull;
             }
         }
 
@@ -142,10 +180,11 @@ impl IdempotencyStore {
             key.to_string(),
             StoredRecord {
                 record: IdempotencyRecord::Processing,
+                request_hash: request_hash.map(ToString::to_string),
                 created_at: now,
             },
         );
-        Ok(None)
+        IdempotencyLookup::Acquired
     }
 
     pub async fn acquire(&self, key: &str) -> bool {
@@ -159,12 +198,27 @@ impl IdempotencyStore {
         headers: Vec<(String, String)>,
         body: Bytes,
     ) {
+        self.complete_with_hash(key, None, status_code, headers, body)
+            .await;
+    }
+
+    pub async fn complete_with_hash(
+        &self,
+        key: &str,
+        request_hash: Option<String>,
+        status_code: u16,
+        headers: Vec<(String, String)>,
+        body: Bytes,
+    ) {
         let mut state = self.inner.write().await;
+        let prev_hash = state
+            .records
+            .get(key)
+            .and_then(|r| r.request_hash.clone());
         state.remove_key(key);
 
         let body_len = body.len();
         if body_len > MAX_IDEMPOTENCY_TOTAL_BYTES {
-
             return;
         }
         while state.total_bytes.saturating_add(body_len) > MAX_IDEMPOTENCY_TOTAL_BYTES {
@@ -182,6 +236,7 @@ impl IdempotencyStore {
                     headers,
                     body,
                 },
+                request_hash: request_hash.or(prev_hash),
                 created_at: std::time::Instant::now(),
             },
         );
@@ -228,11 +283,15 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         return next.run(req).await;
     }
 
-    let store = req
-        .extensions()
-        .get::<IdempotencyStore>()
-        .cloned()
-        .unwrap_or_default();
+    let store = match req.extensions().get::<IdempotencyStore>().cloned() {
+        Some(s) => s,
+        None => {
+            tracing::warn!(
+                "IdempotencyStore extension not mounted; falling back to shared process-wide store. Mount Extension(IdempotencyStore::new()) explicitly."
+            );
+            fallback_store()
+        }
+    };
     let key = req
         .headers()
         .get("Idempotency-Key")
@@ -310,21 +369,37 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     let query = req_parts.uri.query().unwrap_or("");
 
     let scoped_key = format!(
-        "{}:{isolation_prefix}|{}:{hashed_auth_scope}|{}:{method}|{}:{path}|{}:{query}|{}:{body_hash}|{}:{idempotency_key}",
+        "{}:{isolation_prefix}|{}:{hashed_auth_scope}|{}:{method}|{}:{path}|{}:{query}|{}:{idempotency_key}",
         isolation_prefix.len(),
         hashed_auth_scope.len(),
         method.len(),
         path.len(),
         query.len(),
-        body_hash.len(),
         idempotency_key.len(),
     );
 
     let req = axum::extract::Request::from_parts(req_parts, axum::body::Body::from(req_body_bytes));
 
-    match store.get_or_acquire(&scoped_key).await {
-        Ok(None) => {}
-        Ok(Some(IdempotencyRecord::Processing)) | Err(()) => {
+    match store
+        .get_or_acquire_with_hash(&scoped_key, Some(&body_hash))
+        .await
+    {
+        IdempotencyLookup::Acquired => {}
+        IdempotencyLookup::PayloadMismatch => {
+            let mut resp = crate::problem::ProblemDetails::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Unprocessable Entity",
+            )
+            .detail("Idempotency-Key was already used with a different request payload.")
+            .with_api_envelope()
+            .into_response();
+            resp.headers_mut().insert(
+                "idempotency-status",
+                HeaderValue::from_static("mismatch"),
+            );
+            return resp;
+        }
+        IdempotencyLookup::Processing | IdempotencyLookup::CapacityFull => {
             let mut resp = crate::problem::ProblemDetails::new(StatusCode::CONFLICT, "Conflict")
                 .detail("A request with this Idempotency-Key is currently being processed.")
                 .with_api_envelope()
@@ -335,11 +410,11 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
             );
             return resp;
         }
-        Ok(Some(IdempotencyRecord::Completed {
+        IdempotencyLookup::Completed(IdempotencyRecord::Completed {
             status_code,
             headers,
             body,
-        })) => {
+        }) => {
             let status =
                 StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             let mut resp = (status, body).into_response();
@@ -353,6 +428,17 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
             }
             resp.headers_mut()
                 .insert("idempotency-status", HeaderValue::from_static("cached"));
+            return resp;
+        }
+        IdempotencyLookup::Completed(IdempotencyRecord::Processing) => {
+            let mut resp = crate::problem::ProblemDetails::new(StatusCode::CONFLICT, "Conflict")
+                .detail("A request with this Idempotency-Key is currently being processed.")
+                .with_api_envelope()
+                .into_response();
+            resp.headers_mut().insert(
+                "idempotency-status",
+                HeaderValue::from_static("processing"),
+            );
             return resp;
         }
     }
@@ -412,7 +498,13 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
 
     lock_guard.completed = true;
     store
-        .complete(&scoped_key, status_code, cached_headers, body_bytes.clone())
+        .complete_with_hash(
+            &scoped_key,
+            Some(body_hash),
+            status_code,
+            cached_headers,
+            body_bytes.clone(),
+        )
         .await;
 
     let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
@@ -621,5 +713,59 @@ mod tests {
         assert!(store.get("temp-key").await.is_none());
 
         assert!(store.acquire("temp-key").await);
+    }
+
+    #[tokio::test]
+    async fn test_idempotency_key_reuse_with_different_payload_returns_422() {
+        use axum::body::Body;
+        use axum::routing::post;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        let store = IdempotencyStore::new();
+        let counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let c = counter.clone();
+        let app = Router::new()
+            .route(
+                "/charge",
+                post(move || {
+                    let c = c.clone();
+                    async move {
+                        c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        axum::Json(serde_json::json!({ "ok": true }))
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(idempotency_middleware))
+            .layer(axum::Extension(store));
+
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/charge")
+                    .header("Idempotency-Key", "pay-99")
+                    .body(Body::from(r#"{"amount":100}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+
+        let r2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/charge")
+                    .header("Idempotency-Key", "pay-99")
+                    .body(Body::from(r#"{"amount":999}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(r2.headers().get("Idempotency-Status").unwrap(), "mismatch");
+        assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

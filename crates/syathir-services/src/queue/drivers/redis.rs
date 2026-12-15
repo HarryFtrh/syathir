@@ -227,11 +227,26 @@ impl RedisQueue {
                         local attempts = tonumber(decoded.attempts) or 0
                         local max_attempts = tonumber(decoded.max_attempts) or 1
                         if attempts >= max_attempts then
-                            -- Job exhausted maximum allowed attempts; route to DLQ using FailedJob schema
+                            -- Job exhausted maximum allowed attempts; route to DLQ using exact FailedJob schema
+                            local err_msg = "Visibility timeout expired after max attempts"
                             local failed_entry = {
-                                payload = decoded,
-                                error = "Visibility timeout expired after max attempts",
-                                failed_at = now_ms
+                                job_name = decoded.name or "",
+                                attempts = attempts,
+                                error = err_msg,
+                                payload = decoded.payload,
+                                metadata = {
+                                    job_id = decoded.id or job_id,
+                                    queue = decoded.queue or "default",
+                                    job_name = decoded.name or "",
+                                    attempts = attempts,
+                                    max_attempts = max_attempts,
+                                    available_at_ms = tonumber(decoded.available_at_ms) or now_ms,
+                                    failed_at_ms = now_ms,
+                                    last_error = err_msg,
+                                    traceparent = decoded.traceparent,
+                                    baggage = decoded.baggage,
+                                    retry_policy = decoded.retry_policy
+                                }
                             }
                             local f_ok, f_json = pcall(cjson.encode, failed_entry)
                             if f_ok then

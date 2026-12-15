@@ -208,6 +208,6 @@ impl ReplicatedDb {
 
 impl crate::query_builder::DbExec for ReplicatedDb {
     fn as_query_conn(&self) -> crate::query_builder::QueryConn<'_> {
-        crate::query_builder::QueryConn::Db(&self.primary.conn)
+        crate::query_builder::QueryConn::Replicated(self)
     }
 }
