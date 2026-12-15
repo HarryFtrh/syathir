@@ -9,6 +9,7 @@ use crate::db::{Backend, Db};
 
 pub struct Migrator {
     dirs: Vec<PathBuf>,
+    embedded: Vec<(String, String)>,
     table_name: String,
 }
 
@@ -32,6 +33,19 @@ impl Migrator {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dirs: vec![dir.into()],
+            embedded: Vec::new(),
+            table_name: "syathir_migrations".to_string(),
+        }
+    }
+
+    /// Create a single-binary migrator backed by compile-time embedded `(name, sql)` pairs.
+    pub fn from_embedded(entries: &[(&str, &str)]) -> Self {
+        Self {
+            dirs: Vec::new(),
+            embedded: entries
+                .iter()
+                .map(|(n, sql)| (n.trim_end_matches(".sql").to_string(), (*sql).to_string()))
+                .collect(),
             table_name: "syathir_migrations".to_string(),
         }
     }
@@ -39,6 +53,7 @@ impl Migrator {
     pub fn with_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Self {
         Self {
             dirs: dirs.into_iter().collect(),
+            embedded: Vec::new(),
             table_name: "syathir_migrations".to_string(),
         }
     }
@@ -102,6 +117,19 @@ impl Migrator {
                     down,
                 });
             }
+        }
+        for (name, body) in &self.embedded {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let clean = body.trim_start_matches('\u{feff}');
+            let (up, down) = split_migration(clean);
+            files.push(MigrationFile {
+                name: name.clone(),
+                path: PathBuf::from(format!("<embedded>/{name}.sql")),
+                up,
+                down,
+            });
         }
         files.sort_by(|a, b| a.name.cmp(&b.name));
         files.dedup_by(|a, b| a.name == b.name);
@@ -529,6 +557,7 @@ fn db_err(e: impl ToString) -> SyathirError {
 #[derive(Debug, Clone)]
 pub struct SqlSeeder {
     dir: PathBuf,
+    embedded: Vec<(String, String)>,
     table_name: String,
 }
 
@@ -536,6 +565,19 @@ impl SqlSeeder {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
+            embedded: Vec::new(),
+            table_name: "syathir_seeders".to_string(),
+        }
+    }
+
+    /// Create a single-binary SQL seeder backed by compile-time embedded `(name, sql)` pairs.
+    pub fn from_embedded(entries: &[(&str, &str)]) -> Self {
+        Self {
+            dir: PathBuf::new(),
+            embedded: entries
+                .iter()
+                .map(|(n, sql)| (n.trim_end_matches(".sql").to_string(), (*sql).to_string()))
+                .collect(),
             table_name: "syathir_seeders".to_string(),
         }
     }
@@ -614,12 +656,21 @@ impl SqlSeeder {
 
     async fn run_unlocked(&self, db: &Db, force: bool) -> Result<Vec<String>> {
         let applied = self.applied(db).await?;
-        let mut ran = Vec::new();
+        let mut items: Vec<(String, String)> = Vec::new();
         for (name, path) in self.discover()? {
+            let body = fs::read_to_string(&path)?;
+            items.push((name, body));
+        }
+        for (name, body) in &self.embedded {
+            items.push((name.clone(), body.clone()));
+        }
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut ran = Vec::new();
+        for (name, body) in items {
             if !force && applied.contains(&name) {
                 continue;
             }
-            let body = fs::read_to_string(&path)?;
             let script = body.trim_start_matches('\u{feff}').trim();
             tracing::info!("Seeding: {name}");
             let txn = db.conn.begin().await.map_err(db_err)?;

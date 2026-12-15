@@ -438,6 +438,27 @@ pub(crate) fn schema_ts_cmd(
     Ok(())
 }
 
+pub(crate) fn schema_admin_cmd(schema_path: &Path, project_root: &Path) -> Result<()> {
+    let root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    let schema_file = if schema_path.exists() {
+        schema_path.to_path_buf()
+    } else if schema_path.is_relative() {
+        root.join(schema_path)
+    } else {
+        schema_path.to_path_buf()
+    };
+    let ir = schema::check_schema(&schema_file)?;
+    let files = schema::codegen::admin::generate_admin_panel(&ir, &root)?;
+    println!("✓ Generated unified Admin Panel ({} files):", files.len());
+    for f in &files {
+        let display = f.strip_prefix(&root).unwrap_or(f);
+        println!("  + {}", display.display());
+    }
+    Ok(())
+}
+
 pub(crate) fn migrate_diff_cmd(
     name: Option<&str>,
     schema_path: &Path,

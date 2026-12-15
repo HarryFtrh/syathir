@@ -76,98 +76,9 @@ impl BootOptions {
     }
 }
 
-#[cfg(feature = "orm")]
-fn app_root() -> std::path::PathBuf {
-    std::env::var("APP_ROOT")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-}
 
-#[cfg(feature = "orm")]
-pub async fn run_auto_migrations(db: &syathir_orm::Db) -> syathir_core::Result<()> {
-    let root = app_root();
-    if syathir_orm::env_flag("DB_AUTO_MIGRATE") {
-        let ran = syathir_orm::default_migrator(&root).up(db).await?;
-        tracing::info!(count = ran.len(), "DB_AUTO_MIGRATE: migrations applied");
-    }
-    if syathir_orm::env_flag("DB_AUTO_SEED") {
-        let ran = syathir_orm::default_seeder(&root).run(db, false).await?;
-        tracing::info!(count = ran.len(), "DB_AUTO_SEED: seeders applied");
-    }
-    Ok(())
-}
-
-#[cfg(feature = "orm")]
-async fn connect_cli_db() -> syathir_core::Result<syathir_orm::Db> {
-    let url = syathir_orm::resolve_database_url(&app_root())?;
-    syathir_orm::Db::connect(&url).await
-}
-
-#[cfg(feature = "orm")]
-fn register_database_commands(app: App) -> App {
-    let app = if app.has_command("migrate") {
-        app
-    } else {
-        app.command("migrate", "Run pending SQL migrations (--seed to also run seeders)", |_state, args| async move {
-            let db = connect_cli_db().await?;
-            let root = app_root();
-            let ran = syathir_orm::default_migrator(&root).up(&db).await?;
-            for name in &ran {
-                println!("Migrated: {name}");
-            }
-            println!("{} migration(s) applied.", ran.len());
-            if args.iter().any(|a| a == "--seed") {
-                let seeded = syathir_orm::default_seeder(&root).run(&db, false).await?;
-                for name in &seeded {
-                    println!("Seeded: {name}");
-                }
-                println!("{} seeder(s) applied.", seeded.len());
-            }
-            Ok(())
-        })
-    };
-    let app = if app.has_command("migrate-status") {
-        app
-    } else {
-        app.command("migrate-status", "Show migration status", |_state, _args| async move {
-            let db = connect_cli_db().await?;
-            for s in syathir_orm::default_migrator(app_root()).status(&db).await? {
-                let flag = if s.applied { "APPLIED" } else { "PENDING" };
-                println!("{flag:<8} {}", s.name);
-            }
-            Ok(())
-        })
-    };
-    let app = if app.has_command("migrate-rollback") {
-        app
-    } else {
-        app.command("migrate-rollback", "Roll back the last N migration batches (default 1)", |_state, args| async move {
-            let steps = args.first().and_then(|s| s.parse::<u32>().ok()).unwrap_or(1);
-            let db = connect_cli_db().await?;
-            let rolled = syathir_orm::default_migrator(app_root()).down(&db, steps).await?;
-            for name in &rolled {
-                println!("Rolled back: {name}");
-            }
-            Ok(())
-        })
-    };
-    if app.has_command("seed") {
-        app
-    } else {
-        app.command("seed", "Run SQL seeders in database/seeders (--force to rerun all)", |_state, args| async move {
-            let db = connect_cli_db().await?;
-            let force = args.iter().any(|a| a == "--force");
-            let seeded = syathir_orm::default_seeder(app_root()).run(&db, force).await?;
-            for name in &seeded {
-                println!("Seeded: {name}");
-            }
-            println!("{} seeder(s) applied.", seeded.len());
-            Ok(())
-        })
-    }
-}
+mod cli_cmds;
+pub use cli_cmds::*;
 
 pub trait AppBootExt {
 
@@ -1140,26 +1051,6 @@ impl AppBootExt for App {
 
 
 #[cfg(any(feature = "queue", feature = "schedule"))]
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            sig.recv().await;
-        } else {
-            std::future::pending::<()>().await;
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
-}
 
 #[cfg(test)]
 mod tests;

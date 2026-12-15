@@ -173,7 +173,8 @@ pub use syathir_services::cache::{
 pub use syathir_core::contract::{Contract, DomainEvent, ServiceContract};
 pub use syathir_core::{
     current_timestamp_ms, current_trace_context, current_trace_headers, env_bool, env_or,
-    env_parse, env_required, with_trace_context, ActiveTrace, AppConfig, AppState, AuthConfig,
+    env_parse, env_required, load_layered_config_files, parse_layered_toml, with_trace_context,
+    ActiveTrace, AppConfig, AppState, AuthConfig,
     CacheConfig, CorsConfig, DatabaseConfig, I18nConfig, IsolationScopes, LimiterConfig,
     MailConfig, QueueConfig, Result, SearchConfig, ServerConfig, ServiceContainer, StorageConfig,
     SyathirError, UuidV7, W3cBaggage, W3cTraceContext,
@@ -182,7 +183,7 @@ pub use syathir_http::axum;
 pub use syathir_http::{
     any, delete, get, head, options, patch, post, put, serve_router, serve_router_on,
     static_mime_for_ext, trace, AcmeChallengeStore, AcmeConfig, App, Body, Bytes, ClientCert,
-    ConnectInfo, Extension, Form, FromRequest, FromRequestParts, HeaderMap, HeaderName,
+    ConnectInfo, EmbeddedAssets, Extension, Form, FromRequest, FromRequestParts, HeaderMap, HeaderName,
     HeaderValue, Html, HttpMessageSigner, HttpResult, Inject, IntoResponse, Json, MatchedPath, MaybeClientCert, Method, MethodFilter,
     MethodRouter, Next, OptionApiExt, OriginalUri, PaginationParams, Path, Query,
     RawQuery, Redirect, Request, RequestParts, RequireClientCert, Response,
@@ -193,7 +194,7 @@ pub use syathir_http::{
     NdjsonStream, serve_file_with_range, ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES,
     HEADER_RANGE, render_sitemap_xml, robots_txt_router, sitemap_xml_router, RobotsConfig,
     RobotsGroup, SitemapUrl, Resource, ResourceObject, signed_middleware,
-    verify_standard_webhook_middleware, StandardWebhookConfig, UrlSigner, ValidSignature,
+    verify_standard_webhook_middleware, is_sensitive_env_key, ops_router, OpsConfig, StandardWebhookConfig, UrlSigner, ValidSignature,
     WebhookReplayGuard, WebhookVerifier,
 };
 #[cfg(feature = "module")]

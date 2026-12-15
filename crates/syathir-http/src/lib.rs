@@ -11,6 +11,7 @@ pub mod client_hints;
 pub mod csrf;
 pub mod drain;
 pub mod early_data;
+pub mod embedded;
 pub mod etag;
 pub mod export;
 pub mod health;
@@ -22,6 +23,7 @@ pub mod limiter;
 pub mod maintenance;
 pub mod middleware;
 pub mod openapi_ui;
+pub mod ops;
 pub mod pagination;
 pub mod problem;
 pub mod proxy_status;
@@ -81,6 +83,8 @@ pub use export::csv::{csv_response, CsvBuilder};
 pub use export::document::{xlsx_response, PageSize, PrintDocument, XlsxBuilder, XlsxCell};
 pub use drain::{connection_drain_middleware, ConnectionDrainState};
 pub use early_data::{early_data_middleware, EarlyData, HEADER_EARLY_DATA};
+pub use embedded::EmbeddedAssets;
+pub use ops::{is_sensitive_env_key, ops_router, OpsConfig};
 pub use http_signatures::{
     HttpMessageSigner, DEFAULT_SIGNATURE_TOLERANCE_SECS, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
 };

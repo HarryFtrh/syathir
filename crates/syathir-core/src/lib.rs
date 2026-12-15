@@ -17,6 +17,7 @@ pub fn problem_type_uri(slug: &str) -> String {
 }
 
 pub mod config;
+pub mod config_loader;
 pub mod container;
 pub mod contract;
 pub mod correlation;
@@ -33,6 +34,7 @@ pub mod i18n;
 #[cfg(feature = "validation")]
 pub mod validation;
 
+pub use config_loader::{load_layered_config_files, parse_layered_toml};
 pub use contract::{Contract, ContractRejection, DomainEvent, ServiceContract};
 pub use correlation::{
     current_request_correlation, notify_sql_observers, record_request_sql_trace,

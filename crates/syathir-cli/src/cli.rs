@@ -286,6 +286,10 @@ pub(crate) enum Commands {
 
         name: String,
 
+        /// Scaffold opt-in gRPC (`tonic` + `.proto`) service contract alongside HTTP.
+        #[arg(long)]
+        grpc: bool,
+
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -830,6 +834,15 @@ pub(crate) enum SchemaCmd {
 
         #[arg(long, default_value = "1.0.0")]
         version: String,
+
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Generate a unified Vue 3 + Inertia + RBAC Admin Panel for all models in `schema.syathir`.
+    Admin {
+        #[arg(long, default_value = "schema.syathir")]
+        schema: PathBuf,
 
         #[arg(long, default_value = ".")]
         path: PathBuf,

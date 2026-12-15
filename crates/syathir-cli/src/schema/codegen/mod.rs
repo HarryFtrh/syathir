@@ -1,3 +1,4 @@
+pub mod admin;
 pub mod factory;
 pub mod flutter;
 pub mod migration;

@@ -754,3 +754,27 @@ fn test_auth_create_admin_hashes_password_with_argon2() {
     })
     .unwrap();
 }
+
+#[test]
+fn test_schema_admin_panel_and_grpc_split_module() {
+    let dir = tempfile::tempdir().unwrap();
+    scaffold::new_app("admin_grpc_app", dir.path(), "vue").unwrap();
+    let root = dir.path().join("admin_grpc_app");
+
+    schema_admin_cmd(&root.join("schema.syathir"), &root).unwrap();
+    assert!(root.join("resources/js/Pages/Admin/resources.js").exists());
+    assert!(root.join("resources/js/Pages/Admin/AdminLayout.vue").exists());
+    assert!(root.join("resources/js/Pages/Admin/Index.vue").exists());
+    assert!(root.join("resources/js/Pages/Admin/Resource.vue").exists());
+    let resource_vue = fs::read_to_string(root.join("resources/js/Pages/Admin/Resource.vue")).unwrap();
+    assert!(resource_vue.contains("'csrf-token'"));
+    assert!(resource_vue.contains("v-can"));
+
+    add_module("Payments", &root).unwrap();
+    split_module_with_opts("Payments", &root, true).unwrap();
+    assert!(root.join("services/payments/proto/payments.proto").exists());
+    assert!(root.join("services/payments/build.rs").exists());
+    let cargo = fs::read_to_string(root.join("services/payments/Cargo.toml")).unwrap();
+    assert!(cargo.contains("tonic = "));
+    assert!(cargo.contains("tonic-build = "));
+}

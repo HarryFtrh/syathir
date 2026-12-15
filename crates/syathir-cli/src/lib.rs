@@ -275,6 +275,7 @@ pub fn run() -> Result<()> {
                 version,
                 path,
             } => schema_ts_cmd(&input, &output, &title, &version, &path)?,
+            SchemaCmd::Admin { schema, path } => schema_admin_cmd(&schema, &path)?,
         },
         Commands::Work {
             queue,
@@ -300,8 +301,13 @@ pub fn run() -> Result<()> {
             },
         )?,
         Commands::Schedule { action, path } => pollster_run(schedule_cmd(action, &path))?,
-        Commands::Split { kind, name, path } => match kind {
-            SplitKind::Module => split_module(&name, &path)?,
+        Commands::Split {
+            kind,
+            name,
+            grpc,
+            path,
+        } => match kind {
+            SplitKind::Module => split_module_with_opts(&name, &path, grpc)?,
         },
         Commands::ClickHouse {
             database,
