@@ -16,20 +16,20 @@ fn test_new_app_creates_all_bins() {
     assert!(app_dir.join("src/main.rs").exists());
     assert!(app_dir.join("src/config.rs").exists());
     assert!(app_dir.join("src/modules/mod.rs").exists());
-    assert!(app_dir.join("database/migrations/.gitkeep").exists());
+    assert!(app_dir.join("db/migrations/.gitkeep").exists());
     assert!(!app_dir.join("database/fixtures").exists());
-    assert!(app_dir.join("database/seeders/.gitkeep").exists());
+    assert!(app_dir.join("db/seeders/.gitkeep").exists());
     assert!(app_dir.join("public/.gitkeep").exists());
     assert!(app_dir.join("schema.syathir").exists());
     assert!(app_dir.join("package.json").exists());
     assert!(app_dir.join("vite.config.js").exists());
     assert!(app_dir.join("tailwind.config.js").exists());
     assert!(app_dir.join("postcss.config.js").exists());
-    assert!(app_dir.join("resources/js/app.js").exists());
-    assert!(app_dir.join("resources/js/Pages/Welcome.svelte").exists());
-    assert!(app_dir.join("resources/js/Pages/Dashboard.svelte").exists());
-    assert!(app_dir.join("resources/js/Pages/Auth/Login.svelte").exists());
-    assert!(app_dir.join("resources/css/app.css").exists());
+    assert!(app_dir.join("web/app.js").exists());
+    assert!(app_dir.join("web/pages/Welcome.svelte").exists());
+    assert!(app_dir.join("web/pages/Dashboard.svelte").exists());
+    assert!(app_dir.join("web/pages/Auth/Login.svelte").exists());
+    assert!(app_dir.join("web/app.css").exists());
 
     assert!(!app_dir.join("src/bin").exists());
     let env_content = fs::read_to_string(app_dir.join(".env")).unwrap();
@@ -48,9 +48,9 @@ fn test_new_app_creates_all_bins() {
     let vue_res = new_app("vue-app", &temp_dir, "vue");
     assert!(vue_res.is_ok(), "new_app vue failed: {:?}", vue_res.err());
     let vue_dir = temp_dir.join("vue_app");
-    assert!(vue_dir.join("resources/js/Pages/Welcome.vue").exists());
-    assert!(vue_dir.join("resources/js/Pages/Dashboard.vue").exists());
-    assert!(vue_dir.join("resources/js/Pages/Auth/Login.vue").exists());
+    assert!(vue_dir.join("web/pages/Welcome.vue").exists());
+    assert!(vue_dir.join("web/pages/Dashboard.vue").exists());
+    assert!(vue_dir.join("web/pages/Auth/Login.vue").exists());
 
     generate_cmd(
         &vue_dir.join("schema.syathir"),
@@ -82,10 +82,10 @@ fn test_new_app_creates_all_bins() {
         react_res.err()
     );
     let react_dir = temp_dir.join("react_app");
-    assert!(react_dir.join("resources/js/app.tsx").exists());
-    assert!(react_dir.join("resources/js/Pages/Welcome.tsx").exists());
-    assert!(react_dir.join("resources/js/Pages/Dashboard.tsx").exists());
-    assert!(react_dir.join("resources/js/Pages/Auth/Login.tsx").exists());
+    assert!(react_dir.join("web/app.tsx").exists());
+    assert!(react_dir.join("web/pages/Welcome.tsx").exists());
+    assert!(react_dir.join("web/pages/Dashboard.tsx").exists());
+    assert!(react_dir.join("web/pages/Auth/Login.tsx").exists());
 
     key_generate_cmd(&react_dir).unwrap();
     let env_after = fs::read_to_string(react_dir.join(".env")).unwrap();
@@ -425,9 +425,9 @@ fn test_new_api_app_has_no_inertia_or_postcss_junk() {
     assert!(app_dir.join("src/main.rs").exists());
     assert!(app_dir.join("src/config.rs").exists());
     assert!(app_dir.join("src/modules/mod.rs").exists());
-    assert!(app_dir.join("database/migrations/.gitkeep").exists());
+    assert!(app_dir.join("db/migrations/.gitkeep").exists());
     assert!(!app_dir.join("database/fixtures").exists());
-    assert!(app_dir.join("database/seeders/.gitkeep").exists());
+    assert!(app_dir.join("db/seeders/.gitkeep").exists());
     assert!(!app_dir.join("resources").exists(), "--api must not create resources/");
     assert!(!app_dir.join("postcss.config.js").exists(), "--api must not create postcss.config.js");
     assert!(!app_dir.join("package.json").exists(), "--api must not create package.json");
@@ -560,8 +560,8 @@ fn test_add_module_vertical_slice_standard_api_and_inertia() {
     assert!(vue_root.join("src/modules/billing/requests.rs").exists());
     assert!(vue_root.join("src/modules/billing/resources.rs").exists());
     assert!(vue_root.join("src/modules/billing/pages/Index.vue").exists());
-    let vue_entry = fs::read_to_string(vue_root.join("resources/js/app.js")).unwrap();
-    assert!(vue_entry.contains("../../src/modules/*/pages/**/*.vue"));
+    let vue_entry = fs::read_to_string(vue_root.join("web/app.js")).unwrap();
+    assert!(vue_entry.contains("../src/modules/*/pages/**/*.vue"));
 }
 
 #[test]
@@ -651,9 +651,9 @@ fn test_cli_new_defaults_to_vue_and_all_frontends_use_rfc6648_csrf() {
 
     let dir = tempfile::tempdir().unwrap();
     for (name, fe, entry, login) in [
-        ("vue_app", "vue", "resources/js/app.js", "resources/js/Pages/Auth/Login.vue"),
-        ("svelte_app", "svelte", "resources/js/app.js", "resources/js/Pages/Auth/Login.svelte"),
-        ("react_app", "react", "resources/js/app.tsx", "resources/js/Pages/Auth/Login.tsx"),
+        ("vue_app", "vue", "web/app.js", "web/pages/Auth/Login.vue"),
+        ("svelte_app", "svelte", "web/app.js", "web/pages/Auth/Login.svelte"),
+        ("react_app", "react", "web/app.tsx", "web/pages/Auth/Login.tsx"),
     ] {
         scaffold::new_app(name, dir.path(), fe).unwrap();
         let app_root = dir.path().join(name);
@@ -671,7 +671,7 @@ fn test_add_seeder_generates_sql_and_default_dialect_is_postgres() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(detect_migration_dialect(dir.path(), None), "postgres");
     add_seeder("rbac_master", dir.path()).unwrap();
-    let seeders_dir = dir.path().join("database/seeders");
+    let seeders_dir = dir.path().join("db/seeders");
     let files: Vec<_> = fs::read_dir(&seeders_dir)
         .unwrap()
         .flatten()
@@ -722,11 +722,11 @@ fn test_schema_admin_panel_and_grpc_split_module() {
     let root = dir.path().join("admin_grpc_app");
 
     schema_admin_cmd(&root.join("schema.syathir"), &root).unwrap();
-    assert!(root.join("resources/js/Pages/Admin/resources.js").exists());
-    assert!(root.join("resources/js/Pages/Admin/AdminLayout.vue").exists());
-    assert!(root.join("resources/js/Pages/Admin/Index.vue").exists());
-    assert!(root.join("resources/js/Pages/Admin/Resource.vue").exists());
-    let resource_vue = fs::read_to_string(root.join("resources/js/Pages/Admin/Resource.vue")).unwrap();
+    assert!(root.join("web/pages/Admin/resources.js").exists());
+    assert!(root.join("web/pages/Admin/AdminLayout.vue").exists());
+    assert!(root.join("web/pages/Admin/Index.vue").exists());
+    assert!(root.join("web/pages/Admin/Resource.vue").exists());
+    let resource_vue = fs::read_to_string(root.join("web/pages/Admin/Resource.vue")).unwrap();
     assert!(resource_vue.contains("'csrf-token'"));
     assert!(resource_vue.contains("v-can"));
 

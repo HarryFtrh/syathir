@@ -124,7 +124,7 @@ syathir schema admin
 syathir schema diff --dialect postgres
 syathir schema drift
 syathir schema export-openapi -o openapi.json
-syathir schema ts -o resources/js/api/client.ts
+syathir schema ts -o web/api/client.ts
 
 # Shortcut alias:
 syathir generate
@@ -242,7 +242,7 @@ syathir schema admin
 syathir schema diff --dialect postgres
 syathir schema drift
 syathir schema export-openapi -o openapi.json
-syathir schema ts -o resources/js/api/client.ts
+syathir schema ts -o web/api/client.ts
 
 # Perintah pintas:
 syathir generate

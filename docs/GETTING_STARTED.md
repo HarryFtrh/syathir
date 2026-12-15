@@ -59,10 +59,10 @@ my_app/
 │   └── default.toml          # Layered defaults (overridden by config/{APP_ENV}.toml and .env)
 ├── .env                      # Local secrets (gitignored)
 ├── schema.syathir            # Declarative schema for codegen & drift checks
-├── database/
+├── db/
 │   ├── migrations/           # Numbered *.sql migrations
 │   └── seeders/              # Transactional *.sql seeders (tracked in syathir_seeders)
-├── resources/js/             # Vue 3 / Svelte 5 / React 19 + Inertia pages (fullstack mode)
+├── web/                      # Vue 3 / Svelte 5 / React 19 + Inertia pages (fullstack mode)
 └── src/
     ├── main.rs               # Boot & serve
     └── modules/              # Modular monolith domain slices (routes, controller, service, model)
@@ -210,10 +210,10 @@ my_app/
 │   └── default.toml          # Default berlapis (ditimpa config/{APP_ENV}.toml dan .env)
 ├── .env                      # Secret lokal (wajib di .gitignore)
 ├── schema.syathir            # Schema deklaratif untuk codegen & cek drift DB
-├── database/
+├── db/
 │   ├── migrations/           # File migrasi *.sql bernomor
 │   └── seeders/              # File seeder *.sql transaksional (tercatat di syathir_seeders)
-├── resources/js/             # Halaman Vue 3 / Svelte 5 / React 19 + Inertia (mode fullstack)
+├── web/                      # Halaman Vue 3 / Svelte 5 / React 19 + Inertia (mode fullstack)
 └── src/
     ├── main.rs               # Entrypoint boot & serve
     └── modules/              # Modul domain modular-monolith (routes, controller, service, model)

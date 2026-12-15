@@ -55,13 +55,13 @@ Create a fresh, migrated test database in one line:
 use syathir::testing::{refresh_database, refresh_database_embedded, refresh_database_url};
 
 // In-memory SQLite + disk migrations (requires `features = ["testing", "sqlite"]`)
-let db = refresh_database("database/migrations").await?;
+let db = refresh_database("db/migrations").await?;
 
 // In-memory SQLite + embedded migrations
-let db = refresh_database_embedded(&[("0001_init.sql", include_str!("../database/migrations/0001_init.sql"))]).await?;
+let db = refresh_database_embedded(&[("0001_init.sql", include_str!("../db/migrations/0001_init.sql"))]).await?;
 
 // PostgreSQL / SQLite / MySQL test URL
-let db = refresh_database_url(&std::env::var("TEST_DATABASE_URL")?, "database/migrations").await?;
+let db = refresh_database_url(&std::env::var("TEST_DATABASE_URL")?, "db/migrations").await?;
 ```
 
 ### 4. Built-In Service Fakes (Zero External Dependencies)
@@ -137,13 +137,13 @@ Buat database test fresh yang sudah termigrasi dalam 1 baris:
 use syathir::testing::{refresh_database, refresh_database_embedded, refresh_database_url};
 
 // SQLite in-memory + migrasi dari disk (butuh `features = ["testing", "sqlite"]`)
-let db = refresh_database("database/migrations").await?;
+let db = refresh_database("db/migrations").await?;
 
 // SQLite in-memory + migrasi embedded
-let db = refresh_database_embedded(&[("0001_init.sql", include_str!("../database/migrations/0001_init.sql"))]).await?;
+let db = refresh_database_embedded(&[("0001_init.sql", include_str!("../db/migrations/0001_init.sql"))]).await?;
 
 // URL database test (PostgreSQL / SQLite / MySQL)
-let db = refresh_database_url(&std::env::var("TEST_DATABASE_URL")?, "database/migrations").await?;
+let db = refresh_database_url(&std::env::var("TEST_DATABASE_URL")?, "db/migrations").await?;
 ```
 
 ### 4. Service Fake Bawaan (Tanpa Redis/Postgres/Internet)

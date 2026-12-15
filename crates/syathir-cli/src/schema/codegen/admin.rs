@@ -18,9 +18,9 @@ fn field_input_type(ty: &ResolvedType) -> &'static str {
     }
 }
 
-/// Generate a unified Vue 3 Admin Panel under `resources/js/Pages/Admin/` for all models in `schema`.
+/// Generate a unified Vue 3 Admin Panel under `web/pages/Admin/` for all models in `schema`.
 pub fn generate_admin_panel(schema: &Schema, project_root: &Path) -> Result<Vec<PathBuf>> {
-    let admin_dir = project_root.join("resources/js/Pages/Admin");
+    let admin_dir = project_root.join("web/pages/Admin");
     fs::create_dir_all(&admin_dir)?;
 
     let mut resources_json = Vec::new();

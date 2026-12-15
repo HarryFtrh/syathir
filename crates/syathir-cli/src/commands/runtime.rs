@@ -178,7 +178,7 @@ pub(crate) async fn seed_cmd(path: PathBuf, force: bool) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     if ran.is_empty() {
-        println!("Nothing to seed (place .sql files in database/seeders/ or pass --force).");
+        println!("Nothing to seed (place .sql files in db/seeders/ or pass --force).");
     } else {
         for name in &ran {
             println!("Seeded: {name}");
@@ -266,7 +266,7 @@ pub(crate) async fn auth_create_admin_cmd(
 
 pub(crate) fn db_init_system_cmd(path: &Path) -> Result<PathBuf> {
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let mig_dir = root.join("database/migrations");
+    let mig_dir = root.join("db/migrations");
     fs::create_dir_all(&mig_dir)?;
 
     if let Ok(entries) = fs::read_dir(&mig_dir) {

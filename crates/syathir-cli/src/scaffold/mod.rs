@@ -427,7 +427,7 @@ export default defineConfig({
   plugins: [svelte()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './resources/js'),
+      '@': path.resolve(__dirname, './web'),
     },
   },
   publicDir: false,
@@ -435,7 +435,7 @@ export default defineConfig({
     outDir: 'public/build',
     manifest: true,
     rollupOptions: {
-      input: 'resources/js/app.js',
+      input: 'web/app.js',
     },
   },
 });
@@ -447,7 +447,7 @@ export default defineConfig({
             r#"/** @type {import('tailwindcss').Config} */
 export default {
   content: [
-    './resources/**/*.{svelte,js,ts}',
+    './web/**/*.{svelte,js,ts}',
   ],
   theme: {
     extend: {},
@@ -495,7 +495,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './resources/js'),
+      '@': path.resolve(__dirname, './web'),
     },
   },
   publicDir: false,
@@ -503,7 +503,7 @@ export default defineConfig({
     outDir: 'public/build',
     manifest: true,
     rollupOptions: {
-      input: 'resources/js/app.tsx',
+      input: 'web/app.tsx',
     },
   },
 });
@@ -515,7 +515,7 @@ export default defineConfig({
             r#"/** @type {import('tailwindcss').Config} */
 export default {
   content: [
-    './resources/**/*.{js,ts,jsx,tsx}',
+    './web/**/*.{js,ts,jsx,tsx}',
   ],
   theme: {
     extend: {},
@@ -559,7 +559,7 @@ export default defineConfig({
   plugins: [vue()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './resources/js'),
+      '@': path.resolve(__dirname, './web'),
     },
   },
   publicDir: false,
@@ -567,7 +567,7 @@ export default defineConfig({
     outDir: 'public/build',
     manifest: true,
     rollupOptions: {
-      input: 'resources/js/app.js',
+      input: 'web/app.js',
     },
   },
 });
@@ -579,7 +579,7 @@ export default defineConfig({
             r#"/** @type {import('tailwindcss').Config} */
 export default {
   content: [
-    './resources/**/*.{vue,js,ts,jsx,tsx}',
+    './web/**/*.{vue,js,ts,jsx,tsx}',
   ],
   theme: {
     extend: {},
@@ -600,10 +600,10 @@ export default {
         "// Bounded contexts — `syathir schema generate` or `syathir add module <name>`\n// Cross-module imports: only `crate::modules::<name>::api`.\n",
     )?;
 
-    fs::create_dir_all(root.join("database/migrations"))?;
-    fs::write(root.join("database/migrations/.gitkeep"), "")?;
-    fs::create_dir_all(root.join("database/seeders"))?;
-    fs::write(root.join("database/seeders/.gitkeep"), "")?;
+    fs::create_dir_all(root.join("db/migrations"))?;
+    fs::write(root.join("db/migrations/.gitkeep"), "")?;
+    fs::create_dir_all(root.join("db/seeders"))?;
+    fs::write(root.join("db/seeders/.gitkeep"), "")?;
     fs::create_dir_all(root.join("tests"))?;
     fs::write(
         root.join("tests/integration_test.rs"),
@@ -647,13 +647,13 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 - **Database & Seeding**:
   - Default database is PostgreSQL (`sqlx 0.9`).
   - Query API passes `&db` first: `Model::query(&db).where_eq(...).paginate(1, 20).await?`.
-  - SQL migrations live in `database/migrations/*.sql`; transactional SQL seeders live in `database/seeders/*.sql`.
+  - SQL migrations live in `db/migrations/*.sql`; transactional SQL seeders live in `db/seeders/*.sql`.
   - Sync RBAC roles/permissions with typed `syathir::auth::RbacSeeder` (0 raw SQL) and provision admin accounts with `syathir auth create-admin` (Argon2id, zero plaintext credentials in repo).
 - **Security**:
   - CSRF uses RFC 6648 header `csrf-token` and cookie `csrf_token`.
   - `DB_AUTO_ENSURE_TABLES` defaults to `false` in production; run `syathir db init-system && syathir db migrate`.
 - **CLI Commands** (space-separated): `syathir dev`, `syathir db setup|migrate|seed|init-system`, `syathir auth create-admin`, `syathir add <kind> <name> -m <module>`, `syathir schema generate|admin|diff|drift`, `syathir split module <name> [--grpc]`, `syathir doctor`.
-- **Testing**: Use `syathir::testing::TestClient` (with `.acting_as(User::new(id, email, name))`, `.with_csrf(...)`) and `syathir::testing::refresh_database("database/migrations")`.
+- **Testing**: Use `syathir::testing::TestClient` (with `.acting_as(User::new(id, email, name))`, `.with_csrf(...)`) and `syathir::testing::refresh_database("db/migrations")`.
 "#
         ),
     )?;

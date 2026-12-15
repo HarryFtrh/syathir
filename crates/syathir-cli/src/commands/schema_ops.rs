@@ -276,7 +276,7 @@ pub(crate) fn generate_cmd(
         );
     }
     if opts.inertia {
-        println!("  ✓ Generated Inertia frontend pages in resources/js/Pages/ and TypeScript types in resources/js/types/");
+        println!("  ✓ Generated Inertia frontend pages in web/pages/ and TypeScript types in web/types/");
     } else if opts.api_only {
         println!("  ✓ Headless API mode: generated backend models, migrations, DTOs, resources, and controllers.");
     }

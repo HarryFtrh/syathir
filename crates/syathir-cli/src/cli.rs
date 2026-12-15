@@ -727,7 +727,7 @@ pub(crate) enum SchemaCmd {
         #[arg(long, default_value = "schema.syathir")]
         input: PathBuf,
 
-        #[arg(short, long, default_value = "resources/js/api/client.ts")]
+        #[arg(short, long, default_value = "web/api/client.ts")]
         output: PathBuf,
 
         #[arg(long, default_value = "Syathir Application API")]

@@ -15,9 +15,9 @@ pub(super) fn scaffold_frontend_pages(root: &Path, is_svelte: bool, is_react: bo
 "#,
     )?;
 
-    let res_js = root.join("resources/js");
-    let res_pages = res_js.join("Pages");
-    let res_css = root.join("resources/css");
+    let res_js = root.join("web");
+    let res_pages = res_js.join("pages");
+    let res_css = res_js.clone();
     fs::create_dir_all(&res_js)?;
     fs::create_dir_all(&res_pages)?;
     fs::create_dir_all(&res_css)?;
@@ -32,7 +32,7 @@ pub(super) fn scaffold_frontend_pages(root: &Path, is_svelte: bool, is_react: bo
             res_js.join("app.js"),
             r#"import { createInertiaApp, router } from '@inertiajs/svelte';
 import { mount } from 'svelte';
-import '../css/app.css';
+import './app.css';
 
 function readCookie(name) {
   const match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
@@ -51,15 +51,15 @@ router.on('before', event => {
 
 createInertiaApp({
   resolve: name => {
-    const modulePages = import.meta.glob('../../src/modules/*/pages/**/*.svelte', { eager: true });
-    const globalPages = import.meta.glob('./Pages/**/*.svelte', { eager: true });
+    const modulePages = import.meta.glob('../src/modules/*/pages/**/*.svelte', { eager: true });
+    const globalPages = import.meta.glob('./pages/**/*.svelte', { eager: true });
     const [mod, ...rest] = name.split('/');
     if (rest.length > 0) {
       const modSnake = mod.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
-      const modKey = `../../src/modules/${modSnake}/pages/${rest.join('/')}.svelte`;
+      const modKey = `../src/modules/${modSnake}/pages/${rest.join('/')}.svelte`;
       if (modulePages[modKey]) return modulePages[modKey];
     }
-    return globalPages[`./Pages/${name}.svelte`];
+    return globalPages[`./pages/${name}.svelte`];
   },
   setup({ el, App, props }) {
     mount(App, { target: el, props });
@@ -286,7 +286,7 @@ createInertiaApp({
         let react_app_entry = r#"import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { createInertiaApp, router } from '@inertiajs/react';
-import '../css/app.css';
+import './app.css';
 
 function readCookie(name: string): string | null {
   const match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
@@ -305,15 +305,15 @@ router.on('before', (event) => {
 
 createInertiaApp({
   resolve: (name) => {
-    const modulePages = import.meta.glob('../../src/modules/*/pages/**/*.tsx', { eager: true });
-    const globalPages = import.meta.glob('./Pages/**/*.tsx', { eager: true });
+    const modulePages = import.meta.glob('../src/modules/*/pages/**/*.tsx', { eager: true });
+    const globalPages = import.meta.glob('./pages/**/*.tsx', { eager: true });
     const [mod, ...rest] = name.split('/');
     if (rest.length > 0) {
       const modSnake = mod.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
-      const modKey = `../../src/modules/${modSnake}/pages/${rest.join('/')}.tsx`;
+      const modKey = `../src/modules/${modSnake}/pages/${rest.join('/')}.tsx`;
       if (modulePages[modKey]) return modulePages[modKey];
     }
-    return globalPages[`./Pages/${name}.tsx`];
+    return globalPages[`./pages/${name}.tsx`];
   },
   setup({ el, App, props }) {
     createRoot(el).render(<App {...props} />);
@@ -457,7 +457,7 @@ export default function Login() {
             r#"import { createApp, h } from 'vue';
 import { createInertiaApp, router } from '@inertiajs/vue3';
 import can from './directives/can';
-import '../css/app.css';
+import './app.css';
 
 function readCookie(name) {
   const match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
@@ -476,15 +476,15 @@ router.on('before', event => {
 
 createInertiaApp({
   resolve: name => {
-    const modulePages = import.meta.glob('../../src/modules/*/pages/**/*.vue', { eager: true });
-    const globalPages = import.meta.glob('./Pages/**/*.vue', { eager: true });
+    const modulePages = import.meta.glob('../src/modules/*/pages/**/*.vue', { eager: true });
+    const globalPages = import.meta.glob('./pages/**/*.vue', { eager: true });
     const [mod, ...rest] = name.split('/');
     if (rest.length > 0) {
       const modSnake = mod.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
-      const modKey = `../../src/modules/${modSnake}/pages/${rest.join('/')}.vue`;
+      const modKey = `../src/modules/${modSnake}/pages/${rest.join('/')}.vue`;
       if (modulePages[modKey]) return modulePages[modKey];
     }
-    return globalPages[`./Pages/${name}.vue`];
+    return globalPages[`./pages/${name}.vue`];
   },
   setup({ el, App, props, plugin }) {
     createApp({ render: () => h(App, props) })

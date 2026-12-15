@@ -78,10 +78,14 @@ pub fn resolve_vite_assets() -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_VITE_DEV_URL.to_string());
 
-    let entry = if std::path::Path::new("resources/js/app.tsx").exists() {
+    let entry = if std::path::Path::new("web/app.tsx").exists() {
+        "web/app.tsx"
+    } else if std::path::Path::new("web/app.js").exists() {
+        "web/app.js"
+    } else if std::path::Path::new("resources/js/app.tsx").exists() {
         "resources/js/app.tsx"
     } else {
-        "resources/js/app.js"
+        "web/app.js"
     };
 
     format!(
@@ -95,7 +99,9 @@ pub fn render_tags_from_manifest(manifest_json: &str) -> Option<String> {
     let obj = parsed.as_object()?;
 
     let entry = obj
-        .get("resources/js/app.js")
+        .get("web/app.js")
+        .or_else(|| obj.get("web/app.tsx"))
+        .or_else(|| obj.get("resources/js/app.js"))
         .or_else(|| obj.get("resources/js/app.tsx"))
         .or_else(|| {
             obj.values()

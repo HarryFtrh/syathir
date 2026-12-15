@@ -78,16 +78,16 @@ async fn test_boot_registers_database_cli_commands_and_env_rate_limit() {
 async fn test_boot_auto_migrate_and_auto_seed_on_startup() {
     let dir = std::env::temp_dir().join(format!("syathir_boot_auto_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("database/migrations")).unwrap();
-    std::fs::create_dir_all(dir.join("database/seeders")).unwrap();
+    std::fs::create_dir_all(dir.join("db/migrations")).unwrap();
+    std::fs::create_dir_all(dir.join("db/seeders")).unwrap();
 
     std::fs::write(
-        dir.join("database/migrations/20261214000001_create_boot_items.sql"),
+        dir.join("db/migrations/20261214000001_create_boot_items.sql"),
         "-- migrate:up\nCREATE TABLE boot_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n-- migrate:down\nDROP TABLE boot_items;\n",
     )
     .unwrap();
     std::fs::write(
-        dir.join("database/seeders/001_boot_items.sql"),
+        dir.join("db/seeders/001_boot_items.sql"),
         "INSERT INTO boot_items (id, name) VALUES (1, 'Seeded On Boot');\n",
     )
     .unwrap();

@@ -80,7 +80,7 @@ pub(super) fn register_database_commands(app: App) -> App {
     if app.has_command("seed") {
         app
     } else {
-        app.command("seed", "Run SQL seeders in database/seeders (--force to rerun all)", |_state, args| async move {
+        app.command("seed", "Run SQL seeders in db/seeders (--force to rerun all)", |_state, args| async move {
             let db = connect_cli_db().await?;
             let force = args.iter().any(|a| a == "--force");
             let seeded = syathir_orm::default_seeder(app_root()).run(&db, force).await?;

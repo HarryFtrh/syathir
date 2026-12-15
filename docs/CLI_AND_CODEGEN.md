@@ -46,7 +46,7 @@ See [SCHEMA_SPEC.md](SCHEMA_SPEC.md) for the full `schema.syathir` syntax.
 | `syathir schema diff [-n <name>] [--dialect postgres]` | Generate incremental SQL migration diff from schema changes |
 | `syathir schema drift [--database-url <url>]` | Compare `schema.syathir` against a live database to detect drift |
 | `syathir schema export-openapi [-o openapi.json]` | Export OpenAPI 3.1 JSON specification |
-| `syathir schema ts [-o resources/js/api/client.ts]` | Generate typed TypeScript API client |
+| `syathir schema ts [-o web/api/client.ts]` | Generate typed TypeScript API client |
 | `syathir e2e [-o tests/e2e/smoke.spec.ts]` | Generate Playwright E2E smoke & RBAC test skeleton from scanned routes |
 
 ### 4. Extracting a Module to a Microservice (`syathir split`)
@@ -67,7 +67,7 @@ syathir split module billing --grpc
 | `syathir db migrate` | Run pending SQL migrations |
 | `syathir db rollback [--steps 1]` | Rollback migrations |
 | `syathir db status` | Show applied & pending migrations |
-| `syathir db seed [--force]` | Run transactional SQL seeders (`database/seeders/*.sql`) |
+| `syathir db seed [--force]` | Run transactional SQL seeders (`db/seeders/*.sql`) |
 | `syathir db setup` | Run migrations + SQL seeders in one step |
 | `syathir db fresh [--seed]` | Drop all tables, re-migrate, and optionally seed |
 | `syathir db wipe [--force]` | Drop all tables in the target database |
@@ -128,7 +128,7 @@ Lihat [SCHEMA_SPEC.md](SCHEMA_SPEC.md) untuk sintaks lengkap `schema.syathir`.
 | `syathir schema diff [-n <nama>] [--dialect postgres]` | Generate migrasi SQL inkremental dari perubahan schema |
 | `syathir schema drift [--database-url <url>]` | Bandingkan `schema.syathir` dengan database live untuk deteksi drift |
 | `syathir schema export-openapi [-o openapi.json]` | Export spesifikasi OpenAPI 3.1 JSON |
-| `syathir schema ts [-o resources/js/api/client.ts]` | Generate TypeScript API client bertipe |
+| `syathir schema ts [-o web/api/client.ts]` | Generate TypeScript API client bertipe |
 | `syathir e2e [-o tests/e2e/smoke.spec.ts]` | Generate kerangka test Playwright E2E & matriks RBAC |
 
 ### 4. Memecah Modul ke Microservice (`syathir split`)
@@ -149,7 +149,7 @@ syathir split module billing --grpc
 | `syathir db migrate` | Jalankan migrasi SQL yang belum diterapkan |
 | `syathir db rollback [--steps 1]` | Rollback migrasi |
 | `syathir db status` | Lihat status migrasi |
-| `syathir db seed [--force]` | Jalankan SQL seeder transaksional (`database/seeders/*.sql`) |
+| `syathir db seed [--force]` | Jalankan SQL seeder transaksional (`db/seeders/*.sql`) |
 | `syathir db setup` | Jalankan migrasi + SQL seeder sekaligus |
 | `syathir db fresh [--seed]` | Hapus semua tabel, migrasi ulang, dan opsional seed |
 | `syathir db wipe [--force]` | Kosongkan semua tabel di database |

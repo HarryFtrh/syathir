@@ -703,7 +703,12 @@ impl SqlSeeder {
 }
 
 pub fn default_seeder(app_root: impl AsRef<Path>) -> SqlSeeder {
-    SqlSeeder::new(app_root.as_ref().join("database/seeders"))
+    let db_seeders = app_root.as_ref().join("db/seeders");
+    if db_seeders.exists() || !app_root.as_ref().join("database/seeders").exists() {
+        SqlSeeder::new(db_seeders)
+    } else {
+        SqlSeeder::new(app_root.as_ref().join("database/seeders"))
+    }
 }
 
 pub fn env_flag(name: &str) -> bool {
@@ -730,7 +735,12 @@ pub async fn boot_sqlite(app_root: impl AsRef<Path>) -> Result<crate::Db> {
 
 pub fn default_migrator(app_root: impl AsRef<Path>) -> Migrator {
     let root = app_root.as_ref();
-    let mut migrator = Migrator::new(root.join("database/migrations"));
+    let db_mig = root.join("db/migrations");
+    let mut migrator = if db_mig.exists() || !root.join("database/migrations").exists() {
+        Migrator::new(db_mig)
+    } else {
+        Migrator::new(root.join("database/migrations"))
+    };
     let legacy = root.join("migrations");
     if legacy.is_dir() {
         migrator.add_dir(legacy);

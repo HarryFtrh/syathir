@@ -8,7 +8,7 @@ mod tests {
     #[test]
     fn parses_create_and_alter_migrations_into_catalog() {
         let dir = tempfile::tempdir().unwrap();
-        let mig_dir = dir.path().join("database/migrations");
+        let mig_dir = dir.path().join("db/migrations");
         fs::create_dir_all(&mig_dir).unwrap();
         fs::write(
             mig_dir.join("001_users.sql"),
@@ -49,9 +49,9 @@ ALTER TABLE users RENAME COLUMN email TO primary_email;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
 
-        fs::create_dir_all(root.join("database/migrations")).unwrap();
+        fs::create_dir_all(root.join("db/migrations")).unwrap();
         fs::write(
-            root.join("database/migrations/001_init.sql"),
+            root.join("db/migrations/001_init.sql"),
             r#"
 -- migrate:up
 CREATE TABLE users (id BIGINT PRIMARY KEY, email TEXT NOT NULL);
@@ -189,9 +189,9 @@ pub async fn webhook_ok(
         .unwrap();
         let schema = check_schema(&root.join("schema.syathir")).unwrap();
 
-        fs::create_dir_all(root.join("database/migrations")).unwrap();
+        fs::create_dir_all(root.join("db/migrations")).unwrap();
         fs::write(
-            root.join("database/migrations/001_products.sql"),
+            root.join("db/migrations/001_products.sql"),
             "-- migrate:up\nCREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);\n",
         )
         .unwrap();

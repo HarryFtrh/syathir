@@ -348,7 +348,7 @@ mod tests {
         assert!(files.iter().any(|p| p.ends_with("Index.svelte")));
         assert!(files.iter().any(|p| p.ends_with("Show.svelte")));
         assert!(files.iter().any(|p| p.ends_with("Form.svelte")));
-        assert!(tmp_dir.join("resources/js/Pages/Invoice/Index.svelte").exists());
+        assert!(tmp_dir.join("web/pages/Invoice/Index.svelte").exists());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

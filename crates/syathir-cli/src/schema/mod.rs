@@ -93,7 +93,7 @@ pub fn generate_from_schema(
     };
 
     let mut generated = Vec::new();
-    let migrations_dir = project_root.join("database/migrations");
+    let migrations_dir = project_root.join("db/migrations");
     fs::create_dir_all(&migrations_dir)?;
 
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
@@ -421,8 +421,8 @@ pub fn generate_from_schema(
     if should_generate_frontend {
         for model in &schema.models {
             let snake = codegen::rust::to_snake(&model.name);
-            let pages_dir = project_root.join(format!("resources/js/Pages/{}", model.name));
-            let types_dir = project_root.join("resources/js/types");
+            let pages_dir = project_root.join(format!("web/pages/{}", model.name));
+            let types_dir = project_root.join("web/types");
             fs::create_dir_all(&pages_dir)?;
             fs::create_dir_all(&types_dir)?;
 
@@ -620,7 +620,7 @@ pub fn generate_migration_diff(
         _ => Box::new(SqliteDialect),
     };
 
-    let migrations_dir = project_root.join("database/migrations");
+    let migrations_dir = project_root.join("db/migrations");
     fs::create_dir_all(&migrations_dir)?;
 
     let name = migration_name

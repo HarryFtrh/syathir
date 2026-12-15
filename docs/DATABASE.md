@@ -88,7 +88,7 @@ tx.commit().await?; // auto-rolls back on drop if not committed
 
 ### 5. SQL Migrations (Disk & Embedded)
 
-Migrations live in `database/migrations/` (numbered `*.sql`, e.g. `0001_create_users.sql`).
+Migrations live in `db/migrations/` (numbered `*.sql`, e.g. `0001_create_users.sql`).
 
 ```bash
 syathir db init-system        # generates official PostgreSQL system tables migration
@@ -103,14 +103,14 @@ For **single-binary deployments**, embed migrations directly at compile time:
 
 ```rust
 let migrator = Migrator::from_embedded(&[
-    ("0001_init.sql", include_str!("../database/migrations/0001_init.sql")),
+    ("0001_init.sql", include_str!("../db/migrations/0001_init.sql")),
 ]);
 migrator.run(&db).await?;
 ```
 
 ### 6. Transactional SQL Seeders (`SqlSeeder`)
 
-Seeders live in `database/seeders/*.sql`. Syathir tracks applied seeders in `syathir_seeders`, wraps each run in a transaction, and acquires a PostgreSQL advisory lock so concurrent boots never collide.
+Seeders live in `db/seeders/*.sql`. Syathir tracks applied seeders in `syathir_seeders`, wraps each run in a transaction, and acquires a PostgreSQL advisory lock so concurrent boots never collide.
 
 ```bash
 syathir add seeder catalog_defaults
@@ -123,7 +123,7 @@ Embed seeders for single-binary deployments:
 
 ```rust
 let seeder = SqlSeeder::from_embedded(&[
-    ("0001_catalog.sql", include_str!("../database/seeders/0001_catalog.sql")),
+    ("0001_catalog.sql", include_str!("../db/seeders/0001_catalog.sql")),
 ]);
 seeder.run(&db).await?;
 ```
@@ -227,7 +227,7 @@ tx.commit().await?; // otomatis rollback jika drop sebelum commit
 
 ### 5. Migrasi SQL (File Disk & Embedded)
 
-File migrasi disimpan di `database/migrations/` (bernomor `*.sql`, misal `0001_create_users.sql`).
+File migrasi disimpan di `db/migrations/` (bernomor `*.sql`, misal `0001_create_users.sql`).
 
 ```bash
 syathir db init-system        # generate migrasi resmi tabel sistem PostgreSQL
@@ -242,14 +242,14 @@ Untuk **deployment single-binary**, tanam migrasi langsung saat compile:
 
 ```rust
 let migrator = Migrator::from_embedded(&[
-    ("0001_init.sql", include_str!("../database/migrations/0001_init.sql")),
+    ("0001_init.sql", include_str!("../db/migrations/0001_init.sql")),
 ]);
 migrator.run(&db).await?;
 ```
 
 ### 6. SQL Seeder Transaksional (`SqlSeeder`)
 
-Seeder disimpan di `database/seeders/*.sql`. Syathir mencatat seeder yang sudah jalan di tabel `syathir_seeders`, membungkusnya dalam transaksi, dan memakai PostgreSQL advisory lock agar aman saat multi-instance boot bersamaan.
+Seeder disimpan di `db/seeders/*.sql`. Syathir mencatat seeder yang sudah jalan di tabel `syathir_seeders`, membungkusnya dalam transaksi, dan memakai PostgreSQL advisory lock agar aman saat multi-instance boot bersamaan.
 
 ```bash
 syathir add seeder catalog_defaults
@@ -262,7 +262,7 @@ Tanam seeder untuk single-binary:
 
 ```rust
 let seeder = SqlSeeder::from_embedded(&[
-    ("0001_catalog.sql", include_str!("../database/seeders/0001_catalog.sql")),
+    ("0001_catalog.sql", include_str!("../db/seeders/0001_catalog.sql")),
 ]);
 seeder.run(&db).await?;
 ```

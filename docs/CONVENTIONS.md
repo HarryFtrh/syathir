@@ -45,7 +45,7 @@ src/
       routes.rs       # Axum route handlers and FormRequest validation DTOs
 services/             # Extracted microservices via `syathir split module <name> [--grpc]`
 config/default.toml   # Layered config defaults (overridden by config/{APP_ENV}.toml & .env)
-database/
+db/
   migrations/         # SQL migration files (-- migrate:up and -- migrate:down)
   seeders/            # Transactional SQL seeders tracked in `syathir_seeders`
 storage/              # Local disk storage, spooling, and cache files
@@ -151,7 +151,7 @@ src/
       routes.rs       # Handler endpoint Axum dan DTO validasi FormRequest
 services/             # Microservice hasil ekstraksi `syathir split module <nama> [--grpc]`
 config/default.toml   # Default konfigurasi berlapis (ditimpa config/{APP_ENV}.toml & .env)
-database/
+db/
   migrations/         # File migrasi SQL (-- migrate:up dan -- migrate:down)
   seeders/            # File SQL seeder transaksional (tercatat di `syathir_seeders`)
 storage/              # Penyimpanan disk lokal, spool berkas, dan cache

@@ -94,10 +94,10 @@ pub fn validate_sql_drift_and_handlers(
     }
 }
 
-/// Parses `-- migrate:up` SQL blocks from `database/migrations/*.sql` into table->columns.
+/// Parses `-- migrate:up` SQL blocks from `db/migrations/*.sql` into table->columns.
 pub fn parse_migrations_dir(app_root: &Path) -> MigrationCatalog {
     let mut catalog = MigrationCatalog::default();
-    let mig_dir = app_root.join("database/migrations");
+    let mig_dir = app_root.join("db/migrations");
     if !mig_dir.is_dir() {
         return catalog;
     }
@@ -320,7 +320,7 @@ fn check_schema_migration_parity(
         let table = to_snake_plural(&model.name);
         let Some(mig_cols) = catalog.tables.get(&table) else {
             report.errors.push(format!(
-                "Schema/migration drift: model `{}` expects table `{table}`, but it is missing from `database/migrations/*.sql` (run `syathir schema generate`).",
+                "Schema/migration drift: model `{}` expects table `{table}`, but it is missing from `db/migrations/*.sql` (run `syathir schema generate`).",
                 model.name
             ));
             continue;
@@ -330,7 +330,7 @@ fn check_schema_migration_parity(
             let col = field.name.to_ascii_lowercase();
             if !mig_cols.contains(&col) {
                 report.errors.push(format!(
-                    "Schema/migration drift: column `{table}.{col}` declared on model `{}` is missing from `database/migrations/*.sql`.",
+                    "Schema/migration drift: column `{table}.{col}` declared on model `{}` is missing from `db/migrations/*.sql`.",
                     model.name
                 ));
             }
@@ -339,7 +339,7 @@ fn check_schema_migration_parity(
             for ts_col in ["created_at", "updated_at"] {
                 if !mig_cols.contains(ts_col) {
                     report.errors.push(format!(
-                        "Schema/migration drift: timestamp column `{table}.{ts_col}` for model `{}` is missing from `database/migrations/*.sql`.",
+                        "Schema/migration drift: timestamp column `{table}.{ts_col}` for model `{}` is missing from `db/migrations/*.sql`.",
                         model.name
                     ));
                 }
@@ -347,7 +347,7 @@ fn check_schema_migration_parity(
         }
         if model.is_soft_deletes && !mig_cols.contains("deleted_at") {
             report.errors.push(format!(
-                "Schema/migration drift: soft-delete column `{table}.deleted_at` for model `{}` is missing from `database/migrations/*.sql`.",
+                "Schema/migration drift: soft-delete column `{table}.deleted_at` for model `{}` is missing from `db/migrations/*.sql`.",
                 model.name
             ));
         }

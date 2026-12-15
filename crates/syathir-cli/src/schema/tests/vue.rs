@@ -138,8 +138,8 @@ fn test_headless_api_generation() {
         .join("src/http/requests/create_item_request.rs")
         .exists());
 
-    assert!(!root.join("resources/js/Pages/Item/Index.vue").exists());
-    assert!(!root.join("resources/js/types/item.ts").exists());
+    assert!(!root.join("web/pages/Item/Index.vue").exists());
+    assert!(!root.join("web/types/item.ts").exists());
 
     let _ = std::fs::remove_dir_all(&root);
 }

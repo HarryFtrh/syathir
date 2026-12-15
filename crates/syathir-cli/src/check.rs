@@ -47,7 +47,7 @@ impl Default for CheckConfig {
     fn default() -> Self {
         Self {
             modules_dir: "src/modules".to_string(),
-            migrations_dir: "database/migrations".to_string(),
+            migrations_dir: "db/migrations".to_string(),
             tests_dir: "tests".to_string(),
             require_tests: true,
             require_docker: true,
@@ -864,7 +864,7 @@ use super::local_helper::foo;
     #[test]
     fn test_migration_fk_index_linter_detects_missing_and_present_indexes() {
         let dir = tempfile::tempdir().unwrap();
-        let mig = dir.path().join("database/migrations");
+        let mig = dir.path().join("db/migrations");
         fs::create_dir_all(&mig).unwrap();
         fs::write(
             mig.join("001_create_orders.sql"),
