@@ -637,3 +637,187 @@ async fn suite_b_http_compression_etag_304_and_keep_alive() {
 
     srv.abort();
 }
+
+#[cfg(all(
+    feature = "orm",
+    feature = "postgres",
+    feature = "auth",
+    feature = "database-auth",
+    feature = "http-client"
+))]
+#[tokio::test]
+async fn suite_b_cookie_only_session_auth_csrf_and_logout_revocation() {
+    let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
+        return;
+    };
+
+    use axum::{
+        middleware,
+        routing::{get, post},
+        Extension, Json,
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+    use syathir::auth::{
+        bearer_auth, hash_password, Auth, AuthUser, DatabaseTokenStore, DatabaseUserProvider,
+        LoginThrottler,
+    };
+    use syathir::http::{csrf::csrf_middleware, App, HttpClient};
+    use syathir::orm::{ConnectionTrait, Db, Statement};
+
+    let db = Db::connect(&pg_url).await.expect("connect postgres");
+    let backend = db.conn.get_database_backend();
+    let suffix = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+    let users_table = format!("suite_b_ck_users_{suffix}");
+    let tokens_table = format!("suite_b_ck_tokens_{suffix}");
+
+    let provider = DatabaseUserProvider::new(db.conn.clone()).with_table(&users_table);
+    provider.ensure_table().await.expect("ensure users table");
+    let pwd_hash = hash_password("CookiePass!2026").unwrap();
+    db.conn
+        .execute(Statement::from_sql_and_values(
+            backend,
+            format!(
+                "INSERT INTO {users_table} (email, password, name, role, is_active) \
+                 VALUES ($1, $2, $3, $4, TRUE)"
+            ),
+            vec![
+                "cookie@syathir.test".into(),
+                pwd_hash.into(),
+                "Cookie User".into(),
+                "user".into(),
+            ],
+        ))
+        .await
+        .expect("seed cookie user");
+
+    let token_store = DatabaseTokenStore::new(Arc::new(db.conn.clone())).with_table(&tokens_table);
+    token_store.ensure_table().await.expect("ensure tokens table");
+    let auth = Auth::with_all(
+        Arc::new(provider),
+        Arc::new(token_store),
+        Arc::new(LoginThrottler::default()),
+        "suite-b-cookie-secret-key-at-least-32-bytes-long-777",
+    );
+
+    let csrf_protected = axum::Router::new()
+        .route("/csrf-seed", get(|| async { Json(json!({ "ok": true })) }))
+        .route(
+            "/csrf-action",
+            post(|AuthUser(user): AuthUser| async move {
+                Json(json!({ "actor": user.email, "ok": true }))
+            }),
+        )
+        .layer(middleware::from_fn(csrf_middleware));
+
+    let app = App::new()
+        .nest("/auth", syathir::auth::routes::router())
+        .merge(csrf_protected)
+        .layer(middleware::from_fn(bearer_auth))
+        .layer(Extension(auth))
+        .into_router();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = HttpClient::new().allow_private_ips(true);
+
+    // 1. Login -> capture ONLY the Set-Cookie session pair (no Authorization Bearer header!)
+    let login = client
+        .post(format!("{base}/auth/login"))
+        .json(&json!({ "email": "cookie@syathir.test", "password": "CookiePass!2026" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), 200);
+    let session_cookie_kv = login
+        .header("set-cookie")
+        .expect("login must set session cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // 2. GET /auth/me using ONLY Cookie header -> 200 OK
+    let me = client
+        .get(format!("{base}/auth/me"))
+        .with_header("cookie", &session_cookie_kv)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), 200, "Cookie-only auth on /auth/me must succeed");
+    assert_eq!(me.json_body::<serde_json::Value>().unwrap()["email"], "cookie@syathir.test");
+
+    // 3. Obtain CSRF cookie, verify POST /csrf-action fails 403 without header & succeeds 200 with both cookies + header
+    let seed = client.get(format!("{base}/csrf-seed")).send().await.unwrap();
+    let csrf_kv = seed
+        .header("set-cookie")
+        .expect("CSRF cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let csrf_val = csrf_kv.split_once('=').unwrap().1.to_string();
+    let combined_cookies = format!("{session_cookie_kv}; {csrf_kv}");
+
+    let no_csrf = client
+        .post(format!("{base}/csrf-action"))
+        .with_header("cookie", &combined_cookies)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_csrf.status(), 403, "missing CSRF header must return 403");
+
+    let with_csrf = client
+        .post(format!("{base}/csrf-action"))
+        .with_header("cookie", &combined_cookies)
+        .with_header("csrf-token", &csrf_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(with_csrf.status(), 200, "Cookie-only auth + valid CSRF must return 200");
+    assert_eq!(
+        with_csrf.json_body::<serde_json::Value>().unwrap()["actor"],
+        "cookie@syathir.test"
+    );
+
+    // 4. Logout using Cookie -> subsequent GET /auth/me with old cookie MUST return 401 Unauthorized!
+    let logout = client
+        .post(format!("{base}/auth/logout"))
+        .with_header("cookie", &session_cookie_kv)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), 200);
+
+    let after_logout = client
+        .get(format!("{base}/auth/me"))
+        .with_header("cookie", &session_cookie_kv)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        after_logout.status(),
+        401,
+        "revoked session cookie must be rejected 401 after logout"
+    );
+
+    srv.abort();
+    let _ = db
+        .conn
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {users_table}, {tokens_table}"),
+        ))
+        .await;
+}

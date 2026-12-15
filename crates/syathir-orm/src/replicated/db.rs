@@ -122,6 +122,34 @@ impl ReplicatedDb {
         }
     }
 
+    /// Executes a read operation against a replica (round-robin) and automatically
+    /// fails over to remaining replicas and finally the primary if a replica fails.
+    pub async fn query_with_fallback<F, Fut, T>(&self, mut op: F) -> Result<T>
+    where
+        F: FnMut(Db) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        if self.is_sticky() || self.replicas.is_empty() {
+            return op(self.primary.clone()).await;
+        }
+        let n = self.replicas.len();
+        let start = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % n;
+        for offset in 0..n {
+            let idx = (start + offset) % n;
+            match op(self.replicas[idx].clone()).await {
+                Ok(val) => return Ok(val),
+                Err(err) => {
+                    tracing::warn!(
+                        replica_index = idx,
+                        error = %err,
+                        "Read replica query failed; failing over"
+                    );
+                }
+            }
+        }
+        op(self.primary.clone()).await
+    }
+
     pub fn is_sticky(&self) -> bool {
         self.sticky_primary.load(Ordering::Acquire)
     }

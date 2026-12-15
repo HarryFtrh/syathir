@@ -682,3 +682,155 @@ async fn suite_c_real_os_sigkill_worker_crash_recovery() {
         ))
         .await;
 }
+
+#[cfg(all(unix, feature = "orm", feature = "postgres"))]
+#[tokio::test]
+async fn suite_c_replicated_db_failover_and_connection_pool_timeout() {
+    let Ok(primary_url) = std::env::var("TEST_POSTGRES_URL") else {
+        return;
+    };
+    let Ok(replica_url) = std::env::var("TEST_POSTGRES_REPLICA_URL") else {
+        return;
+    };
+    let Ok(replica_container) = std::env::var("TEST_KIRI_PG_REPLICA_CONTAINER") else {
+        return;
+    };
+
+    use std::time::{Duration, Instant};
+    use syathir::orm::{ConnectionTrait, Db, DbOptions, ReplicatedDb, Statement};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn kiri_post(path: &str) {
+        let mut s = tokio::net::UnixStream::connect("/run/kiri/docker.sock")
+            .await
+            .expect("connect Kiri unix socket");
+        let req = format!("POST {path} HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        let _ = s.read_to_end(&mut buf).await;
+    }
+
+    // 1. ReplicatedDb with real Primary (15432) + real Replica (15433)
+    let opts = DbOptions::default()
+        .max_connections(4)
+        .connect_timeout(Duration::from_secs(2));
+    let rep = ReplicatedDb::connect_with(&primary_url, Some(&replica_url), opts)
+        .await
+        .expect("connect ReplicatedDb primary + replica");
+    assert_eq!(rep.replica_count(), 1);
+    rep.ping().await.expect("both primary and replica healthy");
+
+    // Seed a distinguishing value on primary
+    let suffix = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+    let tbl = format!("suite_c_rep_{suffix}");
+    rep.write()
+        .conn
+        .execute(Statement::from_string(
+            rep.write().conn.get_database_backend(),
+            format!("CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, src TEXT NOT NULL)"),
+        ))
+        .await
+        .unwrap();
+    rep.write()
+        .table(&tbl)
+        .insert(&[("id", 1_i64.into()), ("src", "primary-node".into())])
+        .await
+        .unwrap();
+
+    // STOP the replica container via Kiri!
+    kiri_post(&format!("/containers/{replica_container}/stop?t=1")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // query_with_fallback MUST transparently fail over from dead replica to Primary!
+    let tbl_q = tbl.clone();
+    let count = rep
+        .query_with_fallback(move |db| {
+            let t = tbl_q.clone();
+            async move { db.table(&t).count().await }
+        })
+        .await
+        .expect("ReplicatedDb::query_with_fallback must fail over cleanly to primary");
+    assert_eq!(count, 1);
+
+    // START the replica container again via Kiri and verify ping() recovers!
+    kiri_post(&format!("/containers/{replica_container}/start")).await;
+    let mut rep_recovered = false;
+    for _ in 0..30 {
+        if rep.ping().await.is_ok() {
+            rep_recovered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(rep_recovered, "ReplicatedDb replica must recover after container start");
+
+    let _ = rep
+        .write()
+        .conn
+        .execute(Statement::from_string(
+            rep.write().conn.get_database_backend(),
+            format!("DROP TABLE IF EXISTS {tbl}"),
+        ))
+        .await;
+
+    // 2. Real Connection Pool Timeout test (max_connections = 1, connect_timeout = 400ms)
+    let tiny_opts = DbOptions::default()
+        .max_connections(1)
+        .min_connections(1)
+        .connect_timeout(Duration::from_millis(400));
+    let tiny_db = Db::connect_with(&primary_url, tiny_opts)
+        .await
+        .expect("connect tiny pool");
+
+    // Task 1 occupies the single pool slot for 1.5s via real PostgreSQL pg_sleep(1.5)
+    let holder_db = tiny_db.clone();
+    let holder = tokio::spawn(async move {
+        holder_db
+            .conn
+            .query_one(Statement::from_string(
+                holder_db.conn.get_database_backend(),
+                "SELECT pg_sleep(1.5)",
+            ))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // Task 2 attempts to acquire from exhausted pool -> MUST fail fast (~400ms) with pool timeout error!
+    let t0 = Instant::now();
+    let err = tiny_db
+        .conn
+        .query_one(Statement::from_string(
+            tiny_db.conn.get_database_backend(),
+            "SELECT 1",
+        ))
+        .await
+        .expect_err("second query on exhausted 1-conn pool must fail with timeout");
+    let elapsed = t0.elapsed();
+    let msg = err.to_string().to_ascii_lowercase();
+    assert!(
+        elapsed >= Duration::from_millis(250) && elapsed < Duration::from_secs(2),
+        "pool timeout should trigger near 400ms, took {elapsed:?} (err: {msg})"
+    );
+    assert!(
+        msg.contains("timed out") || msg.contains("timeout") || msg.contains("pool"),
+        "expected structured pool timeout error, got: {msg}"
+    );
+
+    // Wait for holder to release connection -> Task 3 must immediately succeed!
+    holder.await.unwrap().expect("holder pg_sleep completed");
+    let ok_row = tiny_db
+        .conn
+        .query_one(Statement::from_string(
+            tiny_db.conn.get_database_backend(),
+            "SELECT 1 AS alive",
+        ))
+        .await
+        .expect("pool must recover immediately after slot freed");
+    assert!(ok_row.is_some());
+}

@@ -517,3 +517,180 @@ async fn suite_a_w3c_traceparent_propagation_and_prometheus_metrics() {
         .execute(Statement::from_string(backend, format!("DROP TABLE IF EXISTS {q_table}")))
         .await;
 }
+
+#[cfg(all(unix, feature = "orm", feature = "postgres", feature = "database-queue"))]
+#[tokio::test]
+async fn suite_a_multi_process_os_worker_race_and_sigterm_graceful_shutdown() {
+    let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
+        return;
+    };
+
+    use std::sync::Arc;
+    use std::time::Duration;
+    use syathir::orm::{ConnectionTrait, Db, Statement};
+    use syathir::queue::{DatabaseQueue, JobRegistry, Queue, Worker};
+
+    // Child OS worker process mode: run Worker::run_until_shutdown() against PostgreSQL 18
+    if std::env::var("SYATHIR_MP_WORKER_CHILD").ok().as_deref() == Some("1") {
+        let q_table = std::env::var("SYATHIR_MP_Q_TABLE").unwrap();
+        let log_table = std::env::var("SYATHIR_MP_LOG_TABLE").unwrap();
+        let worker_name = std::env::var("SYATHIR_MP_WORKER_ID").unwrap();
+        let db = Db::connect(&pg_url).await.expect("child connect pg");
+        let db_cb = db.clone();
+        let log_cb = log_table.clone();
+        let wn_cb = worker_name.clone();
+
+        let reg = JobRegistry::new();
+        reg.register("mp.race_job", move |payload| {
+            let db = db_cb.clone();
+            let lt = log_cb.clone();
+            let wn = wn_cb.clone();
+            Box::pin(async move {
+                let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+                let seq = v["seq"].as_i64().unwrap();
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                db.conn
+                    .execute(Statement::from_sql_and_values(
+                        db.conn.get_database_backend(),
+                        format!("INSERT INTO {lt} (seq, worker_name) VALUES ($1, $2)"),
+                        vec![seq.into(), wn.into()],
+                    ))
+                    .await
+                    .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+                Ok(())
+            })
+        });
+
+        let dq = Arc::new(
+            DatabaseQueue::new(db.conn.clone())
+                .with_table(&q_table)
+                .with_queue("mp_race")
+                .with_registry(Arc::new(reg)),
+        );
+        let worker = Worker::new(dq)
+            .without_restart_signal()
+            .without_pause_signal()
+            .with_sleep_interval(Duration::from_millis(15))
+            .with_drain_timeout(Duration::from_secs(5));
+        let _ = worker.run_until_shutdown().await;
+        return;
+    }
+
+    // Parent process: seed 24 jobs, spawn 3 independent OS worker processes, SIGTERM 1 mid-run!
+    let db = Db::connect(&pg_url).await.expect("connect postgres");
+    let backend = db.conn.get_database_backend();
+    let suffix = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+    let q_table = format!("suite_a_mp_q_{suffix}");
+    let log_table = format!("suite_a_mp_log_{suffix}");
+
+    db.conn
+        .execute(Statement::from_string(
+            backend,
+            format!(
+                "CREATE TABLE {log_table} (\
+                    id BIGSERIAL PRIMARY KEY, \
+                    seq BIGINT NOT NULL, \
+                    worker_name TEXT NOT NULL\
+                )"
+            ),
+        ))
+        .await
+        .expect("create log table");
+
+    let dq = DatabaseQueue::new(db.conn.clone())
+        .with_table(&q_table)
+        .with_queue("mp_race");
+    dq.ensure_table().await.expect("ensure mp queue table");
+
+    const TOTAL_JOBS: i64 = 24;
+    for seq in 0..TOTAL_JOBS {
+        dq.push_payload("mp.race_job", &format!(r#"{{"seq":{seq}}}"#), 1)
+            .await
+            .expect("push mp job");
+    }
+
+    let exe = std::env::current_exe().expect("current test exe");
+    let mut children = Vec::new();
+    for idx in 0..3 {
+        let child = tokio::process::Command::new(&exe)
+            .arg("--exact")
+            .arg("suite_a_multi_process_os_worker_race_and_sigterm_graceful_shutdown")
+            .env("TEST_POSTGRES_URL", &pg_url)
+            .env("SYATHIR_MP_WORKER_CHILD", "1")
+            .env("SYATHIR_MP_Q_TABLE", &q_table)
+            .env("SYATHIR_MP_LOG_TABLE", &log_table)
+            .env("SYATHIR_MP_WORKER_ID", format!("os-worker-{idx}"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn OS worker child");
+        children.push(child);
+    }
+
+    // Send real OS SIGTERM to child #0 mid-run while jobs are being processed
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    if let Some(pid) = children[0].id() {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+    }
+
+    // Wait until all 24 jobs are completed by the surviving OS workers
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let stats = dq.stats().await.unwrap();
+        if stats.pending == 0 && stats.in_flight == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "multi-process workers did not finish all 24 jobs in time: {stats:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Send real OS SIGTERM to remaining children and verify clean exit
+    for child in &mut children {
+        if let Some(pid) = child.id() {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+        }
+    }
+    for mut child in children {
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("child OS worker must exit cleanly on SIGTERM")
+            .expect("wait child");
+        assert!(
+            status.success(),
+            "OS worker process must exit 0 after SIGTERM graceful drain, got: {status}"
+        );
+    }
+
+    // Verify strictly 24 rows & 24 distinct seq values (ZERO duplicate job executions across 3 OS processes!)
+    let total_rows = db.table(&log_table).count().await.unwrap();
+    let distinct_rows = db
+        .table(&log_table)
+        .select(&["seq"])
+        .group_by(&["seq"])
+        .count()
+        .await
+        .unwrap();
+    assert_eq!(total_rows, TOTAL_JOBS, "every job must execute once");
+    assert_eq!(distinct_rows, TOTAL_JOBS, "zero duplicate jobs across 3 OS worker processes");
+
+    let _ = db
+        .conn
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {q_table}, {log_table}"),
+        ))
+        .await;
+}
