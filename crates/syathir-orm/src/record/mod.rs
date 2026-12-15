@@ -821,6 +821,8 @@ fn enforce_write_scopes_dyn<E: DbExec>(
 mod column;
 pub mod eager;
 mod model_query;
+pub mod pivot;
 pub use column::{Column, CompatibleParam};
 pub use eager::{resolve_eager_relations, EagerSchema, RelationKind, RelationSpec};
 pub use model_query::ModelQuery;
+pub use pivot::{Pivot, SyncReport};

@@ -581,7 +581,7 @@ pub mod prelude {
     pub use syathir_services::notify::SqlDatabaseChannel;
     #[cfg(all(feature = "notify", feature = "http-client"))]
     pub use syathir_services::notify::channels::{
-        HttpWebhookChannel, TelegramChannel, WhatsAppChannel,
+        HttpWebhookChannel, SlackChannel, TelegramChannel, WhatsAppChannel,
     };
     #[cfg(feature = "notify")]
     pub use syathir_services::notify::{

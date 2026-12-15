@@ -49,8 +49,8 @@ pub use query_builder::{
 };
 pub use record::{
     preload_belongs_to, preload_has_many, preload_many_to_many, preload_morph_many, Column,
-    CompatibleParam, EagerSchema, FromRow, FromRowValue, ModelQuery, Record, RelationKind,
-    RelationSpec, Row,
+    CompatibleParam, EagerSchema, FromRow, FromRowValue, ModelQuery, Pivot, Record, RelationKind,
+    RelationSpec, Row, SyncReport,
 };
 pub use scoped::{ScopedDb, ScopedTx};
 pub use row_ext::RowExt;

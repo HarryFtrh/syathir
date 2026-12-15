@@ -817,12 +817,139 @@ impl CustomChannel for WhatsAppChannel {
     }
 }
 
+#[cfg(feature = "http-client")]
+#[derive(Clone)]
+pub struct SlackChannel {
+    webhook_url: String,
+    default_channel: Option<String>,
+    username: Option<String>,
+    icon_emoji: Option<String>,
+    client: reqwest::Client,
+}
+
+#[cfg(feature = "http-client")]
+impl SlackChannel {
+    pub fn new(webhook_url: impl Into<String>) -> Result<Self> {
+        let url = webhook_url.into().trim().to_string();
+        if url.is_empty() || (!url.starts_with("https://") && !url.starts_with("http://")) {
+            return Err(SyathirError::Config(
+                "SlackChannel requires a valid http(s):// webhook_url".into(),
+            ));
+        }
+        let client = HttpWebhookChannel::build_client(std::time::Duration::from_secs(15), false);
+        Ok(Self {
+            webhook_url: url,
+            default_channel: None,
+            username: None,
+            icon_emoji: None,
+            client,
+        })
+    }
+
+    pub fn from_env() -> Result<Self> {
+        let url = std::env::var("SLACK_WEBHOOK_URL").map_err(|_| {
+            SyathirError::Config("SLACK_WEBHOOK_URL environment variable is not set".into())
+        })?;
+        Self::new(url)
+    }
+
+    pub fn with_channel(mut self, channel: impl Into<String>) -> Self {
+        let ch = channel.into();
+        if !ch.trim().is_empty() {
+            self.default_channel = Some(ch);
+        }
+        self
+    }
+
+    pub fn with_username(mut self, username: impl Into<String>) -> Self {
+        let u = username.into();
+        if !u.trim().is_empty() {
+            self.username = Some(u);
+        }
+        self
+    }
+
+    pub fn with_icon_emoji(mut self, emoji: impl Into<String>) -> Self {
+        let e = emoji.into();
+        if !e.trim().is_empty() {
+            self.icon_emoji = Some(e);
+        }
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.client = HttpWebhookChannel::build_client(timeout, false);
+        self
+    }
+
+    pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
+        self
+    }
+
+    pub fn build_payload(&self, text: &str, blocks: Option<Value>, channel_override: Option<&str>) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("text".into(), Value::String(text.to_string()));
+        if let Some(b) = blocks {
+            obj.insert("blocks".into(), b);
+        }
+        if let Some(ch) = channel_override.or(self.default_channel.as_deref()) {
+            obj.insert("channel".into(), Value::String(ch.to_string()));
+        }
+        if let Some(ref u) = self.username {
+            obj.insert("username".into(), Value::String(u.clone()));
+        }
+        if let Some(ref e) = self.icon_emoji {
+            obj.insert("icon_emoji".into(), Value::String(e.clone()));
+        }
+        Value::Object(obj)
+    }
+
+    pub async fn send_message(&self, text: &str, blocks: Option<Value>) -> Result<()> {
+        let payload = self.build_payload(text, blocks, None);
+        self.post_payload(payload).await
+    }
+
+    async fn post_payload(&self, payload: Value) -> Result<()> {
+        let resp = self
+            .client
+            .post(&self.webhook_url)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Slack webhook request failed: {e}")))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(SyathirError::Internal(format!(
+                "Slack webhook returned HTTP {status}: {err_body}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "http-client")]
+#[async_trait]
+impl CustomChannel for SlackChannel {
+    async fn send(&self, _notifiable: &dyn Notifiable, payload: Value) -> Result<()> {
+        let text = payload
+            .get("text")
+            .and_then(|v| v.as_str())
+            .or_else(|| payload.get("message").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        let blocks = payload.get("blocks").cloned();
+        let ch = payload.get("channel").and_then(|v| v.as_str());
+        self.post_payload(self.build_payload(text, blocks, ch)).await
+    }
+}
+
 #[cfg(all(test, feature = "http-client"))]
 mod messaging_channel_tests {
     use super::*;
 
     #[test]
-    fn telegram_and_whatsapp_payload_builders_work() {
+    fn telegram_whatsapp_and_slack_payload_builders_work() {
         assert!(TelegramChannel::new("").is_err());
         let tg = TelegramChannel::new("123456:ABC").unwrap();
         let tp = tg.build_payload("-100999", "<b>Invoice #1</b> paid");
@@ -843,5 +970,22 @@ mod messaging_channel_tests {
         );
         assert_eq!(wa_tpl["template"]["name"], "invoice_reminder");
         assert_eq!(wa_tpl["template"]["components"][0]["parameters"][1]["text"], "$150.00");
+
+        assert!(SlackChannel::new("not-a-url").is_err());
+        let slack = SlackChannel::new("https://hooks.slack.com/services/T00/B00/XXX")
+            .unwrap()
+            .with_channel("#alerts")
+            .with_username("SyathirBot")
+            .with_icon_emoji(":rocket:");
+        let sp = slack.build_payload(
+            "Deployment succeeded",
+            Some(serde_json::json!([{ "type": "section", "text": { "type": "mrkdwn", "text": "*OK*" } }])),
+            None,
+        );
+        assert_eq!(sp["text"], "Deployment succeeded");
+        assert_eq!(sp["channel"], "#alerts");
+        assert_eq!(sp["username"], "SyathirBot");
+        assert_eq!(sp["icon_emoji"], ":rocket:");
+        assert_eq!(sp["blocks"][0]["type"], "section");
     }
 }

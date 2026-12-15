@@ -8,7 +8,7 @@ pub use fake::NotifierFake;
 #[cfg(feature = "database-notification")]
 pub use channels::SqlDatabaseChannel;
 #[cfg(feature = "http-client")]
-pub use channels::{HttpWebhookChannel, TelegramChannel, WhatsAppChannel};
+pub use channels::{HttpWebhookChannel, SlackChannel, TelegramChannel, WhatsAppChannel};
 pub use channels::{
     CustomChannel, DatabaseChannel, LogDatabase, LogWebhookChannel, MemoryDatabase,
     MemoryWebhookChannel, WebhookChannel,
