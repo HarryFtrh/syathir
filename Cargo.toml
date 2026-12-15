@@ -23,7 +23,7 @@ default-members = [
 
 
 [workspace.package]
-version = "2.5.0"
+version = "3.0.0"
 edition = "2021"
 license = "MIT"
 authors = ["Syathir Contributors"]
@@ -41,14 +41,15 @@ unsafe_code = "forbid"
 all = "warn"
 
 [workspace.dependencies]
-syathir = { version = "2.5.0", path = "crates/syathir" }
-syathir-core = { version = "2.5.0", path = "crates/syathir-core" }
-syathir-http = { version = "2.5.0", path = "crates/syathir-http", default-features = false }
-syathir-orm = { version = "2.5.0", path = "crates/syathir-orm", default-features = false }
-syathir-auth = { version = "2.5.0", path = "crates/syathir-auth" }
-syathir-services = { version = "2.5.0", path = "crates/syathir-services", default-features = false }
-syathir-macros = { version = "2.5.0", path = "crates/syathir-macros" }
+syathir = { version = "3.0.0", path = "crates/syathir" }
+syathir-core = { version = "3.0.0", path = "crates/syathir-core" }
+syathir-http = { version = "3.0.0", path = "crates/syathir-http", default-features = false }
+syathir-orm = { version = "3.0.0", path = "crates/syathir-orm", default-features = false }
+syathir-auth = { version = "3.0.0", path = "crates/syathir-auth" }
+syathir-services = { version = "3.0.0", path = "crates/syathir-services", default-features = false }
+syathir-macros = { version = "3.0.0", path = "crates/syathir-macros" }
 
+aes-gcm = "0.11"
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
@@ -56,19 +57,20 @@ base64 = "0.23"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+cron = "0.17"
 dotenvy = "0.15"
 futures-util = "0.3"
 getrandom = "0.4"
 hex = "0.4"
-hmac = "0.12"
-sha1 = "0.10"
-sha2 = "0.10"
+hmac = "0.13"
+sha1 = "0.11"
+sha2 = "0.11"
 subtle = "2.6"
 lettre = { version = "0.11.26", default-features = false, features = ["tokio1-rustls-tls", "builder", "smtp-transport"] }
-redis = { version = "0.27", default-features = false, features = ["tokio-comp", "aio", "script"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+redis = { version = "1", default-features = false, features = ["tokio-comp", "aio", "script"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls"] }
 rust-s3 = { version = "0.39", default-features = false, features = ["tokio-rustls-tls"] }
-sqlx = { version = "0.8", default-features = false, features = [
+sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls-ring",
     "chrono",
@@ -89,11 +91,11 @@ tokio = { version = "1", features = [
     "process",
 ] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["trace", "cors", "fs", "compression-gzip", "compression-deflate"] }
+tower-http = { version = "0.7", features = ["trace", "cors", "fs", "compression-gzip", "compression-deflate"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-validator = { version = "0.19", features = ["derive"] }
+validator = { version = "0.21", features = ["derive"] }
 tempfile = "3"
 
 [profile.dev]

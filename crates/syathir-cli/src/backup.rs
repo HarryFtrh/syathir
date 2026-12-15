@@ -33,10 +33,10 @@ pub fn encrypt_backup_bytes(plaintext: &[u8], secret: &str) -> Result<Vec<u8>> {
     let mut nonce_bytes = [0u8; 12];
     getrandom::fill(&mut nonce_bytes)
         .map_err(|e| anyhow::anyhow!("OS CSPRNG failure generating backup nonce: {e}"))?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
 
     let ciphertext = cipher
-        .encrypt(nonce, plaintext)
+        .encrypt(&nonce, plaintext)
         .map_err(|_| anyhow::anyhow!("AES-256-GCM encryption failed"))?;
 
     let mut out = Vec::with_capacity(BACKUP_MAGIC.len() + 12 + ciphertext.len());
@@ -53,15 +53,16 @@ pub fn decrypt_backup_bytes(payload: &[u8], secret: &str) -> Result<Vec<u8>> {
     let key = derive_key(secret);
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM cipher"))?;
-    let nonce = Nonce::from_slice(&payload[5..17]);
-    if let Ok(plain) = cipher.decrypt(nonce, &payload[17..]) {
+    let nonce = Nonce::try_from(&payload[5..17])
+        .map_err(|_| anyhow::anyhow!("Invalid backup nonce"))?;
+    if let Ok(plain) = cipher.decrypt(&nonce, &payload[17..]) {
         return Ok(plain);
     }
     let legacy_key = derive_legacy_sha256_key(secret);
     let legacy_cipher = Aes256Gcm::new_from_slice(&legacy_key)
         .map_err(|_| anyhow::anyhow!("Failed to initialize legacy AES-256-GCM cipher"))?;
     legacy_cipher
-        .decrypt(nonce, &payload[17..])
+        .decrypt(&nonce, &payload[17..])
         .map_err(|_| anyhow::anyhow!("Backup decryption failed (wrong key or tampered file)"))
 }
 

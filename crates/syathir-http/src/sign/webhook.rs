@@ -1,5 +1,5 @@
 use std::time::{SystemTime, UNIX_EPOCH};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256, Sha512};
 use syathir_core::{Result, SyathirError};
 

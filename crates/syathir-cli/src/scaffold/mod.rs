@@ -102,7 +102,7 @@ chrono = {{ version = "0.4", features = ["serde"] }}
 serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
 tokio = {{ version = "1", features = ["full"] }}
-validator = {{ version = "0.19", features = ["derive"] }}
+validator = {{ version = "0.21", features = ["derive"] }}
 
 [dev-dependencies]
 {syathir_dev_dep}

@@ -472,7 +472,7 @@ define_binder!(
     bind_sqlite,
     "sqlite",
     sqlx::Sqlite,
-    sqlx::sqlite::SqliteArguments<'q>,
+    sqlx::sqlite::SqliteArguments,
     v => v.map(i32::from),
     v => v.map(i32::from),
     v => v.as_deref().map(|j| j.to_string())

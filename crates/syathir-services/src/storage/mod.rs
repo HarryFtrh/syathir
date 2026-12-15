@@ -108,7 +108,7 @@ pub fn resolve_storage_secret() -> Result<String> {
 }
 
 fn compute_hmac_url_sig(purpose: &str, path: &str, expires: u64, secret: &str) -> String {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     type HmacSha256 = Hmac<Sha256>;
 
@@ -134,7 +134,7 @@ fn verify_hmac_url_sig(
     if now > expires {
         return false;
     }
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let Ok(sig_bytes) = hex::decode(signature) else {
         return false;
     };

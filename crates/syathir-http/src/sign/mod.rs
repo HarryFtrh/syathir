@@ -9,7 +9,7 @@ pub use webhook::{
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use syathir_core::{Result, SyathirError};
 

@@ -198,7 +198,7 @@ macro_rules! exec_prepared {
         match $val {
             #[cfg(feature = "sqlite")]
             $enum_ty::Sqlite($conn) => {
-                let res = bind_sqlite(sqlx::query(&$stmt.sql), &$stmt.values)
+                let res = bind_sqlite(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
                     .execute($exec)
                     .await
                     .map_err(DbErr::from)?;
@@ -209,7 +209,7 @@ macro_rules! exec_prepared {
             }
             #[cfg(feature = "postgres")]
             $enum_ty::Postgres($conn) => {
-                let res = bind_postgres(sqlx::query(&$stmt.sql), &$stmt.values)
+                let res = bind_postgres(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
                     .execute($exec)
                     .await
                     .map_err(DbErr::from)?;
@@ -220,7 +220,7 @@ macro_rules! exec_prepared {
             }
             #[cfg(feature = "mysql")]
             $enum_ty::MySql($conn) => {
-                let res = bind_mysql(sqlx::query(&$stmt.sql), &$stmt.values)
+                let res = bind_mysql(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
                     .execute($exec)
                     .await
                     .map_err(DbErr::from)?;
@@ -239,19 +239,19 @@ macro_rules! fetch_one_prepared {
     ($enum_ty:ident, $val:expr, $conn:ident => $exec:expr, $stmt:expr) => {
         match $val {
             #[cfg(feature = "sqlite")]
-            $enum_ty::Sqlite($conn) => Ok(bind_sqlite(sqlx::query(&$stmt.sql), &$stmt.values)
+            $enum_ty::Sqlite($conn) => Ok(bind_sqlite(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
                 .fetch_optional($exec)
                 .await
                 .map_err(DbErr::from)?
                 .map(|r| QueryResult { inner: RowInner::Sqlite(r) })),
             #[cfg(feature = "postgres")]
-            $enum_ty::Postgres($conn) => Ok(bind_postgres(sqlx::query(&$stmt.sql), &$stmt.values)
+            $enum_ty::Postgres($conn) => Ok(bind_postgres(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
                 .fetch_optional($exec)
                 .await
                 .map_err(DbErr::from)?
                 .map(|r| QueryResult { inner: RowInner::Postgres(r) })),
             #[cfg(feature = "mysql")]
-            $enum_ty::MySql($conn) => Ok(bind_mysql(sqlx::query(&$stmt.sql), &$stmt.values)
+            $enum_ty::MySql($conn) => Ok(bind_mysql(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
                 .fetch_optional($exec)
                 .await
                 .map_err(DbErr::from)?
@@ -266,7 +266,7 @@ macro_rules! fetch_all_prepared {
     ($enum_ty:ident, $val:expr, $conn:ident => $exec:expr, $stmt:expr) => {
         match $val {
             #[cfg(feature = "sqlite")]
-            $enum_ty::Sqlite($conn) => Ok(bind_sqlite(sqlx::query(&$stmt.sql), &$stmt.values)
+            $enum_ty::Sqlite($conn) => Ok(bind_sqlite(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
                 .fetch_all($exec)
                 .await
                 .map_err(DbErr::from)?
@@ -274,7 +274,7 @@ macro_rules! fetch_all_prepared {
                 .map(|r| QueryResult { inner: RowInner::Sqlite(r) })
                 .collect()),
             #[cfg(feature = "postgres")]
-            $enum_ty::Postgres($conn) => Ok(bind_postgres(sqlx::query(&$stmt.sql), &$stmt.values)
+            $enum_ty::Postgres($conn) => Ok(bind_postgres(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
                 .fetch_all($exec)
                 .await
                 .map_err(DbErr::from)?
@@ -282,7 +282,7 @@ macro_rules! fetch_all_prepared {
                 .map(|r| QueryResult { inner: RowInner::Postgres(r) })
                 .collect()),
             #[cfg(feature = "mysql")]
-            $enum_ty::MySql($conn) => Ok(bind_mysql(sqlx::query(&$stmt.sql), &$stmt.values)
+            $enum_ty::MySql($conn) => Ok(bind_mysql(sqlx::query(sqlx::AssertSqlSafe($stmt.sql.as_str())), &$stmt.values)
                 .fetch_all($exec)
                 .await
                 .map_err(DbErr::from)?
@@ -373,7 +373,7 @@ impl ConnectionTrait for DatabaseConnection {
         let res = match &self.inner {
             #[cfg(feature = "sqlite")]
             PoolInner::Sqlite(pool) => {
-                let r = sqlx::raw_sql(sql).execute(pool).await.map_err(DbErr::from)?;
+                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string())).execute(pool).await.map_err(DbErr::from)?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: r.last_insert_rowid().max(0) as u64,
@@ -381,7 +381,7 @@ impl ConnectionTrait for DatabaseConnection {
             }
             #[cfg(feature = "postgres")]
             PoolInner::Postgres(pool) => {
-                let r = sqlx::raw_sql(sql).execute(pool).await.map_err(DbErr::from)?;
+                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string())).execute(pool).await.map_err(DbErr::from)?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: 0,
@@ -389,7 +389,7 @@ impl ConnectionTrait for DatabaseConnection {
             }
             #[cfg(feature = "mysql")]
             PoolInner::MySql(pool) => {
-                let r = sqlx::raw_sql(sql).execute(pool).await.map_err(DbErr::from)?;
+                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string())).execute(pool).await.map_err(DbErr::from)?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: r.last_insert_id(),
@@ -596,7 +596,8 @@ impl ConnectionTrait for DatabaseTransaction {
         let res = match tx {
             #[cfg(feature = "sqlite")]
             TxInner::Sqlite(t) => {
-                let r = sqlx::Executor::execute(&mut **t, sql)
+                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+                    .execute(&mut **t)
                     .await
                     .map_err(DbErr::from)?;
                 Ok(ExecResult {
@@ -606,7 +607,8 @@ impl ConnectionTrait for DatabaseTransaction {
             }
             #[cfg(feature = "postgres")]
             TxInner::Postgres(t) => {
-                let r = sqlx::Executor::execute(&mut **t, sql)
+                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+                    .execute(&mut **t)
                     .await
                     .map_err(DbErr::from)?;
                 Ok(ExecResult {
@@ -616,7 +618,8 @@ impl ConnectionTrait for DatabaseTransaction {
             }
             #[cfg(feature = "mysql")]
             TxInner::MySql(t) => {
-                let r = sqlx::Executor::execute(&mut **t, sql)
+                let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+                    .execute(&mut **t)
                     .await
                     .map_err(DbErr::from)?;
                 Ok(ExecResult {

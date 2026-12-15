@@ -82,13 +82,13 @@ impl<D: Driver> EncryptedDisk<D> {
 
         let cipher = Aes256Gcm::new_from_slice(&self.key)
             .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
-        let nonce = Nonce::from_slice(&nonce_bytes);
+        let nonce = Nonce::from(nonce_bytes);
         let payload = aes_gcm::aead::Payload {
             msg: plaintext,
             aad: path.as_bytes(),
         };
         let ciphertext = cipher
-            .encrypt(nonce, payload)
+            .encrypt(&nonce, payload)
             .map_err(|e| SyathirError::Internal(format!("Storage encryption failed: {e}")))?;
 
         let mut out = Vec::with_capacity(ENC_MAGIC.len() + NONCE_LEN + ciphertext.len());
@@ -107,7 +107,8 @@ impl<D: Driver> EncryptedDisk<D> {
         }
         let nonce_start = ENC_MAGIC.len();
         let ct_start = nonce_start + NONCE_LEN;
-        let nonce = Nonce::from_slice(&blob[nonce_start..ct_start]);
+        let nonce = Nonce::try_from(&blob[nonce_start..ct_start])
+            .map_err(|_| SyathirError::Internal("Invalid storage nonce".into()))?;
         for candidate in std::iter::once(&self.key).chain(self.previous_keys.iter()) {
             let cipher = Aes256Gcm::new_from_slice(candidate)
                 .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
@@ -115,7 +116,7 @@ impl<D: Driver> EncryptedDisk<D> {
                 msg: &blob[ct_start..],
                 aad: path.as_bytes(),
             };
-            if let Ok(plaintext) = cipher.decrypt(nonce, payload) {
+            if let Ok(plaintext) = cipher.decrypt(&nonce, payload) {
                 return Ok(plaintext);
             }
         }

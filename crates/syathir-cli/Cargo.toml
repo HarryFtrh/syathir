@@ -24,7 +24,7 @@ name = "cargo-syathir"
 path = "src/bin/cargo-syathir.rs"
 
 [dependencies]
-aes-gcm = "0.10"
+aes-gcm = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }

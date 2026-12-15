@@ -40,10 +40,10 @@ fn encrypt_with_prefix(plaintext: &str, secret: &str, prefix: &str) -> Result<St
     let mut nonce_bytes = [0u8; 12];
     getrandom::fill(&mut nonce_bytes)
         .map_err(|e| SyathirError::Internal(format!("OS CSPRNG error: {e}")))?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
 
     let ciphertext = cipher
-        .encrypt(nonce, plaintext.as_bytes())
+        .encrypt(&nonce, plaintext.as_bytes())
         .map_err(|_| SyathirError::Internal("Column encryption failed".into()))?;
 
     let mut buf = Vec::with_capacity(12 + ciphertext.len());
@@ -59,11 +59,12 @@ fn decrypt_payload_b64(b64: &str, secret: &str) -> Result<String> {
     if raw.len() < 12 + 16 {
         return Err(SyathirError::Validation("Truncated encrypted column payload".into()));
     }
-    let nonce = Nonce::from_slice(&raw[..12]);
+    let nonce = Nonce::try_from(&raw[..12])
+        .map_err(|_| SyathirError::Validation("Invalid encrypted column nonce".into()))?;
     let key = derive_aes_key(secret)?;
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|_| SyathirError::Internal("Failed to initialize AES-256-GCM cipher".into()))?;
-    let plaintext = match cipher.decrypt(nonce, &raw[12..]) {
+    let plaintext = match cipher.decrypt(&nonce, &raw[12..]) {
         Ok(pt) => pt,
         Err(_) => {
             let legacy_key = derive_legacy_aes_key(secret);
@@ -71,7 +72,7 @@ fn decrypt_payload_b64(b64: &str, secret: &str) -> Result<String> {
                 SyathirError::Internal("Failed to initialize AES-256-GCM cipher".into())
             })?;
             legacy_cipher
-                .decrypt(nonce, &raw[12..])
+                .decrypt(&nonce, &raw[12..])
                 .map_err(|_| SyathirError::Unauthorized)?
         }
     };
@@ -230,7 +231,7 @@ pub fn blind_index(column_context: &str, plaintext: &str, secret: &str) -> Resul
     }
     let normalized = plaintext.trim().to_ascii_lowercase();
     let derived = syathir_core::derive_domain_key(secret, syathir_core::KeyDomain::Orm);
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(&derived)
+    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(&derived)
         .map_err(|_| SyathirError::Config("Invalid blind index key".into()))?;
     mac.update(b"syathir-bidx-v2:");
     mac.update(&(column_context.len() as u64).to_be_bytes());

@@ -37,10 +37,10 @@ pub fn encrypt_string(plaintext: &str, key: &str) -> Result<String> {
     let mut nonce_bytes = [0u8; 12];
     getrandom::fill(&mut nonce_bytes)
         .map_err(|e| anyhow::anyhow!("CSPRNG failure generating nonce: {e}"))?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
 
     let ciphertext = cipher
-        .encrypt(nonce, plaintext.as_bytes())
+        .encrypt(&nonce, plaintext.as_bytes())
         .map_err(|e| anyhow::anyhow!("Encryption failed: {e}"))?;
 
     let mut payload = Vec::with_capacity(12 + ciphertext.len());
@@ -63,10 +63,11 @@ pub fn decrypt_string(encrypted_base64: &str, key: &str) -> Result<String> {
     let cipher_key = derive_cipher_key(key);
     let cipher = Aes256Gcm::new_from_slice(&cipher_key)
         .map_err(|e| anyhow::anyhow!("Cipher init failed: {e}"))?;
-    let nonce = Nonce::from_slice(nonce_bytes);
+    let nonce = Nonce::try_from(nonce_bytes)
+        .map_err(|_| anyhow::anyhow!("Invalid encrypted environment nonce"))?;
 
     let plaintext_bytes = cipher
-        .decrypt(nonce, ciphertext)
+        .decrypt(&nonce, ciphertext)
         .map_err(|_| anyhow::anyhow!("Decryption failed: invalid key or corrupted file"))?;
 
     let plaintext = String::from_utf8(plaintext_bytes)

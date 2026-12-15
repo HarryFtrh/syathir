@@ -447,7 +447,7 @@ fn sign_outgoing_standard_webhook(
     payload: &[u8],
 ) -> Result<String> {
     use base64::Engine;
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
 
     let mut parts = Vec::with_capacity(secrets.len());

@@ -13,7 +13,7 @@ async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-validator = { version = "0.19", features = ["derive"] }
+validator = { workspace = true }
 axum = "0.8"
 tracing = "0.1"
 tokio-util = { version = "0.7", features = ["io"] }
@@ -21,5 +21,5 @@ tokio-util = { version = "0.7", features = ["io"] }
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 hex = "0.4"
-hmac = "0.12"
-sha2 = "0.10"
+hmac = { workspace = true }
+sha2 = { workspace = true }

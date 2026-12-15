@@ -39,9 +39,9 @@ pub fn encrypt_payload_with_secret(plaintext: &str, secret: &str) -> Result<Stri
     let mut nonce_bytes = [0u8; 12];
     getrandom::fill(&mut nonce_bytes)
         .map_err(|e| SyathirError::Internal(format!("queue nonce generation failed: {e}")))?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
-        .encrypt(nonce, plaintext.as_bytes())
+        .encrypt(&nonce, plaintext.as_bytes())
         .map_err(|e| SyathirError::Internal(format!("queue payload encryption failed: {e}")))?;
 
     let mut wire = Vec::with_capacity(12 + ciphertext.len());
@@ -54,8 +54,10 @@ pub fn encrypt_payload_with_secret(plaintext: &str, secret: &str) -> Result<Stri
 fn decrypt_with_key_bytes(nonce_bytes: &[u8], ciphertext: &[u8], key: &[u8; 32]) -> Result<String> {
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|e| SyathirError::Internal(format!("queue cipher init failed: {e}")))?;
+    let nonce = Nonce::try_from(nonce_bytes)
+        .map_err(|_| SyathirError::Validation("Invalid queue payload nonce".into()))?;
     let plaintext = cipher
-        .decrypt(Nonce::from_slice(nonce_bytes), ciphertext)
+        .decrypt(&nonce, ciphertext)
         .map_err(|_| {
             SyathirError::Validation(
                 "Queue payload decryption failed (wrong APP_KEY or tampered payload)".into(),
@@ -98,9 +100,9 @@ pub fn encrypt_payload(plaintext: &str) -> Result<String> {
     let mut nonce_bytes = [0u8; 12];
     getrandom::fill(&mut nonce_bytes)
         .map_err(|e| SyathirError::Internal(format!("queue nonce generation failed: {e}")))?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
-        .encrypt(nonce, plaintext.as_bytes())
+        .encrypt(&nonce, plaintext.as_bytes())
         .map_err(|e| SyathirError::Internal(format!("queue payload encryption failed: {e}")))?;
 
     let mut wire = Vec::with_capacity(12 + ciphertext.len());

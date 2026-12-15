@@ -448,7 +448,7 @@ pub async fn broadcasting_auth_handler(
             .into_response();
         }
     };
-    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(ring.primary_bytes())
+    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(ring.primary_bytes())
         .expect("HMAC accepts any key length");
     let channel_data = payload
         .channel_data
