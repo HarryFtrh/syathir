@@ -1,208 +1,277 @@
-> [!NOTE]
-> **Penggunaan Pribadi / Personal-Use Project** — Syathir dikembangkan utamanya untuk kebutuhan produksi pribadi/internal penulis dan dibagikan secara terbuka di bawah lisensi **[MIT](../LICENSE)**.
+# Database, ORM, Migrations, Seeders & Analytics
 
-# Database Drivers & Persistence / Driver Database & Persistensi
-
-<p align="center">
-  <a href="#english">English</a> • <a href="#bahasa-indonesia">Bahasa Indonesia</a>
-</p>
+[English](#english) | [Bahasa Indonesia](#bahasa-indonesia)
 
 ---
 
-<a name="english"></a>
 ## English
 
-### Overview
-Syathir includes its own **Native ORM (`syathir-orm`)** built directly on **pure `sqlx 0.9`** for fast compilation, lean binaries, and expressive ergonomics (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` `TableBuilder`/`Blueprint`, `SqlExt`, and `DbExec` unified for `&Db` and `&Tx`). Drivers are configured via Cargo features on `syathir-orm`:
+### 1. Supported Databases & Feature Flags
 
-| Cargo Feature | Default | Example Connection Strings | Notes |
+Syathir ORM runs on **`sqlx 0.9`** with zero `unsafe` code:
+
+| Database | Cargo Feature | Default? | Connection URL Example |
 |---|---|---|---|
-| `sqlite` | **Yes** | `sqlite:database/app.sqlite?mode=rwc` · `sqlite::memory:` | Fast local development and testing |
-| `postgres` | **Yes** | `postgres://user:pass@localhost:5432/syathir` | Production standard with Fail-Closed RLS support |
-| `mysql` | No | `mysql://user:pass@localhost:3306/syathir` | Optional MySQL / MariaDB engine |
-| `full` | No | Enables all three drivers simultaneously | Multi-database environments |
+| **PostgreSQL** | `postgres` | **Yes** | `postgres://user:pass@127.0.0.1:5432/mydb` |
+| **SQLite** | `sqlite` | Opt-in | `sqlite://storage/app.db?mode=rwc` or `sqlite::memory:` |
+| **MySQL / MariaDB** | `mysql` | Opt-in | `mysql://user:pass@127.0.0.1:3306/mydb` |
+| **ClickHouse** (OLAP) | `clickhouse` | Opt-in | `CLICKHOUSE_URL=http://127.0.0.1:8123` |
 
-### Configuring Drivers in `Cargo.toml`
-```toml
-# In your application Cargo.toml:
-syathir = { path = "../syathir/crates/syathir" }
+### 2. Connection Pool & Read Replica
 
-# Or pin specific database drivers:
-syathir-orm = { path = "../syathir/crates/syathir-orm", features = ["sqlite", "postgres"] }
+Configured automatically by `syathir::boot()` from `.env` or `config/default.toml`:
+
+```env
+DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/myapp
+DATABASE_REPLICA_URL=postgres://postgres:postgres@10.0.0.2:5432/myapp
+DB_MAX_CONNECTIONS=20
+DB_MIN_CONNECTIONS=2
+DB_CONNECT_TIMEOUT=10
+DB_LOGGING=false
+DB_AUTO_ENSURE_TABLES=false   # defaults to false in APP_ENV=production
 ```
 
-### Connection Initialization & Pool Configuration
+Inject `Db` (primary) or `ReplicatedDb` (routes `.read()` to replica and `.write()` to primary) in handlers:
+
 ```rust
-use syathir::orm::{Db, DbOptions};
-use std::time::Duration;
+use syathir::prelude::*;
 
-// 1. Automatic connection from DATABASE_URL in .env:
-let db = Db::connect(&std::env::var("DATABASE_URL")?).await?;
-
-// 2. Explicit driver helpers:
-let db = Db::sqlite("database/app.sqlite").await?;
-let db = Db::postgres("postgres://user:pass@localhost:5432/syathir").await?;
-
-// 3. Fine-tuning connection pool knobs:
-let db = Db::connect_with(
-    "postgres://user:pass@localhost:5432/syathir",
-    DbOptions::default()
-        .max_connections(20)
-        .min_connections(5)
-        .connect_timeout(Duration::from_secs(5))
-        .sqlx_logging(false),
-).await?;
-
-// Active health check:
-db.ping().await?;
-```
-
-### Multi-Tenant & Multi-Branch Transaction Isolation
-For multi-tenant applications using PostgreSQL Fail-Closed Row Level Security (RLS), Syathir provides atomic transaction-local configuration setters:
-```rust
-// Executes a PostgreSQL transaction with tenant + location RLS context via parameterized set_config:
-db.with_tenant_location_transaction("1001", Some("201"), |_txn| Box::pin(async move {
-    // Internally executes:
-    // SELECT set_config('app.current_tenant_id', '1001', true);
-    // SELECT set_config('app.current_location_id', '201', true);
-    Ok(())
-})).await?;
-```
-
-### Migrations (Rust `Schema` Blueprint, `.syathir` DSL, or SQL)
-Syathir supports three flexible migration workflows (all tracked atomically in `_syathir_migrations`):
-1. **Rust `Schema` Blueprint (`Schema::create` / `Schema::table` + `RustMigrator`)**:
-   ```rust
-   Schema::create("products", |t| {
-       t.id();
-       t.string_len("sku", 64).unique().index();
-       t.string("name");
-       t.decimal("price", 15, 2).default("0");
-       t.foreign_id("category_id").references("categories").cascade_delete();
-       t.timestamps();
-       t.soft_deletes();
-       t.fulltext_index(&["sku", "name"]);
-   })
-   .run(&db)
-   .await?;
-   ```
-2. **Declarative `.syathir` Schema DSL**: Run `syathir schema diff` to auto-generate SQL migrations.
-3. **Deterministic SQL files** (`-- migrate:up` / `-- migrate:down`) in `database/migrations/`, executed via `syathir db migrate` (and `syathir db init-system` for PostgreSQL system tables with `DB_AUTO_ENSURE_TABLES=false` in production, or `Migrator::from_embedded` for single-binary deploys). For RBAC master data without raw SQL, use the built-in typed `syathir::auth::RbacSeeder`.
-
-### ActiveRecord, Scalable Pagination & Safe Search
-```rust
-// Keyset / Infinite Scroll (O(1), zero OFFSET, zero COUNT(*)) + Full-Text Search + Time Range
-let page = Product::query(&db)
-    .where_eq("tenant_id", tid)
-    .where_fulltext(&["sku", "name"], q.search.as_deref())
-    .where_date_range("created_at", q.from, q.to)
-    .cursor_paginate("id", q.after, 20, |p| p.id)
-    .await?;
-```
-
----
-
-<a name="bahasa-indonesia"></a>
-## Bahasa Indonesia
-
-### Gambaran Umum
-Syathir memiliki **Native ORM sendiri (`syathir-orm`)** yang dibangun langsung di atas **pure `sqlx 0.9`** untuk kompilasi cepat, binary ringan, dan penulisan yang ringkas dan ekspresif (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` `TableBuilder`/`Blueprint`, `SqlExt`, serta `DbExec` menyatu untuk `&Db` & `&Tx`). Driver database dikonfigurasi melalui Cargo features pada `syathir-orm`:
-
-| Feature Cargo | Default | Contoh Format URL Koneksi | Keterangan |
-|---|---|---|---|
-| `sqlite` | **Ya** | `sqlite:database/app.sqlite?mode=rwc` · `sqlite::memory:` | Pengembangan lokal cepat & pengujian |
-| `postgres` | **Ya** | `postgres://user:pass@localhost:5432/syathir` | Standar produksi dengan dukungan Fail-Closed RLS |
-| `mysql` | Tidak | `mysql://user:pass@localhost:3306/syathir` | Engine MySQL / MariaDB opsional |
-| `full` | Tidak | Mengaktifkan ketiga driver sekaligus | Kebutuhan multi-database |
-
-### Konfigurasi Driver pada `Cargo.toml`
-```toml
-# Pada Cargo.toml aplikasi Anda:
-syathir = { path = "../syathir/crates/syathir" }
-
-# Atau tentukan driver database secara spesifik:
-syathir-orm = { path = "../syathir/crates/syathir-orm", features = ["sqlite", "postgres"] }
-```
-
-### Inisialisasi Koneksi & Konfigurasi Pool
-```rust
-use syathir::orm::{Db, DbOptions};
-use std::time::Duration;
-
-// 1. Koneksi otomatis dari DATABASE_URL di .env:
-let db = Db::connect(&std::env::var("DATABASE_URL")?).await?;
-
-// 2. Helper inisialisasi driver eksplisit:
-let db = Db::sqlite("database/app.sqlite").await?;
-let db = Db::postgres("postgres://user:pass@localhost:5432/syathir").await?;
-
-// 3. Konfigurasi mendalam connection pool:
-let db = Db::connect_with(
-    "postgres://user:pass@localhost:5432/syathir",
-    DbOptions::default()
-        .max_connections(20)
-        .min_connections(5)
-        .connect_timeout(Duration::from_secs(5))
-        .sqlx_logging(false),
-).await?;
-
-// Pemeriksaan kesehatan koneksi aktif:
-db.ping().await?;
-```
-
-### Isolasi Transaksi Multi-Tenant & Multi-Branch
-Untuk aplikasi multi-tenant yang menggunakan PostgreSQL Fail-Closed Row Level Security (RLS), Syathir menyediakan eksekusi transaksi dengan konteks RLS lokal yang aman:
-```rust
-// Menjalankan transaksi PostgreSQL dengan konteks RLS tenant + lokasi menggunakan parameterized set_config:
-db.with_tenant_location_transaction("1001", Some("201"), |_txn| Box::pin(async move {
-    // Secara internal mengeksekusi:
-    // SELECT set_config('app.current_tenant_id', '1001', true);
-    // SELECT set_config('app.current_location_id', '201', true);
-    Ok(())
-})).await?;
-```
-
-### Migrasi Database (Rust `Schema` Blueprint, `.syathir` DSL, atau SQL)
-Syathir mendukung 3 cara migrasi yang fleksibel (semua tercatat atomik di `_syathir_migrations`):
-1. **Rust `Schema` Blueprint (`Schema::create` / `Schema::table` + `RustMigrator`)** — pendek & otomatis adaptasi PostgreSQL, SQLite, dan MySQL.
-2. **Deklaratif `.syathir` Schema DSL** — jalankan `syathir schema diff` untuk generate SQL migrasi otomatis.
-3. **File SQL deterministik** (`-- migrate:up` dan `-- migrate:down`) di direktori `database/migrations/`, dijalankan dengan `syathir db migrate` (gunakan `syathir db init-system` untuk tabel sistem PostgreSQL dengan `DB_AUTO_ENSURE_TABLES=false` di production, atau `Migrator::from_embedded` untuk single-binary). Untuk seeding RBAC tanpa raw SQL, gunakan builder bawaan `syathir::auth::RbacSeeder`.
-
-
----
-
-## PostgreSQL Native, Read Replica, ClickHouse & OpenSearch/Elasticsearch (v3.0.0)
-
-### 1. Fitur Native PostgreSQL
-- **Exact Money / Finance (`Decimal`)**: `Decimal::from_str_exact("150000.50")`, `row.decimal("total")`, `row.dec("price")` — presisi penuh tanpa float drift.
-- **Advisory Locks**: `pg_lock_key("payroll:2026-12")`, `pg_advisory_lock`, `pg_try_advisory_lock`, `pg_advisory_xact_lock`, `pg_try_advisory_xact_lock`, `pg_advisory_unlock`.
-- **Bulk Export CSV**: `pg_copy_csv_out(&db, "invoices", &["id", "total"])` via `COPY ... TO STDOUT (FORMAT CSV, HEADER)`.
-- **QueryBuilder PG**: `where_ilike`, `where_fulltext_lang`, `where_jsonb_contains`, `where_jsonb_has_key`, `where_jsonb_path_eq` (semua fail-closed `1 = 0` jika identifier tidak valid).
-- **Schema DDL PG**: `Blueprint::check`, `gin_index`, `partial_index`, `unique_partial_index`.
-
-### 2. Zero-Boilerplate Read/Write Replication (`ReplicatedDb`)
-Cukup isi `DATABASE_URL` (primary) dan opsional `DATABASE_REPLICA_URL` (atau `DATABASE_READ_URL`) di `.env`. `App::boot()` otomatis menyambungkan keduanya dan menyediakan extractor `ReplicatedDb` yang auto-scoped per-request:
-```rust
-async fn handler(db: ReplicatedDb) -> ApiResult<Invoice> {
-    let list = db.fetch_all_as::<Invoice>("SELECT * FROM invoices", vec![]).await?; // -> Replica
-    db.exec("UPDATE invoices SET viewed = true WHERE id = $1", (1i64,)).await?;     // -> Primary + sticky
-    let fresh = db.fetch_one_as::<Invoice>("SELECT * FROM invoices WHERE id = $1", (1i64,)).await?; // -> Primary (anti lag)
-    Ok(Api::ok(fresh))
+pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Json<Vec<Order>>> {
+    let rows = Order::query().order_desc("id").all(db.read()).await?;
+    Ok(ok(rows))
 }
 ```
 
-### 3. ClickHouse OLAP Suite
-Set `CLICKHOUSE_URL`, `CLICKHOUSE_DB`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` di `.env`. `App::boot()` otomatis register `ClickHouseClient` (HTTPS/TLS pooled, parameterized query `param_*`, auto-flush saat graceful shutdown):
-- Query & Exec: `ch.query::<T>(sql, params)`, `ch.query_one`, `ch.query_scalar`, `ch.execute`, `ch.ping`.
-- Insert: `ch.insert_rows("events", &rows)`, `ch.enqueue_typed`, `ch.flush`, `async_insert`.
-- DDL & Migrator: `ClickHouseDdl::table(...)` (`MergeTree`, `ReplacingMergeTree`, `SummingMergeTree`, `AggregatingMergeTree`, `CollapsingMergeTree`, `ReplicatedMergeTree`, `TTL`, skip index), `ClickHouseDdl::create_materialized_view(...)`, `ClickHouseMigrator`.
+### 3. Models, Query Builder & Pagination
 
-### 4. Elasticsearch / OpenSearch
-Aktifkan feature `elasticsearch` (atau `production-drivers`/`full`) dan set `SEARCH_DRIVER=elasticsearch` (atau `opensearch`) di `.env`. Mendukung `_bulk`, `_search`, `ApiKey`/`Basic`/`Bearer` auth, HTTPS/TLS, tenant-scoped delete, dan raw DSL `search_raw`.
+```rust
+use syathir::prelude::*;
 
-### 5. Infra 1-Command (Password CSPRNG Otomatis)
-```bash
-syathir docker --replica --clickhouse --elasticsearch
-docker compose up -d
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, Record)]
+#[syathir(table = "products")]
+pub struct Product {
+    pub id: i64,
+    pub sku: String,
+    pub name: String,
+    pub price: f64,
+    pub active: bool,
+}
+
+// Fluent query builder
+let active = Product::query()
+    .where_eq("active", true)
+    .where_gte("price", 10_000.0)
+    .order_desc("id")
+    .paginate(1, 20, &db)
+    .await?;
+
+// Cursor / keyset pagination for large tables
+let page = Product::query().cursor_paginate(cursor, 50, &db).await?;
 ```
-Semua password (`POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `CLICKHOUSE_PASSWORD`, `ELASTICSEARCH_PASSWORD`) otomatis di-generate acak ke `.env` dan port database/service hanya dibind ke `127.0.0.1`.
+
+**Built-in ORM capabilities:**
+- **Eager loading** (anti N+1): `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, plus `QueryProfiler` & `NPlusOneAlert`.
+- **Soft deletes**: `SoftDeletable`, `SoftDeleteQuery`.
+- **Global & tenant scopes**: `GlobalScope`, `ScopedDb`, `ScopedTx`.
+- **Field-level encryption & blind index**: `encrypt_field`, `decrypt_field`, `blind_index`, `EncryptionKeyring`.
+- **PostgreSQL native**: `pg_copy_csv_in` (bulk COPY), `pg_notify`, `PgEventListener` (`LISTEN`/`NOTIFY`).
+
+### 4. Transactions
+
+```rust
+let tx = db.begin().await?;
+// execute queries against &tx
+tx.commit().await?; // auto-rolls back on drop if not committed
+```
+
+### 5. SQL Migrations (Disk & Embedded)
+
+Migrations live in `database/migrations/` (numbered `*.sql`, e.g. `0001_create_users.sql`).
+
+```bash
+syathir db init-system        # generates official PostgreSQL system tables migration
+syathir add migration create_orders
+syathir db migrate
+syathir db status
+syathir db rollback --steps 1
+syathir db fresh --seed
+```
+
+For **single-binary deployments**, embed migrations directly at compile time:
+
+```rust
+let migrator = Migrator::from_embedded([
+    ("0001_init.sql", include_str!("../database/migrations/0001_init.sql")),
+]);
+migrator.run(&db).await?;
+```
+
+### 6. Transactional SQL Seeders (`SqlSeeder`)
+
+Seeders live in `database/seeders/*.sql`. Syathir tracks applied seeders in `syathir_seeders`, wraps each run in a transaction, and acquires a PostgreSQL advisory lock so concurrent boots never collide.
+
+```bash
+syathir add seeder catalog_defaults
+syathir db seed               # runs pending seeders
+syathir db seed --force       # re-runs all seeders
+syathir db setup              # migrate + seed in one command
+```
+
+Embed seeders for single-binary deployments:
+
+```rust
+let seeder = SqlSeeder::from_embedded([
+    ("0001_catalog.sql", include_str!("../database/seeders/0001_catalog.sql")),
+]);
+seeder.run(&db).await?;
+```
+
+> **Note:** For RBAC roles/permissions, use the typed `syathir::auth::RbacSeeder` (0 raw SQL) and for admin accounts use `syathir auth create-admin` (Argon2id hashed, zero plaintext passwords in repo). See [AUTH_AND_RBAC.md](AUTH_AND_RBAC.md).
+
+### 7. ClickHouse OLAP (`features = ["clickhouse"]`)
+
+```rust
+use syathir::prelude::*;
+
+let ch = ClickHouseClient::new(ClickHouseConfig::from_env()?);
+let rows: Vec<DailySales> = ch.query("SELECT day, total FROM daily_sales").fetch_all().await?;
+```
+
+Generate ClickHouse CDC/table DDL via CLI: `syathir clickhouse --database analytics`.
+
+---
+
+## Bahasa Indonesia
+
+### 1. Database yang Didukung & Feature Flag
+
+Syathir ORM berjalan di atas **`sqlx 0.9`** tanpa kode `unsafe`:
+
+| Database | Cargo Feature | Default? | Contoh Connection URL |
+|---|---|---|---|
+| **PostgreSQL** | `postgres` | **Ya** | `postgres://user:pass@127.0.0.1:5432/mydb` |
+| **SQLite** | `sqlite` | Opt-in | `sqlite://storage/app.db?mode=rwc` atau `sqlite::memory:` |
+| **MySQL / MariaDB** | `mysql` | Opt-in | `mysql://user:pass@127.0.0.1:3306/mydb` |
+| **ClickHouse** (OLAP) | `clickhouse` | Opt-in | `CLICKHOUSE_URL=http://127.0.0.1:8123` |
+
+### 2. Connection Pool & Read Replica
+
+Otomatis dikonfigurasi oleh `syathir::boot()` dari `.env` atau `config/default.toml`:
+
+```env
+DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/myapp
+DATABASE_REPLICA_URL=postgres://postgres:postgres@10.0.0.2:5432/myapp
+DB_MAX_CONNECTIONS=20
+DB_MIN_CONNECTIONS=2
+DB_CONNECT_TIMEOUT=10
+DB_LOGGING=false
+DB_AUTO_ENSURE_TABLES=false   # otomatis false saat APP_ENV=production
+```
+
+Inject `Db` (primary) atau `ReplicatedDb` (`.read()` ke replica, `.write()` ke primary) di handler:
+
+```rust
+use syathir::prelude::*;
+
+pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Json<Vec<Order>>> {
+    let rows = Order::query().order_desc("id").all(db.read()).await?;
+    Ok(ok(rows))
+}
+```
+
+### 3. Model, Query Builder & Pagination
+
+```rust
+use syathir::prelude::*;
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, Record)]
+#[syathir(table = "products")]
+pub struct Product {
+    pub id: i64,
+    pub sku: String,
+    pub name: String,
+    pub price: f64,
+    pub active: bool,
+}
+
+// Query builder fluent
+let active = Product::query()
+    .where_eq("active", true)
+    .where_gte("price", 10_000.0)
+    .order_desc("id")
+    .paginate(1, 20, &db)
+    .await?;
+
+// Cursor / keyset pagination untuk tabel besar
+let page = Product::query().cursor_paginate(cursor, 50, &db).await?;
+```
+
+**Kemampuan ORM bawaan:**
+- **Eager loading** (anti N+1): `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, plus `QueryProfiler` & `NPlusOneAlert`.
+- **Soft delete**: `SoftDeletable`, `SoftDeleteQuery`.
+- **Global & tenant scope**: `GlobalScope`, `ScopedDb`, `ScopedTx`.
+- **Enkripsi kolom & blind index**: `encrypt_field`, `decrypt_field`, `blind_index`, `EncryptionKeyring`.
+- **Fitur native PostgreSQL**: `pg_copy_csv_in` (bulk COPY), `pg_notify`, `PgEventListener` (`LISTEN`/`NOTIFY`).
+
+### 4. Transaksi Database
+
+```rust
+let tx = db.begin().await?;
+// jalankan query terhadap &tx
+tx.commit().await?; // otomatis rollback jika drop sebelum commit
+```
+
+### 5. Migrasi SQL (File Disk & Embedded)
+
+File migrasi disimpan di `database/migrations/` (bernomor `*.sql`, misal `0001_create_users.sql`).
+
+```bash
+syathir db init-system        # generate migrasi resmi tabel sistem PostgreSQL
+syathir add migration create_orders
+syathir db migrate
+syathir db status
+syathir db rollback --steps 1
+syathir db fresh --seed
+```
+
+Untuk **deployment single-binary**, tanam migrasi langsung saat compile:
+
+```rust
+let migrator = Migrator::from_embedded([
+    ("0001_init.sql", include_str!("../database/migrations/0001_init.sql")),
+]);
+migrator.run(&db).await?;
+```
+
+### 6. SQL Seeder Transaksional (`SqlSeeder`)
+
+Seeder disimpan di `database/seeders/*.sql`. Syathir mencatat seeder yang sudah jalan di tabel `syathir_seeders`, membungkusnya dalam transaksi, dan memakai PostgreSQL advisory lock agar aman saat multi-instance boot bersamaan.
+
+```bash
+syathir add seeder catalog_defaults
+syathir db seed               # jalankan seeder yang belum pernah jalan
+syathir db seed --force       # jalankan ulang semua seeder
+syathir db setup              # migrate + seed dalam satu perintah
+```
+
+Tanam seeder untuk single-binary:
+
+```rust
+let seeder = SqlSeeder::from_embedded([
+    ("0001_catalog.sql", include_str!("../database/seeders/0001_catalog.sql")),
+]);
+seeder.run(&db).await?;
+```
+
+> **Catatan:** Untuk role & permission RBAC, gunakan `syathir::auth::RbacSeeder` (typed, tanpa raw SQL), dan untuk membuat akun admin gunakan `syathir auth create-admin` (hash Argon2id, tanpa password plaintext di repo). Lihat [AUTH_AND_RBAC.md](AUTH_AND_RBAC.md).
+
+### 7. ClickHouse OLAP (`features = ["clickhouse"]`)
+
+```rust
+use syathir::prelude::*;
+
+let ch = ClickHouseClient::new(ClickHouseConfig::from_env()?);
+let rows: Vec<DailySales> = ch.query("SELECT day, total FROM daily_sales").fetch_all().await?;
+```
+
+Generate DDL ClickHouse via CLI: `syathir clickhouse --database analytics`.
