@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use validator::Validate;
 
-use super::extractors::{field_errors, ValidationRejection};
+use super::{field_errors, ValidationRejection};
 
 #[async_trait]
 pub trait FormRequest: DeserializeOwned + Validate + Send + Sync {

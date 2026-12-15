@@ -1,4 +1,4 @@
-use super::{Validate, ValidationErrors};
+use super::{Validate, ValidationRejection};
 use axum::extract::{Form, FromRequest, FromRequestParts, Query, Request};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderValue, StatusCode};
@@ -209,28 +209,6 @@ where
     }
 }
 
-#[derive(Debug)]
-pub struct ValidationRejection {
-    pub message: String,
-    pub errors: Map<String, Value>,
-}
-
-impl ValidationRejection {
-    pub fn from_errors(errs: ValidationErrors) -> Self {
-        Self {
-            message: "The given data was invalid.".into(),
-            errors: field_errors(errs),
-        }
-    }
-
-    pub fn message_only(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            errors: Map::new(),
-        }
-    }
-}
-
 impl IntoResponse for ValidationRejection {
     fn into_response(self) -> Response {
         let mut invalid_params = Vec::new();
@@ -295,59 +273,6 @@ where
         let Validated(value) = Validated::<T>::from_request(req, state).await?;
         Ok(ValidatedJson(value))
     }
-}
-
-fn collect_validation_errors(
-    errs: &ValidationErrors,
-    prefix: &str,
-    out: &mut std::collections::HashMap<String, Vec<String>>,
-) {
-    for (field, kind) in errs.errors() {
-        let full_key = if prefix.is_empty() {
-            field.to_string()
-        } else {
-            format!("{prefix}.{field}")
-        };
-        match kind {
-            validator::ValidationErrorsKind::Field(field_errs) => {
-                let messages = out.entry(full_key).or_default();
-                for e in field_errs {
-                    messages.push(
-                        e.message
-                            .as_ref()
-                            .map(|m| m.to_string())
-                            .unwrap_or_else(|| e.code.to_string()),
-                    );
-                }
-            }
-            validator::ValidationErrorsKind::Struct(nested) => {
-                collect_validation_errors(nested, &full_key, out);
-            }
-            validator::ValidationErrorsKind::List(list_map) => {
-                let mut indices: Vec<_> = list_map.keys().copied().collect();
-                indices.sort_unstable();
-                for idx in indices {
-                    if let Some(nested) = list_map.get(&idx) {
-                        let indexed_prefix = format!("{full_key}.{idx}");
-                        collect_validation_errors(nested, &indexed_prefix, out);
-                    }
-                }
-            }
-        }
-    }
-}
-
-pub fn field_errors(errs: ValidationErrors) -> Map<String, Value> {
-    let mut raw = std::collections::HashMap::new();
-    collect_validation_errors(&errs, "", &mut raw);
-    let mut out = Map::new();
-    for (field, messages) in raw {
-        out.insert(
-            field,
-            Value::Array(messages.into_iter().map(Value::String).collect()),
-        );
-    }
-    out
 }
 
 #[cfg(test)]

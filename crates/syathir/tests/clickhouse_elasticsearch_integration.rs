@@ -43,8 +43,14 @@ async fn live_clickhouse_ddl_migrate_insert_and_query() {
         id: u64,
         tenant: String,
         amount: i64,
+        #[serde(default)]
+        created_at: u64,
     }
 
+    let now_ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let inserted = ch
         .insert_rows(
             "ci_events_test",
@@ -53,11 +59,13 @@ async fn live_clickhouse_ddl_migrate_insert_and_query() {
                     id: 1,
                     tenant: "acme".into(),
                     amount: 5000,
+                    created_at: now_ts,
                 },
                 EventRow {
                     id: 2,
                     tenant: "acme".into(),
                     amount: 7500,
+                    created_at: now_ts,
                 },
             ],
         )
