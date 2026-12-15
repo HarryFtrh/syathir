@@ -397,6 +397,7 @@ impl AppBootExt for App {
                     }
                     _ => syathir_services::cache::Cache::from_config(&config.cache)?,
                 };
+                #[cfg(feature = "redis-cache")]
                 let cache_for_probe = cache.clone();
                 app = app.with_cache(cache);
 

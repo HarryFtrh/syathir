@@ -445,3 +445,240 @@ async fn suite_c_health_readiness_probe_flips_503_on_dependency_failure() {
 
     srv.abort();
 }
+
+#[cfg(all(
+    unix,
+    feature = "orm",
+    feature = "postgres",
+    feature = "redis",
+    feature = "redis-cache",
+    feature = "http-client"
+))]
+#[tokio::test]
+async fn suite_c_real_container_stop_start_readiness_503_and_redis_recovery() {
+    let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
+        return;
+    };
+    let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
+        return;
+    };
+    let Ok(redis_container) = std::env::var("TEST_KIRI_REDIS_CONTAINER") else {
+        return;
+    };
+
+    use std::sync::Arc;
+    use std::time::Duration;
+    use syathir::cache::{CacheDriver, RedisDriver};
+    use syathir::http::{health::HealthCheckRegistry, App, HttpClient};
+    use syathir::orm::{ConnectionTrait, Db, Statement};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn kiri_post(path: &str) {
+        let mut s = tokio::net::UnixStream::connect("/run/kiri/docker.sock")
+            .await
+            .expect("connect Kiri unix socket");
+        let req = format!("POST {path} HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        let _ = s.read_to_end(&mut buf).await;
+    }
+
+    let db = Db::connect(&pg_url).await.expect("connect postgres");
+    let redis = Arc::new(
+        RedisDriver::connect(&redis_url)
+            .expect("connect RedisDriver")
+            .with_prefix("suite_c:hardkill"),
+    );
+    redis
+        .set("before_stop", "1", Duration::from_secs(60))
+        .await
+        .expect("initial redis write");
+
+    let registry = Arc::new(HealthCheckRegistry::new());
+    let db_probe = db.clone();
+    registry
+        .check_database("postgres", move || {
+            let db = db_probe.clone();
+            Box::pin(async move {
+                db.conn
+                    .query_one(Statement::from_string(
+                        db.conn.get_database_backend(),
+                        "SELECT 1",
+                    ))
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+        })
+        .await;
+
+    let redis_probe = redis.clone();
+    registry
+        .register("redis", move || {
+            let r = redis_probe.clone();
+            async move {
+                match tokio::time::timeout(Duration::from_secs(2), r.get("before_stop")).await {
+                    Ok(Ok(_)) => Ok(None),
+                    Ok(Err(e)) => Err(e.to_string()),
+                    Err(_) => Err("redis health probe timeout".into()),
+                }
+            }
+        })
+        .await;
+
+    let app = App::new().with_health_registry(registry).into_router();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = HttpClient::new().allow_private_ips(true);
+
+    // 1. Healthy container -> /health/ready returns 200 OK
+    let r1 = client.get(format!("{base}/health/ready")).send().await.unwrap();
+    assert_eq!(r1.status(), 200, "initial /health/ready must be 200");
+
+    // 2. REAL CONTAINER STOP via Kiri!
+    kiri_post(&format!("/containers/{redis_container}/stop?t=1")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // 3. /health/ready MUST flip to 503 Service Unavailable while /health/live stays 200
+    let r2 = client.get(format!("{base}/health/ready")).send().await.unwrap();
+    assert_eq!(
+        r2.status(),
+        503,
+        "stopped Redis container must make /health/ready return 503"
+    );
+    let r_live = client.get(format!("{base}/health/live")).send().await.unwrap();
+    assert_eq!(r_live.status(), 200);
+
+    // 4. REAL CONTAINER START via Kiri!
+    kiri_post(&format!("/containers/{redis_container}/start")).await;
+
+    // Wait for Redis container to accept connections again
+    let mut recovered = false;
+    for _ in 0..30 {
+        let r3 = client.get(format!("{base}/health/ready")).send().await.unwrap();
+        if r3.status() == 200 {
+            recovered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(recovered, "/health/ready must recover to 200 after Redis container restarts");
+
+    // 5. Same RedisDriver instance transparently recovers & serves live writes/reads!
+    redis
+        .set("after_restart", "survived-container-restart", Duration::from_secs(60))
+        .await
+        .expect("RedisDriver::set after real container restart");
+    assert_eq!(
+        redis.get("after_restart").await.unwrap().as_deref(),
+        Some("survived-container-restart")
+    );
+
+    srv.abort();
+}
+
+#[cfg(all(unix, feature = "orm", feature = "postgres", feature = "database-queue"))]
+#[tokio::test]
+async fn suite_c_real_os_sigkill_worker_crash_recovery() {
+    let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
+        return;
+    };
+
+    use std::io::Write;
+    use std::time::Duration;
+    use syathir::orm::{ConnectionTrait, Db, Statement};
+    use syathir::queue::DatabaseQueue;
+
+    // Child OS process mode: claim job from PostgreSQL 18 and hang until parent sends SIGKILL!
+    if std::env::var("SYATHIR_SIGKILL_CHILD").ok().as_deref() == Some("1") {
+        let q_table = std::env::var("SYATHIR_SIGKILL_TABLE").unwrap();
+        let db = Db::connect(&pg_url).await.expect("child connect pg");
+        let dq = DatabaseQueue::new(db.conn.clone())
+            .with_table(&q_table)
+            .with_queue("sigkill_q")
+            .with_visibility_timeout(Duration::from_secs(1));
+        let job = dq.pop_payload().await.unwrap().expect("child must pop job");
+        println!("CLAIMED:{}", job.id);
+        let _ = std::io::stdout().flush();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        return;
+    }
+
+    // Parent process: create queue on PostgreSQL 18, push job, spawn real OS child, kill -9 it!
+    let db = Db::connect(&pg_url).await.expect("connect postgres");
+    let backend = db.conn.get_database_backend();
+    let suffix = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+    let q_table = format!("suite_c_sigkill_{suffix}");
+    let dq = DatabaseQueue::new(db.conn.clone())
+        .with_table(&q_table)
+        .with_queue("sigkill_q")
+        .with_visibility_timeout(Duration::from_secs(1));
+    dq.ensure_table().await.expect("ensure sigkill table");
+
+    let job_id = dq
+        .push_payload("order.sigkill_test", r#"{"order":999}"#, 3)
+        .await
+        .expect("push sigkill job");
+
+    let exe = std::env::current_exe().expect("current test exe");
+    let mut child = tokio::process::Command::new(exe)
+        .arg("--exact")
+        .arg("suite_c_real_os_sigkill_worker_crash_recovery")
+        .arg("--nocapture")
+        .env("TEST_POSTGRES_URL", &pg_url)
+        .env("SYATHIR_SIGKILL_CHILD", "1")
+        .env("SYATHIR_SIGKILL_TABLE", &q_table)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn child worker OS process");
+
+    let stdout = child.stdout.take().unwrap();
+    let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(stdout));
+    let mut claimed = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(Some(line))) =
+            tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await
+        {
+            if line.contains(&format!("CLAIMED:{job_id}")) {
+                claimed = true;
+                break;
+            }
+        }
+    }
+    assert!(claimed, "child OS process must have claimed the job from PostgreSQL");
+
+    // REAL OS SIGKILL (`kill -9`) while child holds the job!
+    child.kill().await.expect("SIGKILL child worker process");
+    let status = child.wait().await.expect("reap killed child");
+    assert!(!status.success(), "killed child must exit non-zero via SIGKILL");
+
+    // Wait for 1s visibility timeout to expire, then reclaim and ack on survivor worker!
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let reclaimed = dq
+        .pop_payload()
+        .await
+        .expect("reclaim after SIGKILL")
+        .expect("abandoned job must be reclaimed after real OS SIGKILL");
+    assert_eq!(reclaimed.id, job_id);
+    dq.ack(&reclaimed.id).await.expect("survivor ack");
+
+    let _ = db
+        .conn
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {q_table}"),
+        ))
+        .await;
+}
