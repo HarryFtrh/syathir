@@ -266,6 +266,21 @@ impl Drop for RealtimeSession {
         for (_, handle) in self.subscriptions.drain() {
             handle.abort();
         }
+        if let Some(ref tracker) = self.presence {
+            for (channel, uid) in self.presence_members.drain() {
+                let diff = tracker.leave(&channel, &uid);
+                if !diff.is_empty() {
+                    let hub = self.hub.clone();
+                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                        rt.spawn(async move {
+                            let _ = hub
+                                .publish(&channel, "syathir:presence_diff", json!(diff))
+                                .await;
+                        });
+                    }
+                }
+            }
+        }
     }
 }
 

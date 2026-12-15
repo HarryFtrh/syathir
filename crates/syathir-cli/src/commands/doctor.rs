@@ -169,15 +169,10 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
         .await;
         match ping {
             Ok(Ok(_)) => {
-                let replica_note = if lookup_env(&dotenv, "DATABASE_REPLICA_URL").is_some() {
-                    " (+ replica configured)"
-                } else {
-                    ""
-                };
                 checks.push(DoctorCheck {
                     name: "database".into(),
                     status: CheckStatus::Ok,
-                    detail: format!("connected successfully{replica_note}"),
+                    detail: "connected successfully".into(),
                 });
             }
             Ok(Err(e)) => checks.push(DoctorCheck {
@@ -197,6 +192,32 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
             status: CheckStatus::Warn,
             detail: "DATABASE_URL not set (will default to local SQLite/memory)".into(),
         });
+    }
+
+    // 3b. Read replica connectivity (if configured)
+    if let Some(replica_url) = lookup_env(&dotenv, "DATABASE_REPLICA_URL") {
+        let ping = tokio::time::timeout(
+            Duration::from_secs(5),
+            syathir_orm::Db::connect(&replica_url),
+        )
+        .await;
+        match ping {
+            Ok(Ok(_)) => checks.push(DoctorCheck {
+                name: "database_replica".into(),
+                status: CheckStatus::Ok,
+                detail: "connected successfully".into(),
+            }),
+            Ok(Err(e)) => checks.push(DoctorCheck {
+                name: "database_replica".into(),
+                status: CheckStatus::Fail,
+                detail: format!("replica connection failed: {e}"),
+            }),
+            Err(_) => checks.push(DoctorCheck {
+                name: "database_replica".into(),
+                status: CheckStatus::Fail,
+                detail: "replica connection timed out after 5s".into(),
+            }),
+        }
     }
 
     // 4. Redis connectivity
@@ -326,9 +347,9 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
             };
             println!("  {badge} {:<18} {}", c.name, c.detail);
         }
-        if !report.ok {
-            anyhow::bail!("syathir doctor detected one or more failing checks");
-        }
+    }
+    if !report.ok {
+        anyhow::bail!("syathir doctor detected one or more failing checks");
     }
     Ok(())
 }

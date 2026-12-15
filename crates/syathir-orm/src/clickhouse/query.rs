@@ -222,6 +222,11 @@ impl<'a> ClickHouseQuery<'a> {
     }
 
     pub async fn count(self) -> syathir_core::Result<u64> {
+        if self.invalid {
+            return Err(syathir_core::SyathirError::Validation(
+                "Invalid ClickHouse identifier in query".into(),
+            ));
+        }
         let mut q = self;
         q.select_cols = vec!["count() AS cnt".to_string()];
         q.order_by.clear();

@@ -420,7 +420,12 @@ impl RouteGroup {
         D: axum::handler::Handler<DT, ()>,
         DT: 'static,
     {
-        self.group(prefix, |g| {
+        self.group(prefix, |mut g| {
+            g.record_entry("get", "/");
+            g.record_entry("post", "/");
+            g.record_entry("get", "/{id}");
+            g.record_entry("put", "/{id}");
+            g.record_entry("delete", "/{id}");
             g.route("/", get(index).post(store))
                 .route("/{id}", get(show).put(update).delete(destroy))
         })

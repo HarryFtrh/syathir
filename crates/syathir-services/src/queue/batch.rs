@@ -1,10 +1,116 @@
 use async_trait::async_trait;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use syathir_core::Result;
 use uuid::Uuid;
 
 use crate::queue::traits::{Job, Queue};
+
+type BatchCallback = Arc<
+    dyn Fn(BatchHandle) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
+>;
+
+#[derive(Clone)]
+pub struct BatchHandle {
+    id: String,
+    name: String,
+    total_jobs: usize,
+    pending_jobs: Arc<AtomicUsize>,
+    failed_jobs: Arc<AtomicUsize>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl BatchHandle {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn total(&self) -> usize {
+        self.total_jobs
+    }
+
+    pub fn pending(&self) -> usize {
+        self.pending_jobs.load(Ordering::SeqCst)
+    }
+
+    pub fn failed(&self) -> usize {
+        self.failed_jobs.load(Ordering::SeqCst)
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.pending() == 0
+    }
+
+    pub fn has_failures(&self) -> bool {
+        self.failed() > 0
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn progress(&self) -> f64 {
+        if self.total_jobs == 0 {
+            return 100.0;
+        }
+        let completed = self.total_jobs.saturating_sub(self.pending());
+        (completed as f64 / self.total_jobs as f64) * 100.0
+    }
+}
+
+struct TrackedBatchJob {
+    inner: Box<dyn Job>,
+    handle: BatchHandle,
+    on_then: Option<BatchCallback>,
+    on_catch: Option<BatchCallback>,
+    on_finally: Option<BatchCallback>,
+}
+
+#[async_trait]
+impl Job for TrackedBatchJob {
+    async fn handle(&self) -> Result<()> {
+        let res = if self.handle.is_cancelled() {
+            Ok(())
+        } else {
+            self.inner.handle().await
+        };
+        if res.is_err() {
+            self.handle.failed_jobs.fetch_add(1, Ordering::SeqCst);
+        }
+        let prev = self.handle.pending_jobs.fetch_sub(1, Ordering::SeqCst);
+        if prev == 1 {
+            if self.handle.has_failures() {
+                if let Some(ref cb) = self.on_catch {
+                    cb(self.handle.clone()).await;
+                }
+            } else if let Some(ref cb) = self.on_then {
+                cb(self.handle.clone()).await;
+            }
+            if let Some(ref cb) = self.on_finally {
+                cb(self.handle.clone()).await;
+            }
+        }
+        res
+    }
+
+    fn job_name(&self) -> &str {
+        self.inner.job_name()
+    }
+
+    fn job_id(&self) -> Option<&str> {
+        self.inner.job_id()
+    }
+}
 
 pub struct JobBatch {
     id: String,
@@ -12,7 +118,11 @@ pub struct JobBatch {
     total_jobs: usize,
     pending_jobs: Arc<AtomicUsize>,
     failed_jobs: Arc<AtomicUsize>,
+    cancelled: Arc<AtomicBool>,
     jobs: Vec<Box<dyn Job>>,
+    on_then: Option<BatchCallback>,
+    on_catch: Option<BatchCallback>,
+    on_finally: Option<BatchCallback>,
 }
 
 impl JobBatch {
@@ -25,8 +135,50 @@ impl JobBatch {
             total_jobs: total,
             pending_jobs: Arc::new(AtomicUsize::new(total)),
             failed_jobs: Arc::new(AtomicUsize::new(0)),
+            cancelled: Arc::new(AtomicBool::new(false)),
             jobs,
+            on_then: None,
+            on_catch: None,
+            on_finally: None,
         }
+    }
+
+    pub fn handle(&self) -> BatchHandle {
+        BatchHandle {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            total_jobs: self.total_jobs,
+            pending_jobs: self.pending_jobs.clone(),
+            failed_jobs: self.failed_jobs.clone(),
+            cancelled: self.cancelled.clone(),
+        }
+    }
+
+    pub fn then<F, Fut>(mut self, cb: F) -> Self
+    where
+        F: Fn(BatchHandle) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_then = Some(Arc::new(move |h| Box::pin(cb(h))));
+        self
+    }
+
+    pub fn catch<F, Fut>(mut self, cb: F) -> Self
+    where
+        F: Fn(BatchHandle) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_catch = Some(Arc::new(move |h| Box::pin(cb(h))));
+        self
+    }
+
+    pub fn finally<F, Fut>(mut self, cb: F) -> Self
+    where
+        F: Fn(BatchHandle) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_finally = Some(Arc::new(move |h| Box::pin(cb(h))));
+        self
     }
 
     pub fn id(&self) -> &str {
@@ -78,12 +230,33 @@ impl JobBatch {
         });
     }
 
-    pub async fn dispatch(self, queue: &dyn Queue) -> Result<String> {
-        let batch_id = self.id.clone();
-        for job in self.jobs {
-            queue.push(job).await?;
+    pub async fn dispatch_with_handle(self, queue: &dyn Queue) -> Result<BatchHandle> {
+        let handle = self.handle();
+        if self.jobs.is_empty() {
+            if let Some(ref cb) = self.on_then {
+                cb(handle.clone()).await;
+            }
+            if let Some(ref cb) = self.on_finally {
+                cb(handle.clone()).await;
+            }
+            return Ok(handle);
         }
-        Ok(batch_id)
+        for job in self.jobs {
+            let tracked = TrackedBatchJob {
+                inner: job,
+                handle: handle.clone(),
+                on_then: self.on_then.clone(),
+                on_catch: self.on_catch.clone(),
+                on_finally: self.on_finally.clone(),
+            };
+            queue.push(Box::new(tracked)).await?;
+        }
+        Ok(handle)
+    }
+
+    pub async fn dispatch(self, queue: &dyn Queue) -> Result<String> {
+        let handle = self.dispatch_with_handle(queue).await?;
+        Ok(handle.id().to_string())
     }
 }
 
@@ -238,13 +411,35 @@ mod tests {
     #[tokio::test]
     async fn test_batch_dispatch_to_queue() {
         let q = MemoryQueue::new();
+        let then_called = Arc::new(AtomicBool::new(false));
+        let finally_called = Arc::new(AtomicBool::new(false));
+        let t_flag = then_called.clone();
+        let f_flag = finally_called.clone();
+
         let jobs: Vec<Box<dyn Job>> = vec![
             Box::new(TestJob { _val: 1 }),
             Box::new(TestJob { _val: 2 }),
         ];
-        let batch = JobBatch::new("BatchTest", jobs);
-        let id = batch.dispatch(&q).await.unwrap();
-        assert!(!id.is_empty());
+        let batch = JobBatch::new("BatchTest", jobs)
+            .then(move |_| {
+                let t = t_flag.clone();
+                async move { t.store(true, Ordering::SeqCst); }
+            })
+            .finally(move |_| {
+                let f = f_flag.clone();
+                async move { f.store(true, Ordering::SeqCst); }
+            });
+        let handle = batch.dispatch_with_handle(&q).await.unwrap();
+        assert!(!handle.id().is_empty());
         assert_eq!(q.len().await, 2);
+        assert_eq!(handle.progress(), 0.0);
+
+        while let Some(job) = q.pop().await.unwrap() {
+            job.handle().await.unwrap();
+        }
+        assert!(handle.is_finished());
+        assert_eq!(handle.progress(), 100.0);
+        assert!(then_called.load(Ordering::SeqCst));
+        assert!(finally_called.load(Ordering::SeqCst));
     }
 }

@@ -196,10 +196,17 @@ impl Driver for S3Driver {
         mut reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     ) -> Result<()> {
         let clean = validate_relative_path(path)?;
-        self.bucket
+        let status = self
+            .bucket
             .put_object_stream(&mut reader, clean)
             .await
             .map_err(|e| SyathirError::Internal(format!("S3 put_stream error on '{clean}': {e}")))?;
+        if !(200..300).contains(&status.status_code()) {
+            return Err(SyathirError::Internal(format!(
+                "S3 put_stream unexpected HTTP {} on '{clean}'",
+                status.status_code()
+            )));
+        }
         Ok(())
     }
 

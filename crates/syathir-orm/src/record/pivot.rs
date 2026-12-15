@@ -298,7 +298,7 @@ impl Pivot {
         Ok(SyncReport { attached, detached })
     }
 
-    /// Toggle each ID in `ids`: detach if currently attached, attach if not.
+    /// Transactionally toggle each ID in `ids`: detach if currently attached, attach if not.
     pub async fn toggle<O, R>(
         &self,
         conn: &DatabaseConnection,
@@ -309,26 +309,75 @@ impl Pivot {
         O: IntoParam + Clone,
         R: IntoParam + FromRowValue + Eq + Hash + Clone,
     {
-        let current: HashSet<R> = self
-            .related_ids::<O, R>(conn, owner_id.clone())
-            .await?
-            .into_iter()
-            .collect();
-        let mut to_attach = Vec::new();
-        let mut to_detach = Vec::new();
+        if ids.is_empty() {
+            return Ok(SyncReport::default());
+        }
+        let (table, owner_col, related_col) = self.validated_idents()?;
+        let backend = conn.get_database_backend();
+        let txn = conn
+            .begin()
+            .await
+            .map_err(|e| SyathirError::Database(format!("Pivot toggle tx begin failed: {e}")))?;
+
+        let p1 = Self::placeholder(backend, 1);
+        let p2 = Self::placeholder(backend, 2);
+        let sel_sql = format!("SELECT {related_col} FROM {table} WHERE {owner_col} = {p1}");
+        let rows = txn
+            .query_all(Statement::from_sql_and_values(
+                backend,
+                &sel_sql,
+                [owner_id.clone().into_param()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Pivot toggle read failed: {e}")))?;
+
+        let mut current = HashSet::with_capacity(rows.len());
+        for row in &rows {
+            current.insert(R::from_row_col(row, related_col)?);
+        }
+
+        let del_sql = format!("DELETE FROM {table} WHERE {owner_col} = {p1} AND {related_col} = {p2}");
+        let ins_sql = match backend {
+            DatabaseBackend::Postgres | DatabaseBackend::Sqlite => format!(
+                "INSERT INTO {table} ({owner_col}, {related_col}) VALUES ({p1}, {p2}) ON CONFLICT DO NOTHING"
+            ),
+            DatabaseBackend::MySql => format!(
+                "INSERT IGNORE INTO {table} ({owner_col}, {related_col}) VALUES ({p1}, {p2})"
+            ),
+        };
+
+        let mut detached = 0usize;
+        let mut attached = 0usize;
         let mut seen = HashSet::new();
         for id in ids {
             if !seen.insert(id.clone()) {
                 continue;
             }
             if current.contains(id) {
-                to_detach.push(id.clone());
+                let res = txn
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        &del_sql,
+                        [owner_id.clone().into_param(), id.clone().into_param()],
+                    ))
+                    .await
+                    .map_err(|e| SyathirError::Database(format!("Pivot toggle detach failed: {e}")))?;
+                detached += res.rows_affected() as usize;
             } else {
-                to_attach.push(id.clone());
+                let res = txn
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        &ins_sql,
+                        [owner_id.clone().into_param(), id.clone().into_param()],
+                    ))
+                    .await
+                    .map_err(|e| SyathirError::Database(format!("Pivot toggle attach failed: {e}")))?;
+                attached += res.rows_affected() as usize;
             }
         }
-        let detached = self.detach(conn, owner_id.clone(), &to_detach).await?;
-        let attached = self.attach(conn, owner_id, &to_attach).await?;
+        txn.commit()
+            .await
+            .map_err(|e| SyathirError::Database(format!("Pivot toggle commit failed: {e}")))?;
         Ok(SyncReport { attached, detached })
     }
 }

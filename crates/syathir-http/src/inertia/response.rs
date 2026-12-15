@@ -288,6 +288,7 @@ impl IntoResponse for InertiaResponse {
             } else {
                 self.root_template.clone()
             };
+            html_content = html_content.replace("@inertiaHead", "");
             html_content = if html_content.contains("@inertia") {
                 html_content.replace("@inertia", &app_element)
             } else {

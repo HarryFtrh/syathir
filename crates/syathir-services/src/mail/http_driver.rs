@@ -41,6 +41,7 @@ pub struct HttpMailer {
     default_from: String,
     endpoint_override: Option<String>,
     client: reqwest::Client,
+    max_retries: usize,
 }
 
 impl HttpMailer {
@@ -72,7 +73,13 @@ impl HttpMailer {
             default_from: from,
             endpoint_override: None,
             client,
+            max_retries: 3,
         })
+    }
+
+    pub fn with_max_retries(mut self, max_retries: usize) -> Self {
+        self.max_retries = max_retries.max(1);
+        self
     }
 
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
@@ -262,69 +269,119 @@ impl Mailer for HttpMailer {
             ));
         }
         let url = self.endpoint();
-        let req = match &self.provider {
-            HttpMailProvider::Resend | HttpMailProvider::Custom { .. } => self
-                .client
-                .post(&url)
-                .bearer_auth(&self.api_key)
-                .json(&self.build_payload(&msg)),
-            HttpMailProvider::Postmark => self
-                .client
-                .post(&url)
-                .header("X-Postmark-Server-Token", &self.api_key)
-                .header("Accept", "application/json")
-                .json(&self.build_payload(&msg)),
-            HttpMailProvider::Mailgun { .. } => {
-                if !msg.attachments.is_empty() {
-                    return Err(SyathirError::Validation(
-                        "Mailgun form-urlencoded HttpMailer does not support file attachments; use Resend, Postmark, or SMTP".into(),
-                    ));
-                }
-                let from = msg
-                    .from
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&self.default_from);
-                let mut form: Vec<(&str, String)> = vec![
-                    ("from", from.to_string()),
-                    ("to", msg.to.join(", ")),
-                    ("subject", msg.subject.clone()),
-                ];
-                if msg.html {
-                    form.push(("html", msg.body.clone()));
-                } else {
-                    form.push(("text", msg.body.clone()));
-                }
-                if !msg.cc.is_empty() {
-                    form.push(("cc", msg.cc.join(", ")));
-                }
-                if !msg.bcc.is_empty() {
-                    form.push(("bcc", msg.bcc.join(", ")));
-                }
-                if let Some(ref rt) = msg.reply_to {
-                    form.push(("h:Reply-To", rt.clone()));
-                }
-                self.client
+        let idempotency_key = uuid::Uuid::new_v4().to_string();
+        let max_attempts = self.max_retries.max(1);
+        let mut last_err = String::new();
+
+        for attempt in 1..=max_attempts {
+            let req = match &self.provider {
+                HttpMailProvider::Resend => self
+                    .client
                     .post(&url)
-                    .basic_auth("api", Some(&self.api_key))
-                    .form(&form)
+                    .bearer_auth(&self.api_key)
+                    .header("Idempotency-Key", &idempotency_key)
+                    .json(&self.build_payload(&msg)),
+                HttpMailProvider::Custom { .. } => self
+                    .client
+                    .post(&url)
+                    .bearer_auth(&self.api_key)
+                    .json(&self.build_payload(&msg)),
+                HttpMailProvider::Postmark => self
+                    .client
+                    .post(&url)
+                    .header("X-Postmark-Server-Token", &self.api_key)
+                    .header("Accept", "application/json")
+                    .json(&self.build_payload(&msg)),
+                HttpMailProvider::Mailgun { .. } => {
+                    let from = msg
+                        .from
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&self.default_from);
+                    let mut fields: Vec<(&str, String)> = vec![
+                        ("from", from.to_string()),
+                        ("to", msg.to.join(", ")),
+                        ("subject", msg.subject.clone()),
+                    ];
+                    if msg.html {
+                        fields.push(("html", msg.body.clone()));
+                    } else {
+                        fields.push(("text", msg.body.clone()));
+                    }
+                    if !msg.cc.is_empty() {
+                        fields.push(("cc", msg.cc.join(", ")));
+                    }
+                    if !msg.bcc.is_empty() {
+                        fields.push(("bcc", msg.bcc.join(", ")));
+                    }
+                    if let Some(ref rt) = msg.reply_to {
+                        fields.push(("h:Reply-To", rt.clone()));
+                    }
+                    if msg.attachments.is_empty() {
+                        self.client
+                            .post(&url)
+                            .basic_auth("api", Some(&self.api_key))
+                            .form(&fields)
+                    } else {
+                        let boundary = format!("----SyathirMailgun{}", uuid::Uuid::new_v4().simple());
+                        let mut body = Vec::new();
+                        for (k, v) in &fields {
+                            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+                            body.extend_from_slice(
+                                format!("Content-Disposition: form-data; name=\"{k}\"\r\n\r\n").as_bytes(),
+                            );
+                            body.extend_from_slice(v.as_bytes());
+                            body.extend_from_slice(b"\r\n");
+                        }
+                        for att in &msg.attachments {
+                            let safe_name = att.filename.replace(['"', '\r', '\n'], "_");
+                            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+                            body.extend_from_slice(
+                                format!(
+                                    "Content-Disposition: form-data; name=\"attachment\"; filename=\"{safe_name}\"\r\nContent-Type: {}\r\n\r\n",
+                                    att.content_type
+                                )
+                                .as_bytes(),
+                            );
+                            body.extend_from_slice(&att.data);
+                            body.extend_from_slice(b"\r\n");
+                        }
+                        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+                        self.client
+                            .post(&url)
+                            .basic_auth("api", Some(&self.api_key))
+                            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+                            .body(body)
+                    }
+                }
+            };
+
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        return Ok(());
+                    }
+                    let err_body = resp.text().await.unwrap_or_default();
+                    let retryable = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504);
+                    last_err = format!("HttpMailer provider returned HTTP {status}: {err_body}");
+                    if !retryable || attempt >= max_attempts {
+                        return Err(SyathirError::Internal(last_err));
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("HttpMailer request failed: {e}");
+                    if attempt >= max_attempts {
+                        return Err(SyathirError::Internal(last_err));
+                    }
+                }
             }
-        };
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("HttpMailer request failed: {e}")))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let err_body = resp.text().await.unwrap_or_default();
-            return Err(SyathirError::Internal(format!(
-                "HttpMailer provider returned HTTP {status}: {err_body}"
-            )));
+            let backoff_ms = 150u64.saturating_mul(1u64 << (attempt - 1).min(5));
+            tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
         }
 
-        Ok(())
+        Err(SyathirError::Internal(last_err))
     }
 }
 

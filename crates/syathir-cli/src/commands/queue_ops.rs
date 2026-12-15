@@ -133,7 +133,7 @@ pub(crate) async fn queue_failed_cmd(path: PathBuf, queue: String, limit: u64) -
     println!("{:-<100}", "");
     for f in failed {
         let err_preview = if f.error.len() > 36 {
-            format!("{}...", &f.error[..33])
+            format!("{}...", f.error.chars().take(33).collect::<String>())
         } else {
             f.error.clone()
         };
@@ -313,7 +313,7 @@ pub(crate) async fn schedule_cmd(action: ScheduleCmd, path: &Path) -> Result<()>
             println!("{:-<96}", "");
             for d in failed {
                 let err_preview = if d.last_error.len() > 34 {
-                    format!("{}...", &d.last_error[..31])
+                    format!("{}...", d.last_error.chars().take(31).collect::<String>())
                 } else {
                     d.last_error
                 };

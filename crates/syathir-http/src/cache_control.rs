@@ -206,6 +206,10 @@ pub async fn swr_cache_control_middleware(
     fresh_seconds: u32,
     stale_seconds: u32,
 ) -> Response {
+    let is_cacheable_method = matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    );
     let has_auth = req.headers().contains_key(axum::http::header::AUTHORIZATION)
         || req.headers().contains_key(axum::http::header::COOKIE);
     let state_app_name = req
@@ -213,6 +217,9 @@ pub async fn swr_cache_control_middleware(
         .get::<std::sync::Arc<syathir_core::AppState>>()
         .map(|s| s.app_config.server.name.clone());
     let mut resp = next.run(req).await;
+    if !is_cacheable_method || !resp.status().is_success() {
+        return resp;
+    }
     if has_auth || resp.headers().contains_key(axum::http::header::SET_COOKIE) {
         resp.headers_mut().insert(
             CACHE_CONTROL,
@@ -241,7 +248,7 @@ pub async fn swr_cache_control_middleware(
         })
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "app".to_string());
-    let cache_status_val = format!("{app_token}; fwd=uri-miss; stored; ttl={fresh_seconds}");
+    let cache_status_val = format!("{app_token}; fwd=uri-miss; ttl={fresh_seconds}");
     if let Ok(cs_val) = HeaderValue::from_str(&cache_status_val) {
         resp.headers_mut().insert(
             axum::http::header::HeaderName::from_static("cache-status"),

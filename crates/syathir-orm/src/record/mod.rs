@@ -68,6 +68,27 @@ impl FromRowValue for uuid::Uuid {
     }
 }
 
+impl FromRowValue for crate::Decimal {
+    fn from_row_col(row: &Row, col: &str) -> Result<Self> {
+        if let Ok(s) = row.try_get::<String>("", col) {
+            return s.trim().parse::<crate::Decimal>().map_err(|e| {
+                SyathirError::Database(format!("Failed to parse Decimal column `{col}` (`{s}`): {e}"))
+            });
+        }
+        if let Ok(i) = row.try_get::<i64>("", col) {
+            return Ok(crate::Decimal::from(i));
+        }
+        if let Ok(f) = row.try_get::<f64>("", col) {
+            return format!("{f}").parse::<crate::Decimal>().map_err(|e| {
+                SyathirError::Database(format!("Failed to parse Decimal column `{col}`: {e}"))
+            });
+        }
+        Err(SyathirError::Database(format!(
+            "Failed to decode Decimal column `{col}`"
+        )))
+    }
+}
+
 impl<T: FromRowValue> FromRowValue for Option<T> {
     fn from_row_col(row: &Row, col: &str) -> Result<Self> {
         if row.is_null(col) {

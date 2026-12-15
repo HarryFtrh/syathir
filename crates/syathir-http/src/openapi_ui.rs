@@ -350,7 +350,10 @@ impl OpenApiBuilder {
                 .summary
                 .clone()
                 .unwrap_or_else(|| format!("{} {}", entry.method.to_ascii_uppercase(), entry.path));
-            let mut op = OpenApiOperation::new(summary).bearer_secured();
+            let mut op = OpenApiOperation::new(summary);
+            if !group.is_route_public(&entry.method, &entry.path) {
+                op = op.bearer_secured();
+            }
             for tag in &entry.tags {
                 op = op.tag(tag.clone());
             }

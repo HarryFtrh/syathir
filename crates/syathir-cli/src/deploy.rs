@@ -273,6 +273,17 @@ pub fn run_deploy(
         bail!("Release binary not found at {}", local_bin.display());
     }
 
+    let mkdir_status = Command::new("ssh")
+        .arg("-p")
+        .arg(cfg.port.to_string())
+        .arg(format!("{}@{}", cfg.user, cfg.host))
+        .arg(format!("mkdir -p '{}'", cfg.remote_dir.replace('\'', "'\\''")))
+        .status()
+        .context("Failed to invoke `ssh` to create remote_dir")?;
+    if !mkdir_status.success() {
+        bail!("Remote mkdir -p '{}' failed", cfg.remote_dir);
+    }
+
     println!("→ Uploading {} to {}...", local_bin.display(), remote_new);
     let scp_status = Command::new("scp")
         .arg("-P")

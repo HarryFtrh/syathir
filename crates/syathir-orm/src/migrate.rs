@@ -490,14 +490,9 @@ async fn exec_migration_up(db: &Db, table: &str, name: &str, up_sql: &str, batch
 }
 
 async fn exec_migration_down(db: &Db, table: &str, name: &str, down_sql: &str) -> Result<()> {
-    let txn = db.conn.begin().await.map_err(db_err)?;
     let script = down_sql.trim();
-    if !script.is_empty() {
-        txn.execute_unprepared(script).await.map_err(db_err)?;
-    }
-
-    let backend = txn.get_database_backend();
-    let stmt = match backend {
+    let backend = db.conn.get_database_backend();
+    let delete_stmt = match backend {
         DatabaseBackend::Postgres => Statement::from_sql_and_values(
             backend,
             format!("DELETE FROM {table} WHERE migration = $1"),
@@ -509,7 +504,20 @@ async fn exec_migration_down(db: &Db, table: &str, name: &str, down_sql: &str) -
             [name.into()],
         ),
     };
-    txn.execute(stmt).await.map_err(db_err)?;
+
+    if has_no_transaction_directive(script) {
+        if !script.is_empty() {
+            db.conn.execute_unprepared(script).await.map_err(db_err)?;
+        }
+        db.conn.execute(delete_stmt).await.map_err(db_err)?;
+        return Ok(());
+    }
+
+    let txn = db.conn.begin().await.map_err(db_err)?;
+    if !script.is_empty() {
+        txn.execute_unprepared(script).await.map_err(db_err)?;
+    }
+    txn.execute(delete_stmt).await.map_err(db_err)?;
     txn.commit().await.map_err(db_err)?;
     Ok(())
 }
