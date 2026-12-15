@@ -145,8 +145,28 @@ pub fn run_lsp_server() -> Result<()> {
                             send_response(&mut writer, &response)?;
                         }
                     }
-                    _ => {
-
+                    "textDocument/didClose" => {
+                        if let Some(uri) = req
+                            .get("params")
+                            .and_then(|p| p.get("textDocument"))
+                            .and_then(|td| td.get("uri"))
+                            .and_then(|u| u.as_str())
+                        {
+                            open_docs.remove(uri);
+                        }
+                    }
+                    other => {
+                        if let Some(id) = id {
+                            let response = json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {
+                                    "code": -32601,
+                                    "message": format!("Method not found: {other}"),
+                                }
+                            });
+                            send_response(&mut writer, &response)?;
+                        }
                     }
                 }
             }

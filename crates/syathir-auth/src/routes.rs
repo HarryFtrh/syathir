@@ -1639,6 +1639,13 @@ pub async fn passkey_register_start(
     passkey_store: Option<Extension<Arc<dyn crate::passkey::PasskeyStore>>>,
     Json(body): Json<PasskeyRegisterStartRequest>,
 ) -> Response {
+    let Some(Extension(store)) = passkey_store else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "PasskeyStore extension is not configured" })),
+        )
+            .into_response();
+    };
     let rp_id = match validate_passkey_rp_id(&body.rp_id) {
         Ok(id) => id,
         Err(msg) => {
@@ -1652,17 +1659,15 @@ pub async fn passkey_register_start(
         user.email,
     ) {
         Ok(challenge) => {
-            if let Some(Extension(store)) = passkey_store {
-                if let Err(e) = store
-                    .store_challenge(&challenge.challenge, &rp_id, passkey_challenge_ttl_secs())
-                    .await
-                {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({ "error": e.to_string() })),
-                    )
-                        .into_response();
-                }
+            if let Err(e) = store
+                .store_challenge(&challenge.challenge, &rp_id, passkey_challenge_ttl_secs())
+                .await
+            {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e.to_string() })),
+                )
+                    .into_response();
             }
             (StatusCode::OK, Json(challenge)).into_response()
         }
@@ -1788,6 +1793,13 @@ pub async fn passkey_login_start(
     passkey_store: Option<Extension<Arc<dyn crate::passkey::PasskeyStore>>>,
     Json(body): Json<PasskeyLoginStartRequest>,
 ) -> Response {
+    let Some(Extension(store)) = passkey_store else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "PasskeyStore extension is not configured" })),
+        )
+            .into_response();
+    };
     let rp_id = match validate_passkey_rp_id(&body.rp_id) {
         Ok(id) => id,
         Err(msg) => {
@@ -1799,17 +1811,15 @@ pub async fn passkey_login_start(
         &body.allowed_credential_ids,
     ) {
         Ok(challenge) => {
-            if let Some(Extension(store)) = passkey_store {
-                if let Err(e) = store
-                    .store_challenge(&challenge.challenge, &rp_id, passkey_challenge_ttl_secs())
-                    .await
-                {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({ "error": e.to_string() })),
-                    )
-                        .into_response();
-                }
+            if let Err(e) = store
+                .store_challenge(&challenge.challenge, &rp_id, passkey_challenge_ttl_secs())
+                .await
+            {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e.to_string() })),
+                )
+                    .into_response();
             }
             (StatusCode::OK, Json(challenge)).into_response()
         }

@@ -7,6 +7,7 @@ pub struct ClickHouseMigration {
     pub version: String,
     pub name: String,
     pub sql: String,
+    pub down_sql: Option<String>,
 }
 
 impl ClickHouseMigration {
@@ -19,7 +20,13 @@ impl ClickHouseMigration {
             version: version.into(),
             name: name.into(),
             sql: sql.into(),
+            down_sql: None,
         }
+    }
+
+    pub fn with_down(mut self, down_sql: impl Into<String>) -> Self {
+        self.down_sql = Some(down_sql.into());
+        self
     }
 }
 
@@ -106,5 +113,42 @@ impl ClickHouseMigrator {
             ran.push(m.version.clone());
         }
         Ok(ran)
+    }
+
+    /// Roll back the last `steps` applied ClickHouse migrations that define `down_sql`.
+    pub async fn down(
+        &self,
+        client: &ClickHouseClient,
+        steps: usize,
+    ) -> syathir_core::Result<Vec<String>> {
+        if steps == 0 {
+            return Ok(Vec::new());
+        }
+        let table = self.validated_table()?;
+        let applied = self.applied_versions(client).await?;
+        let mut rolled_back = Vec::new();
+        for version in applied.into_iter().rev() {
+            if rolled_back.len() >= steps {
+                break;
+            }
+            let Some(m) = self.migrations.iter().find(|m| m.version == version) else {
+                continue;
+            };
+            let Some(ref down_sql) = m.down_sql else {
+                return Err(syathir_core::SyathirError::Config(format!(
+                    "ClickHouse migration '{}' ({}) has no down_sql configured",
+                    m.version, m.name
+                )));
+            };
+            client.execute(down_sql, &[]).await?;
+            client
+                .execute(
+                    &format!("ALTER TABLE {table} DELETE WHERE version = {{version:String}} SETTINGS mutations_sync = 1"),
+                    &[("version", m.version.as_str())],
+                )
+                .await?;
+            rolled_back.push(m.version.clone());
+        }
+        Ok(rolled_back)
     }
 }

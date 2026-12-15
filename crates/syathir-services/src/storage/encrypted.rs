@@ -159,8 +159,10 @@ impl<D: Driver> Driver for EncryptedDisk<D> {
         })
     }
 
-    fn url(&self, path: &str) -> Result<String> {
-        self.inner.url(path)
+    fn url(&self, _path: &str) -> Result<String> {
+        Err(SyathirError::Config(
+            "Direct url() is disabled on EncryptedDisk because it would serve raw ciphertext; stream via Storage::get() instead".into(),
+        ))
     }
 
     async fn temporary_url(&self, _path: &str, _expires_in: std::time::Duration) -> Result<String> {

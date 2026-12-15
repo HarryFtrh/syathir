@@ -525,6 +525,15 @@ impl Worker {
                 }
                 Err(err) => {
                     tracing::warn!(?worker_id, error = %err, "Worker encountered error, backing off");
+                    let count = jobs_processed.fetch_add(1, Ordering::SeqCst) + 1;
+                    if let Some(limit) = max_jobs {
+                        if count >= limit {
+                            tracing::info!(?worker_id, jobs = count, limit, "Worker reached max_jobs limit after error. Exiting...");
+                            shutdown.store(true, Ordering::Release);
+                            shutdown_notify.notify_waiters();
+                            break;
+                        }
+                    }
                     tokio::select! {
                         _ = tokio::time::sleep(self.sleep_interval) => {}
                         _ = shutdown_notify.notified() => break,

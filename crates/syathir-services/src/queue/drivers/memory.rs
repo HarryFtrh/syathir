@@ -315,6 +315,18 @@ impl Queue for MemoryQueue {
         let now = current_timestamp_ms();
         let mut envelopes = Vec::with_capacity(jobs.len());
         for job in jobs {
+            if let Some(uid) = job.unique_id() {
+                let mut locks = self.unique_locks.lock().await;
+                locks.retain(|_, exp| *exp > now);
+                if let Some(exp) = locks.get(&uid) {
+                    if now < *exp {
+                        tracing::info!(unique_id = %uid, "Batch job deduplicated: unique lock is active");
+                        continue;
+                    }
+                }
+                let ttl_ms = job.unique_for_secs().max(1).saturating_mul(1000);
+                locks.insert(uid, now + ttl_ms);
+            }
             let job_id = format!("job-{}", JOB_COUNTER.fetch_add(1, Ordering::SeqCst));
             let job_name = job.job_name().to_string();
             let queue_name = job.queue_name().to_string();

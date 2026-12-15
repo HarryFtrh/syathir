@@ -319,6 +319,18 @@ impl TryGetable for f64 {
     }
 }
 
+impl TryGetable for uuid::Uuid {
+    fn try_get_by_name(row: &QueryResult, col: &str) -> std::result::Result<Self, DbErr> {
+        let s = String::try_get_by_name(row, col)?;
+        uuid::Uuid::parse_str(s.trim()).map_err(|e| DbErr::custom(format!("Invalid UUID '{s}': {e}")))
+    }
+
+    fn try_get_by_idx(row: &QueryResult, idx: usize) -> std::result::Result<Self, DbErr> {
+        let s = String::try_get_by_idx(row, idx)?;
+        uuid::Uuid::parse_str(s.trim()).map_err(|e| DbErr::custom(format!("Invalid UUID '{s}': {e}")))
+    }
+}
+
 impl TryGetable for serde_json::Value {
     fn try_get_by_name(row: &QueryResult, col: &str) -> std::result::Result<Self, DbErr> {
         match &row.inner {
