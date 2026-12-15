@@ -6,6 +6,7 @@ pub(crate) fn serve_cmd(path: &Path) -> Result<()> {
         bail!("no Cargo.toml in {}", root.display());
     }
     let _ = dotenvy::from_path(root.join(".env"));
+    crate::check::enforce_module_boundaries(&root)?;
     println!("syathir serve — cargo run @ {}", root.display());
     let status = std::process::Command::new("cargo")
         .arg("run")
@@ -77,6 +78,7 @@ pub(crate) fn dev_watch_cmd(
         bail!("no Cargo.toml in {} or {}/backend", base.display(), base.display());
     };
     let _ = dotenvy::from_path(root.join(".env"));
+    crate::check::enforce_module_boundaries(&root)?;
     let extra_args: Vec<&str> = args.split_whitespace().collect();
     println!(
         "syathir dev — watching src/ & Cargo.toml @ {} (worker={}, frontend={})",

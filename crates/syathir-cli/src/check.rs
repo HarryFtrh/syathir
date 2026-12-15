@@ -440,6 +440,32 @@ fn detect_module_cycles(
 }
 
 #[cfg(test)]
+/// Fast fail-closed module boundary guard run before `syathir dev` / `syathir serve`.
+/// Rejects cross-module internal imports, circular module dependencies, and leaked `pub mod` internals.
+pub(crate) fn enforce_module_boundaries(app_root: &Path) -> Result<()> {
+    let mut report = DiagnosticReport::default();
+    validate_module_boundaries(app_root, &mut report);
+
+    let leaked_pub: Vec<&String> = report
+        .warnings
+        .iter()
+        .filter(|w| w.contains("pub mod "))
+        .collect();
+
+    if !report.errors.is_empty() || !leaked_pub.is_empty() {
+        let mut msg = String::from("Refusing to start: module boundary violations detected:\n");
+        for err in &report.errors {
+            msg.push_str(&format!("  [ERROR] {err}\n"));
+        }
+        for leak in &leaked_pub {
+            msg.push_str(&format!("  [ERROR] {leak}\n"));
+        }
+        msg.push_str("Fix the boundary violations above (or run `syathir check`) before starting the server.");
+        bail!(msg);
+    }
+    Ok(())
+}
+
 fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
     validate_module_boundaries_with(app_root, &CheckConfig::default(), report);
 }
@@ -747,7 +773,12 @@ mod tests {
         let mut warn_report = DiagnosticReport::default();
         validate_module_boundaries(dir.path(), &mut warn_report);
         assert!(warn_report.warnings.iter().any(|w| w.contains("pub mod models;")));
+        assert!(
+            enforce_module_boundaries(dir.path()).is_err(),
+            "enforce_module_boundaries must block leaked `pub mod models;` before dev/serve"
+        );
         fs::write(inv.join("mod.rs"), "pub mod api;\nmod models;\n").unwrap();
+        assert!(enforce_module_boundaries(dir.path()).is_ok());
 
         fs::write(
             sales.join("mod.rs"),
