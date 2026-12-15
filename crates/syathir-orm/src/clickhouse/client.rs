@@ -151,6 +151,8 @@ impl ClickHouseClient {
             }
             if let Some(ref b) = body {
                 req = req.body(b.clone());
+            } else if method == reqwest::Method::POST {
+                req = req.header(reqwest::header::CONTENT_LENGTH, 0);
             }
 
             match req.send().await {
@@ -224,7 +226,11 @@ impl ClickHouseClient {
         } else {
             format!("{trimmed} FORMAT JSONEachRow")
         };
-        let url = self.build_query_url(&final_sql, params, "")?;
+        let url = self.build_query_url(
+            &final_sql,
+            params,
+            "output_format_json_quote_64bit_integers=0",
+        )?;
         let text = self
             .send_with_retry(reqwest::Method::POST, &url, None, None)
             .await?;

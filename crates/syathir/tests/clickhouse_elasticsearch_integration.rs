@@ -75,14 +75,14 @@ async fn live_clickhouse_ddl_migrate_insert_and_query() {
     assert!(rows.len() >= 2);
     assert_eq!(rows[0].amount, 5000);
 
-    let count: Option<String> = ch
+    let count: Option<u64> = ch
         .query_scalar(
             "SELECT count() FROM ci_events_test WHERE tenant = {t:String}",
             &[("t", "acme")],
         )
         .await
         .expect("clickhouse query_scalar");
-    assert!(count.is_some());
+    assert!(count.unwrap_or(0) >= 2);
 
     ch.execute("DROP TABLE IF EXISTS ci_events_test", &[])
         .await
