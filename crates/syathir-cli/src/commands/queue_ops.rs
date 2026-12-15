@@ -113,6 +113,10 @@ async fn open_cli_database_queue(
     if !queue.trim().is_empty() {
         db_queue = db_queue.with_queue(queue.to_string());
     }
+    db_queue
+        .ensure_table()
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(db_queue)
 }
 
