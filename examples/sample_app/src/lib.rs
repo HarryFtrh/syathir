@@ -46,6 +46,7 @@ pub struct AppStateContext {
     pub view_engine: syathir::view::ViewEngine,
     pub broadcast_hub: Arc<BroadcastHub>,
     pub mail: Mail,
+    pub mailer: Arc<syathir::mail::MemoryMailer>,
 }
 
 pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
@@ -109,7 +110,8 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
 
     let broadcast_hub = Arc::new(BroadcastHub::new());
 
-    let mail = Mail::in_memory();
+    let mailer = syathir::mail::MemoryMailer::new();
+    let mail = Mail::memory(mailer.clone());
 
     let acme_store = AcmeChallengeStore::new();
     acme_store.register("acme-tok-01", "acme-tok-01.key-auth-xyz");
@@ -125,6 +127,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         view_engine: view_engine.clone(),
         broadcast_hub: broadcast_hub.clone(),
         mail: mail.clone(),
+        mailer: mailer.clone(),
     });
 
     let app = App::with_app_config(app_config)

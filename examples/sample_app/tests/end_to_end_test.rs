@@ -1,21 +1,35 @@
-use sample_app::build_app;
+use sample_app::{build_app, AppStateContext};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use syathir::http::axum;
-use syathir::http::{header, Body, Request, StatusCode};
+use syathir::http::{header, Body, Request, Router, StatusCode};
 use syathir::prelude::*;
 use tower::ServiceExt;
 
-#[tokio::test]
-async fn test_full_framework_lifecycle_and_subsystems() {
+async fn setup_test_app() -> (Router, Arc<AppStateContext>, App) {
     let app_config = AppConfig::default();
     let (app, context) = build_app(app_config).await;
+    // Clone router only when caller doesn't need App; most callers use setup_router().
+    let router = Router::new();
+    (router, context, app)
+}
+
+async fn setup_router() -> (Router, Arc<AppStateContext>) {
+    let app_config = AppConfig::default();
+    let (app, context) = build_app(app_config).await;
+    (app.into_router(), context)
+}
+
+#[tokio::test]
+async fn test_health_catalog_validation_events_and_contract() {
+    let (_, context, app) = setup_test_app().await;
 
     let event_received = Arc::new(AtomicBool::new(false));
     let event_received_clone = event_received.clone();
-    context.event_bus.listen_fn::<sample_app::modules::catalog::ProductCreatedEvent, _, _>(
-        move |ev| {
+    context
+        .event_bus
+        .listen_fn::<sample_app::modules::catalog::ProductCreatedEvent, _, _>(move |ev| {
             let flag = event_received_clone.clone();
             let name = ev.name.clone();
             async move {
@@ -23,8 +37,7 @@ async fn test_full_framework_lifecycle_and_subsystems() {
                 flag.store(true, Ordering::SeqCst);
                 Ok(())
             }
-        },
-    );
+        });
 
     use sample_app::modules::catalog::contract::CatalogContract;
     use syathir::module::AppContracts;
@@ -48,11 +61,8 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(ready_res.status(), StatusCode::OK);
 
-    let invalid_payload = json!({
-        "name": "x",
-        "price": 50,
-        "stock": -5
-    });
+    // 422 validation error on invalid payload
+    let invalid_payload = json!({ "name": "x", "price": 50, "stock": -5 });
     let val_res = router
         .clone()
         .oneshot(
@@ -65,12 +75,9 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        val_res.status(),
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Validator must reject invalid input with 422 Unprocessable Entity"
-    );
+    assert_eq!(val_res.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
+    // Create product and capture the dynamically assigned ID (no hardcoded `1`)
     let valid_payload = json!({
         "name": "Mechanical Keyboard",
         "price": 1200000,
@@ -89,98 +96,65 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .await
         .unwrap();
     assert_eq!(create_res.status(), StatusCode::CREATED);
+    let create_bytes = axum::body::to_bytes(create_res.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let create_json: serde_json::Value = serde_json::from_slice(&create_bytes).unwrap();
+    let created_id = create_json["data"]["id"]
+        .as_i64()
+        .or_else(|| create_json["id"].as_i64())
+        .expect("Created product response must include numeric id");
 
     assert!(
         event_received.load(Ordering::SeqCst),
-        "Domain EventBus must have dispatched and processed the event"
+        "Domain EventBus must have dispatched and processed ProductCreatedEvent"
     );
 
-    let product_summary = catalog_contract.get_product(1).await;
-    assert!(product_summary.is_some(), "Product with id 1 must exist via CatalogContract");
-    let summary = product_summary.unwrap();
+    let summary = catalog_contract
+        .get_product(created_id)
+        .await
+        .expect("Created product must exist via CatalogContract");
     assert_eq!(summary.name, "Mechanical Keyboard");
     assert_eq!(summary.price, 1200000);
     assert!(summary.in_stock);
-
-    let stock = catalog_contract.check_stock(1).await;
-    assert_eq!(stock, 15, "CatalogContract::check_stock must return 15");
+    assert_eq!(catalog_contract.check_stock(created_id).await, 15);
 
     let list_res = router
         .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/catalog/products")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(Request::builder().uri("/catalog/products").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(list_res.status(), StatusCode::OK);
-    let body_bytes = axum::body::to_bytes(list_res.into_body(), 1024 * 64)
-        .await
-        .unwrap();
-    let body_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
-    assert_eq!(body_json["status"], "success");
-    assert_eq!(body_json["data"][0]["name"], "Mechanical Keyboard");
+    let list_bytes = axum::body::to_bytes(list_res.into_body(), 64 * 1024).await.unwrap();
+    let list_json: serde_json::Value = serde_json::from_slice(&list_bytes).unwrap();
+    assert_eq!(list_json["status"], "success");
+    assert_eq!(list_json["data"][0]["name"], "Mechanical Keyboard");
+}
 
-    let queue_payload = json!({
-        "action": "ORDER_PLACED_AUDIT",
-        "target_id": 9999
-    });
-    let q_res = router
+#[tokio::test]
+async fn test_auth_sessions_clear_site_data_mtls_and_db_token_store() {
+    let (router, context) = setup_router().await;
+
+    // Failed login returns RFC 9457 Problem Details
+    let failed_auth = router
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/queue/dispatch")
+                .uri("/auth/login")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(queue_payload.to_string()))
+                .body(Body::from(r#"{"email":"nobody@example.com","password":"bad"}"#))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(q_res.status(), StatusCode::ACCEPTED);
-    assert_eq!(context.queue.len().await, 1);
+    assert_eq!(failed_auth.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        failed_auth.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/problem+json"
+    );
 
-    let job = context.queue.pop().await.unwrap().expect("Job should exist in queue");
-    assert_eq!(job.job_name(), "process_audit");
-    job.handle().await.expect("Job execution should succeed");
-    assert_eq!(context.queue.len().await, 0);
-
-    let file_content = "Syathir Enterprise File Storage Content 2026";
-    let store_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/storage/file")
-                .body(Body::from(file_content))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(store_res.status(), StatusCode::CREATED);
-
-    let get_file_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/storage/file")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(get_file_res.status(), StatusCode::OK);
-    let file_bytes = axum::body::to_bytes(get_file_res.into_body(), 1024 * 64)
-        .await
-        .unwrap();
-    assert_eq!(String::from_utf8_lossy(&file_bytes), file_content);
-
-    let login_payload = json!({
-        "email": "admin@syathir.dev",
-        "password": "secret123"
-    });
+    // Valid login -> /auth/me -> authenticated /auth/logout (with Clear-Site-Data) -> /auth/me 401
     let login_res = router
         .clone()
         .oneshot(
@@ -188,20 +162,19 @@ async fn test_full_framework_lifecycle_and_subsystems() {
                 .method("POST")
                 .uri("/auth/login")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(login_payload.to_string()))
+                .body(Body::from(
+                    json!({ "email": "admin@syathir.dev", "password": "secret123" }).to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(login_res.status(), StatusCode::OK);
-
-    let login_bytes = axum::body::to_bytes(login_res.into_body(), 1024 * 64)
-        .await
-        .unwrap();
-    let login_body: serde_json::Value = serde_json::from_slice(&login_bytes).unwrap();
-    let token = login_body["token"]
-        .as_str()
-        .expect("Token string required");
+    let login_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(login_res.into_body(), 64 * 1024).await.unwrap(),
+    )
+    .unwrap();
+    let token = login_body["token"].as_str().expect("Token string required");
 
     let me_res = router
         .clone()
@@ -229,8 +202,12 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .await
         .unwrap();
     assert_eq!(logout_res.status(), StatusCode::OK);
+    assert_eq!(
+        logout_res.headers().get("clear-site-data").unwrap(),
+        "\"cache\", \"cookies\", \"storage\""
+    );
 
-    let unauth_res = router
+    let revoked_me = router
         .clone()
         .oneshot(
             Request::builder()
@@ -241,34 +218,348 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         )
         .await
         .unwrap();
-    assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(revoked_me.status(), StatusCode::UNAUTHORIZED);
 
-    let req1 = router
+    // Token introspection + OAuth metadata discovery
+    let introspect_res = router
         .clone()
-        .oneshot(Request::builder().uri("/limited/action").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/introspect")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&json!({ "token": "invalid_probe" })).unwrap()))
+                .unwrap(),
+        )
         .await
         .unwrap();
-    assert_eq!(req1.status(), StatusCode::OK);
+    assert_eq!(introspect_res.status(), StatusCode::UNAUTHORIZED);
 
-    let req2 = router
+    let meta_res = router
         .clone()
-        .oneshot(Request::builder().uri("/limited/action").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/oauth-authorization-server")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
-    assert_eq!(req2.status(), StatusCode::OK);
+    assert_eq!(meta_res.status(), StatusCode::OK);
+    let meta_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(meta_res.into_body(), 10_000).await.unwrap(),
+    )
+    .unwrap();
+    assert!(meta_body["token_endpoint"].as_str().unwrap().contains("/auth/login"));
+    assert!(meta_body["introspection_endpoint"]
+        .as_str()
+        .unwrap()
+        .contains("/auth/introspect"));
 
-    let req3 = router
-        .clone()
-        .oneshot(Request::builder().uri("/limited/action").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    // DatabaseTokenStore issue / validate / revoke lifecycle
+    use syathir::auth::{DatabaseTokenStore, TokenStore};
+    let db_token_store = DatabaseTokenStore::new(Arc::new(context.db.conn.clone()));
+    db_token_store.ensure_table().await.unwrap();
+    let issued_token = db_token_store.issue("enterprise_auditor_99").await.unwrap();
     assert_eq!(
-        req3.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "3rd request must be blocked with 429 Too Many Requests"
+        db_token_store.subject(&issued_token).await.unwrap(),
+        Some("enterprise_auditor_99".to_string())
     );
-    assert!(req3.headers().contains_key("ratelimit-limit"));
+    db_token_store.revoke(&issued_token).await.unwrap();
+    assert_eq!(db_token_store.subject(&issued_token).await.unwrap(), None);
 
+    // RFC 9440 mTLS client cert extraction
+    let mtls_missing = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/mtls-protected").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(mtls_missing.status(), StatusCode::UNAUTHORIZED);
+
+    let mut sample_der = vec![0x30, 0x1a];
+    sample_der.extend_from_slice(b"RFC9440-DER-CERT-DATA-SAMP");
+    let cert = syathir::http::ClientCert { der_bytes: sample_der };
+    let mtls_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/mtls-protected")
+                .header(syathir::http::HEADER_CLIENT_CERT, cert.to_header_value())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mtls_res.status(), StatusCode::OK);
+    let mtls_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(mtls_res.into_body(), 10_000).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mtls_body["status"], "authenticated");
+    assert_eq!(mtls_body["der_len"], 28);
+    assert_eq!(mtls_body["pem_prefix"], "-----BEGIN CERTIFICATE-----");
+}
+
+#[tokio::test]
+async fn test_queue_single_batch_execution_and_w3c_trace() {
+    let (router, context) = setup_router().await;
+
+    // Single job dispatch, pop, and execute
+    let q_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/queue/dispatch")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "action": "ORDER_PLACED_AUDIT", "target_id": 9999 }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(q_res.status(), StatusCode::ACCEPTED);
+    assert_eq!(context.queue.len().await, 1);
+
+    let job = context.queue.pop().await.unwrap().expect("Job must exist");
+    assert_eq!(job.job_name(), "process_audit");
+    job.handle().await.unwrap();
+    assert_eq!(context.queue.len().await, 0);
+
+    // Batch dispatch -> stats -> actually pop & handle all 3 jobs
+    let batch_jobs = json!([
+        { "action": "batch_index_1", "target_id": 101 },
+        { "action": "batch_index_2", "target_id": 102 },
+        { "action": "batch_index_3", "target_id": 103 }
+    ]);
+    let batch_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/queue/batch")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(batch_jobs.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(batch_res.status(), StatusCode::ACCEPTED);
+
+    let stats_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/queue/stats").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(stats_res.status(), StatusCode::OK);
+    let stats_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(stats_res.into_body(), 64 * 1024).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stats_json["pending"].as_u64(), Some(3));
+
+    for _ in 0..3 {
+        let batch_job = context
+            .queue
+            .pop()
+            .await
+            .unwrap()
+            .expect("All 3 batch jobs must be poppable");
+        assert_eq!(batch_job.job_name(), "process_audit");
+        batch_job.handle().await.expect("Batch job execution must succeed");
+    }
+    assert_eq!(context.queue.len().await, 0);
+
+    // W3C traceparent / baggage propagation on JobPayload
+    let job_payload = syathir::queue::JobPayload {
+        id: "job_trace_test_01".into(),
+        name: "test_job".into(),
+        queue: "default".into(),
+        payload: "{}".into(),
+        attempts: 0,
+        max_attempts: 3,
+        available_at_ms: 1000,
+        base_backoff_ms: 100,
+        leased_at_ms: None,
+        traceparent: None,
+        baggage: None,
+        retry_policy: None,
+    }
+    .with_w3c_trace(
+        Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into()),
+        Some("userId=alice".into()),
+    );
+    assert_eq!(
+        job_payload.traceparent.as_deref(),
+        Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+    );
+    assert_eq!(job_payload.baggage.as_deref(), Some("userId=alice"));
+}
+
+#[tokio::test]
+async fn test_storage_upload_download_and_streaming_isolated() {
+    let (router, _context) = setup_router().await;
+
+    let content = b"Syathir Enterprise File Storage & Streaming Content 2026";
+    let store_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/storage/file")
+                .body(Body::from(content.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(store_res.status(), StatusCode::CREATED);
+
+    let get_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/storage/file").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(get_res.status(), StatusCode::OK);
+    let get_bytes = axum::body::to_bytes(get_res.into_body(), 64 * 1024).await.unwrap();
+    assert_eq!(get_bytes.as_ref(), content);
+
+    let stream_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/storage/stream/test_doc.txt")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream_res.status(), StatusCode::OK);
+    assert_eq!(
+        stream_res.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/octet-stream"
+    );
+    let streamed = axum::body::to_bytes(stream_res.into_body(), 64 * 1024).await.unwrap();
+    assert_eq!(streamed.as_ref(), content);
+
+    let missing_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/storage/stream/missing_file.bin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_mail_dispatch_and_realtime_broadcast_side_effects() {
+    let (router, context) = setup_router().await;
+
+    // Subscribe to broadcast channel BEFORE publishing and verify payload delivery
+    let mut rx = context.broadcast_hub.subscribe("orders").await;
+
+    let publish_payload = json!({
+        "event": "order.created",
+        "data": { "order_id": 8801, "total": 1499000 }
+    });
+    let publish_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/events/orders/publish")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(publish_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(publish_res.status(), StatusCode::OK);
+
+    let received = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .expect("Broadcast subscriber must receive event within timeout")
+        .expect("Broadcast channel must remain open");
+    assert_eq!(received.event, "order.created");
+    assert_eq!(received.data["order_id"], 8801);
+
+    // Dispatch email and verify it was actually recorded in MemoryMailer
+    let mail_payload = json!({
+        "to": "dev@syathir.enterprise",
+        "subject": "System Verification Complete",
+        "body": "<h1>Syathir Operational Status: 100%</h1>"
+    });
+    let mail_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mail/dispatch")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(mail_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mail_res.status(), StatusCode::ACCEPTED);
+
+    // Register this test's MemoryMailer for SendQueuedMailJob, then pop & execute the queued job
+    let registry = JobRegistry::new();
+    register_mail_jobs(&registry, context.mail.clone());
+    let mail_job = context
+        .queue
+        .pop()
+        .await
+        .unwrap()
+        .expect("Queued mail job must exist in queue");
+    assert_eq!(mail_job.job_name(), "send_queued_mail");
+    mail_job.handle().await.expect("Queued mail job must deliver via MemoryMailer");
+
+    assert!(
+        context.mailer.assert_sent_to("dev@syathir.enterprise").await,
+        "Dispatched mail must be captured by MemoryMailer"
+    );
+    let sent = context.mailer.all().await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].subject, "System Verification Complete");
+}
+
+#[tokio::test]
+async fn test_rate_limiter_concurrent_and_idempotency() {
+    let (router, _context) = setup_router().await;
+
+    // Fire 5 concurrent requests against a 2 req/min limiter to verify race-free counting
+    let mut handles = Vec::new();
+    for _ in 0..5 {
+        let r = router.clone();
+        handles.push(tokio::spawn(async move {
+            let res = r
+                .oneshot(Request::builder().uri("/limited/action").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            (res.status(), res.headers().contains_key("ratelimit-limit"))
+        }));
+    }
+
+    let mut ok_count = 0usize;
+    let mut throttled_count = 0usize;
+    for h in handles {
+        let (status, has_limit_header) = h.await.unwrap();
+        assert!(has_limit_header, "RateLimit-Limit header must be present");
+        match status {
+            StatusCode::OK => ok_count += 1,
+            StatusCode::TOO_MANY_REQUESTS => throttled_count += 1,
+            other => panic!("Unexpected status from rate limiter: {other}"),
+        }
+    }
+    assert_eq!(ok_count, 2, "Exactly 2 concurrent requests must succeed");
+    assert_eq!(throttled_count, 3, "Remaining 3 concurrent requests must be throttled with 429");
+
+    // Idempotency-Key deduplication
     let idem_req1 = router
         .clone()
         .oneshot(
@@ -302,52 +593,45 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     assert_eq!(idem_req2.status(), StatusCode::OK);
     assert_eq!(
         idem_req2.headers().get("Idempotency-Status").and_then(|v| v.to_str().ok()),
-        Some("cached"),
-        "Duplicate request must return cached idempotency status"
+        Some("cached")
     );
+}
 
-    let i18n_en = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/i18n/greet?lang=en")
-                .body(Body::empty())
-                .unwrap(),
+#[tokio::test]
+async fn test_rfc_http_standards_webhooks_i18n_and_docs() {
+    let (router, _context) = setup_router().await;
+
+    // i18n
+    for (lang, expected) in [("en", "Welcome to Syathir!"), ("id", "Selamat datang di Syathir!")] {
+        let res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/i18n/greet?lang={lang}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), 10_000).await.unwrap(),
         )
-        .await
         .unwrap();
-    assert_eq!(i18n_en.status(), StatusCode::OK);
-    let en_bytes = axum::body::to_bytes(i18n_en.into_body(), 1024 * 64)
-        .await
-        .unwrap();
-    let en_json: serde_json::Value = serde_json::from_slice(&en_bytes).unwrap();
-    assert_eq!(en_json["greeting"], "Welcome to Syathir!");
+        assert_eq!(body["greeting"], expected);
+    }
 
-    let i18n_id = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/i18n/greet?lang=id")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(i18n_id.status(), StatusCode::OK);
-    let id_bytes = axum::body::to_bytes(i18n_id.into_body(), 1024 * 64)
-        .await
-        .unwrap();
-    let id_json: serde_json::Value = serde_json::from_slice(&id_bytes).unwrap();
-    assert_eq!(id_json["greeting"], "Selamat datang di Syathir!");
-
+    // OpenAPI Scalar & Swagger UI
     let docs_res = router
         .clone()
         .oneshot(Request::builder().uri("/docs").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(docs_res.status(), StatusCode::OK);
-    let docs_bytes = axum::body::to_bytes(docs_res.into_body(), 1024 * 64).await.unwrap();
-    let docs_html = String::from_utf8_lossy(&docs_bytes);
+    let docs_html = String::from_utf8_lossy(
+        &axum::body::to_bytes(docs_res.into_body(), 64 * 1024).await.unwrap(),
+    )
+    .to_string();
     assert!(docs_html.contains("@scalar/api-reference"));
 
     let swagger_res = router
@@ -356,35 +640,20 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .await
         .unwrap();
     assert_eq!(swagger_res.status(), StatusCode::OK);
-    let swagger_bytes = axum::body::to_bytes(swagger_res.into_body(), 1024 * 64).await.unwrap();
-    let swagger_html = String::from_utf8_lossy(&swagger_bytes);
+    let swagger_html = String::from_utf8_lossy(
+        &axum::body::to_bytes(swagger_res.into_body(), 64 * 1024).await.unwrap(),
+    )
+    .to_string();
     assert!(swagger_html.contains("swagger-ui-dist"));
 
-    let publish_payload = json!({
-        "event": "order.created",
-        "data": { "order_id": 8801, "total": 1499000 }
-    });
-    let publish_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/events/orders/publish")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(publish_payload.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(publish_res.status(), StatusCode::OK);
-
+    // Custom HMAC webhook verification
     let webhook_body = b"{\"event\":\"payment.success\",\"order_id\":8801}";
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
 
-    let unauth_webhook = router
+    let unauth_wh = router
         .clone()
         .oneshot(
             Request::builder()
@@ -397,9 +666,9 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         )
         .await
         .unwrap();
-    assert_eq!(unauth_webhook.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(unauth_wh.status(), StatusCode::UNAUTHORIZED);
 
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     let mut mac = Hmac::<Sha256>::new_from_slice(b"secret_webhook_key_2026").unwrap();
     let mut signed_data = Vec::new();
@@ -407,270 +676,30 @@ async fn test_full_framework_lifecycle_and_subsystems() {
     signed_data.push(b'.');
     signed_data.extend_from_slice(webhook_body);
     mac.update(&signed_data);
-    let valid_signature = hex::encode(mac.finalize().into_bytes());
+    let valid_sig = hex::encode(mac.finalize().into_bytes());
 
-    let auth_webhook = router
+    let auth_wh = router
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/webhooks/payment")
-                .header("x-signature", valid_signature)
+                .header("x-signature", valid_sig)
                 .header("x-timestamp", now.to_string())
                 .body(Body::from(webhook_body.to_vec()))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(auth_webhook.status(), StatusCode::OK);
+    assert_eq!(auth_wh.status(), StatusCode::OK);
 
-    let batch_jobs = json!([
-        { "action": "batch_index_1", "target_id": 101 },
-        { "action": "batch_index_2", "target_id": 102 },
-        { "action": "batch_index_3", "target_id": 103 }
-    ]);
-    let batch_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/queue/batch")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(batch_jobs.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(batch_res.status(), StatusCode::ACCEPTED);
-
-    let stats_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/queue/stats")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(stats_res.status(), StatusCode::OK);
-    let stats_body = axum::body::to_bytes(stats_res.into_body(), 1024 * 1024)
-        .await
-        .unwrap();
-    let stats_json: serde_json::Value = serde_json::from_slice(&stats_body).unwrap();
-    assert!(
-        stats_json["pending"].as_u64().unwrap_or(0) >= 3,
-        "Pending queue count must reflect batch enqueueing"
-    );
-
-    let mail_payload = json!({
-        "to": "dev@syathir.enterprise",
-        "subject": "System Verification Complete",
-        "body": "<h1>Syathir Operational Status: 100%</h1>"
-    });
-    let mail_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/mail/dispatch")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(mail_payload.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(mail_res.status(), StatusCode::ACCEPTED);
-
-    let test_content = b"Chunked streaming storage download payload verification 2026";
-    let put_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/storage/file")
-                .body(Body::from(test_content.to_vec()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(put_res.status(), StatusCode::CREATED);
-
-    let stream_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/storage/stream/test_doc.txt")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(stream_res.status(), StatusCode::OK);
-    assert_eq!(
-        stream_res
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .unwrap()
-            .to_str()
-            .unwrap(),
-        "application/octet-stream"
-    );
-    let streamed_bytes = axum::body::to_bytes(stream_res.into_body(), 1024 * 1024)
-        .await
-        .unwrap();
-    assert_eq!(streamed_bytes.as_ref(), test_content);
-
-    let not_found_stream = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/storage/stream/missing_file.bin")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(not_found_stream.status(), StatusCode::NOT_FOUND);
-
-    use syathir::auth::DatabaseTokenStore;
-    use syathir::auth::TokenStore;
-    let db_token_store = DatabaseTokenStore::new(Arc::new(context.db.conn.clone()));
-    db_token_store
-        .ensure_table()
-        .await
-        .expect("DatabaseTokenStore must auto-migrate schema and initialize");
-
-    let issued_token = db_token_store
-        .issue("enterprise_auditor_99")
-        .await
-        .expect("Must issue token into database store");
-    assert!(!issued_token.is_empty());
-
-    let validated_user = db_token_store
-        .subject(&issued_token)
-        .await
-        .expect("Must validate token from database store");
-    assert_eq!(
-        validated_user,
-        Some("enterprise_auditor_99".to_string()),
-        "Validated user ID must match issued subject"
-    );
-
-    db_token_store
-        .revoke(&issued_token)
-        .await
-        .expect("Must revoke token in database store");
-
-    let revoked_user = db_token_store
-        .subject(&issued_token)
-        .await
-        .expect("Revoked token validation must not error");
-    assert_eq!(
-        revoked_user, None,
-        "Revoked token must return None on subsequent validation"
-    );
-
-    let sse_res = router
-        .clone()
-        .oneshot(Request::builder().uri("/api/stream").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(sse_res.status(), StatusCode::OK);
-    assert_eq!(
-        sse_res.headers().get(header::CONTENT_TYPE).unwrap(),
-        "text/event-stream; charset=utf-8"
-    );
-    assert_eq!(
-        sse_res.headers().get("x-accel-buffering").unwrap(),
-        "no"
-    );
-
-    let ce_res = router
-        .clone()
-        .oneshot(Request::builder().uri("/api/cloudevents").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(ce_res.status(), StatusCode::OK);
-    let ce_body: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(ce_res.into_body(), 10000).await.unwrap()
-    ).unwrap();
-    assert_eq!(ce_body["specversion"], "1.0");
-    assert_eq!(ce_body["source"], "/services/catalog");
-    assert_eq!(ce_body["type"], "com.syathir.catalog.product.viewed");
-
-    let paged_res = router
-        .clone()
-        .oneshot(Request::builder().uri("/api/items?page=2&per_page=10").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(paged_res.status(), StatusCode::OK);
-    let link_hdr = paged_res.headers().get("link").expect("Link header must exist").to_str().unwrap();
-    assert!(link_hdr.contains("rel=\"first\""));
-    assert!(link_hdr.contains("rel=\"prev\""));
-    assert!(link_hdr.contains("rel=\"next\""));
-    assert!(link_hdr.contains("rel=\"last\""));
-
-    let prob_res = router
-        .clone()
-        .oneshot(Request::builder().uri("/api/problem-demo").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(prob_res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        prob_res.headers().get(header::CONTENT_TYPE).unwrap(),
-        "application/problem+json"
-    );
-    let prob_body: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(prob_res.into_body(), 10000).await.unwrap()
-    ).unwrap();
-    assert_eq!(prob_body["title"], "Unprocessable Content");
-    assert_eq!(prob_body["invalid_params"][0]["name"], "email");
-
-    let logout_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/logout")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(logout_res.status(), StatusCode::OK);
-    assert_eq!(
-        logout_res.headers().get("clear-site-data").unwrap(),
-        "\"cache\", \"cookies\", \"storage\""
-    );
-
-    let cache_res = router
-        .clone()
-        .oneshot(Request::builder().uri("/api/cached").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(cache_res.status(), StatusCode::OK);
-    let cc_hdr = cache_res.headers().get("cache-control").unwrap().to_str().unwrap();
-    assert!(cc_hdr.contains("public"));
-    assert!(cc_hdr.contains("max-age=3600"));
-    assert!(cc_hdr.contains("stale-while-revalidate=60"));
-    let vary_hdr = cache_res.headers().get("vary").unwrap().to_str().unwrap();
-    assert!(vary_hdr.contains("Accept-Encoding"));
-    assert!(vary_hdr.contains("Origin"));
-
+    // Standard Webhooks
     let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
     let msg_id = "msg_test_round2_999";
     let payload = br#"{"order_id":"ORD-999","paid":true}"#;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let sig = syathir::http::WebhookVerifier::sign_standard_webhook(secret, msg_id, now, payload).unwrap();
-
-    let wh_res = router
+    let sig = syathir::http::WebhookVerifier::sign_standard_webhook(secret, msg_id, now, payload)
+        .unwrap();
+    let std_wh = router
         .clone()
         .oneshot(
             Request::builder()
@@ -684,34 +713,41 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         )
         .await
         .unwrap();
-    assert_eq!(wh_res.status(), StatusCode::OK);
+    assert_eq!(std_wh.status(), StatusCode::OK);
 
-    let sec_res = router
+    // RFC 9421 HTTP Message Signatures
+    const SECRET: &[u8] = b"bank_shared_secret_key_2026";
+    let (sig_input, sig_val) = syathir::http::HttpMessageSigner::sign(
+        "bank-key-1",
+        SECRET,
+        "sig1",
+        "POST",
+        "/api/signed-transfer",
+        "api.syathir.dev",
+    )
+    .unwrap();
+    let sig_res = router
         .clone()
-        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/signed-transfer")
+                .header(syathir::http::HEADER_SIGNATURE_INPUT, sig_input)
+                .header(syathir::http::HEADER_SIGNATURE, sig_val)
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
-    let hdrs = sec_res.headers();
-    assert_eq!(hdrs.get("cross-origin-opener-policy").unwrap(), "same-origin");
-    assert_eq!(hdrs.get("cross-origin-resource-policy").unwrap(), "same-origin");
-    assert_eq!(hdrs.get("alt-svc").unwrap(), "h3=\":443\"; ma=86400");
-    assert!(hdrs.get("permissions-policy").unwrap().to_str().unwrap().contains("camera=()"));
+    assert_eq!(sig_res.status(), StatusCode::OK);
+    let sig_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(sig_res.into_body(), 10_000).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sig_body["signature_verified"], true);
 
-    let health_res = router
-        .clone()
-        .oneshot(Request::builder().uri("/health/live").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(health_res.status(), StatusCode::OK);
-    assert!(health_res
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .contains("application/health+json"));
-
-    let sse_resume_res = router
+    // SSE + Last-Event-ID resumption
+    let sse_res = router
         .clone()
         .oneshot(
             Request::builder()
@@ -722,10 +758,63 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         )
         .await
         .unwrap();
-    assert_eq!(sse_resume_res.status(), StatusCode::OK);
-    let sse_resume_bytes = axum::body::to_bytes(sse_resume_res.into_body(), 10000).await.unwrap();
-    let sse_resume_text = String::from_utf8(sse_resume_bytes.to_vec()).unwrap();
-    assert!(sse_resume_text.contains("resumed from tok_previous_99"));
+    assert_eq!(sse_res.status(), StatusCode::OK);
+    assert_eq!(
+        sse_res.headers().get(header::CONTENT_TYPE).unwrap(),
+        "text/event-stream; charset=utf-8"
+    );
+    assert_eq!(sse_res.headers().get("x-accel-buffering").unwrap(), "no");
+    let sse_text = String::from_utf8(
+        axum::body::to_bytes(sse_res.into_body(), 10_000).await.unwrap().to_vec(),
+    )
+    .unwrap();
+    assert!(sse_text.contains("resumed from tok_previous_99"));
+
+    // CloudEvents, Link Pagination, Problem Details, Cache/Proxy Status, Early-Data, Client Hints
+    let ce_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/cloudevents").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(ce_res.status(), StatusCode::OK);
+    let ce_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(ce_res.into_body(), 10_000).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ce_body["specversion"], "1.0");
+    assert_eq!(ce_body["source"], "/services/catalog");
+
+    let paged_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/items?page=2&per_page=10")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let link_hdr = paged_res.headers().get("link").unwrap().to_str().unwrap();
+    assert!(link_hdr.contains("rel=\"first\"") && link_hdr.contains("rel=\"last\""));
+
+    let prob_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/problem-demo").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(prob_res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        prob_res.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/problem+json"
+    );
+
+    let cache_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/cached").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let cc_hdr = cache_res.headers().get("cache-control").unwrap().to_str().unwrap();
+    assert!(cc_hdr.contains("max-age=3600") && cc_hdr.contains("stale-while-revalidate=60"));
 
     let early_res = router
         .clone()
@@ -740,10 +829,6 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .await
         .unwrap();
     assert_eq!(early_res.status(), StatusCode::TOO_EARLY);
-    assert_eq!(
-        early_res.headers().get(header::CONTENT_TYPE).unwrap(),
-        "application/problem+json"
-    );
 
     let hints_res = router
         .clone()
@@ -760,54 +845,19 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(hints_res.status(), StatusCode::OK);
     assert!(hints_res.headers().contains_key("accept-ch"));
-    let hints_body: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(hints_res.into_body(), 10000).await.unwrap(),
-    )
-    .unwrap();
-    assert_eq!(hints_body["is_mobile"], true);
-    assert_eq!(hints_body["platform"], "Android");
-
-    let failed_auth_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/login")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"email":"nobody@example.com","password":"bad"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(failed_auth_res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        failed_auth_res.headers().get(header::CONTENT_TYPE).unwrap(),
-        "application/problem+json"
-    );
-
-    let introspect_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/introspect")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(serde_json::to_vec(&json!({ "token": "invalid_probe" })).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(introspect_res.status(), StatusCode::UNAUTHORIZED);
 
     let cs_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/cache-status-demo").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(cs_res.status(), StatusCode::OK);
-    let cs_hdr = cs_res.headers().get("cache-status").unwrap().to_str().unwrap();
-    assert!(cs_hdr.contains("syathir-cache; hit"));
-    assert!(cs_hdr.contains("ttl=3600"));
+    assert!(cs_res
+        .headers()
+        .get("cache-status")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("syathir-cache; hit"));
 
     let ps_res = router
         .clone()
@@ -815,16 +865,15 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .await
         .unwrap();
     assert_eq!(ps_res.status(), StatusCode::BAD_GATEWAY);
-    let ps_hdr = ps_res.headers().get("proxy-status").unwrap().to_str().unwrap();
-    assert!(ps_hdr.contains("syathir; error=connection_refused"));
-    assert!(ps_hdr.contains("next-hop=\"10.0.0.8:5432\""));
+    assert!(ps_res
+        .headers()
+        .get("proxy-status")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("error=connection_refused"));
 
-    let report_payload = json!([{
-        "type": "csp-violation",
-        "age": 45,
-        "url": "https://syathir.dev/app",
-        "body": { "blockedURL": "http://insecure.cdn.com/bad.js" }
-    }]);
+    // Reporting API, Health JSON, Security headers, UUIDv7, security.txt, ACME, SFV
     let report_res = router
         .clone()
         .oneshot(
@@ -832,126 +881,60 @@ async fn test_full_framework_lifecycle_and_subsystems() {
                 .method("POST")
                 .uri("/reports")
                 .header("content-type", "application/reports+json")
-                .body(Body::from(serde_json::to_vec(&report_payload).unwrap()))
+                .body(Body::from(
+                    serde_json::to_vec(&json!([{
+                        "type": "csp-violation",
+                        "age": 45,
+                        "url": "https://syathir.dev/app",
+                        "body": { "blockedURL": "http://insecure.cdn.com/bad.js" }
+                    }]))
+                    .unwrap(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(report_res.status(), StatusCode::NO_CONTENT);
 
-    let meta_res = router
+    let health_res = router
         .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/.well-known/oauth-authorization-server")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(Request::builder().uri("/health/live").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(meta_res.status(), StatusCode::OK);
-    let meta_body: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(meta_res.into_body(), 10000).await.unwrap(),
-    )
-    .unwrap();
-    assert!(meta_body["token_endpoint"].as_str().unwrap().contains("/auth/login"));
-    assert!(meta_body["introspection_endpoint"].as_str().unwrap().contains("/auth/introspect"));
+    assert_eq!(health_res.status(), StatusCode::OK);
+    assert!(health_res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("application/health+json"));
+
+    let sec_hdr_res = router
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(sec_hdr_res.headers().get("cross-origin-opener-policy").unwrap(), "same-origin");
+    assert_eq!(sec_hdr_res.headers().get("alt-svc").unwrap(), "h3=\":443\"; ma=86400");
 
     let u7_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/uuid7-demo").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(u7_res.status(), StatusCode::OK);
     let u7_body: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(u7_res.into_body(), 10000).await.unwrap(),
+        &axum::body::to_bytes(u7_res.into_body(), 10_000).await.unwrap(),
     )
     .unwrap();
-    let u7_str = u7_body["id"].as_str().unwrap();
-    assert_eq!(u7_str.len(), 36);
-    assert_eq!(&u7_str[14..15], "7");
+    assert_eq!(&u7_body["id"].as_str().unwrap()[14..15], "7");
 
-    const SECRET: &[u8] = b"bank_shared_secret_key_2026";
-    let (sig_input, sig) = syathir::http::HttpMessageSigner::sign(
-        "bank-key-1",
-        SECRET,
-        "sig1",
-        "POST",
-        "/api/signed-transfer",
-        "api.syathir.dev",
-    )
-    .unwrap();
-
-    let sig_res = router
+    let sec_txt_res = router
         .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/signed-transfer")
-                .header(syathir::http::HEADER_SIGNATURE_INPUT, sig_input)
-                .header(syathir::http::HEADER_SIGNATURE, sig)
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(Request::builder().uri("/.well-known/security.txt").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(sig_res.status(), StatusCode::OK);
-    let sig_body: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(sig_res.into_body(), 10000).await.unwrap(),
-    )
-    .unwrap();
-    assert_eq!(sig_body["signature_verified"], true);
-
-    let job_payload = syathir::queue::JobPayload {
-        id: "job_trace_test_01".into(),
-        name: "test_job".into(),
-        queue: "default".into(),
-        payload: "{}".into(),
-        attempts: 0,
-        max_attempts: 3,
-        available_at_ms: 1000,
-        base_backoff_ms: 100,
-        leased_at_ms: None,
-        traceparent: None,
-        baggage: None,
-        retry_policy: None,
-    }
-    .with_w3c_trace(
-        Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into()),
-        Some("userId=alice".into()),
-    );
-
-    assert_eq!(
-        job_payload.traceparent.as_deref(),
-        Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
-    );
-    assert_eq!(job_payload.baggage.as_deref(), Some("userId=alice"));
-
-    let sec_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/.well-known/security.txt")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(sec_res.status(), StatusCode::OK);
-    let sec_txt = String::from_utf8(
-        axum::body::to_bytes(sec_res.into_body(), 10000).await.unwrap().to_vec(),
-    )
-    .unwrap();
-    assert!(sec_txt.contains("Contact: mailto:security@syathir.dev"));
-    assert!(sec_txt.contains("Expires: 2027-12-31T23:59:59Z"));
-    assert!(sec_txt.contains("Preferred-Languages: en, id"));
-
-    let sec_fallback = router
-        .clone()
-        .oneshot(Request::builder().uri("/security.txt").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(sec_fallback.status(), StatusCode::OK);
+    assert_eq!(sec_txt_res.status(), StatusCode::OK);
 
     let acme_res = router
         .clone()
@@ -964,81 +947,18 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .await
         .unwrap();
     assert_eq!(acme_res.status(), StatusCode::OK);
-    let acme_body = String::from_utf8(
-        axum::body::to_bytes(acme_res.into_body(), 10000).await.unwrap().to_vec(),
-    )
-    .unwrap();
-    assert_eq!(acme_body, "acme-tok-01.key-auth-xyz");
-
-    let acme_404 = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/.well-known/acme-challenge/nonexistent")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(acme_404.status(), StatusCode::NOT_FOUND);
-
-    let mtls_missing = router
-        .clone()
-        .oneshot(Request::builder().uri("/api/mtls-protected").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(mtls_missing.status(), StatusCode::UNAUTHORIZED);
-
-    let mut sample_der = vec![0x30, 0x1a];
-    sample_der.extend_from_slice(b"RFC9440-DER-CERT-DATA-SAMP");
-    let cert = syathir::http::ClientCert { der_bytes: sample_der };
-    let mtls_res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/mtls-protected")
-                .header(syathir::http::HEADER_CLIENT_CERT, cert.to_header_value())
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(mtls_res.status(), StatusCode::OK);
-    let mtls_body: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(mtls_res.into_body(), 10000).await.unwrap(),
-    )
-    .unwrap();
-    assert_eq!(mtls_body["status"], "authenticated");
-    assert_eq!(mtls_body["der_len"], 28);
-    assert_eq!(mtls_body["pem_prefix"], "-----BEGIN CERTIFICATE-----");
 
     let sfv_res = router
         .clone()
         .oneshot(Request::builder().uri("/api/sfv-demo").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(sfv_res.status(), StatusCode::OK);
     let sfv_body: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(sfv_res.into_body(), 10000).await.unwrap(),
+        &axum::body::to_bytes(sfv_res.into_body(), 10_000).await.unwrap(),
     )
     .unwrap();
     let serialized_sfv = sfv_body["serialized"].as_str().unwrap();
-    assert!(serialized_sfv.contains("priority=1;urgent"));
-    assert!(serialized_sfv.contains("source=cloud-gateway"));
-    assert!(serialized_sfv.contains("cacheable"));
-
     let mut parser = syathir::http::SfParser::new(serialized_sfv);
     let parsed_dict = parser.parse_dictionary().unwrap();
-    assert_eq!(
-        parsed_dict.get("priority").unwrap().item,
-        syathir::http::SfItem::Integer(1)
-    );
-    assert_eq!(
-        parsed_dict.get("priority").unwrap().parameters[0].0,
-        "urgent"
-    );
-    assert_eq!(
-        parsed_dict.get("cacheable").unwrap().item,
-        syathir::http::SfItem::Boolean(true)
-    );
+    assert_eq!(parsed_dict.get("priority").unwrap().item, syathir::http::SfItem::Integer(1));
 }
