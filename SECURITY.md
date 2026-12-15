@@ -7,8 +7,8 @@
 
 | Version | Supported |
 | :--- | :---: |
-| `2.5.x` | Yes |
-| `2.3.x` | No |
+| `3.0.x` | Yes |
+| `2.x` | No |
 
 ## Reporting a Vulnerability
 

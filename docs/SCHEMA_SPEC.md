@@ -23,7 +23,7 @@ The `.syathir` schema definition file serves as the definitive Single Source of 
 2. **Domain Models**: Generates strongly-typed Syathir Native `#[derive(Record)]` models implementing `syathir::orm::Model`.
 3. **HTTP Input DTOs**: Generates split `Create<Model>Request` and `Update<Model>Request` structs implementing `FormRequest`.
 4. **API Resources**: Generates JSON API serialization transformers implementing `Resource`.
-5. **Frontend Pages**: Generates responsive Inertia.js components for the project's configured frontend stack — Svelte 5 (`.svelte`, default), Vue 3 (`.vue`), or React TypeScript (`.tsx`), chosen via `syathir new <app> --frontend svelte|vue|react`.
+5. **Frontend Pages**: Generates responsive Inertia.js components for the project's configured frontend stack — Vue 3 (`.vue`, default), Svelte 5 (`.svelte`), or React TypeScript (`.tsx`), chosen via `syathir new <app> --frontend vue|svelte|react`.
 6. **OpenAPI Specification**: Exports standards-compliant OpenAPI v3.1 schemas.
 
 ### 2. Multi-Stage Compiler Pipeline
@@ -117,6 +117,15 @@ syathir schema check
 # Compile schema into migrations, models, requests, resources:
 syathir schema generate --dialect postgres
 
+# Generate unified Vue 3 + Inertia + RBAC Admin Panel for all models:
+syathir schema admin
+
+# Diff migrations, check live DB drift, export OpenAPI & TypeScript client:
+syathir schema diff --dialect postgres
+syathir schema drift
+syathir schema export-openapi -o openapi.json
+syathir schema ts -o resources/js/api/client.ts
+
 # Shortcut alias:
 syathir generate
 ```
@@ -132,7 +141,7 @@ File definisi skema `.syathir` berfungsi sebagai Sumber Kebenaran Tunggal (*Sing
 2. **Model Domain**: Menghasilkan model Syathir Native `#[derive(Record)]` bertipe aman yang mengimplementasikan `syathir::orm::Model`.
 3. **DTO Input HTTP**: Menghasilkan struct terpisah `Create<Model>Request` dan `Update<Model>Request` yang mengimplementasikan `FormRequest`.
 4. **API Resource**: Menghasilkan transformer serialisasi respons JSON yang mengimplementasikan `Resource`.
-5. **Halaman Frontend**: Menghasilkan komponen halaman Inertia.js responsif sesuai stack frontend proyek — Svelte 5 (`.svelte`, default), Vue 3 (`.vue`), atau React TypeScript (`.tsx`), yang dipilih saat inisialisasi dengan `syathir new <app> --frontend svelte|vue|react`.
+5. **Halaman Frontend**: Menghasilkan komponen halaman Inertia.js responsif sesuai stack frontend proyek — Vue 3 (`.vue`, default), Svelte 5 (`.svelte`), atau React TypeScript (`.tsx`), yang dipilih saat inisialisasi dengan `syathir new <app> --frontend vue|svelte|react`.
 6. **Spesifikasi OpenAPI**: Mengekspor skema OpenAPI v3.1 standar industri.
 
 ### 2. Pipeline Kompilator Multi-Tahap
@@ -225,6 +234,15 @@ syathir schema check
 
 # Kompilasi skema menjadi model, DTO request, resource, dan migrasi:
 syathir schema generate --dialect postgres
+
+# Generate Admin Panel Vue 3 + Inertia + RBAC otomatis untuk semua model:
+syathir schema admin
+
+# Diff migrasi, cek drift DB live, export OpenAPI & TypeScript client:
+syathir schema diff --dialect postgres
+syathir schema drift
+syathir schema export-openapi -o openapi.json
+syathir schema ts -o resources/js/api/client.ts
 
 # Perintah pintas:
 syathir generate

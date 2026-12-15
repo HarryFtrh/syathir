@@ -9,7 +9,7 @@ Thank you for contributing to **Syathir**! This guide covers workspace setup, en
 
 ## Prerequisites
 
-- **Rust**: Stable toolchain `1.75+` (`rustfmt` and `clippy` components installed)
+- **Rust**: Stable toolchain `1.85+` (`rustfmt` and `clippy` components installed)
 - **Fast Linker (Linux)**: `mold` (`sudo apt install mold`, configured in `.cargo/config.toml`)
 - **Optional External Services** (for integration testing cloud drivers): PostgreSQL, Redis, MinIO, Meilisearch (available via `make dev-up`)
 
@@ -47,7 +47,7 @@ make publish-dry-run
    - Lower-level crates (`syathir-core`, `syathir-macros`) must remain lightweight and free of HTTP/ORM cyclic dependencies.
    - Heavy external SDKs (`rust-s3`, `lettre`, `redis`, `reqwest`) must remain feature-gated behind opt-in Cargo features so default and `api-slim` compile times stay fast.
 4. **Tests & Fakes**
-   - Every new subsystem feature should include deterministic unit tests using in-memory drivers or `*Fake` test doubles (`QueueFake`, `MailFake`, `StorageFake`, `EventFake`, `FeatureFake`, `OtlpSpanBuffer`).
+   - Every new subsystem feature should include deterministic unit tests using in-memory drivers or `*Fake` test doubles (`MemoryQueue`, `MemoryDisk`, `CacheFake`, `EventFake`, `FeatureFake`, `SearchFake`, `HttpFake`, `OtlpSpanBuffer`).
 
 ---
 
@@ -66,4 +66,4 @@ bash scripts/publish.sh
 bash scripts/publish.sh --from syathir-http
 ```
 
-Pushing a version tag matching `v*.*.*` (for example `git tag -a v2.3.1 -m "Release v2.3.1" && git push origin v2.3.1`) triggers `.github/workflows/release.yml` to build and attach precompiled `syathir` CLI binaries for Linux, macOS, and Windows.
+Pushing a version tag matching `v*.*.*` (for example `git tag -a v3.0.0 -m "Release v3.0.0" && git push origin v3.0.0`) triggers `.github/workflows/release.yml` to build and attach precompiled `syathir` CLI binaries for Linux, macOS, and Windows.

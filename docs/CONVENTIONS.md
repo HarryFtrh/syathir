@@ -43,8 +43,11 @@ src/
       api.rs          # ONLY permitted cross-module public contract & events
       domain.rs       # Internal business logic and database models (pub(crate))
       routes.rs       # Axum route handlers and FormRequest validation DTOs
-services/             # Extracted microservices via `syathir split module`
-migrations/           # SQL migration files (-- migrate:up and -- migrate:down)
+services/             # Extracted microservices via `syathir split module <name> [--grpc]`
+config/default.toml   # Layered config defaults (overridden by config/{APP_ENV}.toml & .env)
+database/
+  migrations/         # SQL migration files (-- migrate:up and -- migrate:down)
+  seeders/            # Transactional SQL seeders tracked in `syathir_seeders`
 storage/              # Local disk storage, spooling, and cache files
 views/                # HTML templates and layouts (View Engine)
 public/               # Static public assets (CSS, JS, images, favicon)
@@ -107,7 +110,7 @@ syathir new myapp               # Scaffolds fresh modular project
 syathir add module billing      # Adds bounded context module
 syathir add controller Invoice  # Generates controller with standard REST routes
 syathir db migrate              # Applies pending database migrations (or `syathir db setup` for migrate + seed)
-syathir split module billing    # Extracts module into standalone service
+syathir split module billing    # Extracts module into standalone service (add --grpc for tonic + .proto)
 ```
 
 ---
@@ -146,8 +149,11 @@ src/
       api.rs          # SATU-SATUNYA kontrak publik yang boleh diakses modul lain
       domain.rs       # Logika bisnis internal dan entitas database (pub(crate))
       routes.rs       # Handler endpoint Axum dan DTO validasi FormRequest
-services/             # Microservice hasil ekstraksi `syathir split module`
-migrations/           # File migrasi SQL (-- migrate:up dan -- migrate:down)
+services/             # Microservice hasil ekstraksi `syathir split module <nama> [--grpc]`
+config/default.toml   # Default konfigurasi berlapis (ditimpa config/{APP_ENV}.toml & .env)
+database/
+  migrations/         # File migrasi SQL (-- migrate:up dan -- migrate:down)
+  seeders/            # File SQL seeder transaksional (tercatat di `syathir_seeders`)
 storage/              # Penyimpanan disk lokal, spool berkas, dan cache
 views/                # Template HTML dan layout (View Engine)
 public/               # Aset publik statis (CSS, JS, gambar, favicon)
@@ -210,5 +216,5 @@ syathir new myapp               # Membuat proyek modular baru
 syathir add module billing      # Menambahkan modul bounded context baru
 syathir add controller Invoice  # Membuat controller dengan rute REST standar
 syathir db migrate              # Menjalankan migrasi database yang belum dieksekusi (atau `syathir db setup` untuk migrate + seed)
-syathir split module billing    # Mengekstrak modul menjadi microservice terpisah
+syathir split module billing    # Mengekstrak modul menjadi microservice terpisah (tambah --grpc untuk tonic + .proto)
 ```
