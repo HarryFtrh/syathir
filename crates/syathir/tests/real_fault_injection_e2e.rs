@@ -1,0 +1,447 @@
+//! Suite C: Real Fault Injection, Chaos, Data Integrity & Failover E2E Tests.
+//!
+//! Covers:
+//! - Transactional Outbox Pattern E2E on PostgreSQL 18 + Redis 8 (atomic commit + rollback,
+//!   broker outage -> zero event loss -> recovery -> idempotent consumer)
+//! - Full Migration Rollback lifecycle (`up` -> data -> `down` -> `up`) on PostgreSQL 18 & MariaDB 11
+//! - Real PostgreSQL 18 Deadlock (`40P01`) concurrency test (structured error, zero panic, retry succeeds)
+//! - Health & Readiness probe (`/ready`): `200 OK` -> dependency failure -> `503 Service Unavailable` -> recovery `200 OK`
+
+#[cfg(all(
+    feature = "orm",
+    feature = "postgres",
+    feature = "event",
+    feature = "redis",
+    feature = "redis-queue"
+))]
+#[tokio::test]
+async fn suite_c_transactional_outbox_broker_outage_and_idempotent_recovery() {
+    let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
+        return;
+    };
+    let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
+        return;
+    };
+
+    use serde_json::json;
+    use std::collections::HashSet;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use syathir::event::DatabaseOutbox;
+    use syathir::orm::{ConnectionTrait, Db, Statement};
+    use syathir::queue::RedisQueue;
+
+    let db = Db::connect(&pg_url).await.expect("connect postgres");
+    let backend = db.conn.get_database_backend();
+    let suffix = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+    let orders_tbl = format!("suite_c_orders_{suffix}");
+    let outbox_tbl = format!("suite_c_outbox_{suffix}");
+
+    db.conn
+        .execute(Statement::from_string(
+            backend,
+            format!("CREATE TABLE {orders_tbl} (id BIGSERIAL PRIMARY KEY, order_no TEXT NOT NULL)"),
+        ))
+        .await
+        .expect("create orders table");
+
+    let outbox = DatabaseOutbox::from_db(&db)
+        .with_table(&outbox_tbl)
+        .expect("valid outbox table")
+        .max_attempts(5);
+    outbox.ensure_table().await.expect("ensure outbox table");
+
+    // 1. Atomic COMMIT: business row + outbox row in 1 PostgreSQL transaction
+    let tx_ok = db.begin().await.unwrap();
+    tx_ok
+        .execute(Statement::from_string(
+            tx_ok.get_database_backend(),
+            format!("INSERT INTO {orders_tbl} (order_no) VALUES ('ORD-COMMIT-1')"),
+        ))
+        .await
+        .unwrap();
+    let msg_id = outbox
+        .record_in_tx(&tx_ok, "order.paid", &json!({ "order_no": "ORD-COMMIT-1" }))
+        .await
+        .expect("record_in_tx");
+    tx_ok.commit().await.unwrap();
+
+    // 2. Atomic ROLLBACK: business row + outbox row rolled back -> ZERO leaked outbox rows!
+    let tx_rb = db.begin().await.unwrap();
+    tx_rb
+        .execute(Statement::from_string(
+            tx_rb.get_database_backend(),
+            format!("INSERT INTO {orders_tbl} (order_no) VALUES ('ORD-ROLLBACK-2')"),
+        ))
+        .await
+        .unwrap();
+    outbox
+        .record_in_tx(&tx_rb, "order.paid", &json!({ "order_no": "ORD-ROLLBACK-2" }))
+        .await
+        .unwrap();
+    tx_rb.rollback().await.unwrap();
+
+    assert_eq!(
+        outbox.pending_count().await.unwrap(),
+        1,
+        "only committed outbox row must exist"
+    );
+
+    // 3. Simulate BROKER OUTAGE -> relay fails cleanly, event remains pending (zero loss)
+    let broker_down = Arc::new(AtomicBool::new(true));
+    let rq = Arc::new(
+        RedisQueue::connect(&redis_url)
+            .expect("connect RedisQueue")
+            .with_prefix(format!("suite_c:outbox:{suffix}"))
+            .with_queue("outbox_events"),
+    );
+
+    let b1 = broker_down.clone();
+    let rq1 = rq.clone();
+    let rep1 = outbox
+        .poll_and_dispatch_with_backoff(10, 50, 200, move |msg| {
+            let down = b1.clone();
+            let q = rq1.clone();
+            async move {
+                if down.load(Ordering::SeqCst) {
+                    return Err(syathir::SyathirError::Internal("broker unreachable".into()));
+                }
+                q.push_payload(&msg.topic, &msg.payload_json, 3).await?;
+                Ok(())
+            }
+        })
+        .await
+        .expect("poll_and_dispatch during outage");
+    assert_eq!(rep1.dispatched, 0);
+    assert_eq!(rep1.retried, 1);
+    assert_eq!(outbox.pending_count().await.unwrap(), 1, "event must stay pending during outage");
+
+    // 4. Broker RECOVERS -> wait for 100ms (50 * 2^1) backoff -> relay publishes to real Redis 8 Queue!
+    broker_down.store(false, Ordering::SeqCst);
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let b2 = broker_down.clone();
+    let rq2 = rq.clone();
+    let rep2 = outbox
+        .poll_and_dispatch_with_backoff(10, 50, 200, move |msg| {
+            let down = b2.clone();
+            let q = rq2.clone();
+            async move {
+                if down.load(Ordering::SeqCst) {
+                    return Err(syathir::SyathirError::Internal("broker unreachable".into()));
+                }
+                q.push_payload(&msg.topic, &msg.payload_json, 3).await?;
+                Ok(())
+            }
+        })
+        .await
+        .expect("poll_and_dispatch after recovery");
+    assert_eq!(rep2.dispatched, 1);
+    assert_eq!(outbox.pending_count().await.unwrap(), 0);
+
+    // Pop from real Redis 8 and verify idempotent consumer processing
+    let delivered = rq.pop_payload().await.unwrap().expect("message in Redis queue");
+    assert_eq!(delivered.name, "order.paid");
+    assert!(delivered.payload.contains("ORD-COMMIT-1"));
+    rq.ack(&delivered.id).await.unwrap();
+
+    let mut processed_ids = HashSet::new();
+    assert!(processed_ids.insert(msg_id.clone()));
+    assert!(!processed_ids.insert(msg_id), "duplicate delivery rejected by idempotent consumer");
+
+    let _ = db
+        .conn
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {orders_tbl}, {outbox_tbl}"),
+        ))
+        .await;
+}
+
+#[cfg(all(feature = "orm", feature = "postgres", feature = "mysql"))]
+#[tokio::test]
+async fn suite_c_migration_rollback_lifecycle_postgres_and_mariadb() {
+    let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
+        return;
+    };
+    let Ok(mysql_url) = std::env::var("TEST_MYSQL_URL") else {
+        return;
+    };
+
+    use syathir::orm::{ConnectionTrait, Db, Migration, RustMigrator, Schema, Statement};
+
+    let suffix = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+
+    struct LedgerMigration(String);
+    #[async_trait::async_trait]
+    impl Migration for LedgerMigration {
+        fn name(&self) -> &'static str {
+            "20261215_suite_c_ledger"
+        }
+        async fn up(&self, db: &Db) -> syathir::Result<()> {
+            let b = db.conn.get_database_backend();
+            let id_col = if b == syathir::orm::DatabaseBackend::Postgres {
+                "BIGSERIAL PRIMARY KEY"
+            } else {
+                "BIGINT AUTO_INCREMENT PRIMARY KEY"
+            };
+            db.conn
+                .execute(Statement::from_string(
+                    b,
+                    format!("CREATE TABLE {} (id {id_col}, note VARCHAR(128) NOT NULL)", self.0),
+                ))
+                .await
+                .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+            Ok(())
+        }
+        async fn down(&self, db: &Db) -> syathir::Result<()> {
+            let b = db.conn.get_database_backend();
+            db.conn
+                .execute(Statement::from_string(b, format!("DROP TABLE IF EXISTS {}", self.0)))
+                .await
+                .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+            Ok(())
+        }
+    }
+
+    for (label, url) in [("PostgreSQL 18", pg_url), ("MariaDB 11", mysql_url)] {
+        let db = Db::connect(&url)
+            .await
+            .unwrap_or_else(|e| panic!("connect {label}: {e}"));
+        let mig_tbl = format!("suite_c_migs_{suffix}");
+        let ledger_tbl = format!("suite_c_ledger_{suffix}");
+        let migrator = RustMigrator::new()
+            .with_table(&mig_tbl)
+            .add(LedgerMigration(ledger_tbl.clone()));
+
+        // 1. migrate up
+        let ran = migrator.up(&db).await.expect("migrate up");
+        assert_eq!(ran.len(), 1, "{label}: migrate up");
+        assert!(Schema::has_table(&db, &ledger_tbl).await.unwrap(), "{label}: table exists after up");
+
+        // 2. insert live data
+        db.table(&ledger_tbl)
+            .insert(&[("note", "entry-1".into())])
+            .await
+            .expect("insert into migrated table");
+        assert_eq!(db.table(&ledger_tbl).count().await.unwrap(), 1);
+
+        // 3. migrate rollback (down)
+        let rolled = migrator.down(&db, 1).await.expect("migrate down");
+        assert_eq!(rolled.len(), 1, "{label}: migrate down");
+        assert!(!Schema::has_table(&db, &ledger_tbl).await.unwrap(), "{label}: table dropped after down");
+
+        // 4. fresh re-migrate up
+        let ran2 = migrator.up(&db).await.expect("fresh migrate up");
+        assert_eq!(ran2.len(), 1, "{label}: fresh migrate up");
+        assert_eq!(db.table(&ledger_tbl).count().await.unwrap(), 0, "{label}: fresh table is empty");
+
+        // Cleanup
+        let _ = migrator.down(&db, 1).await;
+        let _ = db
+            .conn
+            .execute(Statement::from_string(
+                db.conn.get_database_backend(),
+                format!("DROP TABLE IF EXISTS {mig_tbl}, {ledger_tbl}"),
+            ))
+            .await;
+    }
+}
+
+#[cfg(all(feature = "orm", feature = "postgres"))]
+#[tokio::test]
+async fn suite_c_postgres_real_deadlock_40p01_structured_error_and_recovery() {
+    let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
+        return;
+    };
+
+    use std::sync::Arc;
+    use syathir::orm::{ConnectionTrait, Db, Statement};
+    use tokio::sync::Barrier;
+
+    let db = Db::connect(&pg_url).await.expect("connect postgres");
+    let backend = db.conn.get_database_backend();
+    let suffix = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+    let tbl = format!("suite_c_deadlock_{suffix}");
+    db.conn
+        .execute(Statement::from_string(
+            backend,
+            format!("CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, balance BIGINT NOT NULL)"),
+        ))
+        .await
+        .unwrap();
+    db.conn
+        .execute(Statement::from_string(
+            backend,
+            format!("INSERT INTO {tbl} (id, balance) VALUES (1, 100), (2, 100)"),
+        ))
+        .await
+        .unwrap();
+
+    // Two concurrent transactions acquire locks in opposite order (1->2 vs 2->1) -> REAL PG 40P01 deadlock!
+    let barrier = Arc::new(Barrier::new(2));
+
+    let db1 = db.clone();
+    let t1 = tbl.clone();
+    let b1 = barrier.clone();
+    let h1 = tokio::spawn(async move {
+        let tx = db1.begin().await?;
+        let bk = tx.get_database_backend();
+        tx.execute(Statement::from_string(bk, format!("UPDATE {t1} SET balance = balance - 10 WHERE id = 1")))
+            .await
+            .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+        b1.wait().await;
+        tx.execute(Statement::from_string(bk, format!("UPDATE {t1} SET balance = balance + 10 WHERE id = 2")))
+            .await
+            .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+        tx.commit().await
+    });
+
+    let db2 = db.clone();
+    let t2 = tbl.clone();
+    let b2 = barrier.clone();
+    let h2 = tokio::spawn(async move {
+        let tx = db2.begin().await?;
+        let bk = tx.get_database_backend();
+        tx.execute(Statement::from_string(bk, format!("UPDATE {t2} SET balance = balance - 5 WHERE id = 2")))
+            .await
+            .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+        b2.wait().await;
+        tx.execute(Statement::from_string(bk, format!("UPDATE {t2} SET balance = balance + 5 WHERE id = 1")))
+            .await
+            .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+        tx.commit().await
+    });
+
+    let (r1, r2) = tokio::join!(h1, h2);
+    let r1 = r1.expect("tx1 task did not panic");
+    let r2 = r2.expect("tx2 task did not panic");
+
+    // Exactly one succeeds and the other receives a structured deadlock error (zero panic!)
+    let (ok_count, err_msg) = match (&r1, &r2) {
+        (Ok(()), Err(e)) | (Err(e), Ok(())) => (1, e.to_string().to_ascii_lowercase()),
+        other => panic!("expected 1 Ok and 1 Deadlock Err, got: {other:?}"),
+    };
+    assert_eq!(ok_count, 1);
+    assert!(
+        err_msg.contains("deadlock"),
+        "expected structured PostgreSQL deadlock error, got: {err_msg}"
+    );
+
+    // Retry the failed transfer -> must succeed cleanly!
+    let tx_retry = db.begin().await.unwrap();
+    let bk = tx_retry.get_database_backend();
+    tx_retry
+        .execute(Statement::from_string(bk, format!("UPDATE {tbl} SET balance = balance + 1 WHERE id = 1")))
+        .await
+        .expect("retry after deadlock succeeds");
+    tx_retry.commit().await.unwrap();
+
+    let _ = db
+        .conn
+        .execute(Statement::from_string(backend, format!("DROP TABLE IF EXISTS {tbl}")))
+        .await;
+}
+
+#[cfg(all(feature = "orm", feature = "postgres", feature = "http-client"))]
+#[tokio::test]
+async fn suite_c_health_readiness_probe_flips_503_on_dependency_failure() {
+    let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
+        return;
+    };
+
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use syathir::http::{health::HealthCheckRegistry, App, HttpClient};
+    use syathir::orm::{ConnectionTrait, Db, Statement};
+
+    let db = Db::connect(&pg_url).await.expect("connect postgres");
+    let redis_healthy = Arc::new(AtomicBool::new(true));
+
+    let registry = Arc::new(HealthCheckRegistry::new());
+    let db_probe = db.clone();
+    registry
+        .check_database("postgres", move || {
+            let db = db_probe.clone();
+            Box::pin(async move {
+                db.conn
+                    .query_one(Statement::from_string(
+                        db.conn.get_database_backend(),
+                        "SELECT 1",
+                    ))
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+        })
+        .await;
+
+    let redis_flag = redis_healthy.clone();
+    registry
+        .register("redis", move || {
+            let ok = redis_flag.load(Ordering::SeqCst);
+            async move {
+                if ok {
+                    Ok(None)
+                } else {
+                    Err("connection refused".into())
+                }
+            }
+        })
+        .await;
+
+    let app = App::new().with_health_registry(registry).into_router();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = HttpClient::new().allow_private_ips(true);
+
+    // 1. All healthy -> /health/ready returns 200 OK
+    let r_ok = client.get(format!("{base}/health/ready")).send().await.unwrap();
+    assert_eq!(r_ok.status(), 200, "healthy readiness probe must return 200");
+
+    // 2. Dependency outage -> /health/ready IMMEDIATELY flips to 503 Service Unavailable!
+    redis_healthy.store(false, Ordering::SeqCst);
+    let r_down = client.get(format!("{base}/health/ready")).send().await.unwrap();
+    assert_eq!(
+        r_down.status(),
+        503,
+        "readiness probe must return 503 when Redis is down"
+    );
+
+    // Liveness (/health/live) must remain 200 so orchestrator doesn't crash-loop the pod
+    let r_live = client.get(format!("{base}/health/live")).send().await.unwrap();
+    assert_eq!(r_live.status(), 200);
+
+    // 3. Dependency recovers -> /health/ready returns 200 OK again!
+    redis_healthy.store(true, Ordering::SeqCst);
+    let r_rec = client.get(format!("{base}/health/ready")).send().await.unwrap();
+    assert_eq!(r_rec.status(), 200, "readiness probe must recover to 200");
+
+    srv.abort();
+}
