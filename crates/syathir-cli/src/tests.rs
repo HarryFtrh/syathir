@@ -30,7 +30,7 @@ fn test_new_app_creates_all_bins() {
     assert!(app_dir.join("resources/js/Pages/Auth/Login.svelte").exists());
     assert!(app_dir.join("resources/css/app.css").exists());
 
-    assert!(!app_dir.join("src/bin").exists());
+    assert!(app_dir.join("src/bin/seed.rs").exists());
     assert!(!app_dir.join("deploy").exists());
     assert!(!app_dir.join("Dockerfile").exists());
 

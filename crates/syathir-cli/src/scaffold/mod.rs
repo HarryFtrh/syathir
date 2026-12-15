@@ -574,6 +574,33 @@ export default {
     fs::write(root.join("database/migrations/.gitkeep"), "")?;
     fs::create_dir_all(root.join("database/seeders"))?;
     fs::write(root.join("database/seeders/.gitkeep"), "")?;
+    fs::create_dir_all(src.join("bin"))?;
+    fs::write(
+        src.join("bin/seed.rs"),
+        r#"use syathir::orm::Db;
+use syathir::prelude::*;
+use syathir::seeder::DatabaseSeeder;
+
+#[syathir::main]
+async fn main() -> Result<()> {
+    let config = AppConfig::from_env()?;
+    let url = config
+        .database
+        .url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| syathir::SyathirError::Config("DATABASE_URL is required to run seeders".into()))?;
+
+    let db = Db::connect(url).await?;
+    let seeder = DatabaseSeeder::new();
+    // Register your module seeders here:
+    // seeder.call::<crate::seeders::RbacSeeder>();
+    seeder.run(&db.conn).await?;
+    println!("Database seeding completed successfully.");
+    Ok(())
+}
+"#,
+    )?;
     fs::create_dir_all(root.join("tests"))?;
     fs::write(
         root.join("tests/integration_test.rs"),

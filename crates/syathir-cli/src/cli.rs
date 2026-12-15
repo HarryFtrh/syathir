@@ -979,6 +979,7 @@ pub(crate) enum SplitKind {
 #[derive(Clone, ValueEnum)]
 pub(crate) enum AddKind {
     Controller,
+    Service,
     Repository,
     Model,
     Migration,

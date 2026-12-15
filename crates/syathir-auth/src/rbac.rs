@@ -823,6 +823,45 @@ impl DatabaseRbacStore {
         Ok(affected)
     }
 
+    pub async fn upsert_permission(
+        &self,
+        code: &str,
+        module: &str,
+        description: Option<&str>,
+    ) -> syathir_core::Result<()> {
+        self.tables.validate()?;
+        let t = &self.tables;
+        let backend = self.db.backend();
+        let p1 = syathir_orm::sql_placeholder(backend, 1);
+        let p2 = syathir_orm::sql_placeholder(backend, 2);
+        let p3 = syathir_orm::sql_placeholder(backend, 3);
+        let sql = match backend {
+            syathir_orm::Backend::MySql => format!(
+                "INSERT INTO {} (code, module, description) VALUES ({p1}, {p2}, {p3}) \
+                 ON DUPLICATE KEY UPDATE module = VALUES(module), description = VALUES(description)",
+                t.permissions
+            ),
+            _ => format!(
+                "INSERT INTO {} (code, module, description) VALUES ({p1}, {p2}, {p3}) \
+                 ON CONFLICT (code) DO UPDATE SET module = EXCLUDED.module, description = EXCLUDED.description",
+                t.permissions
+            ),
+        };
+        self.db
+            .exec(
+                &sql,
+                syathir_orm::params![
+                    code.to_string(),
+                    module.to_string(),
+                    description.unwrap_or("").to_string()
+                ],
+            )
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        self.invalidate_all().await;
+        Ok(())
+    }
+
     pub async fn list_permissions(&self) -> syathir_core::Result<Vec<(i64, String, String)>> {
         self.tables.validate()?;
         let sql = format!(
@@ -837,6 +876,90 @@ impl DatabaseRbacStore {
         Ok(rows
             .into_iter()
             .filter_map(|r| Some((r.i64("id")?, r.str("code")?, r.str("module").unwrap_or_default())))
+            .collect())
+    }
+
+    pub async fn list_permissions_detailed(
+        &self,
+    ) -> syathir_core::Result<Vec<(i64, String, String, String)>> {
+        self.tables.validate()?;
+        let sql = format!(
+            "SELECT id, code, module, description FROM {} ORDER BY module ASC, code ASC",
+            self.tables.permissions
+        );
+        let rows = self
+            .db
+            .query_all(&sql, syathir_orm::params![])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                Some((
+                    r.i64("id")?,
+                    r.str("code")?,
+                    r.str("module").unwrap_or_default(),
+                    r.str("description").unwrap_or_default(),
+                ))
+            })
+            .collect())
+    }
+
+    pub async fn list_user_roles(
+        &self,
+    ) -> syathir_core::Result<Vec<(i64, String, String, String)>> {
+        self.tables.validate()?;
+        let t = &self.tables;
+        let sql = format!(
+            "SELECT ur.user_id, r.code AS role_code, ur.scope_type, ur.scope_id \
+             FROM {} ur JOIN {} r ON r.id = ur.role_id ORDER BY ur.user_id ASC, r.code ASC",
+            t.user_roles, t.roles
+        );
+        let rows = self
+            .db
+            .query_all(&sql, syathir_orm::params![])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                Some((
+                    r.i64("user_id")?,
+                    r.str("role_code")?,
+                    r.str("scope_type").unwrap_or_default(),
+                    r.str("scope_id").unwrap_or_default(),
+                ))
+            })
+            .collect())
+    }
+
+    pub async fn list_user_permissions(
+        &self,
+    ) -> syathir_core::Result<Vec<(i64, String, bool, String, String)>> {
+        self.tables.validate()?;
+        let t = &self.tables;
+        let sql = format!(
+            "SELECT up.user_id, p.code AS perm_code, up.is_deny, up.scope_type, up.scope_id \
+             FROM {} up JOIN {} p ON p.id = up.permission_id ORDER BY up.user_id ASC, p.code ASC",
+            t.user_permissions, t.permissions
+        );
+        let rows = self
+            .db
+            .query_all(&sql, syathir_orm::params![])
+            .await
+            .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let deny = row_bool_flag(&r, "is_deny");
+                Some((
+                    r.i64("user_id")?,
+                    r.str("perm_code")?,
+                    deny,
+                    r.str("scope_type").unwrap_or_default(),
+                    r.str("scope_id").unwrap_or_default(),
+                ))
+            })
             .collect())
     }
 

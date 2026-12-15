@@ -3,6 +3,7 @@ use crate::*;
 pub(crate) fn add(kind: AddKind, name: &str, root: &Path) -> Result<()> {
     match kind {
         AddKind::Controller => add_controller(name, root)?,
+        AddKind::Service => add_service(name, root)?,
         AddKind::Repository => add_repository(name, root)?,
         AddKind::Model => add_model(name, root)?,
         AddKind::Migration => add_migration(name, root)?,
@@ -157,6 +158,42 @@ pub async fn index() -> Json<serde_json::Value> {{
     )?;
     ensure_submod_export(layer_mod.as_deref(), &file_stem)?;
     println!("Added controller {}", path.display());
+    Ok(())
+}
+
+pub(crate) fn add_service(name: &str, root: &Path) -> Result<()> {
+    let (dir, clean_name, layer_mod) =
+        resolve_layer_target(name, "services", "src/services", root)?;
+    let mut type_name = to_pascal(&clean_name);
+    if !type_name.ends_with("Service") {
+        type_name.push_str("Service");
+    }
+    let file_stem = to_snake(&type_name);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{file_stem}.rs"));
+    if path.exists() {
+        bail!("already exists: {}", path.display());
+    }
+    fs::write(
+        &path,
+        format!(
+            r#"//! `{type_name}` domain service orchestrating repositories, policies & events.
+
+use syathir::orm::DbExec;
+use syathir::prelude::*;
+
+pub struct {type_name};
+
+impl {type_name} {{
+    pub async fn execute<E: DbExec>(_exec: &E) -> Result<serde_json::Value> {{
+        Ok(serde_json::json!({{ "service": "{type_name}", "status": "ok" }}))
+    }}
+}}
+"#
+        ),
+    )?;
+    ensure_submod_export(layer_mod.as_deref(), &file_stem)?;
+    println!("Added service {}", path.display());
     Ok(())
 }
 
@@ -863,6 +900,7 @@ mod models;
 mod repositories;
 mod requests;
 mod resources;
+mod services;
 
 use syathir::prelude::*;
 
@@ -926,6 +964,28 @@ impl {pascal}Repository {{
             module: "{slug}".to_string(),
             status: "ok".to_string(),
         }})
+    }}
+}}
+"#
+        ),
+    )?;
+
+    fs::write(
+        mod_dir.join("services.rs"),
+        format!(
+            r#"//! `{pascal}` domain service layer.
+
+use syathir::orm::DbExec;
+use syathir::prelude::*;
+
+use super::models::{pascal}Summary;
+use super::repositories::{pascal}Repository;
+
+pub struct {pascal}Service;
+
+impl {pascal}Service {{
+    pub async fn summary<E: DbExec>(exec: &E) -> Result<{pascal}Summary> {{
+        {pascal}Repository::summary(exec).await
     }}
 }}
 "#
