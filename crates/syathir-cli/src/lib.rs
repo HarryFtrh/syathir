@@ -116,15 +116,6 @@ pub fn run() -> Result<()> {
                 docker::run_kiri_k8s(&path, &cmd)?;
             }
         },
-        Commands::DeploySystemd { name, user, path } => {
-            let app_name = name.unwrap_or_else(|| {
-                path.canonicalize()
-                    .ok()
-                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                    .unwrap_or_else(|| "app".to_string())
-            });
-            docker::init_systemd(&path, &app_name, &user)?;
-        }
         Commands::Doctor { path, json } => {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(commands::doctor::run_doctor(&path, json))?;
@@ -137,7 +128,7 @@ pub fn run() -> Result<()> {
             };
             check::run_preflight_check(&path, &schema_path)?;
         }
-        Commands::RouteList { path } => {
+        Commands::Routes { path } => {
             let routes = routes::scan_routes(&path)?;
             routes::print_route_table(&routes);
         }
@@ -196,20 +187,6 @@ pub fn run() -> Result<()> {
                 add(other, &scoped, &path)?
             }
         },
-        Commands::KeyGenerate { path } => key_generate_cmd(&path)?,
-        Commands::EnvEncrypt {
-            key,
-            env_file,
-            output,
-            path,
-        } => env_encrypt_cmd(&path, &env_file, &output, key)?,
-        Commands::EnvDecrypt {
-            key,
-            env_file,
-            output,
-            force,
-            path,
-        } => env_decrypt_cmd(&path, &env_file, &output, key, force)?,
         Commands::Down {
             secret,
             retry,
@@ -217,11 +194,6 @@ pub fn run() -> Result<()> {
             path,
         } => down_cmd(&path, secret, retry, message)?,
         Commands::Up { path } => up_cmd(&path)?,
-        Commands::MigrateFresh { seed, path } => pollster_run(migrate_fresh_cmd(path, seed))?,
-        Commands::DbWipe { force, path } => pollster_run(db_wipe_cmd(path, force))?,
-        Commands::StorageLink { path } => storage_link_cmd(&path)?,
-        Commands::CacheClear { path } => cache_clear_cmd(&path)?,
-        Commands::OptimizeClear { path } => optimize_clear_cmd(&path)?,
         Commands::Serve { path } => serve_cmd(&path)?,
         Commands::Dev {
             path,
@@ -253,13 +225,6 @@ pub fn run() -> Result<()> {
             generate_cmd(&schema, &path, &opts)?;
         }
         Commands::StubPublish { path, force } => stub_publish_cmd(&path, force)?,
-        Commands::OpenApiExport {
-            schema,
-            output,
-            title,
-            version,
-            path,
-        } => openapi_export_cmd(&schema, &output, &title, &version, &path)?,
         Commands::Schema { action } => match action {
             SchemaCmd::Check { schema, path } => schema_check_cmd(&schema, &path)?,
             SchemaCmd::Generate {
@@ -311,15 +276,6 @@ pub fn run() -> Result<()> {
                 path,
             } => schema_ts_cmd(&input, &output, &title, &version, &path)?,
         },
-        Commands::Migrate { path } => pollster_run(migrate_cmd(path))?,
-        Commands::MigrateDiff {
-            name,
-            schema,
-            path,
-            dialect,
-        } => migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?,
-        Commands::MigrationStatus { path } => pollster_run(migration_status_cmd(path))?,
-        Commands::Rollback { path, steps } => pollster_run(rollback_cmd(path, steps))?,
         Commands::Work {
             queue,
             path,
@@ -347,8 +303,6 @@ pub fn run() -> Result<()> {
         Commands::Split { kind, name, path } => match kind {
             SplitKind::Module => split_module(&name, &path)?,
         },
-        Commands::Seed { force, path } => pollster_run(seed_cmd(path, force))?,
-        Commands::DbFixtures { dir, path } => pollster_run(fixtures_cmd(path, dir))?,
         Commands::ClickHouse {
             database,
             pg_host,
@@ -359,8 +313,6 @@ pub fn run() -> Result<()> {
         } => {
             clickhouse_ddl_cmd(&database, &pg_host, pg_port, &pg_db, &pg_user, &pg_password);
         }
-        Commands::SearchFlush { index, path } => pollster_run(search_flush_cmd(path, index))?,
-        Commands::SearchIndex { index, path } => search_index_cmd(&path, &index)?,
         Commands::Repl {
             path,
             execute,
@@ -487,6 +439,15 @@ pub fn run() -> Result<()> {
                 dry_run,
                 path,
             } => deploy::run_rollback(&path, &config, dry_run)?,
+            DeployCmd::Systemd { name, user, path } => {
+                let app_name = name.unwrap_or_else(|| {
+                    path.canonicalize()
+                        .ok()
+                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                        .unwrap_or_else(|| "app".to_string())
+                });
+                docker::init_systemd(&path, &app_name, &user)?;
+            }
         },
         Commands::Backup { action } => match *action {
             BackupCmd::Run {

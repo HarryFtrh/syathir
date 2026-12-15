@@ -199,17 +199,24 @@ fn test_queue_cli_commands_parsing() {
         _ => panic!("Expected Schedule command"),
     }
 
-    let cli = Cli::try_parse_from(["syathir", "db:wipe", "--force"]).unwrap();
-    match cli.command {
-        Commands::DbWipe { force, .. } => assert!(force),
-        _ => panic!("Expected DbWipe command"),
-    }
+    let cli = Cli::try_parse_from(["syathir", "db", "wipe", "--force"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Commands::Db { action } if matches!(*action, DbCmd::Wipe { force: true, .. })
+    ));
 
-    let cli = Cli::try_parse_from(["syathir", "db:fixtures", "--dir", "custom/fixtures"]).unwrap();
-    match cli.command {
-        Commands::DbFixtures { dir, .. } => assert_eq!(dir, PathBuf::from("custom/fixtures")),
-        _ => panic!("Expected DbFixtures command"),
-    }
+    let cli = Cli::try_parse_from(["syathir", "db", "fixtures", "--dir", "custom/fixtures"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Commands::Db { action } if matches!(*action, DbCmd::Fixtures { ref dir, .. } if dir == &PathBuf::from("custom/fixtures"))
+    ));
+
+    // Legacy colon-style commands must be rejected
+    assert!(Cli::try_parse_from(["syathir", "db:wipe", "--force"]).is_err());
+    assert!(Cli::try_parse_from(["syathir", "key:generate"]).is_err());
+    assert!(Cli::try_parse_from(["syathir", "migrate:fresh"]).is_err());
+    assert!(Cli::try_parse_from(["syathir", "cache:clear"]).is_err());
+    assert!(Cli::try_parse_from(["syathir", "route:list"]).is_err());
 
     let cli = Cli::try_parse_from(["syathir", "queue", "pause"]).unwrap();
     assert!(matches!(

@@ -17,7 +17,6 @@ pub(crate) enum Commands {
 
     Lsp,
 
-    #[command(name = "docs", alias = "docs:serve")]
     Docs {
 
         #[arg(short, long, default_value_t = 3333)]
@@ -30,7 +29,6 @@ pub(crate) enum Commands {
         path: PathBuf,
     },
 
-    #[command(name = "docker", alias = "docker:init")]
     Docker {
 
         #[arg(long)]
@@ -67,19 +65,6 @@ pub(crate) enum Commands {
         path: PathBuf,
     },
 
-    #[command(name = "deploy:systemd", alias = "systemd")]
-    DeploySystemd {
-
-        #[arg(long)]
-        name: Option<String>,
-
-        #[arg(long, default_value = "www-data")]
-        user: String,
-
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
     /// Run environment, database, Redis, search, and container runtime preflight checks
     Doctor {
         #[arg(long, default_value = ".")]
@@ -98,8 +83,8 @@ pub(crate) enum Commands {
         schema: PathBuf,
     },
 
-    #[command(name = "route:list", alias = "routes")]
-    RouteList {
+    #[command(name = "routes")]
+    Routes {
 
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -149,47 +134,6 @@ pub(crate) enum Commands {
         path: PathBuf,
     },
 
-    #[command(name = "key:generate")]
-    KeyGenerate {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "env:encrypt")]
-    EnvEncrypt {
-
-        #[arg(long)]
-        key: Option<String>,
-
-        #[arg(long, default_value = ".env")]
-        env_file: PathBuf,
-
-        #[arg(long, default_value = ".env.encrypted")]
-        output: PathBuf,
-
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "env:decrypt")]
-    EnvDecrypt {
-
-        #[arg(long)]
-        key: Option<String>,
-
-        #[arg(long, default_value = ".env.encrypted")]
-        env_file: PathBuf,
-
-        #[arg(long, default_value = ".env")]
-        output: PathBuf,
-
-        #[arg(long, short)]
-        force: bool,
-
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
     Down {
 
         #[arg(long)]
@@ -207,42 +151,6 @@ pub(crate) enum Commands {
 
     Up {
 
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "migrate:fresh", hide = true)]
-    MigrateFresh {
-
-        #[arg(long)]
-        seed: bool,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "db:wipe", alias = "migrate:wipe", hide = true)]
-    DbWipe {
-
-        #[arg(long, short)]
-        force: bool,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "storage:link")]
-    StorageLink {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "cache:clear")]
-    CacheClear {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "optimize:clear")]
-    OptimizeClear {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -298,7 +206,7 @@ pub(crate) enum Commands {
         stubs: Option<PathBuf>,
     },
 
-    #[command(name = "stub:publish", alias = "stub-publish")]
+    #[command(name = "stub-publish", alias = "stubs")]
     StubPublish {
 
         #[arg(long, default_value = ".")]
@@ -308,65 +216,9 @@ pub(crate) enum Commands {
         force: bool,
     },
 
-    #[command(name = "openapi:export", alias = "openapi-export")]
-    OpenApiExport {
-
-        #[arg(long, default_value = "schema.syathir")]
-        schema: PathBuf,
-
-        #[arg(short, long, default_value = "openapi.json")]
-        output: PathBuf,
-
-        #[arg(long, default_value = "Syathir Application API")]
-        title: String,
-
-        #[arg(long, default_value = "1.0.0")]
-        version: String,
-
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
     Schema {
         #[command(subcommand)]
         action: SchemaCmd,
-    },
-
-    #[command(hide = true)]
-    Migrate {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "migrate:diff", alias = "migrate-diff", hide = true)]
-    MigrateDiff {
-
-        #[arg(short, long)]
-        name: Option<String>,
-
-        #[arg(long, default_value = "schema.syathir")]
-        schema: PathBuf,
-
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-
-        #[arg(long, default_value = "postgres")]
-        dialect: String,
-    },
-
-    #[command(name = "migration:status", alias = "migration-status", alias = "migrate:status", hide = true)]
-    MigrationStatus {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "rollback", alias = "migrate:rollback", hide = true)]
-    Rollback {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-
-        #[arg(long, default_value_t = 1)]
-        steps: u32,
     },
 
     Work {
@@ -406,25 +258,7 @@ pub(crate) enum Commands {
         path: PathBuf,
     },
 
-    #[command(name = "db:seed", alias = "seed", hide = true)]
-    Seed {
-        #[arg(long)]
-        force: bool,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "db:fixtures", alias = "fixtures", hide = true)]
-    DbFixtures {
-
-        #[arg(long, default_value = "database/fixtures")]
-        dir: PathBuf,
-
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "clickhouse:ddl", alias = "clickhouse")]
+    #[command(name = "clickhouse")]
     ClickHouse {
 
         #[arg(long, default_value = "analytics", env = "CLICKHOUSE_DB")]
@@ -451,24 +285,6 @@ pub(crate) enum Commands {
         kind: SplitKind,
 
         name: String,
-
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "search:flush")]
-    SearchFlush {
-
-        index: String,
-
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    #[command(name = "search:index")]
-    SearchIndex {
-
-        index: String,
 
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -603,6 +419,15 @@ pub(crate) enum DeployCmd {
 
         #[arg(long)]
         dry_run: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+
+    Systemd {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "www-data")]
+        user: String,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },

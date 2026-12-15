@@ -128,10 +128,10 @@ fn register_database_commands(app: App) -> App {
             Ok(())
         })
     };
-    let app = if app.has_command("migrate:status") {
+    let app = if app.has_command("migrate-status") {
         app
     } else {
-        app.command("migrate:status", "Show migration status", |_state, _args| async move {
+        app.command("migrate-status", "Show migration status", |_state, _args| async move {
             let db = connect_cli_db().await?;
             for s in syathir_orm::default_migrator(app_root()).status(&db).await? {
                 let flag = if s.applied { "APPLIED" } else { "PENDING" };
@@ -140,10 +140,10 @@ fn register_database_commands(app: App) -> App {
             Ok(())
         })
     };
-    let app = if app.has_command("migrate:rollback") {
+    let app = if app.has_command("migrate-rollback") {
         app
     } else {
-        app.command("migrate:rollback", "Roll back the last N migration batches (default 1)", |_state, args| async move {
+        app.command("migrate-rollback", "Roll back the last N migration batches (default 1)", |_state, args| async move {
             let steps = args.first().and_then(|s| s.parse::<u32>().ok()).unwrap_or(1);
             let db = connect_cli_db().await?;
             let rolled = syathir_orm::default_migrator(app_root()).down(&db, steps).await?;
@@ -153,10 +153,10 @@ fn register_database_commands(app: App) -> App {
             Ok(())
         })
     };
-    if app.has_command("db:seed") {
+    if app.has_command("seed") {
         app
     } else {
-        app.command("db:seed", "Run SQL seeders in database/seeders (--force to rerun all)", |_state, args| async move {
+        app.command("seed", "Run SQL seeders in database/seeders (--force to rerun all)", |_state, args| async move {
             let db = connect_cli_db().await?;
             let force = args.iter().any(|a| a == "--force");
             let seeded = syathir_orm::default_seeder(app_root()).run(&db, force).await?;
