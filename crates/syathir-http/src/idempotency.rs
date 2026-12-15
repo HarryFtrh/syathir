@@ -330,7 +330,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
                 .with_api_envelope()
                 .into_response();
             resp.headers_mut().insert(
-                "x-idempotency-status",
+                "idempotency-status",
                 HeaderValue::from_static("processing"),
             );
             return resp;
@@ -352,7 +352,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
                 }
             }
             resp.headers_mut()
-                .insert("x-idempotency-status", HeaderValue::from_static("cached"));
+                .insert("idempotency-status", HeaderValue::from_static("cached"));
             return resp;
         }
     }
@@ -371,6 +371,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         let name_lower = k.as_str().to_ascii_lowercase();
         if name_lower == "set-cookie"
             || name_lower == "date"
+            || name_lower == "request-id"
             || name_lower == "x-request-id"
             || name_lower == "connection"
             || name_lower == "transfer-encoding"
@@ -405,7 +406,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
         final_resp
             .headers_mut()
-            .insert("x-idempotency-status", HeaderValue::from_static("bypassed"));
+            .insert("idempotency-status", HeaderValue::from_static("bypassed"));
         return final_resp;
     }
 
@@ -417,7 +418,7 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
     let mut final_resp = Response::from_parts(parts, axum::body::Body::from(body_bytes));
     final_resp
         .headers_mut()
-        .insert("x-idempotency-status", HeaderValue::from_static("saved"));
+        .insert("idempotency-status", HeaderValue::from_static("saved"));
     final_resp
 }
 
@@ -521,7 +522,7 @@ mod tests {
         let resp1 = app1.oneshot(req1).await.unwrap();
         assert_eq!(resp1.status(), StatusCode::OK);
         assert_eq!(
-            resp1.headers().get("X-Idempotency-Status").unwrap(),
+            resp1.headers().get("Idempotency-Status").unwrap(),
             "saved"
         );
 
@@ -534,7 +535,7 @@ mod tests {
         let resp2 = app2.oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
         assert_eq!(
-            resp2.headers().get("X-Idempotency-Status").unwrap(),
+            resp2.headers().get("Idempotency-Status").unwrap(),
             "saved"
         );
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -600,7 +601,7 @@ mod tests {
         let resp2 = app_branch_b.oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
         assert_eq!(
-            resp2.headers().get("X-Idempotency-Status").unwrap(),
+            resp2.headers().get("Idempotency-Status").unwrap(),
             "saved"
         );
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);

@@ -244,7 +244,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
   const doFetch = options.fetch ?? fetch;
   const csrfCookie = options.csrfCookie ?? "_syathir_csrf";
-  const csrfHeader = options.csrfHeader ?? "X-CSRF-Token";
+  const csrfHeader = options.csrfHeader ?? "CSRF-Token";
 
   async function request<T>(method: string, path: string, query?: Record<string, unknown>, body?: unknown): Promise<T> {
     const qs = new URLSearchParams();

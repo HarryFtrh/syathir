@@ -26,7 +26,7 @@ async fn test_rate_limiter_e2e_via_app() {
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
         resp.headers()
-            .get("x-ratelimit-remaining")
+            .get("ratelimit-remaining")
             .unwrap()
             .to_str()
             .unwrap(),
@@ -43,7 +43,7 @@ async fn test_rate_limiter_e2e_via_app() {
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
         resp.headers()
-            .get("x-ratelimit-remaining")
+            .get("ratelimit-remaining")
             .unwrap()
             .to_str()
             .unwrap(),
@@ -60,7 +60,7 @@ async fn test_rate_limiter_e2e_via_app() {
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
         resp.headers()
-            .get("x-ratelimit-remaining")
+            .get("ratelimit-remaining")
             .unwrap()
             .to_str()
             .unwrap(),

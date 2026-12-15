@@ -769,7 +769,7 @@ mod tests {
         fake.assert_sent(|r| {
             let tp = r.header("traceparent").unwrap_or("");
             let bg = r.header("baggage").unwrap_or("");
-            let xreq = r.header("x-request-id").unwrap_or("");
+            let xreq = r.header("request-id").unwrap_or("");
             let idem = r.header("idempotency-key").unwrap_or("");
             let priority = r.header("priority").unwrap_or("");
 

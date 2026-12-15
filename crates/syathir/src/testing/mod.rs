@@ -560,7 +560,11 @@ mod tests {
                 "/check-csrf",
                 post(|headers: axum::http::HeaderMap| async move {
                     let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
-                    let csrf = headers.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+                    let csrf = headers
+                        .get("csrf-token")
+                        .or_else(|| headers.get("x-csrf-token"))
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
                     Json(json!({ "cookie": cookie, "csrf": csrf }))
                 }),
             )

@@ -234,6 +234,7 @@ fn is_sensitive_header(key_lower: &str) -> bool {
             | "api-key"
             | "x-auth-key"
             | "x-signature"
+            | "webhook-signature"
     ) || key_lower.contains("secret")
         || key_lower.contains("token")
         || key_lower.contains("key")

@@ -39,15 +39,15 @@ fn insert_rate_limit_headers(
         );
     }
     headers.insert(
-        axum::http::header::HeaderName::from_static("x-ratelimit-limit"),
+        axum::http::header::HeaderName::from_static("ratelimit-limit"),
         HeaderValue::from(status.limit),
     );
     headers.insert(
-        axum::http::header::HeaderName::from_static("x-ratelimit-remaining"),
+        axum::http::header::HeaderName::from_static("ratelimit-remaining"),
         HeaderValue::from(remaining),
     );
     headers.insert(
-        axum::http::header::HeaderName::from_static("x-ratelimit-reset"),
+        axum::http::header::HeaderName::from_static("ratelimit-reset"),
         HeaderValue::from(status.reset_after_secs),
     );
 }

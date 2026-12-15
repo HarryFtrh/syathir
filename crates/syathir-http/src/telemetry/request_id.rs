@@ -63,6 +63,7 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
     } else if let Some(legacy_id) = req
         .headers()
         .get(REQUEST_ID_HEADER)
+        .or_else(|| req.headers().get("x-request-id"))
         .and_then(|h| h.to_str().ok())
         .map(|s| s.trim())
         .filter(|s| is_valid_request_id(s))

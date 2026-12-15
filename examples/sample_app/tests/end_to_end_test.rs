@@ -267,7 +267,7 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         StatusCode::TOO_MANY_REQUESTS,
         "3rd request must be blocked with 429 Too Many Requests"
     );
-    assert!(req3.headers().contains_key("x-ratelimit-limit"));
+    assert!(req3.headers().contains_key("ratelimit-limit"));
 
     let idem_req1 = router
         .clone()
@@ -283,7 +283,7 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(idem_req1.status(), StatusCode::OK);
     assert_ne!(
-        idem_req1.headers().get("X-Idempotency-Status").and_then(|v| v.to_str().ok()),
+        idem_req1.headers().get("Idempotency-Status").and_then(|v| v.to_str().ok()),
         Some("cached")
     );
 
@@ -301,7 +301,7 @@ async fn test_full_framework_lifecycle_and_subsystems() {
         .unwrap();
     assert_eq!(idem_req2.status(), StatusCode::OK);
     assert_eq!(
-        idem_req2.headers().get("X-Idempotency-Status").and_then(|v| v.to_str().ok()),
+        idem_req2.headers().get("Idempotency-Status").and_then(|v| v.to_str().ok()),
         Some("cached"),
         "Duplicate request must return cached idempotency status"
     );

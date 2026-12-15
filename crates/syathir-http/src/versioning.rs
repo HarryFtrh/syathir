@@ -34,10 +34,10 @@ pub struct ApiVersionConfig {
 impl Default for ApiVersionConfig {
     fn default() -> Self {
         Self {
-            strategy: ApiVersionStrategy::Header("X-API-Version".to_string()),
+            strategy: ApiVersionStrategy::Header("API-Version".to_string()),
             default_version: "v1".to_string(),
             supported_versions: vec!["v1".to_string()],
-            response_header: Some("X-API-Version".to_string()),
+            response_header: Some("API-Version".to_string()),
         }
     }
 }
@@ -46,10 +46,10 @@ impl ApiVersionConfig {
     pub fn new(default_version: impl Into<String>) -> Self {
         let def = default_version.into();
         Self {
-            strategy: ApiVersionStrategy::Header("X-API-Version".to_string()),
+            strategy: ApiVersionStrategy::Header("API-Version".to_string()),
             supported_versions: vec![def.clone()],
             default_version: def,
-            response_header: Some("X-API-Version".to_string()),
+            response_header: Some("API-Version".to_string()),
         }
     }
 
@@ -167,20 +167,20 @@ mod tests {
         let req = Request::builder().uri("/api/test").body(Body::empty()).unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert_eq!(res.headers().get("X-API-Version").unwrap(), "v1");
+        assert_eq!(res.headers().get("API-Version").unwrap(), "v1");
 
         let req2 = Request::builder()
             .uri("/api/test")
-            .header("X-API-Version", "v2")
+            .header("API-Version", "v2")
             .body(Body::empty())
             .unwrap();
         let res2 = app.clone().oneshot(req2).await.unwrap();
         assert_eq!(res2.status(), StatusCode::OK);
-        assert_eq!(res2.headers().get("X-API-Version").unwrap(), "v2");
+        assert_eq!(res2.headers().get("API-Version").unwrap(), "v2");
 
         let req3 = Request::builder()
             .uri("/api/test")
-            .header("X-API-Version", "v99")
+            .header("API-Version", "v99")
             .body(Body::empty())
             .unwrap();
         let res3 = app.oneshot(req3).await.unwrap();
@@ -207,11 +207,11 @@ mod tests {
         let req = Request::builder().uri("/v/users").body(Body::empty()).unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert_eq!(res.headers().get("X-API-Version").unwrap(), "v1");
+        assert_eq!(res.headers().get("API-Version").unwrap(), "v1");
 
         let req2 = Request::builder().uri("/v2/users").body(Body::empty()).unwrap();
         let res2 = app.oneshot(req2).await.unwrap();
         assert_eq!(res2.status(), StatusCode::OK);
-        assert_eq!(res2.headers().get("X-API-Version").unwrap(), "v2");
+        assert_eq!(res2.headers().get("API-Version").unwrap(), "v2");
     }
 }

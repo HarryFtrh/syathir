@@ -160,7 +160,7 @@ mod tests {
         assert_eq!(parts[2].len(), 16);
         assert_eq!(parts[3], "01");
 
-        let req_id = res.headers().get("x-request-id").unwrap().to_str().unwrap();
+        let req_id = res.headers().get("request-id").unwrap().to_str().unwrap();
         assert_eq!(req_id, parts[1]);
     }
 

@@ -107,10 +107,11 @@ impl Limiter {
         self
     }
 
-    /// Key by `x-api-key` or `Authorization` token (no IP).
+    /// Key by `api-key` (fallback `x-api-key`) or `Authorization` token (no IP).
     pub fn by_api_key(mut self) -> Self {
         self.key_extractor = Arc::new(|req: &Request| {
-            extract_header_token(req, "x-api-key")
+            extract_header_token(req, "api-key")
+                .or_else(|| extract_header_token(req, "x-api-key"))
                 .map(|t| format!("apikey:{}", hash_key_material(&t)))
                 .or_else(|| {
                     extract_auth_token(req).map(|t| format!("auth:{}", hash_key_material(&t)))
@@ -287,7 +288,9 @@ fn extract_request_identity_key(req: &Request) -> Option<String> {
     if req.extensions().get::<syathir_core::AuthEvaluated>().is_some() {
         return None;
     }
-    if let Some(api_key) = extract_header_token(req, "x-api-key") {
+    if let Some(api_key) = extract_header_token(req, "api-key")
+        .or_else(|| extract_header_token(req, "x-api-key"))
+    {
         return Some(format!("apikey:{}", hash_key_material(&api_key)));
     }
     if let Some(token) = extract_auth_token(req) {

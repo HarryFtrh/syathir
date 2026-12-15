@@ -617,7 +617,7 @@ impl HttpWebhookChannel {
                 req = req.header("webhook-signature", sig);
             }
             if let Some(ev) = event_type {
-                req = req.header("X-Webhook-Event", ev);
+                req = req.header("webhook-event", ev);
             }
             for (k, v) in &self.headers {
                 req = req.header(k.as_str(), v.as_str());

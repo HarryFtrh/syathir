@@ -111,7 +111,7 @@ pub const DEFAULT_RATE_LIMIT_FALLBACK_KEY: &str = "unknown_client";
 
 pub const DEFAULT_CSRF_COOKIE_NAME: &str = "_syathir_csrf";
 
-pub const DEFAULT_CSRF_HEADER_NAME: &str = "x-csrf-token";
+pub const DEFAULT_CSRF_HEADER_NAME: &str = "csrf-token";
 
 pub const DEFAULT_CSRF_COOKIE_PATH: &str = "/";
 
@@ -131,7 +131,7 @@ pub const DEFAULT_QUEUE_PREFIX: &str = "syathir_queue";
 
 pub const DEFAULT_QUEUE_TABLE_NAME: &str = "_syathir_jobs";
 
-pub const DEFAULT_REQUEST_ID_HEADER: &str = "x-request-id";
+pub const DEFAULT_REQUEST_ID_HEADER: &str = "request-id";
 
 pub const DEFAULT_CACHE_DRIVER: &str = "memory";
 
