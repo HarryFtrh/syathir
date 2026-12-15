@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
@@ -99,14 +99,63 @@ pub fn is_sensitive_env_key(key: &str) -> bool {
     .any(|needle| upper.contains(needle))
 }
 
-/// Build an Axum router with `/info`, `/env`, `/health`, and `/routes` operational endpoints.
+/// Build an Axum router with `/ui`, `/info`, `/env`, `/health`, and `/routes` operational endpoints.
 pub fn ops_router(config: OpsConfig) -> Router {
     Router::new()
+        .route("/ui", get(ops_ui))
         .route("/info", get(ops_info))
         .route("/env", get(ops_env))
         .route("/health", get(ops_health))
         .route("/routes", get(ops_routes))
         .with_state(config)
+}
+
+async fn ops_ui(State(cfg): State<OpsConfig>, headers: HeaderMap) -> Response {
+    if !cfg.is_authorized(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Html(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Syathir Runtime Ops</title>
+  <style>
+    body{font-family:system-ui,sans-serif;background:#090d16;color:#e2e8f0;margin:0;padding:24px}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-top:16px}
+    .card{background:#111827;border:1px solid #1f2937;border-radius:12px;padding:16px}
+    h1{margin:0;font-size:20px} h2{margin:0 0 10px;font-size:14px;color:#93c5fd;text-transform:uppercase}
+    pre{background:#020617;border-radius:8px;padding:12px;overflow:auto;font-size:12px;max-height:320px}
+    button{background:#4f46e5;color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;font-weight:600}
+  </style>
+</head>
+<body>
+  <div style="display:flex;justify-content:space-between;align-items:center">
+    <h1>Syathir Runtime Ops Dashboard</h1>
+    <button onclick="refreshAll()">Refresh</button>
+  </div>
+  <div class="grid">
+    <div class="card"><h2>Runtime Info</h2><pre id="info">Loading...</pre></div>
+    <div class="card"><h2>Health</h2><pre id="health">Loading...</pre></div>
+    <div class="card"><h2>Routes</h2><pre id="routes">Loading...</pre></div>
+    <div class="card"><h2>Redacted Environment</h2><pre id="env">Loading...</pre></div>
+  </div>
+  <script>
+    async function load(ep, el){
+      try {
+        const base = location.pathname.replace(/\/ui\/?$/, '');
+        const r = await fetch(base + '/' + ep, { credentials: 'same-origin' });
+        document.getElementById(el).textContent = JSON.stringify(await r.json(), null, 2);
+      } catch(e) { document.getElementById(el).textContent = String(e); }
+    }
+    function refreshAll(){ load('info','info'); load('health','health'); load('routes','routes'); load('env','env'); }
+    refreshAll();
+  </script>
+</body>
+</html>"#,
+    )
+    .into_response()
 }
 
 async fn ops_info(State(cfg): State<OpsConfig>, headers: HeaderMap) -> Response {

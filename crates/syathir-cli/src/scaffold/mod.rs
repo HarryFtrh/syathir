@@ -219,6 +219,33 @@ MAIL_FROM_NAME="{slug}"
     fs::write(root.join(".env"), &env_content)?;
     fs::write(root.join(".env.example"), &env_example)?;
 
+    fs::create_dir_all(root.join("config"))?;
+    fs::write(
+        root.join("config/default.toml"),
+        format!(
+            r#"# Layered base configuration (overridden by config/{{APP_ENV}}.toml and .env / OS env).
+[server]
+name = "{slug}"
+host = "127.0.0.1"
+port = 8000
+log_level = "info,syathir=debug"
+
+[database]
+max_connections = 10
+min_connections = 1
+connect_timeout = 8
+
+[security]
+csrf_cookie_name = "_syathir_csrf"
+csrf_header_name = "csrf-token"
+
+[cache]
+driver = "memory"
+prefix = "{slug}_cache"
+"#
+        ),
+    )?;
+
     fs::write(
         src.join("config.rs"),
         r#"//! Schema-validated application configuration.
