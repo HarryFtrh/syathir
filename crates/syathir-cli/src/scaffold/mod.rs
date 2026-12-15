@@ -660,6 +660,14 @@ model User {
 "#,
     )?;
 
+    // Initialize a clean git repository if git is installed (best-effort, never fails scaffold)
+    let _ = std::process::Command::new("git")
+        .arg("init")
+        .current_dir(&root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+
     println!(
         r#"
   ███████╗██╗   ██╗ █████╗ ████████╗██╗  ██╗██╗██████╗
@@ -676,17 +684,18 @@ model User {
         slug,
         root.display()
     );
-    println!(" [✓] Initialized `src/config.rs`, `src/modules/`, and `schema.syathir`\n");
+    println!(" [✓] Initialized `config/default.toml`, `src/config.rs`, `src/modules/`, and `schema.syathir`\n");
     println!("Next steps:");
     println!("  1. cd {}", slug);
-    println!("  2. syathir schema generate            # Compile schema into wired modules in src/modules/ & migrations");
-    println!("  3. syathir migrate                    # Apply SQL migrations to DATABASE_URL");
+    println!("  2. syathir db init-system             # Generate PostgreSQL system tables migration");
+    println!("  3. syathir db setup                   # Apply SQL migrations & seeders");
+    println!("  4. syathir auth create-admin          # Create first admin account (Argon2id)");
     if !is_api {
-        println!("  4. npm install && npm run build       # Build frontend assets into public/build/");
-        println!("  5. cargo run                          # Launch HTTP server");
+        println!("  5. npm install && npm run build       # Build frontend assets into public/build/");
+        println!("  6. cargo run                          # Launch HTTP server");
     } else {
-        println!("  4. cargo run                          # Launch HTTP server");
+        println!("  5. cargo run                          # Launch HTTP server");
     }
-    println!("  * Optional: `syathir docker` to generate Dockerfile, Compose & reverse proxy configs.\n");
+    println!("  * Security check: run `syathir doctor` (checks .env git hygiene & cargo-audit CVEs).\n");
     Ok(())
 }

@@ -81,7 +81,7 @@ pub(crate) fn evaluate_app_key(app_key: Option<&str>) -> DoctorCheck {
                 DoctorCheck {
                     name: "app_key".into(),
                     status: CheckStatus::Fail,
-                    detail: "APP_KEY is weak or placeholder (use `syathir key:generate`, >= 32 chars)".into(),
+                    detail: "APP_KEY is weak or placeholder (use `syathir env key`, >= 32 chars)".into(),
                 }
             } else {
                 DoctorCheck {
@@ -331,6 +331,96 @@ pub async fn run_doctor(root: &Path, json_output: bool) -> Result<()> {
             name: "container_runtime".into(),
             status: CheckStatus::Warn,
             detail: "Neither Kiri nor Docker daemon detected".into(),
+        });
+    }
+
+    // 7. Git & secret hygiene (.env ignored)
+    let has_git = std::process::Command::new("git")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let gitignore_protects_env = std::fs::read_to_string(root.join(".gitignore"))
+        .map(|s| s.lines().any(|l| l.trim() == ".env"))
+        .unwrap_or(false);
+    checks.push(if !has_git {
+        DoctorCheck {
+            name: "git_hygiene".into(),
+            status: CheckStatus::Warn,
+            detail: "git not found in PATH".into(),
+        }
+    } else if !gitignore_protects_env {
+        DoctorCheck {
+            name: "git_hygiene".into(),
+            status: CheckStatus::Fail,
+            detail: ".env is not listed in .gitignore — secrets could leak to Git!".into(),
+        }
+    } else {
+        DoctorCheck {
+            name: "git_hygiene".into(),
+            status: CheckStatus::Ok,
+            detail: "git available & .env protected in .gitignore".into(),
+        }
+    });
+
+    // 8. Dependency CVE scan (cargo-audit)
+    let has_cargo_audit = std::process::Command::new("cargo-audit")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !has_cargo_audit {
+        checks.push(DoctorCheck {
+            name: "security_audit".into(),
+            status: CheckStatus::Warn,
+            detail: "cargo-audit not installed (install via `cargo install cargo-audit`)".into(),
+        });
+    } else if root.join("Cargo.lock").exists() {
+        let out = std::process::Command::new("cargo-audit")
+            .args(["audit", "--json", "--file"])
+            .arg(root.join("Cargo.lock"))
+            .output();
+        match out {
+            Ok(res) => {
+                let vuln_count = serde_json::from_slice::<serde_json::Value>(&res.stdout)
+                    .ok()
+                    .and_then(|v| v.pointer("/vulnerabilities/found").and_then(|x| x.as_bool()).map(|found| {
+                        if found {
+                            v.pointer("/vulnerabilities/count").and_then(|c| c.as_u64()).unwrap_or(1)
+                        } else {
+                            0
+                        }
+                    }))
+                    .unwrap_or(if res.status.success() { 0 } else { 1 });
+                if vuln_count == 0 {
+                    checks.push(DoctorCheck {
+                        name: "security_audit".into(),
+                        status: CheckStatus::Ok,
+                        detail: "cargo-audit: 0 known CVE vulnerabilities".into(),
+                    });
+                } else {
+                    checks.push(DoctorCheck {
+                        name: "security_audit".into(),
+                        status: CheckStatus::Fail,
+                        detail: format!("cargo-audit detected {vuln_count} CVE vulnerability(ies) — run `cargo audit`"),
+                    });
+                }
+            }
+            Err(e) => checks.push(DoctorCheck {
+                name: "security_audit".into(),
+                status: CheckStatus::Warn,
+                detail: format!("cargo-audit failed to run: {e}"),
+            }),
+        }
+    } else {
+        checks.push(DoctorCheck {
+            name: "security_audit".into(),
+            status: CheckStatus::Ok,
+            detail: "cargo-audit available (no Cargo.lock yet)".into(),
         });
     }
 

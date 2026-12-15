@@ -31,6 +31,8 @@ pub use syathir_auth::{
     MemoryTotpStore, OAuthStateStore, PasskeyRecord, PasskeyStore, Policy, PolicyRule, RbacPolicy,
     TotpStore, UserTotpState,
 };
+#[cfg(feature = "database-auth")]
+pub use syathir_auth::{RbacSeedReport, RbacSeeder};
 pub use syathir_core as core;
 pub use syathir_core::{derive_domain_key, derive_domain_key_hex, DomainKeyRing, KeyDomain, VERSION};
 #[cfg(any(feature = "audit-sink", feature = "orm"))]

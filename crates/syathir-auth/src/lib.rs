@@ -48,7 +48,7 @@ pub use rbac::{
     AbacContext, AbacRule, CaslMappingConfig, CaslRule, RbacPolicy, RbacRegistry, RbacRouteRule,
 };
 #[cfg(feature = "database")]
-pub use rbac::{DatabaseRbacStore, EffectivePermissions, RbacTables};
+pub use rbac::{DatabaseRbacStore, EffectivePermissions, RbacSeedReport, RbacSeeder, RbacTables};
 #[cfg(feature = "database")]
 pub use provider::{DatabaseUserProvider, DEFAULT_USER_TABLE};
 pub use reset::{

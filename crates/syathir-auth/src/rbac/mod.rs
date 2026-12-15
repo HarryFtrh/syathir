@@ -448,7 +448,11 @@ pub struct EffectivePermissions {
 
 
 #[cfg(feature = "database")]
+mod seeder;
+#[cfg(feature = "database")]
 mod store;
+#[cfg(feature = "database")]
+pub use seeder::{RbacSeedReport, RbacSeeder};
 #[cfg(feature = "database")]
 pub use store::*;
 
