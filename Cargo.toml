@@ -32,7 +32,7 @@ homepage = "https://github.com/HarryFtrh/syathir"
 documentation = "https://github.com/HarryFtrh/syathir/tree/master/docs"
 keywords = ["framework", "web-framework", "rust", "axum", "modular-monolith"]
 categories = ["web-programming::http-server", "asynchronous", "development-tools"]
-rust-version = "1.75"
+rust-version = "1.85"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

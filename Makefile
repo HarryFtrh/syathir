@@ -1,7 +1,4 @@
-.PHONY: check check-all clippy doc test publish-dry-run install-kiri dev-up dev-down dev-logs clean cli-help
-
-# Prefer Kiri (`libracoder/kiri` Rust container runtime) when installed, falling back to Docker
-CONTAINER_COMPOSE := $(shell if command -v kiri >/dev/null 2>&1; then echo "kiri compose"; else echo "docker compose"; fi)
+.PHONY: check check-all clippy doc test publish-dry-run clean cli-help
 
 check:
 	cargo check --workspace --all-targets
@@ -20,18 +17,6 @@ test:
 
 publish-dry-run:
 	bash scripts/publish.sh --dry-run
-
-install-kiri:
-	bash scripts/install-kiri.sh
-
-dev-up:
-	$(CONTAINER_COMPOSE) -f examples/sample_app/docker-compose.dev.yml up -d
-
-dev-down:
-	$(CONTAINER_COMPOSE) -f examples/sample_app/docker-compose.dev.yml down
-
-dev-logs:
-	$(CONTAINER_COMPOSE) -f examples/sample_app/docker-compose.dev.yml logs -f
 
 clean:
 	cargo clean

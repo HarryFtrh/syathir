@@ -10,8 +10,6 @@ mod backup;
 mod check;
 mod cli;
 mod commands;
-mod deploy;
-mod docker;
 mod docs_server;
 mod env_crypto;
 mod lsp;
@@ -42,80 +40,6 @@ pub fn run() -> Result<()> {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(docs_server::start_docs_server(&host, port, &path))?;
         }
-        Commands::Docker {
-            name,
-            path,
-            force,
-            replica,
-            clickhouse,
-            meilisearch,
-            opensearch,
-            elasticsearch,
-        } => {
-            let app_name = name.unwrap_or_else(|| {
-                path.canonicalize()
-                    .ok()
-                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                    .unwrap_or_else(|| "app".to_string())
-            });
-            docker::init_docker(&path, &app_name, force, replica, clickhouse, meilisearch, opensearch, elasticsearch)?;
-        }
-        Commands::Kiri { action, path } => match action.unwrap_or(KiriAction::Status) {
-            KiriAction::Init {
-                name,
-                force,
-                replica,
-                clickhouse,
-                meilisearch,
-                opensearch,
-                elasticsearch,
-            } => {
-                let app_name = name.unwrap_or_else(|| {
-                    path.canonicalize()
-                        .ok()
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                        .unwrap_or_else(|| "app".to_string())
-                });
-                docker::init_docker(&path, &app_name, force, replica, clickhouse, meilisearch, opensearch, elasticsearch)?;
-            }
-            KiriAction::Up {
-                foreground,
-                build,
-                file,
-            } => {
-                let mut sub = vec!["up"];
-                if !foreground {
-                    sub.push("-d");
-                }
-                if build {
-                    sub.push("--build");
-                }
-                docker::run_compose_command(&path, file.as_deref(), &sub)?;
-            }
-            KiriAction::Down { volumes, file } => {
-                let mut sub = vec!["down"];
-                if volumes {
-                    sub.push("-v");
-                }
-                docker::run_compose_command(&path, file.as_deref(), &sub)?;
-            }
-            KiriAction::Logs { follow, file } => {
-                let mut sub = vec!["logs"];
-                if follow {
-                    sub.push("-f");
-                }
-                docker::run_compose_command(&path, file.as_deref(), &sub)?;
-            }
-            KiriAction::Status => {
-                docker::print_kiri_status(&path)?;
-            }
-            KiriAction::Share { port, name } => {
-                docker::run_kiri_share(&path, port, name.as_deref())?;
-            }
-            KiriAction::K8s { cmd } => {
-                docker::run_kiri_k8s(&path, &cmd)?;
-            }
-        },
         Commands::Doctor { path, json } => {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(commands::doctor::run_doctor(&path, json))?;
@@ -336,7 +260,6 @@ pub fn run() -> Result<()> {
                 dialect,
             } => migrate_diff_cmd(name.as_deref(), &schema, &path, &dialect)?,
             DbCmd::Seed { force, path } => pollster_run(seed_cmd(path, force))?,
-            DbCmd::Fixtures { dir, path } => pollster_run(fixtures_cmd(path, dir))?,
             DbCmd::Wipe { force, path } => pollster_run(db_wipe_cmd(path, force))?,
             DbCmd::InitSystem { path } => {
                 db_init_system_cmd(&path)?;
@@ -423,37 +346,6 @@ pub fn run() -> Result<()> {
         Commands::Search { action } => match *action {
             SearchCmd::Index { index, path } => search_index_cmd(&path, &index)?,
             SearchCmd::Flush { index, path } => pollster_run(search_flush_cmd(path, index))?,
-        },
-        Commands::Deploy { action } => match *action {
-            DeployCmd::Init { name, force, path } => {
-                let app_name = name.unwrap_or_else(|| {
-                    path.canonicalize()
-                        .ok()
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                        .unwrap_or_else(|| "app".to_string())
-                });
-                deploy::init_deploy_config(&path, &app_name, force)?;
-            }
-            DeployCmd::Run {
-                config,
-                skip_build,
-                dry_run,
-                path,
-            } => deploy::run_deploy(&path, &config, skip_build, dry_run)?,
-            DeployCmd::Rollback {
-                config,
-                dry_run,
-                path,
-            } => deploy::run_rollback(&path, &config, dry_run)?,
-            DeployCmd::Systemd { name, user, path } => {
-                let app_name = name.unwrap_or_else(|| {
-                    path.canonicalize()
-                        .ok()
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                        .unwrap_or_else(|| "app".to_string())
-                });
-                docker::init_systemd(&path, &app_name, &user)?;
-            }
         },
         Commands::Backup { action } => match *action {
             BackupCmd::Run {

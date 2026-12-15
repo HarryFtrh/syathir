@@ -75,7 +75,7 @@ syathir split module billing --grpc
 | `syathir backup run [--keep 7] [--key <k>]` / `syathir backup restore <file> -o <out>` | Encrypted database backup & restore |
 | `syathir clickhouse --database analytics` | Emit ClickHouse analytics DDL |
 
-### 6. Queue, Schedule, Cache, Storage, Search, Env & Deploy
+### 6. Queue, Schedule, Cache, Storage, Search & Env
 
 - **Queue**: `syathir queue work [--concurrency 4]`, `stats`, `failed`, `retry <id>`, `flush`, `restart`, `pause`, `resume`, `monitor`, `prune --days 7`
 - **Schedule**: `syathir schedule list`, `run [--force]`, `work`, `history`, `failed`, `retry <id>`, `prune --days 30`
@@ -83,8 +83,6 @@ syathir split module billing --grpc
 - **Cache**: `syathir cache clear`, `syathir cache clear-all`
 - **Storage**: `syathir storage link`
 - **Search**: `syathir search index <name>`, `syathir search flush <name>`
-- **Containers**: `syathir docker [--replica] [--clickhouse] [--meilisearch] [--opensearch] [--elasticsearch]`, `syathir container up|down|logs|status|share|k8s`
-- **Deploy**: `syathir deploy init`, `syathir deploy run [--dry-run]`, `syathir deploy rollback`, `syathir deploy systemd`
 
 ---
 
@@ -159,7 +157,7 @@ syathir split module billing --grpc
 | `syathir backup run [--keep 7]` / `syathir backup restore <file> -o <out>` | Backup & restore database terenkripsi |
 | `syathir clickhouse --database analytics` | Generate DDL ClickHouse |
 
-### 6. Queue, Schedule, Cache, Storage, Search, Env & Deploy
+### 6. Queue, Schedule, Cache, Storage, Search & Env
 
 - **Queue**: `syathir queue work [--concurrency 4]`, `stats`, `failed`, `retry <id>`, `flush`, `restart`, `pause`, `resume`, `monitor`, `prune --days 7`
 - **Schedule**: `syathir schedule list`, `run [--force]`, `work`, `history`, `failed`, `retry <id>`, `prune --days 30`
@@ -167,5 +165,3 @@ syathir split module billing --grpc
 - **Cache**: `syathir cache clear`, `syathir cache clear-all`
 - **Storage**: `syathir storage link`
 - **Search**: `syathir search index <nama>`, `syathir search flush <nama>`
-- **Container**: `syathir docker [--replica] [--clickhouse] [--meilisearch] [--opensearch] [--elasticsearch]`, `syathir container up|down|logs|status|share|k8s`
-- **Deploy**: `syathir deploy init`, `syathir deploy run [--dry-run]`, `syathir deploy rollback`, `syathir deploy systemd`

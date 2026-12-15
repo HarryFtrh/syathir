@@ -439,44 +439,6 @@ DROP TABLE IF EXISTS users;
     Ok(file_path)
 }
 
-pub(crate) async fn fixtures_cmd(path: PathBuf, dir: PathBuf) -> Result<()> {
-    use syathir_orm::{boot_database_url, resolve_database_url, FixtureLoader};
-
-    let root = path.canonicalize().unwrap_or(path);
-    let fixtures_dir = if dir.is_absolute() {
-        dir
-    } else {
-        root.join(dir)
-    };
-
-    if !fixtures_dir.exists() {
-        println!("Fixtures directory [{}] does not exist.", fixtures_dir.display());
-        println!("Hint: Create '{}' and place your .json or .csv fixture files there.", fixtures_dir.display());
-        return Ok(());
-    }
-
-    let db_url = resolve_database_url(&root)?;
-    println!("Connecting to database for fixture loading...");
-    let db = boot_database_url(&root, &db_url)
-        .await
-        .with_context(|| format!("Failed to connect to database at {db_url}"))?;
-
-    println!("Loading fixtures from [{}]...", fixtures_dir.display());
-    let report = FixtureLoader::load_directory(&db.conn, &fixtures_dir)
-        .await
-        .context("Fixture loading failed")?;
-
-    if report.tables_count == 0 {
-        println!("No .json or .csv files found in {}", fixtures_dir.display());
-    } else {
-        println!("✓ Loaded {} table(s) with {} total row(s):", report.tables_count, report.total_rows);
-        for (tbl, rows) in &report.details {
-            println!("  • {tbl}: {rows} rows inserted");
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn key_generate_cmd(path: &Path) -> Result<()> {
     use base64::Engine;
     let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());

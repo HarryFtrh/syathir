@@ -29,43 +29,7 @@ pub(crate) enum Commands {
         path: PathBuf,
     },
 
-    Docker {
-
-        #[arg(long)]
-        name: Option<String>,
-
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-
-        #[arg(long, short)]
-        force: bool,
-
-        #[arg(long)]
-        replica: bool,
-
-        #[arg(long)]
-        clickhouse: bool,
-
-        #[arg(long)]
-        meilisearch: bool,
-
-        #[arg(long)]
-        opensearch: bool,
-
-        #[arg(long)]
-        elasticsearch: bool,
-    },
-
-    #[command(name = "container", visible_alias = "kiri")]
-    Kiri {
-        #[command(subcommand)]
-        action: Option<KiriAction>,
-
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    /// Run environment, database, Redis, search, and container runtime preflight checks
+    /// Run environment, database, Redis, search, and security hygiene preflight checks
     Doctor {
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -343,11 +307,6 @@ pub(crate) enum Commands {
         action: Box<SearchCmd>,
     },
 
-    Deploy {
-        #[command(subcommand)]
-        action: Box<DeployCmd>,
-    },
-
     Backup {
         #[command(subcommand)]
         action: Box<BackupCmd>,
@@ -383,55 +342,6 @@ pub(crate) enum BackupCmd {
 
         #[arg(long)]
         key: Option<String>,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum DeployCmd {
-
-    Init {
-
-        #[arg(long)]
-        name: Option<String>,
-
-        #[arg(long, short)]
-        force: bool,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    Run {
-
-        #[arg(long, default_value = "deploy.toml")]
-        config: PathBuf,
-
-        #[arg(long)]
-        skip_build: bool,
-
-        #[arg(long)]
-        dry_run: bool,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    Rollback {
-
-        #[arg(long, default_value = "deploy.toml")]
-        config: PathBuf,
-
-        #[arg(long)]
-        dry_run: bool,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    Systemd {
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long, default_value = "www-data")]
-        user: String,
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -485,15 +395,6 @@ pub(crate) enum DbCmd {
         /// Re-run all SQL seeders even if already recorded in `syathir_seeders`.
         #[arg(long)]
         force: bool,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
-
-    Fixtures {
-
-        #[arg(long, default_value = "database/fixtures")]
-        dir: PathBuf,
-
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -886,80 +787,5 @@ pub(crate) enum AddKind {
     Contract,
 
     Channel,
-}
-
-#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
-pub(crate) enum KiriAction {
-
-    Init {
-
-        #[arg(long)]
-        name: Option<String>,
-
-        #[arg(long, short)]
-        force: bool,
-
-        #[arg(long)]
-        replica: bool,
-
-        #[arg(long)]
-        clickhouse: bool,
-
-        #[arg(long)]
-        meilisearch: bool,
-
-        #[arg(long)]
-        opensearch: bool,
-
-        #[arg(long)]
-        elasticsearch: bool,
-    },
-
-    Up {
-
-        #[arg(long)]
-        foreground: bool,
-
-        #[arg(long)]
-        build: bool,
-
-        #[arg(short, long)]
-        file: Option<String>,
-    },
-
-    Down {
-
-        #[arg(short, long)]
-        volumes: bool,
-
-        #[arg(short, long)]
-        file: Option<String>,
-    },
-
-    Logs {
-
-        #[arg(short, long)]
-        follow: bool,
-
-        #[arg(short, long)]
-        file: Option<String>,
-    },
-
-    Status,
-
-    Share {
-
-        #[arg(default_value_t = 8000)]
-        port: u16,
-
-        #[arg(long)]
-        name: Option<String>,
-    },
-
-    K8s {
-
-        #[arg(default_value = "status")]
-        cmd: String,
-    },
 }
 

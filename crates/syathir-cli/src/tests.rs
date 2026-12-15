@@ -205,12 +205,6 @@ fn test_queue_cli_commands_parsing() {
         Commands::Db { action } if matches!(*action, DbCmd::Wipe { force: true, .. })
     ));
 
-    let cli = Cli::try_parse_from(["syathir", "db", "fixtures", "--dir", "custom/fixtures"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Commands::Db { action } if matches!(*action, DbCmd::Fixtures { ref dir, .. } if dir == &PathBuf::from("custom/fixtures"))
-    ));
-
     // Legacy colon-style commands must be rejected
     assert!(Cli::try_parse_from(["syathir", "db:wipe", "--force"]).is_err());
     assert!(Cli::try_parse_from(["syathir", "key:generate"]).is_err());
@@ -401,33 +395,6 @@ fn test_work_command_parses_all_lifecycle_flags() {
 }
 
 #[test]
-fn test_kiri_cli_commands_parsing() {
-    let up_cli = Cli::try_parse_from(["syathir", "kiri", "up", "--build"]).unwrap();
-    match up_cli.command {
-        Commands::Kiri {
-            action:
-                Some(KiriAction::Up {
-                    foreground: false,
-                    build: true,
-                    ..
-                }),
-            ..
-        } => {}
-        _ => panic!("expected KiriAction::Up"),
-    }
-
-    let share_cli =
-        Cli::try_parse_from(["syathir", "kiri", "share", "8080", "--name", "demo"]).unwrap();
-    match share_cli.command {
-        Commands::Kiri {
-            action: Some(KiriAction::Share { port: 8080, name }),
-            ..
-        } => assert_eq!(name.as_deref(), Some("demo")),
-        _ => panic!("expected KiriAction::Share"),
-    }
-}
-
-#[test]
 fn test_add_migration_modular_postgres_autodetect() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
@@ -520,13 +487,6 @@ fn test_space_separated_native_cli_subcommands() {
     assert!(matches!(
         search_cli.command,
         Commands::Search { action } if matches!(*action, SearchCmd::Index { ref index, .. } if index == "products")
-    ));
-
-    let deploy_cli =
-        Cli::try_parse_from(["syathir", "deploy", "run", "--dry-run", "--skip-build"]).unwrap();
-    assert!(matches!(
-        deploy_cli.command,
-        Commands::Deploy { action } if matches!(*action, DeployCmd::Run { dry_run: true, skip_build: true, .. })
     ));
 
     let backup_cli =

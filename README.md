@@ -36,7 +36,7 @@ syathir dev
 | [Database, ORM & Analytics](docs/DATABASE.md) | PostgreSQL / SQLite / MySQL / ClickHouse, `Model` & query builder, read replica, transactions, `Migrator` (disk & embedded), `SqlSeeder` |
 | [Auth, OAuth & RBAC](docs/AUTH_AND_RBAC.md) | Sessions/JWT, `syathir auth create-admin`, typed `RbacSeeder`, policies/ABAC, 2FA/Passkeys, device sessions, OAuth2, Vue `v-can` |
 | [Services & Telemetry](docs/SERVICES.md) | Cache, Rate Limiter, Queue & Workflows, Scheduler, Event Outbox, Mail/SMTP, Notifications, Storage/S3, Search (FTS/Meilisearch/OpenSearch/ES), Feature Flags, Audit, i18n, OTLP & `LOG_FILE` daily rotation |
-| [CLI & Code Generation](docs/CLI_AND_CODEGEN.md) | Full v3.0 space-separated CLI reference (`new`, `add`, `db`, `auth`, `schema`, `schema admin`, `split --grpc`, `queue`, `schedule`, `doctor`, `deploy`) |
+| [CLI & Code Generation](docs/CLI_AND_CODEGEN.md) | Full v3.0 space-separated CLI reference (`new`, `add`, `db`, `auth`, `schema`, `schema admin`, `split --grpc`, `queue`, `schedule`, `doctor`) |
 | [Testing Guide](docs/TESTING.md) | `TestClient`, `TestResponse`, `acting_as`, CSRF/cookie helpers, and in-memory service fakes |
 | [Architecture](docs/ARCHITECTURE.md) | Workspace crate boundaries and internal request/boot lifecycle |
 | [Conventions](docs/CONVENTIONS.md) | Coding standards, modular layout, error handling, and security rules |
@@ -76,7 +76,7 @@ syathir dev
 | [Database, ORM & Analytics](docs/DATABASE.md) | PostgreSQL / SQLite / MySQL / ClickHouse, `Model` & query builder, read replica, transaksi, `Migrator` (disk & embedded), `SqlSeeder` |
 | [Auth, OAuth & RBAC](docs/AUTH_AND_RBAC.md) | Sesi/JWT, `syathir auth create-admin`, `RbacSeeder` bertipe, policy/ABAC, 2FA/Passkey, device session, OAuth2, directive `v-can` |
 | [Services & Telemetry](docs/SERVICES.md) | Cache, Rate Limiter, Queue & Workflow, Scheduler, Event Outbox, Mail/SMTP, Notifikasi, Storage/S3, Search (FTS/Meilisearch/OpenSearch/ES), Feature Flags, Audit, i18n, OTLP & rotasi `LOG_FILE` harian |
-| [CLI & Code Generation](docs/CLI_AND_CODEGEN.md) | Daftar lengkap perintah CLI v3.0 (`new`, `add`, `db`, `auth`, `schema`, `schema admin`, `split --grpc`, `queue`, `schedule`, `doctor`, `deploy`) |
+| [CLI & Code Generation](docs/CLI_AND_CODEGEN.md) | Daftar lengkap perintah CLI v3.0 (`new`, `add`, `db`, `auth`, `schema`, `schema admin`, `split --grpc`, `queue`, `schedule`, `doctor`) |
 | [Testing Guide](docs/TESTING.md) | `TestClient`, `TestResponse`, `acting_as`, helper CSRF/cookie, dan service fake in-memory |
 | [Architecture](docs/ARCHITECTURE.md) | Arsitektur internal crate workspace dan alur boot/request |
 | [Conventions](docs/CONVENTIONS.md) | Standar coding, struktur modul, error handling, dan aturan keamanan |

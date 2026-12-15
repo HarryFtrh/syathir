@@ -129,8 +129,8 @@ codegen-units = 1
     )?;
 
     let welcome_env = if is_api { "false" } else { "true" };
-    let pg_pass = crate::docker::generate_secret_hex(16)?;
-    let redis_pass = crate::docker::generate_secret_hex(16)?;
+    let pg_pass = generate_secret_hex(16)?;
+    let redis_pass = generate_secret_hex(16)?;
     let mut app_key_bytes = [0u8; 32];
     getrandom::fill(&mut app_key_bytes)
         .map_err(|e| anyhow::anyhow!("CSPRNG failed: {e}"))?;
@@ -698,4 +698,15 @@ model User {
     }
     println!("  * Security check: run `syathir doctor` (checks .env git hygiene & cargo-audit CVEs).\n");
     Ok(())
+}
+
+pub(crate) fn generate_secret_hex(num_bytes: usize) -> Result<String> {
+    let mut buf = vec![0u8; num_bytes];
+    getrandom::fill(&mut buf).map_err(|e| anyhow::anyhow!("CSPRNG failed: {e}"))?;
+    let mut hex = String::with_capacity(num_bytes * 2);
+    for b in buf {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
 }

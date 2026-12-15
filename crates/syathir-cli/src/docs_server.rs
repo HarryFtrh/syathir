@@ -10,12 +10,16 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 
-pub const DOC_GUIDE: &str = include_str!("../../../docs/GUIDE.md");
-pub const DOC_ARCH: &str = include_str!("../../../docs/ARCHITECTURE.md");
-pub const DOC_SCHEMA: &str = include_str!("../../../docs/SCHEMA_SPEC.md");
-pub const DOC_ZERO_DOWNTIME: &str = include_str!("../../../docs/ZERO_DOWNTIME.md");
-pub const DOC_CONVENTIONS: &str = include_str!("../../../docs/CONVENTIONS.md");
+pub const DOC_GETTING_STARTED: &str = include_str!("../../../docs/GETTING_STARTED.md");
+pub const DOC_HTTP_INERTIA: &str = include_str!("../../../docs/HTTP_AND_INERTIA.md");
 pub const DOC_DATABASE: &str = include_str!("../../../docs/DATABASE.md");
+pub const DOC_AUTH_RBAC: &str = include_str!("../../../docs/AUTH_AND_RBAC.md");
+pub const DOC_SERVICES: &str = include_str!("../../../docs/SERVICES.md");
+pub const DOC_CLI_CODEGEN: &str = include_str!("../../../docs/CLI_AND_CODEGEN.md");
+pub const DOC_TESTING: &str = include_str!("../../../docs/TESTING.md");
+pub const DOC_ARCH: &str = include_str!("../../../docs/ARCHITECTURE.md");
+pub const DOC_CONVENTIONS: &str = include_str!("../../../docs/CONVENTIONS.md");
+pub const DOC_SCHEMA: &str = include_str!("../../../docs/SCHEMA_SPEC.md");
 
 #[derive(Clone, Serialize)]
 pub struct DocItem {
@@ -28,40 +32,64 @@ pub struct DocItem {
 pub fn get_default_docs() -> Vec<DocItem> {
     vec![
         DocItem {
-            slug: "guide".to_string(),
-            title: "Syathir Developer Guide".to_string(),
+            slug: "getting-started".to_string(),
+            title: "Getting Started".to_string(),
             category: "Getting Started".to_string(),
-            content: DOC_GUIDE.to_string(),
+            content: DOC_GETTING_STARTED.to_string(),
+        },
+        DocItem {
+            slug: "http-and-inertia".to_string(),
+            title: "HTTP, Inertia, Views & Ops".to_string(),
+            category: "Core Framework".to_string(),
+            content: DOC_HTTP_INERTIA.to_string(),
+        },
+        DocItem {
+            slug: "database".to_string(),
+            title: "Database, ORM & Analytics".to_string(),
+            category: "Database & Modeling".to_string(),
+            content: DOC_DATABASE.to_string(),
+        },
+        DocItem {
+            slug: "auth-and-rbac".to_string(),
+            title: "Authentication, OAuth & RBAC".to_string(),
+            category: "Core Framework".to_string(),
+            content: DOC_AUTH_RBAC.to_string(),
+        },
+        DocItem {
+            slug: "services".to_string(),
+            title: "Services, Jobs, Search & Telemetry".to_string(),
+            category: "Core Framework".to_string(),
+            content: DOC_SERVICES.to_string(),
+        },
+        DocItem {
+            slug: "cli-and-codegen".to_string(),
+            title: "CLI & Code Generation".to_string(),
+            category: "Tooling & Testing".to_string(),
+            content: DOC_CLI_CODEGEN.to_string(),
+        },
+        DocItem {
+            slug: "testing".to_string(),
+            title: "Testing Guide".to_string(),
+            category: "Tooling & Testing".to_string(),
+            content: DOC_TESTING.to_string(),
         },
         DocItem {
             slug: "architecture".to_string(),
             title: "Architecture & Philosophy".to_string(),
-            category: "Core Concepts".to_string(),
+            category: "Architecture".to_string(),
             content: DOC_ARCH.to_string(),
+        },
+        DocItem {
+            slug: "conventions".to_string(),
+            title: "Code & Workspace Conventions".to_string(),
+            category: "Architecture".to_string(),
+            content: DOC_CONVENTIONS.to_string(),
         },
         DocItem {
             slug: "schema".to_string(),
             title: "Schema DSL Specification".to_string(),
             category: "Database & Modeling".to_string(),
             content: DOC_SCHEMA.to_string(),
-        },
-        DocItem {
-            slug: "database".to_string(),
-            title: "Database & Migration Strategies".to_string(),
-            category: "Database & Modeling".to_string(),
-            content: DOC_DATABASE.to_string(),
-        },
-        DocItem {
-            slug: "zero-downtime".to_string(),
-            title: "Zero-Downtime Deployments".to_string(),
-            category: "Operations & Production".to_string(),
-            content: DOC_ZERO_DOWNTIME.to_string(),
-        },
-        DocItem {
-            slug: "conventions".to_string(),
-            title: "Code & Workspace Conventions".to_string(),
-            category: "Operations & Production".to_string(),
-            content: DOC_CONVENTIONS.to_string(),
         },
     ]
 }
@@ -296,7 +324,7 @@ pub async fn start_docs_server(host: &str, port: u16, project_root: &Path) -> Re
         .route(
             "/",
             get(|| async {
-                Redirect::temporary("/docs/guide")
+                Redirect::temporary("/docs/getting-started")
             }),
         )
         .route(
@@ -307,7 +335,7 @@ pub async fn start_docs_server(host: &str, port: u16, project_root: &Path) -> Re
                     if state.iter().any(|d| d.slug == slug) {
                         Html(render_docs_shell(&state, &slug)).into_response()
                     } else {
-                        Redirect::temporary("/docs/guide").into_response()
+                        Redirect::temporary("/docs/getting-started").into_response()
                     }
                 }
             }),
@@ -357,22 +385,26 @@ mod tests {
     #[test]
     fn test_default_docs_are_loaded_and_valid() {
         let docs = get_default_docs();
-        assert!(!docs.is_empty());
-        assert!(docs.iter().any(|d| d.slug == "guide"));
-        assert!(docs.iter().any(|d| d.slug == "architecture"));
-        assert!(docs.iter().any(|d| d.slug == "schema"));
+        assert_eq!(docs.len(), 10);
+        assert!(docs.iter().any(|d| d.slug == "getting-started"));
+        assert!(docs.iter().any(|d| d.slug == "http-and-inertia"));
         assert!(docs.iter().any(|d| d.slug == "database"));
-        assert!(docs.iter().any(|d| d.slug == "zero-downtime"));
+        assert!(docs.iter().any(|d| d.slug == "auth-and-rbac"));
+        assert!(docs.iter().any(|d| d.slug == "services"));
+        assert!(docs.iter().any(|d| d.slug == "cli-and-codegen"));
+        assert!(docs.iter().any(|d| d.slug == "testing"));
+        assert!(docs.iter().any(|d| d.slug == "architecture"));
         assert!(docs.iter().any(|d| d.slug == "conventions"));
+        assert!(docs.iter().any(|d| d.slug == "schema"));
     }
 
     #[test]
     fn test_render_docs_shell_contains_sidebar_and_content() {
         let docs = get_default_docs();
-        let html = render_docs_shell(&docs, "guide");
+        let html = render_docs_shell(&docs, "getting-started");
         assert!(html.contains("Syathir Documentation"));
-        assert!(html.contains("Syathir Developer Guide"));
-        assert!(html.contains("/docs/guide"));
+        assert!(html.contains("Getting Started"));
+        assert!(html.contains("/docs/getting-started"));
         assert!(html.contains("/docs/architecture"));
         assert!(html.contains("renderMarkdownOffline"));
         assert!(!html.contains("cdn.tailwindcss.com"));
