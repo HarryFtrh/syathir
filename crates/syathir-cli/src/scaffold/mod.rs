@@ -148,6 +148,9 @@ APP_KEY=base64:{app_key}
 APP_HOST=127.0.0.1
 APP_PORT=8000
 LOG_LEVEL=info,syathir=debug
+# Optional file logging (stdout is always enabled; set any path, e.g. /var/log/app/syathir.log or storage/logs/syathir.log)
+# LOG_FILE=storage/logs/syathir.log
+# LOG_ROTATE=daily
 
 # Security & CORS
 # TODO: Replace with your actual frontend origins before deploying to production.
