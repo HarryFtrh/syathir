@@ -126,7 +126,8 @@ pub use openapi_ui::{
 pub use pagination::{PaginatedResponse, PaginationMeta, PaginationParams, SortDirection};
 pub use resource::{Resource, ResourceObject};
 pub use sign::{
-    signed_middleware, UrlSigner, ValidSignature, WebhookVerifier, HEADER_WEBHOOK_ID,
+    signed_middleware, verify_standard_webhook_middleware, StandardWebhookConfig, UrlSigner,
+    ValidSignature, WebhookReplayGuard, WebhookVerifier, HEADER_WEBHOOK_ID,
     HEADER_WEBHOOK_SIGNATURE, HEADER_WEBHOOK_TIMESTAMP, SIGNED_URL_EXPIRES_PARAM,
     SIGNED_URL_SIGNATURE_PARAM,
 };

@@ -192,8 +192,9 @@ pub use syathir_http::{
     HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, JSONLINES_MIME, NDJSON_MIME, ndjson, Ndjson,
     NdjsonStream, serve_file_with_range, ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES,
     HEADER_RANGE, render_sitemap_xml, robots_txt_router, sitemap_xml_router, RobotsConfig,
-    RobotsGroup, SitemapUrl, Resource, ResourceObject, signed_middleware, UrlSigner,
-    ValidSignature, WebhookVerifier,
+    RobotsGroup, SitemapUrl, Resource, ResourceObject, signed_middleware,
+    verify_standard_webhook_middleware, StandardWebhookConfig, UrlSigner, ValidSignature,
+    WebhookReplayGuard, WebhookVerifier,
 };
 #[cfg(feature = "module")]
 pub use syathir_http::define_module;
@@ -581,7 +582,7 @@ pub mod prelude {
     pub use syathir_services::notify::SqlDatabaseChannel;
     #[cfg(all(feature = "notify", feature = "http-client"))]
     pub use syathir_services::notify::channels::{
-        HttpWebhookChannel, SlackChannel, TelegramChannel, WhatsAppChannel,
+        HttpWebhookChannel, SlackChannel, TelegramChannel, WebhookDeliveryResult, WhatsAppChannel,
     };
     #[cfg(feature = "notify")]
     pub use syathir_services::notify::{

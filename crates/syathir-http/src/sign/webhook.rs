@@ -150,6 +150,85 @@ impl WebhookVerifier {
         Ok(format!("v1,{sig_b64}"))
     }
 
+    /// Sign a Standard Webhook payload with one or more secrets (space-separated `v1,<sig>` tokens)
+    /// for zero-downtime secret rotation.
+    pub fn sign_standard_webhook_multi<S: AsRef<str>>(
+        secrets: &[S],
+        msg_id: &str,
+        timestamp: u64,
+        payload: &[u8],
+    ) -> Result<String> {
+        if secrets.is_empty() {
+            return Err(SyathirError::Validation(
+                "At least one signing secret is required".into(),
+            ));
+        }
+        let mut parts = Vec::with_capacity(secrets.len());
+        for s in secrets {
+            parts.push(Self::sign_standard_webhook(s.as_ref(), msg_id, timestamp, payload)?);
+        }
+        Ok(parts.join(" "))
+    }
+
+    /// Constant-time verification of Xendit's `x-callback-token` webhook header.
+    pub fn verify_xendit(expected_token: &str, header_token: &str) -> bool {
+        use subtle::ConstantTimeEq;
+        let a = expected_token.trim().as_bytes();
+        let b = header_token.trim().as_bytes();
+        if a.is_empty() || a.len() != b.len() {
+            return false;
+        }
+        bool::from(a.ct_eq(b))
+    }
+
+    /// Verify Slack webhook signature (`X-Slack-Signature: v0=<hex>` + `X-Slack-Request-Timestamp`).
+    pub fn verify_slack(
+        signing_secret: &str,
+        timestamp: u64,
+        payload: &[u8],
+        signature_header: &str,
+        tolerance_secs: u64,
+    ) -> Result<bool> {
+        let now = now_secs();
+        if now.abs_diff(timestamp) > tolerance_secs {
+            return Err(SyathirError::Validation(format!(
+                "Slack webhook timestamp drift too large (timestamp: {timestamp}, now: {now}, tolerance: {tolerance_secs}s)"
+            )));
+        }
+        let Some(sig_hex) = signature_header.trim().strip_prefix("v0=") else {
+            return Ok(false);
+        };
+        let Ok(candidate) = hex::decode(sig_hex.trim()) else {
+            return Ok(false);
+        };
+        let mut mac = HmacSha256::new_from_slice(signing_secret.as_bytes())
+            .map_err(|e| SyathirError::Validation(format!("Invalid Slack signing secret: {e}")))?;
+        mac.update(b"v0:");
+        mac.update(timestamp.to_string().as_bytes());
+        mac.update(b":");
+        mac.update(payload);
+        let expected = mac.finalize().into_bytes();
+        use subtle::ConstantTimeEq;
+        Ok(bool::from(candidate.as_slice().ct_eq(expected.as_slice())))
+    }
+
+    /// Verify Shopify webhook signature (`X-Shopify-Hmac-Sha256`, standard base64 HMAC-SHA256).
+    pub fn verify_shopify(secret: &[u8], payload: &[u8], hmac_b64_header: &str) -> bool {
+        use base64::Engine;
+        use subtle::ConstantTimeEq;
+        let Ok(candidate) =
+            base64::engine::general_purpose::STANDARD.decode(hmac_b64_header.trim())
+        else {
+            return false;
+        };
+        let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
+            return false;
+        };
+        mac.update(payload);
+        let expected = mac.finalize().into_bytes();
+        bool::from(candidate.as_slice().ct_eq(expected.as_slice()))
+    }
+
     pub fn verify_standard_webhook(
         secret: &str,
         msg_id: &str,
@@ -211,6 +290,222 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+pub const DEFAULT_WEBHOOK_REPLAY_MAX_ENTRIES: usize = 50_000;
+pub const DEFAULT_WEBHOOK_MAX_BODY_BYTES: usize = 1024 * 1024;
+
+/// Bounded in-memory TTL deduplication guard to reject replayed webhook IDs
+/// (prevents double-processing / double-charging within the replay tolerance window).
+#[derive(Clone)]
+pub struct WebhookReplayGuard {
+    seen: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
+    ttl_secs: u64,
+    max_entries: usize,
+}
+
+impl Default for WebhookReplayGuard {
+    fn default() -> Self {
+        Self::new(DEFAULT_WEBHOOK_TOLERANCE_SECS)
+    }
+}
+
+impl WebhookReplayGuard {
+    pub fn new(ttl_secs: u64) -> Self {
+        Self {
+            seen: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            ttl_secs: ttl_secs.max(1),
+            max_entries: DEFAULT_WEBHOOK_REPLAY_MAX_ENTRIES,
+        }
+    }
+
+    pub fn with_max_entries(mut self, max_entries: usize) -> Self {
+        self.max_entries = max_entries.max(64);
+        self
+    }
+
+    /// Returns `true` if `msg_id` is fresh (and records it); returns `false` if already seen
+    /// within the TTL window (replay detected).
+    pub fn check_and_record(&self, msg_id: &str) -> bool {
+        let now = now_secs();
+        let exp = now.saturating_add(self.ttl_secs);
+        let mut guard = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= self.max_entries {
+            guard.retain(|_, v| *v > now);
+            if guard.len() >= self.max_entries {
+                guard.clear();
+            }
+        }
+        if let Some(&existing_exp) = guard.get(msg_id) {
+            if existing_exp > now {
+                return false;
+            }
+        }
+        guard.insert(msg_id.to_string(), exp);
+        true
+    }
+}
+
+/// Configuration for `verify_standard_webhook_middleware`.
+#[derive(Clone)]
+pub struct StandardWebhookConfig {
+    pub secrets: Vec<String>,
+    pub tolerance_secs: u64,
+    pub max_body_bytes: usize,
+    pub replay_guard: Option<WebhookReplayGuard>,
+}
+
+impl StandardWebhookConfig {
+    pub fn new(secret: impl Into<String>) -> Self {
+        Self {
+            secrets: vec![secret.into()],
+            tolerance_secs: DEFAULT_WEBHOOK_TOLERANCE_SECS,
+            max_body_bytes: DEFAULT_WEBHOOK_MAX_BODY_BYTES,
+            replay_guard: Some(WebhookReplayGuard::new(DEFAULT_WEBHOOK_TOLERANCE_SECS)),
+        }
+    }
+
+    pub fn with_previous_secret(mut self, secret: impl Into<String>) -> Self {
+        let s = secret.into();
+        if !s.trim().is_empty() {
+            self.secrets.push(s);
+        }
+        self
+    }
+
+    pub fn with_tolerance_secs(mut self, secs: u64) -> Self {
+        self.tolerance_secs = secs;
+        self
+    }
+
+    pub fn with_max_body_bytes(mut self, bytes: usize) -> Self {
+        self.max_body_bytes = bytes.max(1024);
+        self
+    }
+
+    pub fn with_replay_guard(mut self, guard: Option<WebhookReplayGuard>) -> Self {
+        self.replay_guard = guard;
+        self
+    }
+}
+
+/// Ready-to-use Axum middleware (`axum::middleware::from_fn_with_state`) that verifies incoming
+/// Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`), enforces replay
+/// deduplication (`409 Conflict`), rejects invalid/expired signatures (`401 Unauthorized`),
+/// and preserves the raw body for downstream `Json<T>` / `Bytes` handlers.
+pub async fn verify_standard_webhook_middleware(
+    axum::extract::State(cfg): axum::extract::State<StandardWebhookConfig>,
+    req: axum::http::Request<axum::body::Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let (parts, body) = req.into_parts();
+    let msg_id = match parts
+        .headers
+        .get(HEADER_WEBHOOK_ID)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(v) => v.to_string(),
+        None => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(serde_json::json!({ "error": "Missing webhook-id header" })),
+            )
+                .into_response();
+        }
+    };
+    let timestamp: u64 = match parts
+        .headers
+        .get(HEADER_WEBHOOK_TIMESTAMP)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        Some(ts) => ts,
+        None => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(serde_json::json!({ "error": "Missing or invalid webhook-timestamp header" })),
+            )
+                .into_response();
+        }
+    };
+    let sig_header = match parts
+        .headers
+        .get(HEADER_WEBHOOK_SIGNATURE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(v) => v.to_string(),
+        None => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(serde_json::json!({ "error": "Missing webhook-signature header" })),
+            )
+                .into_response();
+        }
+    };
+
+    let bytes = match axum::body::to_bytes(body, cfg.max_body_bytes).await {
+        Ok(b) => b,
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                axum::Json(serde_json::json!({ "error": "Webhook payload exceeds maximum size" })),
+            )
+                .into_response();
+        }
+    };
+
+    let mut verified = false;
+    for secret in &cfg.secrets {
+        match WebhookVerifier::verify_standard_webhook(
+            secret,
+            &msg_id,
+            timestamp,
+            &bytes,
+            &sig_header,
+            cfg.tolerance_secs,
+        ) {
+            Ok(true) => {
+                verified = true;
+                break;
+            }
+            Ok(false) => continue,
+            Err(_) => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(serde_json::json!({ "error": "Invalid or expired webhook signature" })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    if !verified {
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({ "error": "Invalid webhook signature" })),
+        )
+            .into_response();
+    }
+
+    if let Some(ref guard) = cfg.replay_guard {
+        if !guard.check_and_record(&msg_id) {
+            return (
+                StatusCode::CONFLICT,
+                axum::Json(serde_json::json!({ "error": "Duplicate webhook-id replay rejected" })),
+            )
+                .into_response();
+        }
+    }
+
+    let rebuilt = axum::http::Request::from_parts(parts, axum::body::Body::from(bytes));
+    next.run(rebuilt).await
 }
 
 #[cfg(test)]
@@ -326,5 +621,88 @@ mod tests {
 
         let old_ts = now - 400;
         assert!(WebhookVerifier::verify_standard_webhook(secret, msg_id, old_ts, payload, &sig, 300).is_err());
+    }
+
+    #[test]
+    fn test_xendit_slack_shopify_and_multi_secret_rotation() {
+        assert!(WebhookVerifier::verify_xendit("xnd_tok_123", "xnd_tok_123"));
+        assert!(!WebhookVerifier::verify_xendit("xnd_tok_123", "xnd_tok_wrong"));
+        assert!(!WebhookVerifier::verify_xendit("", ""));
+
+        let slack_sec = "slack_signing_secret_xyz";
+        let ts = now_secs();
+        let body = b"token=abc&event=app_mention";
+        let mut mac = HmacSha256::new_from_slice(slack_sec.as_bytes()).unwrap();
+        mac.update(format!("v0:{ts}:").as_bytes());
+        mac.update(body);
+        let slack_sig = format!("v0={}", hex::encode(mac.finalize().into_bytes()));
+        assert!(WebhookVerifier::verify_slack(slack_sec, ts, body, &slack_sig, 300).unwrap());
+        assert!(!WebhookVerifier::verify_slack(slack_sec, ts, b"tampered", &slack_sig, 300).unwrap());
+
+        use base64::Engine;
+        let shop_sec = b"shopify_secret";
+        let mut smac = HmacSha256::new_from_slice(shop_sec).unwrap();
+        smac.update(body);
+        let shop_sig = base64::engine::general_purpose::STANDARD.encode(smac.finalize().into_bytes());
+        assert!(WebhookVerifier::verify_shopify(shop_sec, body, &shop_sig));
+        assert!(!WebhookVerifier::verify_shopify(shop_sec, b"other", &shop_sig));
+
+        let multi = WebhookVerifier::sign_standard_webhook_multi(
+            &["whsec_newkey", "whsec_oldkey"],
+            "msg_rot_1",
+            ts,
+            body,
+        )
+        .unwrap();
+        assert!(WebhookVerifier::verify_standard_webhook("whsec_newkey", "msg_rot_1", ts, body, &multi, 300).unwrap());
+        assert!(WebhookVerifier::verify_standard_webhook("whsec_oldkey", "msg_rot_1", ts, body, &multi, 300).unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_standard_webhook_axum_middleware_and_replay_guard() {
+        use axum::routing::post;
+        use axum::{Json, Router};
+        use tower::ServiceExt;
+
+        let cfg = StandardWebhookConfig::new("whsec_new_secret")
+            .with_previous_secret("whsec_old_secret");
+
+        let app = Router::new()
+            .route(
+                "/webhooks/incoming",
+                post(|Json(body): Json<serde_json::Value>| async move { Json(body) }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                cfg,
+                verify_standard_webhook_middleware,
+            ));
+
+        let now = now_secs();
+        let payload = br#"{"event":"order.paid","id":42}"#;
+        let sig = WebhookVerifier::sign_standard_webhook("whsec_old_secret", "msg_mw_1", now, payload).unwrap();
+
+        let make_req = |sig_val: &str| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/webhooks/incoming")
+                .header("content-type", "application/json")
+                .header(HEADER_WEBHOOK_ID, "msg_mw_1")
+                .header(HEADER_WEBHOOK_TIMESTAMP, now.to_string())
+                .header(HEADER_WEBHOOK_SIGNATURE, sig_val)
+                .body(axum::body::Body::from(payload.to_vec()))
+                .unwrap()
+        };
+
+        let bad = app.clone().oneshot(make_req("v1,invalid")).await.unwrap();
+        assert_eq!(bad.status(), axum::http::StatusCode::UNAUTHORIZED);
+
+        let ok = app.clone().oneshot(make_req(&sig)).await.unwrap();
+        assert_eq!(ok.status(), axum::http::StatusCode::OK);
+        let ok_body = axum::body::to_bytes(ok.into_body(), 1024).await.unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&ok_body).unwrap();
+        assert_eq!(parsed["id"], 42);
+
+        let replay = app.oneshot(make_req(&sig)).await.unwrap();
+        assert_eq!(replay.status(), axum::http::StatusCode::CONFLICT);
     }
 }
