@@ -35,7 +35,7 @@ Also includes `TaggedCache`, `SingleFlight` (stampede protection), `swr_cache_co
 - **Middleware**: `rate_limit_middleware` & `tiered_rate_limit_middleware` (`TieredLimiter`, `RateLimitTier`).
 
 ```rust
-let app = syathir::boot().await?.with_limiter(Limiter::memory(100, Duration::from_secs(60)));
+let app = syathir::boot().await?.with_limiter(Limiter::per_minute(100));
 ```
 
 ### 3. Background Queue, Worker & Durable Workflows (`queue`, `database-queue`, `redis-queue`)
@@ -80,9 +80,9 @@ Also includes `JobBatch`, `JobChain`, `WithoutOverlapping`, `ThrottlesExceptions
 
 ```rust
 let mut schedule = Schedule::new();
-schedule.add(Task::new("cleanup-tokens", Trigger::cron("0 3 * * *")?, || async {
+schedule.add(Task::cron("cleanup-tokens", "0 0 3 * * *", job(|| async {
     Ok(())
-}));
+})));
 ```
 
 ### 5. Event Bus & Transactional Outbox (`event`, `database-queue`)
@@ -119,8 +119,8 @@ Multi-channel notifications via `Notifier`:
 - **Env**: `STORAGE_DISK=local|s3|memory`, `AWS_BUCKET`, `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT`, `AWS_USE_PATH_STYLE_ENDPOINT=true`.
 
 ```rust
-storage.disk("default").put("invoices/inv-1.pdf", bytes).await?;
-let data = storage.disk("default").get("invoices/inv-1.pdf").await?;
+storage.disk("default")?.put("invoices/inv-1.pdf", bytes).await?;
+let data = storage.disk("default")?.get("invoices/inv-1.pdf").await?;
 ```
 
 Includes `SecureUpload`, `detect_magic_kind` (MIME magic-byte validation), and `ImageWebpMode`.
@@ -136,7 +136,7 @@ Includes `SecureUpload`, `detect_magic_kind` (MIME magic-byte validation), and `
 - **Drivers**: `MemoryFeatureDriver`, `DatabaseFeatureDriver`, `RedisFeatureDriver`, `FeatureFake`.
 
 ```rust
-if feature.active("new_checkout", Some(&user.id.to_string())).await? {
+if feature.active_for("new_checkout", &user.id.to_string()).await {
     // serve new checkout
 }
 ```
@@ -195,7 +195,7 @@ Tersedia juga `TaggedCache`, `SingleFlight` (anti cache-stampede), `swr_cache_co
 - **Middleware**: `rate_limit_middleware` & `tiered_rate_limit_middleware` (`TieredLimiter`, `RateLimitTier`).
 
 ```rust
-let app = syathir::boot().await?.with_limiter(Limiter::memory(100, Duration::from_secs(60)));
+let app = syathir::boot().await?.with_limiter(Limiter::per_minute(100));
 ```
 
 ### 3. Background Queue, Worker & Durable Workflow (`queue`, `database-queue`, `redis-queue`)

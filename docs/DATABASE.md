@@ -37,7 +37,7 @@ Inject `Db` (primary) or `ReplicatedDb` (routes `.read()` to replica and `.write
 use syathir::prelude::*;
 
 pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Json<Vec<Order>>> {
-    let rows = Order::query().order_desc("id").all(db.read()).await?;
+    let rows = Order::query(db.read()).order_desc("id").get().await?;
     Ok(ok(rows))
 }
 ```
@@ -58,15 +58,17 @@ pub struct Product {
 }
 
 // Fluent query builder
-let active = Product::query()
+let active = Product::query(&db)
     .where_eq("active", true)
     .where_gte("price", 10_000.0)
     .order_desc("id")
-    .paginate(1, 20, &db)
+    .paginate(1, 20)
     .await?;
 
 // Cursor / keyset pagination for large tables
-let page = Product::query().cursor_paginate(cursor, 50, &db).await?;
+let page = Product::query(&db)
+    .cursor_paginate("id", after_id, 50, |p| p.id)
+    .await?;
 ```
 
 **Built-in ORM capabilities:**
@@ -100,7 +102,7 @@ syathir db fresh --seed
 For **single-binary deployments**, embed migrations directly at compile time:
 
 ```rust
-let migrator = Migrator::from_embedded([
+let migrator = Migrator::from_embedded(&[
     ("0001_init.sql", include_str!("../database/migrations/0001_init.sql")),
 ]);
 migrator.run(&db).await?;
@@ -120,7 +122,7 @@ syathir db setup              # migrate + seed in one command
 Embed seeders for single-binary deployments:
 
 ```rust
-let seeder = SqlSeeder::from_embedded([
+let seeder = SqlSeeder::from_embedded(&[
     ("0001_catalog.sql", include_str!("../database/seeders/0001_catalog.sql")),
 ]);
 seeder.run(&db).await?;
@@ -133,8 +135,8 @@ seeder.run(&db).await?;
 ```rust
 use syathir::prelude::*;
 
-let ch = ClickHouseClient::new(ClickHouseConfig::from_env()?);
-let rows: Vec<DailySales> = ch.query("SELECT day, total FROM daily_sales").fetch_all().await?;
+let ch = ClickHouseClient::from_env()?;
+let rows: Vec<DailySales> = ch.query("SELECT day, total FROM daily_sales", &[]).await?;
 ```
 
 Generate ClickHouse CDC/table DDL via CLI: `syathir clickhouse --database analytics`.
@@ -174,7 +176,7 @@ Inject `Db` (primary) atau `ReplicatedDb` (`.read()` ke replica, `.write()` ke p
 use syathir::prelude::*;
 
 pub async fn list_orders(Extension(db): Extension<ReplicatedDb>) -> ApiResult<Json<Vec<Order>>> {
-    let rows = Order::query().order_desc("id").all(db.read()).await?;
+    let rows = Order::query(db.read()).order_desc("id").get().await?;
     Ok(ok(rows))
 }
 ```
@@ -195,15 +197,17 @@ pub struct Product {
 }
 
 // Query builder fluent
-let active = Product::query()
+let active = Product::query(&db)
     .where_eq("active", true)
     .where_gte("price", 10_000.0)
     .order_desc("id")
-    .paginate(1, 20, &db)
+    .paginate(1, 20)
     .await?;
 
 // Cursor / keyset pagination untuk tabel besar
-let page = Product::query().cursor_paginate(cursor, 50, &db).await?;
+let page = Product::query(&db)
+    .cursor_paginate("id", after_id, 50, |p| p.id)
+    .await?;
 ```
 
 **Kemampuan ORM bawaan:**
@@ -237,7 +241,7 @@ syathir db fresh --seed
 Untuk **deployment single-binary**, tanam migrasi langsung saat compile:
 
 ```rust
-let migrator = Migrator::from_embedded([
+let migrator = Migrator::from_embedded(&[
     ("0001_init.sql", include_str!("../database/migrations/0001_init.sql")),
 ]);
 migrator.run(&db).await?;
@@ -257,7 +261,7 @@ syathir db setup              # migrate + seed dalam satu perintah
 Tanam seeder untuk single-binary:
 
 ```rust
-let seeder = SqlSeeder::from_embedded([
+let seeder = SqlSeeder::from_embedded(&[
     ("0001_catalog.sql", include_str!("../database/seeders/0001_catalog.sql")),
 ]);
 seeder.run(&db).await?;
@@ -270,8 +274,8 @@ seeder.run(&db).await?;
 ```rust
 use syathir::prelude::*;
 
-let ch = ClickHouseClient::new(ClickHouseConfig::from_env()?);
-let rows: Vec<DailySales> = ch.query("SELECT day, total FROM daily_sales").fetch_all().await?;
+let ch = ClickHouseClient::from_env()?;
+let rows: Vec<DailySales> = ch.query("SELECT day, total FROM daily_sales", &[]).await?;
 ```
 
 Generate DDL ClickHouse via CLI: `syathir clickhouse --database analytics`.

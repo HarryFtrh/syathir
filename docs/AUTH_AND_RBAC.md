@@ -86,13 +86,14 @@ pub async fn sync_rbac(rbac: &DatabaseRbacStore) -> syathir::Result<()> {
 ```rust
 use syathir::prelude::*;
 
-define_policy!(OrderPolicy, Order, |user: &User, action: &str, order: &Order| {
-    match action {
-        "view" => user.has_role("admin") || order.owner_id == user.id,
-        "delete" => user.has_permission("orders:delete"),
-        _ => false,
-    }
+define_policy!(CanApproveOrders, |user| {
+    user.has_role("admin") || user.has_permission("orders:approve")
 });
+
+// Use directly as an Axum extractor:
+pub async fn approve_order(Authorized(user, _): Authorized<CanApproveOrders>) -> ApiResult<Json<Value>> {
+    Ok(ok(json!({ "approved_by": user.email })))
+}
 ```
 
 ### 6. Built-In Security Features
@@ -110,10 +111,15 @@ define_policy!(OrderPolicy, Order, |user: &User, action: &str, order: &Order| {
 ```rust
 use syathir::prelude::*;
 
-let provider = SocialProvider::google(client_id, client_secret, redirect_uri);
-let auth_url = OAuth::authorization_url(&provider, &state_store).await?;
+let provider = OAuth::google(client_id, client_secret, redirect_uri);
+let state = OAuth::generate_state();
+let (verifier, challenge) = OAuth::generate_pkce();
+state_store.store(&state, &verifier, 300).await;
+let auth_url = provider.redirect_url_with_pkce(&state, &challenge);
+
 // On callback:
-let social_user: SocialUser = OAuth::exchange_code(&provider, &code, &state, &state_store).await?;
+let verifier = state_store.consume(&state).await.expect("valid oauth state");
+let social_user: SocialUser = provider.user_from_code_with_pkce(&code, &verifier).await?;
 ```
 
 ---
@@ -200,13 +206,14 @@ pub async fn sync_rbac(rbac: &DatabaseRbacStore) -> syathir::Result<()> {
 ```rust
 use syathir::prelude::*;
 
-define_policy!(OrderPolicy, Order, |user: &User, action: &str, order: &Order| {
-    match action {
-        "view" => user.has_role("admin") || order.owner_id == user.id,
-        "delete" => user.has_permission("orders:delete"),
-        _ => false,
-    }
+define_policy!(CanApproveOrders, |user| {
+    user.has_role("admin") || user.has_permission("orders:approve")
 });
+
+// Use directly as an Axum extractor:
+pub async fn approve_order(Authorized(user, _): Authorized<CanApproveOrders>) -> ApiResult<Json<Value>> {
+    Ok(ok(json!({ "approved_by": user.email })))
+}
 ```
 
 ### 6. Fitur Keamanan Bawaan
@@ -224,8 +231,13 @@ define_policy!(OrderPolicy, Order, |user: &User, action: &str, order: &Order| {
 ```rust
 use syathir::prelude::*;
 
-let provider = SocialProvider::google(client_id, client_secret, redirect_uri);
-let auth_url = OAuth::authorization_url(&provider, &state_store).await?;
+let provider = OAuth::google(client_id, client_secret, redirect_uri);
+let state = OAuth::generate_state();
+let (verifier, challenge) = OAuth::generate_pkce();
+state_store.store(&state, &verifier, 300).await;
+let auth_url = provider.redirect_url_with_pkce(&state, &challenge);
+
 // Saat callback:
-let social_user: SocialUser = OAuth::exchange_code(&provider, &code, &state, &state_store).await?;
+let verifier = state_store.consume(&state).await.expect("valid oauth state");
+let social_user: SocialUser = provider.user_from_code_with_pkce(&code, &verifier).await?;
 ```

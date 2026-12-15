@@ -59,7 +59,7 @@ impl Module for BillingModule {
 }
 
 // In main.rs:
-let app = syathir::boot().await?.mount_module(BillingModule);
+let app = syathir::boot().await?.module(&BillingModule);
 ```
 
 ### 4. Inertia Fullstack (`inertia`, default; SSR: `ssr`)
@@ -86,8 +86,8 @@ pub async fn dashboard(inertia: Inertia, user: AuthUser) -> impl IntoResponse {
 ```rust
 use syathir::prelude::*;
 
-pub async fn invoice_html(view: View) -> impl IntoResponse {
-    view.render("invoices/show.html", json!({ "number": "INV-001" }))
+pub async fn invoice_html() -> ApiResult<Html<String>> {
+    view("invoices/show.html", &json!({ "number": "INV-001" })).map_err(Into::into)
 }
 ```
 
@@ -211,7 +211,7 @@ impl Module for BillingModule {
 }
 
 // Di main.rs:
-let app = syathir::boot().await?.mount_module(BillingModule);
+let app = syathir::boot().await?.module(&BillingModule);
 ```
 
 ### 4. Inertia Fullstack (`inertia`, default; SSR: `ssr`)
@@ -238,8 +238,8 @@ pub async fn dashboard(inertia: Inertia, user: AuthUser) -> impl IntoResponse {
 ```rust
 use syathir::prelude::*;
 
-pub async fn invoice_html(view: View) -> impl IntoResponse {
-    view.render("invoices/show.html", json!({ "number": "INV-001" }))
+pub async fn invoice_html() -> ApiResult<Html<String>> {
+    view("invoices/show.html", &json!({ "number": "INV-001" })).map_err(Into::into)
 }
 ```
 

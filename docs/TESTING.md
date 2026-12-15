@@ -27,7 +27,7 @@ use syathir::testing::TestClient;
 #[tokio::test]
 async fn creates_and_lists_products() {
     let client = TestClient::new(my_app_router())
-        .acting_as(User::new("1", "admin@example.com").with_role("admin"))
+        .acting_as(User::new(1, "admin@example.com", "Admin").with_role("admin"))
         .with_csrf("test-csrf-token");
 
     let res = client
@@ -92,7 +92,7 @@ use syathir::testing::TestClient;
 #[tokio::test]
 async fn creates_and_lists_products() {
     let client = TestClient::new(my_app_router())
-        .acting_as(User::new("1", "admin@example.com").with_role("admin"))
+        .acting_as(User::new(1, "admin@example.com", "Admin").with_role("admin"))
         .with_csrf("test-csrf-token");
 
     let res = client
