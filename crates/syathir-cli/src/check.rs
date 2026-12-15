@@ -439,7 +439,6 @@ fn detect_module_cycles(
     cycles
 }
 
-#[cfg(test)]
 /// Fast fail-closed module boundary guard run before `syathir dev` / `syathir serve`.
 /// Rejects cross-module internal imports, circular module dependencies, and leaked `pub mod` internals.
 pub(crate) fn enforce_module_boundaries(app_root: &Path) -> Result<()> {
