@@ -636,6 +636,29 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
 
 
     fs::write(
+        root.join("AGENTS.md"),
+        format!(
+            r#"# {slug} — Syathir v3.0.0 Agent & Engineering Guide
+
+## Architecture & Conventions
+- **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `routes.rs`, `api.rs`, `domain.rs`). Never import another module's private `domain` or `routes` — communicate only via `api.rs`, `Contract<T>`, or `EventBus`.
+- **Zero Unsafe**: Keep `#![forbid(unsafe_code)]`.
+- **Layered Config**: Defaults live in `config/default.toml`, overridden by `config/{{APP_ENV}}.toml` and `.env` / OS environment variables (`AppConfig::load_layered(".")`).
+- **Database & Seeding**:
+  - Default database is PostgreSQL (`sqlx 0.9`).
+  - Query API passes `&db` first: `Model::query(&db).where_eq(...).paginate(1, 20).await?`.
+  - SQL migrations live in `database/migrations/*.sql`; transactional SQL seeders live in `database/seeders/*.sql`.
+  - Sync RBAC roles/permissions with typed `syathir::auth::RbacSeeder` (0 raw SQL) and provision admin accounts with `syathir auth create-admin` (Argon2id, zero plaintext credentials in repo).
+- **Security**:
+  - CSRF uses RFC 6648 header `csrf-token` and cookie `csrf_token`.
+  - `DB_AUTO_ENSURE_TABLES` defaults to `false` in production; run `syathir db init-system && syathir db migrate`.
+- **CLI Commands** (space-separated): `syathir dev`, `syathir db setup|migrate|seed|init-system`, `syathir auth create-admin`, `syathir add <kind> <name> -m <module>`, `syathir schema generate|admin|diff|drift`, `syathir split module <name> [--grpc]`, `syathir doctor`.
+- **Testing**: Use `syathir::testing::TestClient` (with `.acting_as(User::new(id, email, name))`, `.with_csrf(...)`) and `syathir::testing::refresh_database("database/migrations")`.
+"#
+        ),
+    )?;
+
+    fs::write(
         root.join("schema.syathir"),
         r#"// Syathir Schema DSL — Single Source of Truth
 

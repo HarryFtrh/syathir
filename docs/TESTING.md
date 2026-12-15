@@ -47,7 +47,24 @@ async fn creates_and_lists_products() {
 - Status: `.assert_ok()`, `.assert_created()`, `.assert_no_content()`, `.assert_bad_request()`, `.assert_unauthorized()`, `.assert_forbidden()`, `.assert_not_found()`, `.assert_unprocessable()`, `.assert_status(code)`, `.assert_redirect(location)`
 - Body & headers: `.assert_json(val)`, `.assert_json_path("a.b.0", &val)`, `.assert_json_missing("secret")`, `.assert_header(k, v)`, `.assert_see("text")`
 
-### 3. Built-In Service Fakes (Zero External Dependencies)
+### 3. Database Test Helpers (`refresh_database`)
+
+Create a fresh, migrated test database in one line:
+
+```rust
+use syathir::testing::{refresh_database, refresh_database_embedded, refresh_database_url};
+
+// In-memory SQLite + disk migrations (requires `features = ["testing", "sqlite"]`)
+let db = refresh_database("database/migrations").await?;
+
+// In-memory SQLite + embedded migrations
+let db = refresh_database_embedded(&[("0001_init.sql", include_str!("../database/migrations/0001_init.sql"))]).await?;
+
+// PostgreSQL / SQLite / MySQL test URL
+let db = refresh_database_url(&std::env::var("TEST_DATABASE_URL")?, "database/migrations").await?;
+```
+
+### 4. Built-In Service Fakes (Zero External Dependencies)
 
 | Subsystem | Fake / In-Memory Driver |
 |---|---|
@@ -112,7 +129,24 @@ async fn creates_and_lists_products() {
 - Status: `.assert_ok()`, `.assert_created()`, `.assert_no_content()`, `.assert_bad_request()`, `.assert_unauthorized()`, `.assert_forbidden()`, `.assert_not_found()`, `.assert_unprocessable()`, `.assert_status(code)`, `.assert_redirect(location)`
 - Body & header: `.assert_json(val)`, `.assert_json_path("a.b.0", &val)`, `.assert_json_missing("secret")`, `.assert_header(k, v)`, `.assert_see("teks")`
 
-### 3. Service Fake Bawaan (Tanpa Redis/Postgres/Internet)
+### 3. Helper Database Test (`refresh_database`)
+
+Buat database test fresh yang sudah termigrasi dalam 1 baris:
+
+```rust
+use syathir::testing::{refresh_database, refresh_database_embedded, refresh_database_url};
+
+// SQLite in-memory + migrasi dari disk (butuh `features = ["testing", "sqlite"]`)
+let db = refresh_database("database/migrations").await?;
+
+// SQLite in-memory + migrasi embedded
+let db = refresh_database_embedded(&[("0001_init.sql", include_str!("../database/migrations/0001_init.sql"))]).await?;
+
+// URL database test (PostgreSQL / SQLite / MySQL)
+let db = refresh_database_url(&std::env::var("TEST_DATABASE_URL")?, "database/migrations").await?;
+```
+
+### 4. Service Fake Bawaan (Tanpa Redis/Postgres/Internet)
 
 | Subsistem | Fake / In-Memory Driver |
 |---|---|

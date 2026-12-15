@@ -388,6 +388,37 @@ impl TestResponse {
     }
 }
 
+/// Create a fresh in-memory SQLite database and apply all SQL migrations in `migrations_dir`.
+#[cfg(all(feature = "orm", feature = "sqlite"))]
+pub async fn refresh_database(
+    migrations_dir: impl AsRef<std::path::Path>,
+) -> syathir_core::Result<syathir_orm::Db> {
+    let db = syathir_orm::Db::memory().await?;
+    syathir_orm::Migrator::new(migrations_dir.as_ref()).up(&db).await?;
+    Ok(db)
+}
+
+/// Create a fresh in-memory SQLite database and apply compile-time embedded SQL migrations.
+#[cfg(all(feature = "orm", feature = "sqlite"))]
+pub async fn refresh_database_embedded(
+    entries: &[(&str, &str)],
+) -> syathir_core::Result<syathir_orm::Db> {
+    let db = syathir_orm::Db::memory().await?;
+    syathir_orm::Migrator::from_embedded(entries).up(&db).await?;
+    Ok(db)
+}
+
+/// Connect to a test database URL (PostgreSQL, SQLite, or MySQL) and apply SQL migrations in `migrations_dir`.
+#[cfg(feature = "orm")]
+pub async fn refresh_database_url(
+    url: &str,
+    migrations_dir: impl AsRef<std::path::Path>,
+) -> syathir_core::Result<syathir_orm::Db> {
+    let db = syathir_orm::Db::connect(url).await?;
+    syathir_orm::Migrator::new(migrations_dir.as_ref()).up(&db).await?;
+    Ok(db)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
