@@ -69,6 +69,25 @@ impl RedisDriver {
     async fn reset_conn(&self) {
         *self.conn.lock().await = None;
     }
+
+    async fn exec_with_retry<T, F, Fut>(&self, context: &str, op: F) -> Result<T>
+    where
+        F: Fn(redis::aio::MultiplexedConnection) -> Fut,
+        Fut: std::future::Future<Output = redis::RedisResult<T>>,
+    {
+        let conn = self.get_conn().await?;
+        match op(conn).await {
+            Ok(val) => Ok(val),
+            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                self.reset_conn().await;
+                let fresh = self.get_conn().await?;
+                op(fresh)
+                    .await
+                    .map_err(|err| SyathirError::Internal(format!("{context}: {err}")))
+            }
+            Err(e) => Err(SyathirError::Internal(format!("{context}: {e}"))),
+        }
+    }
 }
 
 #[async_trait]
@@ -79,108 +98,113 @@ impl CacheDriver for RedisDriver {
 
     async fn get(&self, key: &str) -> Result<Option<String>> {
         let full_key = self.scoped_key(key);
-        let mut conn = self.get_conn().await?;
-        match conn.get::<_, Option<String>>(&full_key).await {
-            Ok(res) => Ok(res),
-            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
-                self.reset_conn().await;
-                let mut fresh = self.get_conn().await?;
-                fresh
-                    .get(&full_key)
-                    .await
-                    .map_err(|err| SyathirError::Internal(format!("Redis GET '{full_key}' failed: {err}")))
-            }
-            Err(e) => Err(SyathirError::Internal(format!("Redis GET '{full_key}' failed: {e}"))),
-        }
+        self.exec_with_retry(&format!("Redis GET '{full_key}' failed"), |mut conn| {
+            let full_key = full_key.clone();
+            async move { conn.get::<_, Option<String>>(&full_key).await }
+        })
+        .await
     }
 
     async fn set(&self, key: &str, value: &str, ttl: Duration) -> Result<()> {
         let full_key = self.scoped_key(key);
         let millis = ttl.as_millis().max(1) as u64;
-        let mut conn = self.get_conn().await?;
-        match conn.pset_ex::<_, _, ()>(&full_key, value, millis).await {
-            Ok(()) => Ok(()),
-            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
-                self.reset_conn().await;
-                let mut fresh = self.get_conn().await?;
-                fresh
-                    .pset_ex(&full_key, value, millis)
-                    .await
-                    .map_err(|err| SyathirError::Internal(format!("Redis PSETEX '{full_key}' failed: {err}")))
-            }
-            Err(e) => Err(SyathirError::Internal(format!("Redis PSETEX '{full_key}' failed: {e}"))),
-        }
+        let value = value.to_string();
+        self.exec_with_retry(&format!("Redis PSETEX '{full_key}' failed"), |mut conn| {
+            let full_key = full_key.clone();
+            let value = value.clone();
+            async move { conn.pset_ex::<_, _, ()>(&full_key, value, millis).await }
+        })
+        .await
     }
 
     async fn add(&self, key: &str, value: &str, ttl: Duration) -> Result<bool> {
-        let mut conn = self.get_conn().await?;
         let full_key = self.scoped_key(key);
         let millis = ttl.as_millis().max(1) as u64;
-        let res: Option<String> = redis::cmd("SET")
-            .arg(&full_key)
-            .arg(value)
-            .arg("NX")
-            .arg("PX")
-            .arg(millis)
-            .query_async(&mut conn)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis SET NX PX '{full_key}' failed: {e}")))?;
+        let value = value.to_string();
+        let res: Option<String> = self
+            .exec_with_retry(
+                &format!("Redis SET NX PX '{full_key}' failed"),
+                |mut conn| {
+                    let full_key = full_key.clone();
+                    let value = value.clone();
+                    async move {
+                        redis::cmd("SET")
+                            .arg(&full_key)
+                            .arg(&value)
+                            .arg("NX")
+                            .arg("PX")
+                            .arg(millis)
+                            .query_async(&mut conn)
+                            .await
+                    }
+                },
+            )
+            .await?;
         Ok(res.is_some())
     }
 
     async fn delete(&self, key: &str) -> Result<bool> {
-        let mut conn = self.get_conn().await?;
         let full_key = self.scoped_key(key);
-        let deleted: i64 = conn
-            .del(&full_key)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis DEL '{full_key}' failed: {e}")))?;
+        let deleted: i64 = self
+            .exec_with_retry(&format!("Redis DEL '{full_key}' failed"), |mut conn| {
+                let full_key = full_key.clone();
+                async move { conn.del(&full_key).await }
+            })
+            .await?;
         Ok(deleted > 0)
     }
 
     async fn release_lock(&self, key: &str, owner: &str) -> Result<bool> {
-        let mut conn = self.get_conn().await?;
         let full_key = self.scoped_key(key);
-        let script = redis::Script::new(
-            r#"
-            if redis.call("GET", KEYS[1]) == ARGV[1] then
-                return redis.call("DEL", KEYS[1])
-            else
-                return 0
-            end
-            "#,
-        );
-        let deleted: i64 = script
-            .key(&full_key)
-            .arg(owner)
-            .invoke_async(&mut conn)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis atomic lock release '{full_key}' failed: {e}")))?;
+        let owner = owner.to_string();
+        let deleted: i64 = self
+            .exec_with_retry(
+                &format!("Redis atomic lock release '{full_key}' failed"),
+                |mut conn| {
+                    let full_key = full_key.clone();
+                    let owner = owner.clone();
+                    async move {
+                        let script = redis::Script::new(
+                            r#"
+                            if redis.call("GET", KEYS[1]) == ARGV[1] then
+                                return redis.call("DEL", KEYS[1])
+                            else
+                                return 0
+                            end
+                            "#,
+                        );
+                        script.key(&full_key).arg(&owner).invoke_async(&mut conn).await
+                    }
+                },
+            )
+            .await?;
         Ok(deleted > 0)
     }
 
     async fn pull(&self, key: &str) -> Result<Option<String>> {
-        let mut conn = self.get_conn().await?;
         let full_key = self.scoped_key(key);
-        let script = redis::Script::new(
-            r#"
-            local val = redis.call("GET", KEYS[1])
-            if val ~= false then
-                redis.call("DEL", KEYS[1])
-            end
-            return val
-            "#,
-        );
-        let val: Option<String> = script
-            .key(&full_key)
-            .invoke_async(&mut conn)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis atomic pull '{full_key}' failed: {e}")))?;
-        Ok(val)
+        self.exec_with_retry(
+            &format!("Redis atomic pull '{full_key}' failed"),
+            |mut conn| {
+                let full_key = full_key.clone();
+                async move {
+                    let script = redis::Script::new(
+                        r#"
+                        local val = redis.call("GET", KEYS[1])
+                        if val ~= false then
+                            redis.call("DEL", KEYS[1])
+                        end
+                        return val
+                        "#,
+                    );
+                    script.key(&full_key).invoke_async(&mut conn).await
+                }
+            },
+        )
+        .await
     }
 
     async fn flush(&self) -> Result<()> {
-        let mut conn = self.get_conn().await?;
         let p = self.prefix.trim_end_matches(':');
         let match_pattern = if p.is_empty() {
             "*".to_string()
@@ -188,18 +212,17 @@ impl CacheDriver for RedisDriver {
             format!("{p}:*")
         };
 
-        let script = redis::Script::new(UNLINK_PATTERN_SCRIPT);
-
-        script
-            .arg(&match_pattern)
-            .invoke_async::<()>(&mut conn)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis scoped cache flush failed: {e}")))?;
-        Ok(())
+        self.exec_with_retry("Redis scoped cache flush failed", |mut conn| {
+            let match_pattern = match_pattern.clone();
+            async move {
+                let script = redis::Script::new(UNLINK_PATTERN_SCRIPT);
+                script.arg(&match_pattern).invoke_async::<()>(&mut conn).await
+            }
+        })
+        .await
     }
 
     async fn flush_prefix(&self, prefix: &str) -> Result<()> {
-        let mut conn = self.get_conn().await?;
         let full_prefix = self.scoped_key(prefix);
         let escaped: String = full_prefix
             .chars()
@@ -210,36 +233,39 @@ impl CacheDriver for RedisDriver {
             .collect();
         let match_pattern = format!("{escaped}*");
 
-        let script = redis::Script::new(UNLINK_PATTERN_SCRIPT);
-
-        script
-            .arg(&match_pattern)
-            .invoke_async::<()>(&mut conn)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis flush_prefix failed: {e}")))?;
-        Ok(())
+        self.exec_with_retry("Redis flush_prefix failed", |mut conn| {
+            let match_pattern = match_pattern.clone();
+            async move {
+                let script = redis::Script::new(UNLINK_PATTERN_SCRIPT);
+                script.arg(&match_pattern).invoke_async::<()>(&mut conn).await
+            }
+        })
+        .await
     }
 
     async fn increment(&self, key: &str, delta: i64, ttl: Duration) -> Result<i64> {
-        let mut conn = self.get_conn().await?;
         let full_key = self.scoped_key(key);
         let millis = ttl.as_millis().max(1) as u64;
-        let script = redis::Script::new(
-            r#"
-            local val = redis.call("INCRBY", KEYS[1], ARGV[1])
-            if redis.call("PTTL", KEYS[1]) < 0 then
-                redis.call("PEXPIRE", KEYS[1], ARGV[2])
-            end
-            return val
-            "#,
-        );
-        let new_val: i64 = script
-            .key(&full_key)
-            .arg(delta)
-            .arg(millis)
-            .invoke_async(&mut conn)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis INCRBY '{full_key}' failed: {e}")))?;
-        Ok(new_val)
+        self.exec_with_retry(&format!("Redis INCRBY '{full_key}' failed"), |mut conn| {
+            let full_key = full_key.clone();
+            async move {
+                let script = redis::Script::new(
+                    r#"
+                    local val = redis.call("INCRBY", KEYS[1], ARGV[1])
+                    if redis.call("PTTL", KEYS[1]) < 0 then
+                        redis.call("PEXPIRE", KEYS[1], ARGV[2])
+                    end
+                    return val
+                    "#,
+                );
+                script
+                    .key(&full_key)
+                    .arg(delta)
+                    .arg(millis)
+                    .invoke_async(&mut conn)
+                    .await
+            }
+        })
+        .await
     }
 }

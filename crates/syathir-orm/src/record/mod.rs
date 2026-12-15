@@ -261,7 +261,7 @@ pub trait Record: Sized + Send + Sync {
             }
         }
         let row = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
-            .insert_returning_row(&pairs)
+            .insert_returning_row_with_pk(&pairs, Self::PK)
             .await?;
         let created = Self::from_row(&row)?;
         created.after_create(exec).await?;
@@ -293,7 +293,7 @@ pub trait Record: Sized + Send + Sync {
             }
         }
         let row = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
-            .insert_returning_row(&pairs)
+            .insert_returning_row_with_pk(&pairs, Self::PK)
             .await?;
         let created = Self::from_row(&row)?;
         created.after_create(exec).await?;

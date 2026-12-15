@@ -234,10 +234,11 @@ pub(crate) async fn queue_monitor_cmd(
     }
 
     if has_alert {
-        eprintln!("\x1b[1;31mWarning: One or more queues have backlogs exceeding operational thresholds!\x1b[0m");
-    } else {
-        println!("✓ All monitored queues are operating within safe backlog limits.");
+        anyhow::bail!(
+            "One or more queues have backlogs exceeding operational thresholds!"
+        );
     }
+    println!("✓ All monitored queues are operating within safe backlog limits.");
     Ok(())
 }
 

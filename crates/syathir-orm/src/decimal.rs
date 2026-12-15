@@ -103,18 +103,65 @@ impl Decimal {
         }
     }
 
+    /// Exact decimal division rounded half-away-from-zero to `scale` decimal places.
+    /// Returns `None` if `rhs` is zero, `scale > MAX_SCALE`, or intermediate arithmetic overflows.
+    pub fn checked_div(self, rhs: Self, scale: u8) -> Option<Self> {
+        if rhs.is_zero() || scale > MAX_SCALE {
+            return None;
+        }
+        if self.is_zero() {
+            return Some(Self { mantissa: 0, scale });
+        }
+        let a = self.normalize();
+        let b = rhs.normalize();
+        let exp = i32::from(scale) + i32::from(b.scale) - i32::from(a.scale);
+        let (num, den) = if exp >= 0 {
+            let factor = pow10(u8::try_from(exp).ok()?)?;
+            (a.mantissa.checked_mul(factor)?, b.mantissa)
+        } else {
+            let factor = pow10(u8::try_from(-exp).ok()?)?;
+            (a.mantissa, b.mantissa.checked_mul(factor)?)
+        };
+        let mut q = num.checked_div(den)?;
+        let r = num.checked_rem(den)?;
+        if r.unsigned_abs().saturating_mul(2) >= den.unsigned_abs() {
+            let negative = (num < 0) ^ (den < 0);
+            q = if negative {
+                q.checked_sub(1)?
+            } else {
+                q.checked_add(1)?
+            };
+        }
+        Some(Self { mantissa: q, scale })
+    }
+
     fn align(a: Self, b: Self) -> (i128, i128, u8) {
         if a.scale == b.scale {
             return (a.mantissa, b.mantissa, a.scale);
         }
         if a.scale < b.scale {
             let diff = b.scale - a.scale;
-            let factor = pow10(diff).unwrap_or(1);
-            (a.mantissa.saturating_mul(factor), b.mantissa, b.scale)
+            if let Some(factor) = pow10(diff) {
+                if let Some(scaled) = a.mantissa.checked_mul(factor) {
+                    return (scaled, b.mantissa, b.scale);
+                }
+            }
+            let a_norm = a.normalize();
+            let b_norm = b.normalize();
+            if a_norm.scale < b_norm.scale {
+                let target = b_norm.scale.min(a_norm.scale.saturating_add(MAX_SCALE));
+                let b_adj = b_norm.round(target);
+                let d = b_adj.scale.saturating_sub(a_norm.scale);
+                let f = pow10(d).unwrap_or(1);
+                (a_norm.mantissa.saturating_mul(f), b_adj.mantissa, b_adj.scale)
+            } else {
+                let d = a_norm.scale - b_norm.scale;
+                let f = pow10(d).unwrap_or(1);
+                (a_norm.mantissa, b_norm.mantissa.saturating_mul(f), a_norm.scale)
+            }
         } else {
-            let diff = a.scale - b.scale;
-            let factor = pow10(diff).unwrap_or(1);
-            (a.mantissa, b.mantissa.saturating_mul(factor), a.scale)
+            let (b_m, a_m, s) = Self::align(b, a);
+            (a_m, b_m, s)
         }
     }
 }
@@ -409,5 +456,30 @@ mod tests {
         assert_eq!(parsed, d);
         let from_num: Decimal = serde_json::from_str("42.5").unwrap();
         assert_eq!(from_num.to_string(), "42.5");
+    }
+
+    #[test]
+    fn checked_div_and_extreme_scale_alignment() {
+        let ten: Decimal = "10".parse().unwrap();
+        let four: Decimal = "4".parse().unwrap();
+        assert_eq!(ten.checked_div(four, 2).unwrap().to_string(), "2.50");
+
+        let one: Decimal = "1".parse().unwrap();
+        let three: Decimal = "3".parse().unwrap();
+        assert_eq!(one.checked_div(three, 4).unwrap().to_string(), "0.3333");
+
+        let two: Decimal = "2".parse().unwrap();
+        assert_eq!(two.checked_div(three, 4).unwrap().to_string(), "0.6667");
+
+        let neg_one: Decimal = "-1".parse().unwrap();
+        assert_eq!(neg_one.checked_div(two, 0).unwrap().to_string(), "-1");
+
+        assert!(ten.checked_div(Decimal::zero(), 2).is_none());
+        assert!(ten.checked_div(four, MAX_SCALE + 1).is_none());
+
+        // Extreme scale difference (> 38) should not silently drop factor to 1
+        let tiny = Decimal::new(1, 45);
+        let sum = one + tiny;
+        assert_eq!(sum.round(0), one);
     }
 }

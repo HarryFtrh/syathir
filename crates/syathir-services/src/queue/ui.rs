@@ -403,6 +403,10 @@ pub fn render_queue_dashboard_html_full(
             </tr>"#,
         );
     } else {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
         for f in failed_jobs {
             let job_id = html_escape(&f.metadata.job_id);
             let job_name = html_escape(&f.job_name);
@@ -413,7 +417,7 @@ pub fn render_queue_dashboard_html_full(
                 .metadata
                 .failed_at_ms
                 .map(|ts| {
-                    let secs = ts / 1000;
+                    let secs = now_ms.saturating_sub(ts) / 1000;
                     format!("{secs}s ago")
                 })
                 .unwrap_or_else(|| "N/A".to_string());
