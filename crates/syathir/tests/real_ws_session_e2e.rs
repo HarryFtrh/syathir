@@ -821,3 +821,182 @@ async fn suite_b_cookie_only_session_auth_csrf_and_logout_revocation() {
         ))
         .await;
 }
+
+#[cfg(all(unix, feature = "http-client"))]
+#[tokio::test]
+async fn suite_b_sustained_load_2000_requests_rss_and_fd_leak_check() {
+    use axum::{routing::get, Json};
+    use serde_json::json;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use std::time::{Duration, Instant};
+    use syathir::http::{App, HttpClient};
+
+    fn open_fd_count() -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .map(|rd| rd.count())
+            .unwrap_or(0)
+    }
+
+    fn rss_kib() -> usize {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines().find_map(|l| {
+                    l.strip_prefix("VmRSS:")
+                        .and_then(|v| v.split_whitespace().next())
+                        .and_then(|n| n.parse::<usize>().ok())
+                })
+            })
+            .unwrap_or(0)
+    }
+
+    let app = App::new()
+        .with_security_headers()
+        .with_compression()
+        .merge(axum::Router::new().route(
+            "/ping",
+            get(|| async { Json(json!({ "ok": true, "service": "syathir" })) }),
+        ))
+        .into_router();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/ping");
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // Warm up connection pool & allocator
+    let client = HttpClient::new().allow_private_ips(true);
+    for _ in 0..20 {
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 200);
+    }
+
+    let fd_before = open_fd_count();
+    let rss_before = rss_kib();
+    let t0 = Instant::now();
+
+    // 2,000 real TCP HTTP requests across 32 concurrent workers (64 * 32 = 2,048 requests)
+    const WORKERS: usize = 32;
+    const PER_WORKER: usize = 64;
+    let ok_count = Arc::new(AtomicUsize::new(0));
+    let mut handles = Vec::with_capacity(WORKERS);
+    for _ in 0..WORKERS {
+        let c = client.clone();
+        let u = url.clone();
+        let ok = ok_count.clone();
+        handles.push(tokio::spawn(async move {
+            for _ in 0..PER_WORKER {
+                let res = c.get(&u).send().await.expect("soak HTTP request");
+                if res.status() == 200 {
+                    ok.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }));
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+    let elapsed = t0.elapsed();
+    let total = WORKERS * PER_WORKER;
+    assert_eq!(
+        ok_count.load(Ordering::SeqCst),
+        total,
+        "100% of {total} concurrent HTTP requests must succeed"
+    );
+
+    // Drop client pool so keep-alive sockets close, then verify zero FD & RSS leaks
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let fd_after = open_fd_count();
+    let rss_after = rss_kib();
+    let rps = (total as f64) / elapsed.as_secs_f64().max(0.001);
+    let fd_delta = fd_after.saturating_sub(fd_before);
+    let rss_delta_mb = rss_after.saturating_sub(rss_before) / 1024;
+
+    println!(
+        "SOAK RESULT: {total} reqs in {:.2}s ({:.0} req/s) | FD: {fd_before} -> {fd_after} (+{fd_delta}) | RSS: {}MB -> {}MB (+{rss_delta_mb}MB)",
+        elapsed.as_secs_f64(),
+        rps,
+        rss_before / 1024,
+        rss_after / 1024
+    );
+    assert!(
+        fd_delta < 64,
+        "possible FD leak detected: {fd_before} -> {fd_after} (+{fd_delta})"
+    );
+    assert!(
+        rss_delta_mb < 64,
+        "possible RSS memory leak detected: +{rss_delta_mb} MB over {total} requests"
+    );
+
+    srv.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn suite_b_real_tls_http2_alpn_via_caddy() {
+    if std::env::var("TEST_CADDY_HTTP2").ok().as_deref() != Some("1") {
+        return;
+    }
+
+    use axum::{routing::get, Json};
+    use serde_json::json;
+    use std::time::Duration;
+    use syathir::http::App;
+
+    let app = App::new()
+        .with_security_headers()
+        .with_compression()
+        .merge(axum::Router::new().route(
+            "/h2-check",
+            get(|| async { Json(json!({ "protocol": "http2-tls", "ok": true })) }),
+        ))
+        .into_router();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:18995")
+        .await
+        .expect("bind backend port 18995 for Caddy");
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // Wait briefly for Caddy to accept TLS connections on 18443
+    let mut output_str = String::new();
+    for _ in 0..25 {
+        let out = tokio::process::Command::new("curl")
+            .args([
+                "-sS",
+                "-i",
+                "-k",
+                "--http2",
+                "-H",
+                "Accept-Encoding: br, gzip",
+                "https://localhost:18443/h2-check",
+            ])
+            .output()
+            .await
+            .expect("run curl --http2");
+        if out.status.success() {
+            output_str = String::from_utf8_lossy(&out.stdout).to_string();
+            if output_str.contains("HTTP/2 200") {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    assert!(
+        output_str.contains("HTTP/2 200"),
+        "expected real TLS HTTP/2 200 via Caddy, got:\n{output_str}"
+    );
+    assert!(
+        output_str.to_ascii_lowercase().contains("x-content-type-options: nosniff"),
+        "security headers must survive HTTP/2 reverse proxy"
+    );
+
+    srv.abort();
+}
