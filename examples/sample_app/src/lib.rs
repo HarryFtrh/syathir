@@ -13,6 +13,12 @@ use syathir::http::futures_util;
 
 use crate::modules::catalog::CatalogModule;
 
+pub const DEMO_ADMIN_EMAIL: &str = "admin@syathir.dev";
+pub const DEMO_ADMIN_PASSWORD: &str = "secret123";
+pub const DEMO_WEBHOOK_HMAC_SECRET: &[u8] = b"secret_webhook_key_2026";
+pub const DEMO_STANDARD_WEBHOOK_SECRET: &str = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+pub const DEMO_HTTP_SIGNING_SECRET: &[u8] = b"bank_shared_secret_key_2026";
+
 #[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct ProcessAuditJob {
     pub action: String,
@@ -106,7 +112,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
     let view_engine = syathir::view::ViewEngine::new();
     view_engine.register("welcome", include_str!("views/welcome.html"));
 
-    let auth = Auth::memory_user("admin@syathir.dev", "Administrator", "secret123");
+    let auth = Auth::memory_user(DEMO_ADMIN_EMAIL, "Administrator", DEMO_ADMIN_PASSWORD);
 
     let broadcast_hub = Arc::new(BroadcastHub::new());
 
@@ -473,7 +479,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .route(
             "/webhooks/payment",
             post(|headers: HeaderMap, body: Bytes| async move {
-                const WEBHOOK_SECRET: &[u8] = b"secret_webhook_key_2026";
+                const WEBHOOK_SECRET: &[u8] = DEMO_WEBHOOK_HMAC_SECRET;
                 let signature = headers
                     .get("x-signature")
                     .and_then(|v| v.to_str().ok())
@@ -615,7 +621,7 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or_default();
 
-                        let secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+                        let secret = DEMO_STANDARD_WEBHOOK_SECRET;
                         match WebhookVerifier::verify_standard_webhook(
                             secret, msg_id, timestamp, &body, sig, 300,
                         ) {
@@ -682,12 +688,11 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         .route(
             "/api/signed-transfer",
             post(|headers: HeaderMap| async move {
-                const SECRET: &[u8] = b"bank_shared_secret_key_2026";
                 let sig_input = headers.get(HEADER_SIGNATURE_INPUT).and_then(|v| v.to_str().ok()).unwrap_or_default();
                 let sig = headers.get(HEADER_SIGNATURE).and_then(|v| v.to_str().ok()).unwrap_or_default();
 
                 match HttpMessageSigner::verify(
-                    SECRET,
+                    DEMO_HTTP_SIGNING_SECRET,
                     "sig1",
                     "POST",
                     "/api/signed-transfer",

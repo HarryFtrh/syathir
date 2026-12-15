@@ -1,11 +1,14 @@
-use sample_app::{build_app, AppStateContext};
+use sample_app::{
+    build_app, AppStateContext, DEMO_ADMIN_EMAIL, DEMO_ADMIN_PASSWORD, DEMO_HTTP_SIGNING_SECRET,
+    DEMO_STANDARD_WEBHOOK_SECRET, DEMO_WEBHOOK_HMAC_SECRET,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use syathir::http::axum;
 use syathir::http::{header, Body, Bytes, HeaderMap, Request, Router, StatusCode};
 use syathir::prelude::*;
-use tokio::sync::Notify;
+use tokio::sync::mpsc;
 use tower::ServiceExt;
 
 async fn setup_router() -> (Router, Arc<AppStateContext>) {
@@ -14,17 +17,36 @@ async fn setup_router() -> (Router, Arc<AppStateContext>) {
 }
 
 async fn send_req(router: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, Bytes) {
-    let res = router
-        .clone()
-        .oneshot(req)
-        .await
-        .expect("router oneshot must succeed");
-    let status = res.status();
-    let headers = res.headers().clone();
-    let body = axum::body::to_bytes(res.into_body(), 1024 * 1024)
-        .await
-        .expect("response body must be readable");
-    (status, headers, body)
+    tokio::time::timeout(Duration::from_secs(5), async move {
+        let res = router
+            .clone()
+            .oneshot(req)
+            .await
+            .expect("router oneshot must succeed");
+        let status = res.status();
+        let headers = res.headers().clone();
+        let body = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+            .await
+            .expect("response body must be readable");
+        (status, headers, body)
+    })
+    .await
+    .expect("HTTP request/stream must complete within 5s timeout")
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
+    headers
+        .get(name)
+        .unwrap_or_else(|| panic!("missing header `{name}`; actual headers: {headers:?}"))
+        .to_str()
+        .unwrap_or_else(|e| panic!("header `{name}` is not valid UTF-8: {e}"))
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock must be after UNIX_EPOCH")
+        .as_secs()
 }
 
 fn parse_json(status: StatusCode, body: &Bytes) -> Value {
@@ -53,17 +75,15 @@ fn post_json_req(uri: &str, payload: &Value) -> Request<Body> {
 async fn test_health_security_headers_catalog_events_and_contract() {
     let (app, context) = build_app(AppConfig::default()).await;
 
-    // Async-safe EventBus verification via Notify + timeout (immune to async dispatch race)
-    let event_notify = Arc::new(Notify::new());
-    let event_notify_clone = event_notify.clone();
+    // Capture event payload via channel and assert in main test thread (no panic inside listener task)
+    let (event_tx, mut event_rx) = mpsc::channel::<String>(4);
     context
         .event_bus
         .listen_fn::<sample_app::modules::catalog::ProductCreatedEvent, _, _>(move |ev| {
-            let notify = event_notify_clone.clone();
+            let tx = event_tx.clone();
             let name = ev.name.clone();
             async move {
-                assert_eq!(name, "Mechanical Keyboard");
-                notify.notify_one();
+                let _ = tx.send(name).await;
                 Ok(())
             }
         });
@@ -79,32 +99,18 @@ async fn test_health_security_headers_catalog_events_and_contract() {
     // Single GET / check verifying 200 OK, security headers, and auto-generated + echoed request-id
     let (root_status, root_hdrs, _) = send_req(&router, get_req("/")).await;
     assert_eq!(root_status, StatusCode::OK);
-    assert_eq!(root_hdrs.get("cross-origin-opener-policy").unwrap(), "same-origin");
-    assert_eq!(root_hdrs.get("cross-origin-resource-policy").unwrap(), "same-origin");
-    assert_eq!(root_hdrs.get("alt-svc").unwrap(), "h3=\":443\"; ma=86400");
-    assert!(root_hdrs
-        .get("permissions-policy")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .contains("camera=()"));
+    assert_eq!(header_str(&root_hdrs, "cross-origin-opener-policy"), "same-origin");
+    assert_eq!(header_str(&root_hdrs, "cross-origin-resource-policy"), "same-origin");
+    assert_eq!(header_str(&root_hdrs, "alt-svc"), "h3=\":443\"; ma=86400");
+    assert!(header_str(&root_hdrs, "permissions-policy").contains("camera=()"));
 
     // Observability: server generates unique request-id headers and echoes client-provided ones
-    let req_id_1 = root_hdrs
-        .get(REQUEST_ID_HEADER)
-        .expect("Response must include request-id header")
-        .to_str()
-        .unwrap()
-        .to_string();
+    let req_id_1 = header_str(&root_hdrs, REQUEST_ID_HEADER).to_string();
     assert!(!req_id_1.is_empty());
 
     let (ready_status, ready_hdrs, _) = send_req(&router, get_req("/readyz")).await;
     assert_eq!(ready_status, StatusCode::OK);
-    let req_id_2 = ready_hdrs
-        .get(REQUEST_ID_HEADER)
-        .expect("Second response must include request-id header")
-        .to_str()
-        .unwrap();
+    let req_id_2 = header_str(&ready_hdrs, REQUEST_ID_HEADER);
     assert_ne!(req_id_1, req_id_2, "Auto-generated request-id must be unique per request");
 
     let custom_req_id = "req-trace-custom-123";
@@ -119,7 +125,7 @@ async fn test_health_security_headers_catalog_events_and_contract() {
     .await;
     assert_eq!(echo_status, StatusCode::OK);
     assert_eq!(
-        echo_hdrs.get(REQUEST_ID_HEADER).unwrap().to_str().unwrap(),
+        header_str(&echo_hdrs, REQUEST_ID_HEADER),
         custom_req_id,
         "Client-supplied request-id must be echoed back"
     );
@@ -161,10 +167,12 @@ async fn test_health_security_headers_catalog_events_and_contract() {
         .or_else(|| create_json["id"].as_i64())
         .expect("Created product response must include numeric id");
 
-    // Wait on Notify with timeout (succeeds immediately for inline dispatch and safely for async dispatch)
-    tokio::time::timeout(Duration::from_secs(2), event_notify.notified())
+    // Receive dispatched event payload in main test thread with timeout
+    let received_name = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
         .await
-        .expect("Domain EventBus must dispatch ProductCreatedEvent within timeout");
+        .expect("Domain EventBus must dispatch ProductCreatedEvent within timeout")
+        .expect("EventBus channel must deliver event payload");
+    assert_eq!(received_name, "Mechanical Keyboard");
 
     let summary = catalog_contract
         .get_product(created_id)
@@ -201,7 +209,10 @@ async fn test_auth_sessions_clear_site_data_mtls_and_db_token_store_http() {
     // Valid login -> /auth/me -> authenticated /auth/logout (with Clear-Site-Data) -> /auth/me 401
     let (login_status, _, login_bytes) = send_req(
         &router,
-        post_json_req("/auth/login", &json!({ "email": "admin@syathir.dev", "password": "secret123" })),
+        post_json_req(
+            "/auth/login",
+            &json!({ "email": DEMO_ADMIN_EMAIL, "password": DEMO_ADMIN_PASSWORD }),
+        ),
     )
     .await;
     assert_eq!(login_status, StatusCode::OK);
@@ -231,7 +242,7 @@ async fn test_auth_sessions_clear_site_data_mtls_and_db_token_store_http() {
     .await;
     assert_eq!(logout_status, StatusCode::OK);
     assert_eq!(
-        logout_hdrs.get("clear-site-data").unwrap(),
+        header_str(&logout_hdrs, "clear-site-data"),
         "\"cache\", \"cookies\", \"storage\""
     );
 
@@ -674,12 +685,9 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
     assert_eq!(sw_st, StatusCode::OK);
     assert!(String::from_utf8_lossy(&sw_bytes).contains("swagger-ui-dist"));
 
-    // Custom HMAC webhook: invalid + valid
+    // Custom HMAC webhook: invalid + valid (using shared sample_app secret constant)
     let webhook_body = b"{\"event\":\"payment.success\",\"order_id\":8801}";
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now_secs = unix_now_secs();
 
     let (unauth_wh_st, _, _) = send_req(
         &router,
@@ -696,7 +704,7 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
 
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
-    let mut mac = Hmac::<Sha256>::new_from_slice(b"secret_webhook_key_2026").unwrap();
+    let mut mac = Hmac::<Sha256>::new_from_slice(DEMO_WEBHOOK_HMAC_SECRET).unwrap();
     let mut signed_data = Vec::new();
     signed_data.extend_from_slice(now_secs.to_string().as_bytes());
     signed_data.push(b'.');
@@ -718,7 +726,7 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
     assert_eq!(auth_wh_st, StatusCode::OK);
 
     // Standard Webhooks: valid, replay attack (409), expired timestamp (401), malformed v1 prefix (401)
-    let wh_secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+    let wh_secret = DEMO_STANDARD_WEBHOOK_SECRET;
     let wh_msg_id = "msg_test_round2_999";
     let wh_payload = br#"{"order_id":"ORD-999","paid":true}"#;
     let wh_sig =
@@ -790,10 +798,9 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
     assert_eq!(std_wh_bad_prefix, StatusCode::UNAUTHORIZED);
 
     // RFC 9421 HTTP Message Signatures: valid + tampered signature (401) + mismatched path (401)
-    const SIGNING_SECRET: &[u8] = b"bank_shared_secret_key_2026";
     let (sig_input, sig_val) = syathir::http::HttpMessageSigner::sign(
         "bank-key-1",
-        SIGNING_SECRET,
+        DEMO_HTTP_SIGNING_SECRET,
         "sig1",
         "POST",
         "/api/signed-transfer",
@@ -830,7 +837,7 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
 
     let (wrong_path_input, wrong_path_sig) = syathir::http::HttpMessageSigner::sign(
         "bank-key-1",
-        SIGNING_SECRET,
+        DEMO_HTTP_SIGNING_SECRET,
         "sig1",
         "POST",
         "/api/other-endpoint",
