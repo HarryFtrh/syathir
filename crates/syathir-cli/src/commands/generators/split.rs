@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(test)]
 pub(crate) fn split_module(name: &str, root: &Path) -> Result<()> {
     split_module_with_opts(name, root, false)
 }
@@ -85,8 +86,64 @@ message HealthReply {{
         )?;
     }
 
-    fs::write(
-        svc.join("src/main.rs"),
+    let main_rs = if grpc {
+        format!(
+            r#"//! `{slug}` as a standalone HTTP + gRPC microservice (extracted from the modular monolith).
+
+use std::net::SocketAddr;
+use syathir::prelude::*;
+use tonic::{{transport::Server, Request as GrpcRequest, Response as GrpcResponse, Status}};
+
+pub mod pb {{
+    tonic::include_proto!("syathir.{slug}.v1");
+}}
+
+use pb::{{{slug}_service_server::{{{pascal}Service, {pascal}ServiceServer}}, HealthReply, HealthRequest}};
+
+#[derive(Default)]
+pub struct {pascal}GrpcServer;
+
+#[tonic::async_trait]
+impl {pascal}Service for {pascal}GrpcServer {{
+    async fn health_check(
+        &self,
+        _request: GrpcRequest<HealthRequest>,
+    ) -> std::result::Result<GrpcResponse<HealthReply>, Status> {{
+        Ok(GrpcResponse::new(HealthReply {{
+            service: "{slug}".to_string(),
+            ok: true,
+        }}))
+    }}
+}}
+
+#[tokio::main]
+async fn main() -> Result<()> {{
+    std::env::set_var("APP_NAME", "{slug}-service");
+
+    let grpc_port: u16 = syathir::env_parse("GRPC_PORT", 50051);
+    let grpc_addr: SocketAddr = format!("0.0.0.0:{{grpc_port}}")
+        .parse()
+        .map_err(|e| SyathirError::Config(format!("invalid GRPC_PORT: {{e}}")))?;
+
+    let grpc_fut = async move {{
+        tracing::info!(%grpc_addr, service = "{slug}", "Starting gRPC server");
+        Server::builder()
+            .add_service({pascal}ServiceServer::new({pascal}GrpcServer))
+            .serve(grpc_addr)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("gRPC server error: {{e}}")))
+    }};
+
+    let http_fut = App::new()
+        .route("/healthz", get(|| async {{ Json(serde_json::json!({{ "service": "{slug}", "ok": true }})) }}))
+        .serve();
+
+    tokio::try_join!(http_fut, grpc_fut)?;
+    Ok(())
+}}
+"#
+        )
+    } else {
         format!(
             r#"//! `{slug}` as a standalone service (extracted from the modular monolith).
 
@@ -102,8 +159,9 @@ async fn main() -> Result<()> {{
         .await
 }}
 "#
-        ),
-    )?;
+        )
+    };
+    fs::write(svc.join("src/main.rs"), main_rs)?;
 
     fs::write(
         svc.join("SPLIT.md"),

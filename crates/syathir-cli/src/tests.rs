@@ -737,4 +737,8 @@ fn test_schema_admin_panel_and_grpc_split_module() {
     let cargo = fs::read_to_string(root.join("services/payments/Cargo.toml")).unwrap();
     assert!(cargo.contains("tonic = "));
     assert!(cargo.contains("tonic-build = "));
+    let grpc_main = fs::read_to_string(root.join("services/payments/src/main.rs")).unwrap();
+    assert!(grpc_main.contains("tonic::include_proto!(\"syathir.payments.v1\")"));
+    assert!(grpc_main.contains("impl PaymentsService for PaymentsGrpcServer"));
+    assert!(grpc_main.contains("tokio::try_join!(http_fut, grpc_fut)?"));
 }
