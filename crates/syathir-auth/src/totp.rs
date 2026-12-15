@@ -391,6 +391,163 @@ impl TotpStore for MemoryTotpStore {
     }
 }
 
+/// Persistent SQL-backed `TotpStore` (PostgreSQL, MySQL, SQLite) so 2FA secrets and recovery
+/// codes survive restarts and work across multi-pod deployments.
+#[cfg(feature = "database")]
+#[derive(Clone)]
+pub struct DatabaseTotpStore {
+    db: syathir_orm::DatabaseConnection,
+    table: String,
+}
+
+#[cfg(feature = "database")]
+impl DatabaseTotpStore {
+    pub const DEFAULT_TABLE: &'static str = "user_totp";
+
+    pub fn new(db: syathir_orm::DatabaseConnection) -> Self {
+        Self {
+            db,
+            table: Self::DEFAULT_TABLE.to_string(),
+        }
+    }
+
+    pub fn from_db(db: &syathir_orm::Db) -> Self {
+        Self::new(db.conn.clone())
+    }
+
+    pub fn with_table(mut self, table: impl Into<String>) -> Self {
+        self.table = table.into();
+        self
+    }
+
+    pub async fn ensure_table(&self) -> Result<()> {
+        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table)?;
+        let backend = self.db.get_database_backend();
+        let sql = match backend {
+            DatabaseBackend::Postgres => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    user_id BIGINT PRIMARY KEY,
+                    secret_base32 TEXT NOT NULL,
+                    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                    recovery_codes TEXT NOT NULL DEFAULT '[]'
+                )"
+            ),
+            DatabaseBackend::MySql => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    user_id BIGINT PRIMARY KEY,
+                    secret_base32 VARCHAR(255) NOT NULL,
+                    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                    recovery_codes TEXT NOT NULL
+                )"
+            ),
+            DatabaseBackend::Sqlite => format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    user_id INTEGER PRIMARY KEY,
+                    secret_base32 TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 0,
+                    recovery_codes TEXT NOT NULL DEFAULT '[]'
+                )"
+            ),
+        };
+        self.db
+            .execute(Statement::from_string(backend, sql))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Failed to create {table} table: {e}")))?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "database")]
+#[async_trait::async_trait]
+impl TotpStore for DatabaseTotpStore {
+    async fn save(&self, user_id: i64, state: UserTotpState) -> Result<()> {
+        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table)?;
+        let backend = self.db.get_database_backend();
+        let codes_json = serde_json::to_string(&state.recovery_codes)
+            .map_err(|e| SyathirError::Internal(format!("TOTP recovery_codes encode: {e}")))?;
+        let sql = match backend {
+            DatabaseBackend::Postgres => format!(
+                "INSERT INTO {table} (user_id, secret_base32, enabled, recovery_codes) VALUES ($1, $2, $3, $4) \
+                 ON CONFLICT (user_id) DO UPDATE SET secret_base32 = EXCLUDED.secret_base32, enabled = EXCLUDED.enabled, recovery_codes = EXCLUDED.recovery_codes"
+            ),
+            DatabaseBackend::MySql => format!(
+                "INSERT INTO {table} (user_id, secret_base32, enabled, recovery_codes) VALUES (?, ?, ?, ?) \
+                 ON DUPLICATE KEY UPDATE secret_base32 = VALUES(secret_base32), enabled = VALUES(enabled), recovery_codes = VALUES(recovery_codes)"
+            ),
+            DatabaseBackend::Sqlite => format!(
+                "INSERT INTO {table} (user_id, secret_base32, enabled, recovery_codes) VALUES (?, ?, ?, ?) \
+                 ON CONFLICT (user_id) DO UPDATE SET secret_base32 = excluded.secret_base32, enabled = excluded.enabled, recovery_codes = excluded.recovery_codes"
+            ),
+        };
+        let enabled_val: syathir_orm::Value = if backend == DatabaseBackend::Sqlite {
+            (if state.enabled { 1_i64 } else { 0_i64 }).into()
+        } else {
+            state.enabled.into()
+        };
+        self.db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [user_id.into(), state.secret_base32.into(), enabled_val, codes_json.into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore save error: {e}")))?;
+        Ok(())
+    }
+
+    async fn load(&self, user_id: i64) -> Result<Option<UserTotpState>> {
+        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table)?;
+        let backend = self.db.get_database_backend();
+        let sql = if backend == DatabaseBackend::Postgres {
+            format!("SELECT secret_base32, enabled, recovery_codes FROM {table} WHERE user_id = $1 LIMIT 1")
+        } else {
+            format!("SELECT secret_base32, enabled, recovery_codes FROM {table} WHERE user_id = ? LIMIT 1")
+        };
+        let Some(row) = self
+            .db
+            .query_one(Statement::from_sql_and_values(backend, &sql, [user_id.into()]))
+            .await
+            .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore load error: {e}")))?
+        else {
+            return Ok(None);
+        };
+        let secret_base32: String = row
+            .try_get("", "secret_base32")
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let enabled = row
+            .try_get::<bool>("", "enabled")
+            .or_else(|_| row.try_get::<i64>("", "enabled").map(|v| v != 0))
+            .unwrap_or(false);
+        let codes_raw: String = row.try_get("", "recovery_codes").unwrap_or_else(|_| "[]".into());
+        let recovery_codes: Vec<String> = serde_json::from_str(&codes_raw).unwrap_or_default();
+        Ok(Some(UserTotpState {
+            secret_base32,
+            enabled,
+            recovery_codes,
+        }))
+    }
+
+    async fn delete(&self, user_id: i64) -> Result<bool> {
+        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table)?;
+        let backend = self.db.get_database_backend();
+        let sql = if backend == DatabaseBackend::Postgres {
+            format!("DELETE FROM {table} WHERE user_id = $1")
+        } else {
+            format!("DELETE FROM {table} WHERE user_id = ?")
+        };
+        let res = self
+            .db
+            .execute(Statement::from_sql_and_values(backend, &sql, [user_id.into()]))
+            .await
+            .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore delete error: {e}")))?;
+        Ok(res.rows_affected() > 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

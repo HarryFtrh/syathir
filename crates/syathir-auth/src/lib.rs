@@ -81,6 +81,8 @@ pub use token::{
 pub use token::RedisTokenStore;
 #[cfg(feature = "database")]
 pub use token::{DatabaseTokenStore, DEFAULT_TOKEN_TABLE};
+#[cfg(feature = "database")]
+pub use totp::DatabaseTotpStore;
 pub use totp::{
     MemoryTotpStore, RecoveryCodeSet, Totp, TotpStore, UserTotpState, DEFAULT_TOTP_DIGITS,
     DEFAULT_TOTP_STEP_SECS, DEFAULT_TOTP_TOLERANCE_STEPS,

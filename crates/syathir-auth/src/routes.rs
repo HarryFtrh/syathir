@@ -217,6 +217,7 @@ fn resolve_client_ip(
 pub async fn login(
     Extension(auth): Extension<Auth>,
     totp_store: Option<Extension<Arc<dyn crate::totp::TotpStore>>>,
+    refresh_store: Option<Extension<crate::token::RefreshTokenStore>>,
     connect_info: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     app_state: Option<Extension<std::sync::Arc<syathir_core::AppState>>>,
     headers: HeaderMap,
@@ -338,11 +339,14 @@ pub async fn login(
             let cookie =
                 build_session_cookie_with_config(auth.config(), &token, max_age, is_prod);
 
-            let mut res = (
-                StatusCode::OK,
-                Json(json!({ "token": token, "user": user })),
-            )
-                .into_response();
+            let mut payload = json!({ "token": token, "user": user });
+            if let Some(Extension(rstore)) = refresh_store {
+                if let Ok(pair) = rstore.issue_pair(auth.tokens(), &user.id.to_string()).await {
+                    payload["refresh_token"] = json!(pair.refresh_token);
+                }
+            }
+
+            let mut res = (StatusCode::OK, Json(payload)).into_response();
 
             if let Ok(cookie_val) = HeaderValue::from_str(&cookie) {
                 res.headers_mut().append(header::SET_COOKIE, cookie_val);

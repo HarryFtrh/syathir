@@ -31,30 +31,55 @@ fn sanitize_log_field(s: &str, max_len: usize) -> String {
         .collect()
 }
 
-pub async fn browser_reports_handler(body: Bytes) -> Response {
+/// Optional callback sink extension for persisting or alerting on incoming W3C Browser Reports.
+#[derive(Clone)]
+pub struct BrowserReportSink(pub std::sync::Arc<dyn Fn(BrowserReport) + Send + Sync>);
+
+impl BrowserReportSink {
+    pub fn new<F>(f: F) -> Self
+    where
+        F: Fn(BrowserReport) + Send + Sync + 'static,
+    {
+        Self(std::sync::Arc::new(f))
+    }
+}
+
+pub async fn browser_reports_handler(
+    sink: Option<axum::Extension<BrowserReportSink>>,
+    body: Bytes,
+) -> Response {
     const MAX_REPORTS_PER_REQ: usize = 20;
     const MAX_FIELD_LEN: usize = 200;
 
-    if let Ok(reports) = serde_json::from_slice::<Vec<BrowserReport>>(&body) {
-        for report in reports.iter().take(MAX_REPORTS_PER_REQ) {
-            let rtype = sanitize_log_field(&report.r#type, MAX_FIELD_LEN);
-            let url = sanitize_log_field(&report.url, MAX_FIELD_LEN);
-            tracing::warn!(
-                report_type = %rtype,
-                url = %url,
-                age_ms = report.age,
-                "W3C Browser Report received"
-            );
-        }
-    } else if let Ok(single) = serde_json::from_slice::<BrowserReport>(&body) {
-        let rtype = sanitize_log_field(&single.r#type, MAX_FIELD_LEN);
-        let url = sanitize_log_field(&single.url, MAX_FIELD_LEN);
+    let reports: Vec<BrowserReport> =
+        if let Ok(list) = serde_json::from_slice::<Vec<BrowserReport>>(&body) {
+            list
+        } else if let Ok(single) = serde_json::from_slice::<BrowserReport>(&body) {
+            vec![single]
+        } else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+
+    for report in reports.into_iter().take(MAX_REPORTS_PER_REQ) {
+        let rtype = sanitize_log_field(&report.r#type, MAX_FIELD_LEN);
+        let url = sanitize_log_field(&report.url, MAX_FIELD_LEN);
+        let ua = report
+            .user_agent
+            .as_deref()
+            .map(|s| sanitize_log_field(s, MAX_FIELD_LEN))
+            .unwrap_or_default();
+        let body_summary = sanitize_log_field(&report.body.to_string(), 512);
         tracing::warn!(
             report_type = %rtype,
             url = %url,
-            age_ms = single.age,
+            user_agent = %ua,
+            age_ms = report.age,
+            body = %body_summary,
             "W3C Browser Report received"
         );
+        if let Some(axum::Extension(ref s)) = sink {
+            (s.0)(report);
+        }
     }
 
     StatusCode::NO_CONTENT.into_response()
@@ -81,7 +106,18 @@ mod tests {
         }]);
 
         let bytes = Bytes::from(serde_json::to_vec(&payload).unwrap());
-        let res = browser_reports_handler(bytes).await;
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let s = seen.clone();
+        let sink = BrowserReportSink::new(move |rep| {
+            assert_eq!(rep.r#type, "csp-violation");
+            assert_eq!(rep.body["effectiveDirective"], "script-src");
+            s.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let res = browser_reports_handler(Some(axum::Extension(sink)), bytes).await;
         assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let bad = browser_reports_handler(None, Bytes::from_static(b"not-json")).await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     }
 }

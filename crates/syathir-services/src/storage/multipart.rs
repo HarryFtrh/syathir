@@ -205,6 +205,16 @@ where
                     {
 
                         let temp_path = if let Some(ref dir) = config.spool_dir {
+                            tokio::fs::create_dir_all(dir).await.map_err(|e| {
+                                (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    axum::Json(json!({
+                                        "success": false,
+                                        "message": format!("Error creating spool directory: {e}")
+                                    })),
+                                )
+                                    .into_response()
+                            })?;
                             dir.join(format!("syathir_upload_{}.tmp", uuid::Uuid::new_v4()))
                         } else {
                             std::env::temp_dir()

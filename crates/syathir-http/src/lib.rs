@@ -91,7 +91,8 @@ pub use range::{
     ACCEPT_RANGES_BYTES, HEADER_RANGE,
 };
 pub use reporting::{
-    browser_reports_handler, BrowserReport, HEADER_REPORTING_ENDPOINTS, REPORTS_JSON_MIME,
+    browser_reports_handler, BrowserReport, BrowserReportSink, HEADER_REPORTING_ENDPOINTS,
+    REPORTS_JSON_MIME,
 };
 pub use robots::{
     render_sitemap_xml, robots_txt_router, sitemap_xml_router, RobotsConfig, RobotsGroup,

@@ -23,7 +23,21 @@ impl<'a> QueryBuilder<'a> {
 
     pub(crate) async fn count_ref(&self) -> Result<i64> {
         let backend = self.conn.backend();
-        let (sql, vals) = self.build_select(Some("COUNT(*) AS cnt"))?;
+        let needs_subquery = self.distinct_flag
+            || !self.group_bys.is_empty()
+            || !self.havings.is_empty()
+            || !self.unions.is_empty();
+        let (sql, vals) = if needs_subquery {
+            let mut sub = self.clone();
+            sub.orders.clear();
+            sub.raw_orders.clear();
+            sub.limit_val = None;
+            sub.offset_val = None;
+            let (inner_sql, inner_vals) = sub.build_select(None)?;
+            (format!("SELECT COUNT(*) AS cnt FROM ({inner_sql}) AS _syathir_cnt"), inner_vals)
+        } else {
+            self.build_select(Some("COUNT(*) AS cnt"))?
+        };
         let row = self
             .conn
             .query_one(Statement::from_sql_and_values(backend, sql, vals))

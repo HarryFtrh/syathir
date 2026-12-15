@@ -81,6 +81,87 @@ impl MeilisearchEngine {
         }
         builder
     }
+
+    /// Update Meilisearch index settings (e.g. `filterableAttributes`, `sortableAttributes`,
+    /// `searchableAttributes`) and return the enqueued `taskUid`.
+    pub async fn update_settings(&self, index: &str, settings: serde_json::Value) -> Result<u64> {
+        let idx = validate_index_name(index)?;
+        let resp = self
+            .request_builder(reqwest::Method::PATCH, &format!("/indexes/{idx}/settings"))
+            .json(&settings)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Meilisearch update_settings failed: {e}")))?;
+        let status = resp.status();
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Meilisearch update_settings decode: {e}")))?;
+        if !status.is_success() {
+            return Err(SyathirError::Internal(format!(
+                "Meilisearch update_settings HTTP {}: {body}",
+                status.as_u16()
+            )));
+        }
+        Ok(body.get("taskUid").and_then(|v| v.as_u64()).unwrap_or(0))
+    }
+
+    /// Convenience helper to configure `filterableAttributes` (automatically including `_scopes.tenant`)
+    /// and `sortableAttributes` on an index, waiting until the Meilisearch task finishes.
+    pub async fn configure_filterable_and_sortable(
+        &self,
+        index: &str,
+        filterable: &[&str],
+        sortable: &[&str],
+    ) -> Result<()> {
+        let mut filter_list: Vec<String> = filterable.iter().map(|s| s.to_string()).collect();
+        if !filter_list.iter().any(|f| f == "_scopes.tenant") {
+            filter_list.push("_scopes.tenant".to_string());
+        }
+        let uid = self
+            .update_settings(
+                index,
+                json!({
+                    "filterableAttributes": filter_list,
+                    "sortableAttributes": sortable,
+                }),
+            )
+            .await?;
+        self.wait_for_task(uid, std::time::Duration::from_secs(15)).await
+    }
+
+    /// Poll `/tasks/{task_uid}` until the task succeeds, fails, or times out.
+    pub async fn wait_for_task(&self, task_uid: u64, timeout: std::time::Duration) -> Result<()> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let resp = self
+                .request_builder(reqwest::Method::GET, &format!("/tasks/{task_uid}"))
+                .send()
+                .await
+                .map_err(|e| SyathirError::Internal(format!("Meilisearch wait_for_task failed: {e}")))?;
+            let body: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| SyathirError::Internal(format!("Meilisearch task decode: {e}")))?;
+            match body.get("status").and_then(|v| v.as_str()) {
+                Some("succeeded") => return Ok(()),
+                Some("failed") | Some("canceled") => {
+                    return Err(SyathirError::Internal(format!(
+                        "Meilisearch task {task_uid} failed: {body}"
+                    )));
+                }
+                _ => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(SyathirError::Internal(format!(
+                            "Meilisearch task {task_uid} timed out after {}s",
+                            timeout.as_secs()
+                        )));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(feature = "meilisearch")]

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::driver::DatabaseTransaction;
@@ -9,8 +9,9 @@ use crate::db::{Db, DbOptions};
 #[derive(Clone)]
 pub struct ReplicatedDb {
     pub(crate) primary: Db,
-    pub(crate) replica: Option<Db>,
+    pub(crate) replicas: Vec<Db>,
     pub(crate) sticky_primary: Arc<AtomicBool>,
+    pub(crate) rr_cursor: Arc<AtomicUsize>,
 }
 
 #[cfg(feature = "http")]
@@ -37,10 +38,15 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ReplicatedDb {
 impl ReplicatedDb {
 
     pub fn new(primary: Db, replica: Option<Db>) -> Self {
+        Self::with_replicas(primary, replica.into_iter().collect())
+    }
+
+    pub fn with_replicas(primary: Db, replicas: Vec<Db>) -> Self {
         Self {
             primary,
-            replica,
+            replicas,
             sticky_primary: Arc::new(AtomicBool::new(false)),
+            rr_cursor: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -53,6 +59,21 @@ impl ReplicatedDb {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| syathir_core::SyathirError::Config("DATABASE_URL is not set".into()))?;
+        if let Ok(multi) = std::env::var("DATABASE_REPLICA_URLS") {
+            let urls: Vec<String> = multi
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s != &primary_url)
+                .collect();
+            if !urls.is_empty() {
+                let primary = Db::connect_with(&primary_url, DbOptions::default()).await?;
+                let mut replicas = Vec::with_capacity(urls.len());
+                for u in urls {
+                    replicas.push(Db::connect_with(&u, DbOptions::default()).await?);
+                }
+                return Ok(Self::with_replicas(primary, replicas));
+            }
+        }
         let replica_url = std::env::var("DATABASE_REPLICA_URL")
             .or_else(|_| std::env::var("DATABASE_READ_URL"))
             .ok()
@@ -82,8 +103,9 @@ impl ReplicatedDb {
     pub fn scoped(&self) -> Self {
         Self {
             primary: self.primary.clone(),
-            replica: self.replica.clone(),
+            replicas: self.replicas.clone(),
             sticky_primary: Arc::new(AtomicBool::new(false)),
+            rr_cursor: self.rr_cursor.clone(),
         }
     }
 
@@ -92,7 +114,12 @@ impl ReplicatedDb {
     }
 
     pub fn read(&self) -> &Db {
-        self.replica.as_ref().unwrap_or(&self.primary)
+        if self.is_sticky() || self.replicas.is_empty() {
+            &self.primary
+        } else {
+            let idx = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % self.replicas.len();
+            &self.replicas[idx]
+        }
     }
 
     pub fn is_sticky(&self) -> bool {
@@ -108,12 +135,16 @@ impl ReplicatedDb {
     }
 
     pub fn has_replica(&self) -> bool {
-        self.replica.is_some()
+        !self.replicas.is_empty()
+    }
+
+    pub fn replica_count(&self) -> usize {
+        self.replicas.len()
     }
 
     pub async fn ping(&self) -> Result<()> {
         self.primary.ping().await?;
-        if let Some(ref r) = self.replica {
+        for r in &self.replicas {
             r.ping().await?;
         }
         Ok(())

@@ -180,17 +180,16 @@ impl TaggedCache {
     }
 
     pub async fn flush(&self) -> Result<()> {
-        static FLUSH_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
 
         let ttl = tag_version_ttl();
-        for (i, tag) in self.tags.iter().enumerate() {
+        for tag in &self.tags {
             let v_key = self.tag_version_key(tag);
-            let counter = FLUSH_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let new_ver = format!("{now_ms}_{counter}_{i}");
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let new_ver = format!("{now_ms}_{}", &nonce[..12]);
             self.driver.set(&v_key, &new_ver, ttl).await?;
         }
         Ok(())

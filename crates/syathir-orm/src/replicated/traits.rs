@@ -24,7 +24,8 @@ macro_rules! route_replicated {
                 $self.mark_written();
             }
             $self.primary.conn.$method($arg).await
-        } else if let Some(ref replica) = $self.replica {
+        } else if $self.has_replica() {
+            let replica = $self.read();
             match replica.conn.$method($arg.clone()).await {
                 Ok(res) => Ok(res),
                 Err(err) if is_replica_connectivity_error(&err) => {
