@@ -314,6 +314,96 @@ impl IntoResponse for FileResponse {
     }
 }
 
+/// Stream a file from disk with RFC 9110 `Range` support (`200 OK`, `206 Partial Content`,
+/// `416 Range Not Satisfiable`) in bounded 64 KiB chunks without loading the whole file into RAM.
+pub async fn serve_file_with_range(
+    headers: &HeaderMap,
+    path: impl AsRef<std::path::Path>,
+    content_type: &str,
+    disposition: Option<ContentDisposition>,
+) -> std::io::Result<Response> {
+    use std::io::SeekFrom;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let mut file = tokio::fs::File::open(path).await?;
+    let total_len = file.metadata().await?.len();
+
+    let (status, start, remaining, content_range_hdr) =
+        if let Some(range_str) = headers.get(RANGE).and_then(|v| v.to_str().ok()) {
+            if let Some(parsed) = ByteRange::parse(range_str) {
+                if let Some((start, end)) = parsed.resolve(total_len) {
+                    let len = end - start + 1;
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        start,
+                        len,
+                        Some(format!("bytes {start}-{end}/{total_len}")),
+                    )
+                } else {
+                    let mut res = Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header(
+                            CONTENT_RANGE,
+                            HeaderValue::from_str(&format!("bytes */{total_len}"))
+                                .unwrap_or_else(|_| HeaderValue::from_static("bytes */0")),
+                        )
+                        .body(Body::empty())
+                        .unwrap_or_default();
+                    res.headers_mut().insert(
+                        ACCEPT_RANGES,
+                        HeaderValue::from_static(ACCEPT_RANGES_BYTES),
+                    );
+                    return Ok(res);
+                }
+            } else {
+                (StatusCode::OK, 0, total_len, None)
+            }
+        } else {
+            (StatusCode::OK, 0, total_len, None)
+        };
+
+    if start > 0 {
+        file.seek(SeekFrom::Start(start)).await?;
+    }
+
+    let stream = futures_util::stream::try_unfold((file, remaining), |(mut f, rem)| async move {
+        if rem == 0 {
+            return Ok(None);
+        }
+        let to_read = std::cmp::min(rem, 64 * 1024) as usize;
+        let mut buf = vec![0u8; to_read];
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        buf.truncate(n);
+        Ok::<_, std::io::Error>(Some((buf, (f, rem - n as u64))))
+    });
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(
+            CONTENT_TYPE,
+            HeaderValue::from_str(content_type)
+                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+        )
+        .header(ACCEPT_RANGES, HeaderValue::from_static(ACCEPT_RANGES_BYTES))
+        .header(CONTENT_LENGTH, remaining.to_string());
+
+    if let Some(cr) = content_range_hdr {
+        if let Ok(v) = HeaderValue::from_str(&cr) {
+            builder = builder.header(CONTENT_RANGE, v);
+        }
+    }
+    if let Some(disp) = disposition {
+        if let Ok(v) = HeaderValue::from_str(&disp.to_header_value()) {
+            builder = builder.header(CONTENT_DISPOSITION, v);
+        }
+    }
+
+    Ok(builder.body(Body::from_stream(stream)).unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +475,53 @@ mod tests {
         headers.insert(IF_NONE_MATCH, HeaderValue::from_str(&etag).unwrap());
         let res304 = file_res.for_headers(&headers);
         assert_eq!(res304.status(), StatusCode::NOT_MODIFIED);
+    }
+
+    #[tokio::test]
+    async fn test_serve_file_with_range_streaming_from_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("sample.bin");
+        let payload = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        tokio::fs::write(&file_path, payload).await.unwrap();
+
+        let mut headers = HeaderMap::new();
+        let r200 = serve_file_with_range(&headers, &file_path, "application/octet-stream", None)
+            .await
+            .unwrap();
+        assert_eq!(r200.status(), StatusCode::OK);
+        assert_eq!(r200.headers().get(ACCEPT_RANGES).unwrap(), "bytes");
+        let b200 = axum::body::to_bytes(r200.into_body(), 1024).await.unwrap();
+        assert_eq!(b200, payload.as_slice());
+
+        headers.insert(RANGE, HeaderValue::from_static("bytes=10-15"));
+        let r206 = serve_file_with_range(
+            &headers,
+            &file_path,
+            "application/octet-stream",
+            Some(ContentDisposition::attachment("sample.bin")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r206.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            r206.headers().get(CONTENT_RANGE).unwrap(),
+            format!("bytes 10-15/{}", payload.len()).as_str()
+        );
+        let b206 = axum::body::to_bytes(r206.into_body(), 1024).await.unwrap();
+        assert_eq!(b206, b"ABCDEF".as_slice());
+
+        headers.insert(RANGE, HeaderValue::from_static("bytes=-4"));
+        let r_suffix = serve_file_with_range(&headers, &file_path, "application/octet-stream", None)
+            .await
+            .unwrap();
+        assert_eq!(r_suffix.status(), StatusCode::PARTIAL_CONTENT);
+        let b_suffix = axum::body::to_bytes(r_suffix.into_body(), 1024).await.unwrap();
+        assert_eq!(b_suffix, b"WXYZ".as_slice());
+
+        headers.insert(RANGE, HeaderValue::from_static("bytes=9999-"));
+        let r416 = serve_file_with_range(&headers, &file_path, "application/octet-stream", None)
+            .await
+            .unwrap();
+        assert_eq!(r416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     }
 }

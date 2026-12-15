@@ -126,6 +126,7 @@ impl GlobalScope {
     }
 }
 
+#[derive(Clone)]
 pub struct QueryBuilder<'a> {
     conn: QueryConn<'a>,
     table: String,

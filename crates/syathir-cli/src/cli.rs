@@ -80,6 +80,15 @@ pub(crate) enum Commands {
         path: PathBuf,
     },
 
+    /// Run environment, database, Redis, search, and container runtime preflight checks
+    Doctor {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+
+        #[arg(long)]
+        json: bool,
+    },
+
     Check {
 
         #[arg(long, default_value = ".")]

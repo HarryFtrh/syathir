@@ -125,6 +125,10 @@ pub fn run() -> Result<()> {
             });
             docker::init_systemd(&path, &app_name, &user)?;
         }
+        Commands::Doctor { path, json } => {
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(commands::doctor::run_doctor(&path, json))?;
+        }
         Commands::Check { path, schema } => {
             let schema_path = if schema.is_absolute() {
                 schema

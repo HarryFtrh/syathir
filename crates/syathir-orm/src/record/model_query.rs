@@ -849,4 +849,121 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         let rows = self.inner.rows().await?;
         super::resolve_eager_relations(exec, schema, M::TABLE, rows, &self.eager_with).await
     }
+
+    /// Process matching records in bounded-memory batches of `chunk_size` using keyset pagination
+    /// (`WHERE pk_col > last_id ORDER BY pk_col ASC LIMIT chunk_size`).
+    /// Safe against row mutations/deletes during iteration and avoids `OFFSET` scan degradation.
+    pub async fn chunk_by_id<K, PK, F, Fut>(
+        self,
+        pk_col: &str,
+        chunk_size: u64,
+        pk_of: PK,
+        mut f: F,
+    ) -> Result<u64>
+    where
+        K: IntoParam + Clone,
+        PK: Fn(&M) -> K,
+        F: FnMut(Vec<M>) -> Fut,
+        Fut: std::future::Future<Output = Result<bool>>,
+    {
+        let size = chunk_size.max(1);
+        let mut last_id: Option<K> = None;
+        let mut total_processed = 0u64;
+        loop {
+            let mut q = self.inner.clone();
+            if let Some(ref lid) = last_id {
+                q = q.where_gt(pk_col, lid.clone());
+            }
+            let batch_rows = q.order_asc(pk_col).limit(size).rows().await?;
+            let count = batch_rows.len() as u64;
+            if count == 0 {
+                break;
+            }
+            let items: Vec<M> = batch_rows.iter().map(M::from_row).collect::<Result<Vec<_>>>()?;
+            last_id = items.last().map(&pk_of);
+            total_processed += count;
+            let keep_going = f(items).await?;
+            if !keep_going || count < size {
+                break;
+            }
+        }
+        Ok(total_processed)
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod chunk_tests {
+    use super::*;
+    use crate::driver::{ConnectionTrait, DatabaseBackend, Statement};
+    use crate::record::{FromRowValue, Row};
+
+    #[derive(Debug, Clone)]
+    struct ChunkItem {
+        id: i64,
+        name: String,
+    }
+
+    impl Record for ChunkItem {
+        const TABLE: &'static str = "chunk_items";
+        const PK: &'static str = "id";
+
+        fn from_row(row: &Row) -> Result<Self> {
+            Ok(Self {
+                id: i64::from_row_col(row, "id")?,
+                name: String::from_row_col(row, "name")?,
+            })
+        }
+
+        fn pk_value(&self) -> Value {
+            self.id.into_param()
+        }
+
+        fn insert_fields(&self) -> Vec<(&'static str, Value)> {
+            vec![("name", self.name.clone().into_param())]
+        }
+
+        fn update_fields(&self) -> Vec<(&'static str, Value)> {
+            vec![("name", self.name.clone().into_param())]
+        }
+    }
+
+    #[tokio::test]
+    async fn test_model_query_chunk_by_id() {
+        let db = crate::Db::memory().await.unwrap();
+        db.conn
+            .execute(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "CREATE TABLE chunk_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)",
+            ))
+            .await
+            .unwrap();
+        for i in 1..=7 {
+            db.conn
+                .execute(Statement::from_sql_and_values(
+                    DatabaseBackend::Sqlite,
+                    "INSERT INTO chunk_items (name) VALUES (?)",
+                    [format!("item-{i}").into()],
+                ))
+                .await
+                .unwrap();
+        }
+
+        let mut seen_ids = Vec::new();
+        let by_id_count = ChunkItem::query(&db)
+            .chunk_by_id("id", 2, |item| item.id, |items| {
+                seen_ids.extend(items.iter().map(|i| i.id));
+                async { Ok(true) }
+            })
+            .await
+            .unwrap();
+        assert_eq!(by_id_count, 7);
+        assert_eq!(seen_ids, vec![1, 2, 3, 4, 5, 6, 7]);
+
+        // Early stop after first chunk
+        let stopped = ChunkItem::query(&db)
+            .chunk_by_id("id", 3, |item| item.id, |_items| async { Ok(false) })
+            .await
+            .unwrap();
+        assert_eq!(stopped, 3);
+    }
 }

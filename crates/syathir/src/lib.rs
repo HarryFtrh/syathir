@@ -190,7 +190,7 @@ pub use syathir_http::{
     SecurityTxtConfig, SfDictionary, SfItem, SfList, SfParser, SfValue, SortDirection, State,
     StatusCode, Uri, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
     HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, JSONLINES_MIME, NDJSON_MIME, ndjson, Ndjson,
-    NdjsonStream, ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES,
+    NdjsonStream, serve_file_with_range, ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES,
     HEADER_RANGE, render_sitemap_xml, robots_txt_router, sitemap_xml_router, RobotsConfig,
     RobotsGroup, SitemapUrl, Resource, ResourceObject, signed_middleware, UrlSigner,
     ValidSignature, WebhookVerifier,

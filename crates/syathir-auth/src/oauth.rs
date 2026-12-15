@@ -219,6 +219,155 @@ impl OAuth {
         )
     }
 
+    /// Microsoft Entra ID / Azure AD OAuth2 + OIDC preset.
+    /// Pass `tenant = "common"`, `"organizations"`, `"consumers"`, or a specific tenant GUID.
+    pub fn microsoft(
+        tenant: impl AsRef<str>,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        redirect_uri: impl Into<String>,
+    ) -> Self {
+        let t = tenant.as_ref().trim();
+        let t = if t.is_empty() { "common" } else { t };
+        Self::custom(
+            client_id,
+            client_secret,
+            redirect_uri,
+            format!("https://login.microsoftonline.com/{t}/oauth2/v2.0/authorize"),
+            format!("https://login.microsoftonline.com/{t}/oauth2/v2.0/token"),
+            "https://graph.microsoft.com/oidc/userinfo",
+        )
+    }
+
+    /// GitLab OAuth2 + OIDC preset (pass `"https://gitlab.com"` or your self-hosted GitLab URL).
+    pub fn gitlab(
+        base_url: impl AsRef<str>,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        redirect_uri: impl Into<String>,
+    ) -> Self {
+        let base = base_url.as_ref().trim().trim_end_matches('/');
+        let base = if base.is_empty() {
+            "https://gitlab.com"
+        } else {
+            base
+        };
+        Self::custom(
+            client_id,
+            client_secret,
+            redirect_uri,
+            format!("{base}/oauth/authorize"),
+            format!("{base}/oauth/token"),
+            format!("{base}/oauth/userinfo"),
+        )
+        .with_scopes(vec![
+            "openid".to_string(),
+            "read_user".to_string(),
+            "email".to_string(),
+            "profile".to_string(),
+        ])
+    }
+
+    /// Discord OAuth2 preset.
+    pub fn discord(
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        redirect_uri: impl Into<String>,
+    ) -> Self {
+        Self::custom(
+            client_id,
+            client_secret,
+            redirect_uri,
+            "https://discord.com/api/oauth2/authorize",
+            "https://discord.com/api/oauth2/token",
+            "https://discord.com/api/users/@me",
+        )
+        .with_scopes(vec!["identify".to_string(), "email".to_string()])
+    }
+
+    /// Build an `OAuth` client from a parsed OpenID Connect Discovery JSON document
+    /// (`/.well-known/openid-configuration`, compatible with Keycloak, Okta, Auth0, Cognito, Authentik).
+    pub fn from_oidc_discovery_doc(
+        doc: &Value,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        redirect_uri: impl Into<String>,
+    ) -> Result<Self> {
+        let extract_url = |field: &str| -> Result<String> {
+            let raw = doc
+                .get(field)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    SyathirError::Config(format!(
+                        "OIDC discovery document missing required '{field}'"
+                    ))
+                })?;
+            if !raw.starts_with("https://") && !raw.starts_with("http://") {
+                return Err(SyathirError::Config(format!(
+                    "OIDC discovery '{field}' must be an http(s):// URL"
+                )));
+            }
+            Ok(raw.to_string())
+        };
+
+        let auth_url = extract_url("authorization_endpoint")?;
+        let token_url = extract_url("token_endpoint")?;
+        let userinfo_url = extract_url("userinfo_endpoint")?;
+
+        Ok(Self::custom(
+            client_id,
+            client_secret,
+            redirect_uri,
+            auth_url,
+            token_url,
+            userinfo_url,
+        ))
+    }
+
+    /// Automatically discover OAuth2/OIDC endpoints by fetching
+    /// `{issuer_url}/.well-known/openid-configuration`.
+    #[cfg(feature = "oauth")]
+    pub async fn discover_oidc(
+        issuer_url: impl AsRef<str>,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        redirect_uri: impl Into<String>,
+    ) -> Result<Self> {
+        let issuer = issuer_url.as_ref().trim().trim_end_matches('/');
+        if !issuer.starts_with("https://") && !issuer.starts_with("http://") {
+            return Err(SyathirError::Config(
+                "OIDC issuer_url must start with https:// or http://".into(),
+            ));
+        }
+        let discovery_url = if issuer.ends_with("/.well-known/openid-configuration") {
+            issuer.to_string()
+        } else {
+            format!("{issuer}/.well-known/openid-configuration")
+        };
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .map_err(|e| SyathirError::Internal(format!("OIDC HTTP client init failed: {e}")))?;
+        let resp = client
+            .get(&discovery_url)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("OIDC discovery request failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(SyathirError::Config(format!(
+                "OIDC discovery endpoint returned HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        let doc: Value = resp
+            .json()
+            .await
+            .map_err(|e| SyathirError::Config(format!("Invalid OIDC discovery JSON: {e}")))?;
+        Self::from_oidc_discovery_doc(&doc, client_id, client_secret, redirect_uri)
+    }
+
     pub fn custom(
         client_id: impl Into<String>,
         client_secret: impl Into<String>,
@@ -621,6 +770,38 @@ mod tests {
         assert!(url.starts_with("https://sso.corp.com/auth?"));
         assert!(url.contains("client_id=keycloak-client"));
         assert!(url.contains("state=custom-state"));
+    }
+
+    #[test]
+    fn test_microsoft_gitlab_discord_and_oidc_discovery_doc() {
+        let ms = OAuth::microsoft("common", "ms-id", "ms-sec", "https://app.test/cb");
+        let ms_url = ms.redirect_url("st1");
+        assert!(ms_url.starts_with("https://login.microsoftonline.com/common/oauth2/v2.0/authorize"));
+        assert!(ms_url.contains("client_id=ms-id"));
+
+        let gl = OAuth::gitlab("https://git.corp.local/", "gl-id", "gl-sec", "https://app.test/cb");
+        let gl_url = gl.redirect_url("st2");
+        assert!(gl_url.starts_with("https://git.corp.local/oauth/authorize"));
+        assert!(gl_url.contains("read_user"));
+
+        let dc = OAuth::discord("dc-id", "dc-sec", "https://app.test/cb");
+        let dc_url = dc.redirect_url("st3");
+        assert!(dc_url.starts_with("https://discord.com/api/oauth2/authorize"));
+        assert!(dc_url.contains("identify"));
+
+        let doc = serde_json::json!({
+            "authorization_endpoint": "https://auth.example.com/realms/main/protocol/openid-connect/auth",
+            "token_endpoint": "https://auth.example.com/realms/main/protocol/openid-connect/token",
+            "userinfo_endpoint": "https://auth.example.com/realms/main/protocol/openid-connect/userinfo"
+        });
+        let oidc = OAuth::from_oidc_discovery_doc(&doc, "kc-id", "kc-sec", "https://app.test/cb")
+            .expect("valid oidc doc");
+        assert!(oidc
+            .redirect_url("st4")
+            .starts_with("https://auth.example.com/realms/main/protocol/openid-connect/auth?"));
+
+        let bad_doc = serde_json::json!({ "authorization_endpoint": "https://auth.example.com/auth" });
+        assert!(OAuth::from_oidc_discovery_doc(&bad_doc, "kc-id", "kc-sec", "https://app.test/cb").is_err());
     }
 
     #[test]

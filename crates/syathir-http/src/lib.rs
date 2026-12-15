@@ -87,7 +87,8 @@ pub use http_signatures::{
 pub use export::ndjson::{JSONLINES_MIME, NDJSON_MIME, Ndjson, NdjsonStream};
 pub use proxy_status::{ProxyStatus, ProxyStatusError, WithProxyStatus, HEADER_PROXY_STATUS};
 pub use range::{
-    ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES, HEADER_RANGE,
+    serve_file_with_range, ByteRange, ContentDisposition, DispositionType, FileResponse,
+    ACCEPT_RANGES_BYTES, HEADER_RANGE,
 };
 pub use reporting::{
     browser_reports_handler, BrowserReport, HEADER_REPORTING_ENDPOINTS, REPORTS_JSON_MIME,
