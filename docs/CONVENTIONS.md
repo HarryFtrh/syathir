@@ -106,7 +106,7 @@ async fn store(
 syathir new myapp               # Scaffolds fresh modular project
 syathir add module billing      # Adds bounded context module
 syathir add controller Invoice  # Generates controller with standard REST routes
-syathir migrate                 # Applies pending database migrations
+syathir db migrate              # Applies pending database migrations (or `syathir db setup` for migrate + seed)
 syathir split module billing    # Extracts module into standalone service
 ```
 
@@ -209,6 +209,6 @@ async fn store(
 syathir new myapp               # Membuat proyek modular baru
 syathir add module billing      # Menambahkan modul bounded context baru
 syathir add controller Invoice  # Membuat controller dengan rute REST standar
-syathir migrate                 # Menjalankan migrasi database yang belum dieksekusi
+syathir db migrate              # Menjalankan migrasi database yang belum dieksekusi (atau `syathir db setup` untuk migrate + seed)
 syathir split module billing    # Mengekstrak modul menjadi microservice terpisah
 ```

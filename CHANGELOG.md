@@ -7,6 +7,25 @@ All notable changes to the **Syathir** framework workspace are documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-16
+
+### Breaking Changes
+- **Lean PostgreSQL-First Default Features**: Slimmed `syathir` `default` features from 32 down to 12 core features (`orm`, `postgres`, `auth`, `database-auth`, `validation`, `module`, `view`, `inertia`, `cache`, `limiter`, `telemetry`, `macros`) — cutting ~101 default crates (no `libsqlite3-sys`, `reqwest`, `clickhouse`, `mail`, `queue`, `storage`, `search`, `redis` unless opted in or using `features = ["full"]`).
+- **Native Space-Separated CLI**: Removed all legacy colon-style CLI commands (`key:generate`, `migrate:fresh`, `db:seed`, `db:wipe`, `cache:clear`, `route:list`, `storage:link`, `stub:publish`, `openapi:export`, `env:encrypt`, `search:index`, `deploy:systemd`, etc.) in favor of unified space-separated subcommands (`syathir db ...`, `syathir auth ...`, `syathir env ...`, `syathir cache ...`, `syathir storage ...`, `syathir search ...`, `syathir routes`, `syathir deploy systemd`).
+- **Major Dependency Upgrades**: Upgraded `sqlx` to `0.9.1`, `redis` to `1.8.5`, `reqwest` to `0.13.5`, `tower-http` to `0.7.1`, `validator` to `0.21.0`, `cron` to `0.17.0`, and RustCrypto (`aes-gcm 0.11`, `hmac 0.13`, `sha1 0.11`, `sha2 0.11`).
+- **Vue 3 & RFC 6648 Defaults**: `syathir new` and interactive wizard now default to Vue 3 + Inertia, `detect_migration_dialect` defaults to `"postgres"`, `GeneratorOptions::default()` defaults to `modular: true`, and all frontend scaffolds (Vue, Svelte, React) use RFC 6648 `csrf-token` with automatic `router.on('before', ...)` CSRF interceptors.
+
+### Added
+- **Official PostgreSQL System Migration & Unified Seeding**: Added `syathir db init-system` (exact schema match for all framework stores), `syathir db setup` (`migrate` + `seed`), `DB_AUTO_ENSURE_TABLES` production guard (auto `false` when `APP_ENV=production`), unified `syathir db seed [--force]` backed by `SqlSeeder` (`database/seeders/*.sql`), and `syathir add seeder` emitting `.sql` templates.
+- **Built-In Typed `RbacSeeder` & Secure Admin Provisioning**: Added `syathir::auth::RbacSeeder` (fluent, idempotent, zero raw SQL) and `syathir auth create-admin` (Argon2id hashing directly into DB, zero plaintext credentials in repo).
+- **Single-Binary Embedded Assets & Migrations**: Added `EmbeddedAssets` + `embed_assets!` (MIME, ETag, `304 Not Modified`, immutable caching) and `Migrator::from_embedded` / `SqlSeeder::from_embedded`.
+- **Layered Multi-Env Config**: Added `AppConfig::load_layered(root)` (`config/default.toml` → `config/{APP_ENV}.toml` → `.env`/OS env override) and scaffolded `config/default.toml` in `syathir new`.
+- **Runtime Ops / Actuator Dashboard & File Logging**: Added `ops_router(OpsConfig)` (`/ui`, `/info`, `/env` auto-redacted, `/health`, `/routes` guarded by `OPS_TOKEN`), optional daily rotating `LOG_FILE` (`LOG_ROTATE=daily|none`), and `git_hygiene` + `cargo-audit` CVE checks in `syathir doctor`.
+- **Auto Admin Panel & Opt-In gRPC Split**: Added `syathir schema admin` (unified Vue 3 + Inertia + RBAC `v-can` Admin Panel) and `syathir split module <name> --grpc` (`proto3` + `tonic` scaffold).
+
+### Refactored
+- Split all 14 monolithic production files (`>1,100` lines) across `syathir-auth`, `syathir-cli`, `syathir-http`, `syathir-orm`, `syathir-services`, and `syathir` into focused submodules with 100% public API compatibility (618/618 unit tests passing, 0 CVEs via `cargo-audit`).
+
 ## [2.5.0] - 2026-12-13
 
 ### Added

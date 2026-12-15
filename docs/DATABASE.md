@@ -13,7 +13,7 @@
 ## English
 
 ### Overview
-Syathir includes its own **Native ORM (`syathir-orm`)** built directly on **pure `sqlx 0.8`** for fast compilation, lean binaries, and expressive ergonomics (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` `TableBuilder`/`Blueprint`, `SqlExt`, and `DbExec` unified for `&Db` and `&Tx`). Drivers are configured via Cargo features on `syathir-orm`:
+Syathir includes its own **Native ORM (`syathir-orm`)** built directly on **pure `sqlx 0.9`** for fast compilation, lean binaries, and expressive ergonomics (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` `TableBuilder`/`Blueprint`, `SqlExt`, and `DbExec` unified for `&Db` and `&Tx`). Drivers are configured via Cargo features on `syathir-orm`:
 
 | Cargo Feature | Default | Example Connection Strings | Notes |
 |---|---|---|---|
@@ -87,7 +87,7 @@ Syathir supports three flexible migration workflows (all tracked atomically in `
    .await?;
    ```
 2. **Declarative `.syathir` Schema DSL**: Run `syathir schema diff` to auto-generate SQL migrations.
-3. **Deterministic SQL files** (`-- migrate:up` / `-- migrate:down`) in `database/migrations/`, executed via `syathir migrate`.
+3. **Deterministic SQL files** (`-- migrate:up` / `-- migrate:down`) in `database/migrations/`, executed via `syathir db migrate` (and `syathir db init-system` for PostgreSQL system tables with `DB_AUTO_ENSURE_TABLES=false` in production, or `Migrator::from_embedded` for single-binary deploys). For RBAC master data without raw SQL, use the built-in typed `syathir::auth::RbacSeeder`.
 
 ### ActiveRecord, Scalable Pagination & Safe Search
 ```rust
@@ -106,7 +106,7 @@ let page = Product::query(&db)
 ## Bahasa Indonesia
 
 ### Gambaran Umum
-Syathir memiliki **Native ORM sendiri (`syathir-orm`)** yang dibangun langsung di atas **pure `sqlx 0.8`** untuk kompilasi cepat, binary ringan, dan penulisan yang ringkas dan ekspresif (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` `TableBuilder`/`Blueprint`, `SqlExt`, serta `DbExec` menyatu untuk `&Db` & `&Tx`). Driver database dikonfigurasi melalui Cargo features pada `syathir-orm`:
+Syathir memiliki **Native ORM sendiri (`syathir-orm`)** yang dibangun langsung di atas **pure `sqlx 0.9`** untuk kompilasi cepat, binary ringan, dan penulisan yang ringkas dan ekspresif (`#[derive(Record)]`, `QueryBuilder`, `Schema::create` `TableBuilder`/`Blueprint`, `SqlExt`, serta `DbExec` menyatu untuk `&Db` & `&Tx`). Driver database dikonfigurasi melalui Cargo features pada `syathir-orm`:
 
 | Feature Cargo | Default | Contoh Format URL Koneksi | Keterangan |
 |---|---|---|---|
@@ -166,12 +166,12 @@ db.with_tenant_location_transaction("1001", Some("201"), |_txn| Box::pin(async m
 Syathir mendukung 3 cara migrasi yang fleksibel (semua tercatat atomik di `_syathir_migrations`):
 1. **Rust `Schema` Blueprint (`Schema::create` / `Schema::table` + `RustMigrator`)** — pendek & otomatis adaptasi PostgreSQL, SQLite, dan MySQL.
 2. **Deklaratif `.syathir` Schema DSL** — jalankan `syathir schema diff` untuk generate SQL migrasi otomatis.
-3. **File SQL deterministik** (`-- migrate:up` dan `-- migrate:down`) di direktori `database/migrations/`, dijalankan dengan `syathir migrate`.
+3. **File SQL deterministik** (`-- migrate:up` dan `-- migrate:down`) di direktori `database/migrations/`, dijalankan dengan `syathir db migrate` (gunakan `syathir db init-system` untuk tabel sistem PostgreSQL dengan `DB_AUTO_ENSURE_TABLES=false` di production, atau `Migrator::from_embedded` untuk single-binary). Untuk seeding RBAC tanpa raw SQL, gunakan builder bawaan `syathir::auth::RbacSeeder`.
 
 
 ---
 
-## PostgreSQL Native, Read Replica, ClickHouse & Elasticsearch (v2.5.0)
+## PostgreSQL Native, Read Replica, ClickHouse & OpenSearch/Elasticsearch (v3.0.0)
 
 ### 1. Fitur Native PostgreSQL
 - **Exact Money / Finance (`Decimal`)**: `Decimal::from_str_exact("150000.50")`, `row.decimal("total")`, `row.dec("price")` — presisi penuh tanpa float drift.

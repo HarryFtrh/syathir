@@ -79,7 +79,7 @@ impl Module for OrdersModule {
 | `EventBus` | Typed in-process domain event dispatch and listeners |
 | `app.services()` / `.provide(T)` | Type-safe dependency injection registry + HTTP extensions |
 | `.with_extension(state)` | Shared application state / database connection pool |
-| SQL files in `migrations/` | Automated migration runner with rollback support (`syathir migrate`) |
+| SQL files in `migrations/` | Automated migration runner with rollback support (`syathir db migrate`) |
 | `HttpResult<_>` in handlers | Uniform, consistent JSON response envelope and error handling |
 
 ### 4. Canonical `src/main.rs` Layout
@@ -384,7 +384,7 @@ assert_eq!(faker.name(), Faker::with_seed(42).name());
 Run parallel Tokio worker pools and manage dead-letter queues (DLQ) via CLI:
 ```bash
 # Run 16 concurrent workers with lifecycle limits & 30s graceful shutdown drain
-syathir work --queue emails -c 16 --max-jobs 1000 --max-time 3600 --memory 512 --timeout 60 --drain-timeout 30
+syathir queue work --queue emails -c 16 --max-jobs 1000 --max-time 3600 --memory 512 --timeout 60 --drain-timeout 30
 
 # Inspect real-time queue health (pending, in-flight, failed)
 syathir queue stats
@@ -690,7 +690,7 @@ impl Module for OrdersModule {
 | `EventBus` | Pengiriman dan pendengar domain event in-process bertipe aman |
 | `app.services()` / `.provide(T)` | Service registry DI bertipe aman + ekstensi HTTP |
 | `.with_extension(state)` | Berbagi state aplikasi / pool koneksi database |
-| File SQL di `migrations/` | Runner migrasi otomatis dengan dukungan rollback (`syathir migrate`) |
+| File SQL di `migrations/` | Runner migrasi otomatis dengan dukungan rollback (`syathir db migrate`) |
 | `HttpResult<_>` pada handler | Format respons JSON dan penanganan error yang seragam |
 
 ### 4. Struktur Standar `src/main.rs`
@@ -873,7 +873,7 @@ let user_email = faker.email();
 Menjalankan pool worker Tokio paralel dan mengelola job yang gagal secara tuntas:
 ```bash
 # Menjalankan 16 worker bersamaan dengan batas siklus hidup & graceful drain 30 detik
-syathir work --queue emails -c 16 --max-jobs 1000 --max-time 3600 --memory 512 --timeout 60 --drain-timeout 30
+syathir queue work --queue emails -c 16 --max-jobs 1000 --max-time 3600 --memory 512 --timeout 60 --drain-timeout 30
 
 # Memeriksa statistik antrean real-time (pending, in-flight, failed)
 syathir queue stats
