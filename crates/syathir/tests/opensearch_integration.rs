@@ -122,6 +122,72 @@ async fn live_opensearch_full_lifecycle_knn_alias_reindex_and_scope_isolation() 
     let v2_count = os.count(idx_v2, None).await.expect("count v2");
     assert_eq!(v2_count, 2);
 
+    os.swap_alias(idx, idx_v2, alias)
+        .await
+        .expect("opensearch atomic swap_alias");
+    let swapped_count = os.count(alias, None).await.expect("count after swap_alias");
+    assert_eq!(swapped_count, 2);
+
+    let pit_id = os.create_pit(idx, "1m").await.expect("opensearch create_pit");
+    let page1 = os
+        .search_after(
+            &pit_id,
+            "1m",
+            json!({ "match_all": {} }),
+            json!([{ "sku": "asc" }]),
+            None,
+            1,
+        )
+        .await
+        .expect("pit search_after page 1");
+    let hits1 = page1.pointer("/hits/hits").and_then(|v| v.as_array()).unwrap();
+    assert_eq!(hits1.len(), 1);
+    let cursor = hits1[0]["sort"].as_array().cloned().unwrap();
+    let page2 = os
+        .search_after(
+            &pit_id,
+            "1m",
+            json!({ "match_all": {} }),
+            json!([{ "sku": "asc" }]),
+            Some(cursor),
+            1,
+        )
+        .await
+        .expect("pit search_after page 2");
+    let hits2 = page2.pointer("/hits/hits").and_then(|v| v.as_array()).unwrap();
+    assert_eq!(hits2.len(), 1);
+    assert_ne!(hits1[0]["_id"], hits2[0]["_id"]);
+    os.delete_pit(&pit_id).await.expect("opensearch delete_pit");
+
+    let hybrid = os
+        .hybrid_search(
+            idx,
+            &["title"],
+            "Lakban Bening",
+            "embedding",
+            &[0.9, 0.1, 0.0],
+            5,
+            Some(json!({ "term": { "_scopes.tenant.keyword": "t1" } })),
+            None,
+        )
+        .await
+        .expect("opensearch hybrid_search");
+    let hybrid_hits = hybrid.pointer("/hits/hits").and_then(|v| v.as_array()).unwrap();
+    assert_eq!(hybrid_hits.len(), 1);
+    assert_eq!(hybrid_hits[0]["_id"], "p-1");
+
+    let suggestions = os
+        .suggest(
+            idx,
+            "title",
+            "Lakban Ben",
+            5,
+            Some(json!({ "term": { "_scopes.tenant.keyword": "t1" } })),
+        )
+        .await
+        .expect("opensearch suggest");
+    assert_eq!(suggestions, vec!["Lakban Bening 48mm".to_string()]);
+
     os.delete_documents_scoped(idx, &["p-1".to_string()], Some("t2"))
         .await
         .expect("cross-tenant delete ignored");

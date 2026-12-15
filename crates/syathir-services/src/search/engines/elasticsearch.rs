@@ -207,6 +207,14 @@ impl ElasticsearchEngine {
         Self::new(&config.elasticsearch_url, auth)
     }
 
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub(crate) fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
     pub(crate) fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         let url = format!("{}{}", self.host, path);
         let req = self.client.request(method, url);
@@ -225,6 +233,7 @@ impl ElasticsearchEngine {
         }
     }
 
+    #[cfg(feature = "elasticsearch")]
     pub async fn ping(&self) -> Result<()> {
         let resp = self
             .request(reqwest::Method::GET, "/")
@@ -241,6 +250,7 @@ impl ElasticsearchEngine {
         }
     }
 
+    #[cfg(feature = "elasticsearch")]
     pub async fn create_index(&self, index: &str, body: Value) -> Result<()> {
         let idx = validate_es_index(index)?;
         let resp = self
@@ -265,6 +275,7 @@ impl ElasticsearchEngine {
         )))
     }
 
+    #[cfg(feature = "elasticsearch")]
     pub async fn delete_index(&self, index: &str) -> Result<()> {
         let idx = validate_es_index(index)?;
         let resp = self
@@ -283,6 +294,7 @@ impl ElasticsearchEngine {
         }
     }
 
+    #[cfg(feature = "elasticsearch")]
     pub async fn search_raw(&self, index: &str, dsl: Value) -> Result<Value> {
         let idx = validate_es_index(index)?;
         let resp = self
