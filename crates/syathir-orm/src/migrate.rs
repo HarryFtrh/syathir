@@ -281,7 +281,7 @@ fn migrator_lock_key(dirs: &[PathBuf]) -> i64 {
     crate::fnv1a_i64(&key)
 }
 
-enum MigrationLock {
+pub(crate) enum MigrationLock {
     #[cfg(feature = "postgres")]
     Postgres(sqlx::pool::PoolConnection<sqlx::Postgres>),
     #[cfg(feature = "mysql")]
@@ -289,7 +289,7 @@ enum MigrationLock {
     None,
 }
 
-async fn acquire_migration_lock(db: &Db, key: i64) -> Result<MigrationLock> {
+pub(crate) async fn acquire_migration_lock(db: &Db, key: i64) -> Result<MigrationLock> {
     #[cfg(feature = "postgres")]
     if let Some(pool) = db.conn.as_pg_pool() {
         let mut conn = pool.acquire().await.map_err(db_err)?;
@@ -322,7 +322,7 @@ async fn acquire_migration_lock(db: &Db, key: i64) -> Result<MigrationLock> {
     Ok(MigrationLock::None)
 }
 
-async fn release_migration_lock(lock: MigrationLock, key: i64) {
+pub(crate) async fn release_migration_lock(lock: MigrationLock, key: i64) {
     let _ = key;
     match lock {
         #[cfg(feature = "postgres")]

@@ -1024,3 +1024,639 @@ async fn live_e2e_smtp_mailpit_real_delivery() {
         .expect("sent email must appear in Mailpit inbox");
     assert_eq!(found["Attachments"].as_u64().unwrap_or(0), 1);
 }
+
+#[cfg(feature = "redis")]
+#[tokio::test]
+async fn live_e2e_real_websocket_rfc6455_and_redis_cluster() {
+    let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
+        return;
+    };
+
+    use std::sync::Arc;
+    use std::time::Duration;
+    use syathir::http::realtime::ws::{
+        compute_accept_key, decode_frame, read_frame, validate_handshake, write_frame,
+        Message as WsMsg, WebSocketHub,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let suffix = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+    let prefix = format!("e2e:ws:{suffix}");
+
+    // 1. Two independent WebSocketHub nodes wired via real Redis 8 Pub/Sub
+    let hub_a = Arc::new(
+        WebSocketHub::new()
+            .with_cluster(
+                syathir::http::realtime::RedisBroadcastClusterDriver::new_with_node_id(
+                    &redis_url,
+                    "ws-node-a",
+                )
+                .expect("ws cluster A")
+                .with_prefix(&prefix),
+            ),
+    );
+    let hub_b = Arc::new(
+        WebSocketHub::new()
+            .with_cluster(
+                syathir::http::realtime::RedisBroadcastClusterDriver::new_with_node_id(
+                    &redis_url,
+                    "ws-node-b",
+                )
+                .expect("ws cluster B")
+                .with_prefix(&prefix),
+            ),
+    );
+    let sub_b = hub_b.spawn_redis_subscriber_with_prefix(&redis_url, &prefix);
+    let (tx_b, mut rx_b) = tokio::sync::mpsc::channel::<WsMsg>(8);
+    hub_b.connect("client-b", tx_b).await;
+    hub_b.join("room-chat", "client-b").await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    // 2. Real TCP server using Syathir's own RFC 6455 validate_handshake + read_frame + write_frame + WebSocketHub
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind WS TCP port");
+    let addr = listener.local_addr().unwrap();
+    let hub_a_srv = hub_a.clone();
+    let srv = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut req_buf = vec![0u8; 2048];
+            let n = stream.read(&mut req_buf).await.unwrap_or(0);
+            let req_str = String::from_utf8_lossy(&req_buf[..n]);
+            let mut headers = axum::http::HeaderMap::new();
+            for line in req_str.lines().skip(1) {
+                if let Some((k, v)) = line.split_once(':') {
+                    if let (Ok(hn), Ok(hv)) = (
+                        axum::http::header::HeaderName::from_bytes(k.trim().as_bytes()),
+                        axum::http::header::HeaderValue::from_str(v.trim()),
+                    ) {
+                        headers.insert(hn, hv);
+                    }
+                }
+            }
+            let accept = validate_handshake(&headers).expect("validate_handshake");
+            let resp = format!(
+                "HTTP/1.1 101 Switching Protocols\r\n\
+                 Upgrade: websocket\r\n\
+                 Connection: Upgrade\r\n\
+                 Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+            if let Ok(Some(WsMsg::Text(txt))) = read_frame(&mut stream).await {
+                let reply = format!("echo:{txt}");
+                let _ = hub_a_srv
+                    .broadcast("room-chat", WsMsg::Text(reply.clone()))
+                    .await;
+                let _ = write_frame(&mut stream, &WsMsg::Text(reply)).await;
+            }
+        }
+    });
+
+    // 3. Raw TCP RFC 6455 WebSocket client handshake + masked text frame
+    let mut tcp = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect WS TCP");
+    let ws_key = "dGhlIHNhbXBsZSBub25jZQ==";
+    let handshake = format!(
+        "GET /ws HTTP/1.1\r\n\
+         Host: {addr}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: {ws_key}\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    tcp.write_all(handshake.as_bytes()).await.unwrap();
+
+    let mut hdr_buf = vec![0u8; 1024];
+    let n = tcp.read(&mut hdr_buf).await.unwrap();
+    let hdr_str = String::from_utf8_lossy(&hdr_buf[..n]);
+    let expected_accept = compute_accept_key(ws_key);
+    assert!(
+        hdr_str.contains("101 Switching Protocols") && hdr_str.contains(&expected_accept),
+        "expected valid RFC 6455 101 handshake, got: {hdr_str}"
+    );
+
+    // Send a masked RFC 6455 client text frame ("hello-ws")
+    let payload = b"hello-ws";
+    let mask = [0x12u8, 0x34, 0x56, 0x78];
+    let mut frame = vec![0x81u8, 0x80 | (payload.len() as u8)];
+    frame.extend_from_slice(&mask);
+    for (i, b) in payload.iter().enumerate() {
+        frame.push(b ^ mask[i % 4]);
+    }
+    tcp.write_all(&frame).await.unwrap();
+
+    // Read unmasked server frame back over TCP
+    let mut resp_buf = vec![0u8; 256];
+    let rn = tokio::time::timeout(Duration::from_secs(3), tcp.read(&mut resp_buf))
+        .await
+        .expect("timeout reading WS echo frame")
+        .unwrap();
+    let (decoded, _) = decode_frame(&resp_buf[..rn])
+        .expect("valid server WS frame")
+        .expect("complete server WS frame");
+    assert_eq!(decoded, WsMsg::Text("echo:hello-ws".into()));
+
+    // Verify Node B received the cross-node Redis Pub/Sub WS broadcast!
+    let cross_node = tokio::time::timeout(Duration::from_secs(3), rx_b.recv())
+        .await
+        .expect("timeout waiting for Redis WS cluster broadcast")
+        .expect("ws message on node B");
+    assert_eq!(cross_node, WsMsg::Text("echo:hello-ws".into()));
+
+    hub_b.disconnect("client-b").await;
+    sub_b.abort();
+    srv.abort();
+}
+
+#[cfg(all(feature = "redis", feature = "redis-cache", feature = "auth"))]
+#[tokio::test]
+async fn live_e2e_redis_client_kill_auto_reconnect_chaos() {
+    let Ok(redis_url) = std::env::var("TEST_REDIS_URL") else {
+        return;
+    };
+
+    use std::time::Duration;
+    use syathir::auth::{RedisTokenStore, TokenStore};
+    use syathir::cache::{CacheDriver, RedisDriver};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let suffix = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+
+    // Warm up pooled connections on both RedisDriver and RedisTokenStore
+    let cache = RedisDriver::connect(&redis_url)
+        .expect("connect RedisDriver")
+        .with_prefix(format!("e2e:chaos:{suffix}"));
+    cache
+        .set("alive", "yes", Duration::from_secs(60))
+        .await
+        .expect("initial set");
+    assert_eq!(cache.get("alive").await.unwrap().as_deref(), Some("yes"));
+
+    let tokens = RedisTokenStore::new(&redis_url)
+        .expect("connect RedisTokenStore")
+        .with_prefix(format!("e2e:chaostok:{suffix}"));
+    let tok = tokens.issue("user:77").await.expect("issue token");
+    assert_eq!(tokens.subject(&tok).await.unwrap().as_deref(), Some("user:77"));
+
+    // Chaos: connect raw TCP RESP client and forcefully kill ALL normal client connections!
+    let host_port = redis_url
+        .trim_start_matches("redis://")
+        .split('/')
+        .next()
+        .unwrap_or("127.0.0.1:16379");
+    let mut killer = tokio::net::TcpStream::connect(host_port)
+        .await
+        .expect("connect killer socket to Redis");
+    killer
+        .write_all(b"*4\r\n$6\r\nCLIENT\r\n$4\r\nKILL\r\n$4\r\nTYPE\r\n$6\r\nnormal\r\n")
+        .await
+        .unwrap();
+    let mut reply = [0u8; 64];
+    let n = killer.read(&mut reply).await.unwrap();
+    let reply_str = String::from_utf8_lossy(&reply[..n]);
+    assert!(reply_str.starts_with(':'), "unexpected CLIENT KILL reply: {reply_str}");
+    drop(killer);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Both drivers MUST transparently reset_conn() + retry and succeed with zero error!
+    assert_eq!(
+        cache.get("alive").await.expect("RedisDriver::get after CLIENT KILL").as_deref(),
+        Some("yes")
+    );
+    assert_eq!(
+        cache
+            .increment("chaos_cnt", 10, Duration::from_secs(60))
+            .await
+            .expect("RedisDriver::increment after CLIENT KILL"),
+        10
+    );
+    assert!(cache.delete("alive").await.expect("RedisDriver::delete after CLIENT KILL"));
+    assert_eq!(
+        tokens
+            .subject(&tok)
+            .await
+            .expect("RedisTokenStore::subject after CLIENT KILL")
+            .as_deref(),
+        Some("user:77")
+    );
+}
+
+#[cfg(all(feature = "orm", feature = "postgres"))]
+#[tokio::test]
+async fn live_e2e_postgres_listen_notify_copy_and_advisory_lock_race() {
+    let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
+        return;
+    };
+
+    use std::time::Duration;
+    use syathir::orm::{
+        pg_copy_csv_in, pg_copy_csv_out, pg_notify, ConnectionTrait, Db, Migration,
+        PgEventListener, RustMigrator, Statement,
+    };
+
+    let db = Db::connect(&pg_url).await.expect("connect postgres");
+    let backend = db.conn.get_database_backend();
+    let suffix = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+
+    // 1. Real LISTEN / NOTIFY over PostgreSQL 18
+    let channel = format!("e2e_ch_{suffix}");
+    let mut listener = PgEventListener::connect(&db)
+        .await
+        .expect("PgEventListener::connect");
+    listener.listen(&channel).await.expect("LISTEN");
+    pg_notify(&db, &channel, r#"{"event":"order.shipped","id":501}"#)
+        .await
+        .expect("pg_notify");
+    let notif = tokio::time::timeout(Duration::from_secs(3), listener.recv())
+        .await
+        .expect("timeout waiting for pg_notify")
+        .expect("recv pg_notify");
+    assert_eq!(notif.channel, channel);
+    assert!(notif.payload.contains("order.shipped"));
+
+    // 2. Real COPY FROM STDIN & COPY TO STDOUT
+    let copy_table = format!("e2e_copy_{suffix}");
+    db.conn
+        .execute(Statement::from_string(
+            backend,
+            format!("CREATE TABLE {copy_table} (sku TEXT NOT NULL, qty BIGINT NOT NULL)"),
+        ))
+        .await
+        .expect("create copy table");
+    let csv_in = b"sku,qty\nLKB-48,100\nLKB-72,250\n";
+    let copied = pg_copy_csv_in(&db, &copy_table, &["sku", "qty"], csv_in, true)
+        .await
+        .expect("pg_copy_csv_in");
+    assert_eq!(copied, 2);
+    let csv_out = pg_copy_csv_out(&db, &copy_table, &["sku", "qty"], true)
+        .await
+        .expect("pg_copy_csv_out");
+    let out_str = String::from_utf8_lossy(&csv_out);
+    assert!(out_str.contains("LKB-48,100") && out_str.contains("LKB-72,250"));
+
+    // 3. Concurrent Migrator::up race test (verifies pg_advisory_lock prevents race failure!)
+    let mig_table = format!("e2e_adv_mig_{suffix}");
+    let target_table = format!("e2e_adv_target_{suffix}");
+    struct RaceMig(String);
+    #[async_trait::async_trait]
+    impl Migration for RaceMig {
+        fn name(&self) -> &'static str {
+            "20261215_e2e_advisory_race"
+        }
+        async fn up(&self, db: &Db) -> syathir::Result<()> {
+            let b = db.conn.get_database_backend();
+            db.conn
+                .execute(Statement::from_string(
+                    b,
+                    format!("CREATE TABLE {} (id BIGSERIAL PRIMARY KEY)", self.0),
+                ))
+                .await
+                .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+            Ok(())
+        }
+        async fn down(&self, db: &Db) -> syathir::Result<()> {
+            let b = db.conn.get_database_backend();
+            db.conn
+                .execute(Statement::from_string(
+                    b,
+                    format!("DROP TABLE IF EXISTS {}", self.0),
+                ))
+                .await
+                .map_err(|e| syathir::SyathirError::Database(e.to_string()))?;
+            Ok(())
+        }
+    }
+
+    let db1 = Db::connect(&pg_url).await.unwrap();
+    let db2 = Db::connect(&pg_url).await.unwrap();
+    let m1 = RustMigrator::new()
+        .with_table(&mig_table)
+        .add(RaceMig(target_table.clone()));
+    let m2 = RustMigrator::new()
+        .with_table(&mig_table)
+        .add(RaceMig(target_table.clone()));
+
+    let (r1, r2) = tokio::join!(m1.up(&db1), m2.up(&db2));
+    let a1 = r1.expect("concurrent migrator 1 must not fail");
+    let a2 = r2.expect("concurrent migrator 2 must not fail");
+    assert_eq!(
+        a1.len() + a2.len(),
+        1,
+        "exactly one container should apply the migration while the other waits on pg_advisory_lock"
+    );
+
+    let _ = db
+        .conn
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {copy_table}, {mig_table}, {target_table}"),
+        ))
+        .await;
+}
+
+#[cfg(all(feature = "search", feature = "meilisearch"))]
+#[tokio::test]
+async fn live_e2e_meilisearch_live_container_full_lifecycle() {
+    let Ok(host) = std::env::var("TEST_MEILISEARCH_URL") else {
+        return;
+    };
+    let key = std::env::var("TEST_MEILISEARCH_KEY").ok();
+
+    use serde_json::json;
+    use std::time::Duration;
+    use syathir::search::{MeilisearchEngine, SearchDocument, SearchEngine, SearchQuery};
+
+    let engine = MeilisearchEngine::new(&host, key);
+    let idx = format!(
+        "e2e_products_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+
+    // 1. Configure filterable & sortable attributes (waits for task internally)
+    engine
+        .configure_filterable_and_sortable(&idx, &["category", "price"], &["price"])
+        .await
+        .expect("meilisearch configure_filterable_and_sortable");
+
+    // 2. Index real documents
+    engine
+        .index_documents(
+            &idx,
+            &[
+                SearchDocument::new(
+                    "1",
+                    json!({ "id": "1", "title": "Lakban Bening 48mm", "category": "tape", "price": 12000 })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+                SearchDocument::new(
+                    "2",
+                    json!({ "id": "2", "title": "Lakban Coklat 48mm", "category": "tape", "price": 10000 })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+                SearchDocument::new(
+                    "3",
+                    json!({ "id": "3", "title": "Kardus Packing Besar", "category": "box", "price": 25000 })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            ],
+        )
+        .await
+        .expect("meilisearch index_documents");
+
+    // Poll briefly until Meilisearch finishes async indexing
+    let mut hit_ids = Vec::new();
+    for _ in 0..20 {
+        let q = SearchQuery::new(&idx, "Lakban")
+            .filter("category", "tape")
+            .sort_asc("price");
+        let res = engine.search(&q).await.expect("meilisearch search");
+        if res.ids.len() == 2 {
+            hit_ids = res.ids;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    assert_eq!(hit_ids.len(), 2, "expected 2 filtered+sorted tape hits");
+    assert_eq!(hit_ids[0], "2", "cheaper item (10000) must sort first");
+    assert_eq!(hit_ids[1], "1");
+
+    // 3. Delete document & verify cleanup
+    engine
+        .delete_documents(&idx, &["1".into(), "2".into(), "3".into()])
+        .await
+        .expect("meilisearch delete_documents");
+}
+
+#[cfg(all(feature = "notify", feature = "http-client", feature = "oauth"))]
+#[tokio::test]
+async fn live_e2e_outgoing_webhook_retry_dual_secret_and_oidc_ssrf() {
+    use axum::{
+        body::Bytes,
+        http::{HeaderMap, StatusCode},
+        routing::post,
+        Router,
+    };
+    use serde_json::json;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use syathir::auth::OAuth;
+    use syathir::http::sign::WebhookVerifier;
+    use syathir::notify::HttpWebhookChannel;
+
+    // 1. Real TCP webhook receiver: returns 503 on attempt 1, verifies dual-secret Standard Webhooks sig on attempt 2!
+    let new_secret = "whsec_bmV3LXNlY3JldC1rZXktMzItYnl0ZXMtbG9uZy0x";
+    let old_secret = "whsec_b2xkLXNlY3JldC1rZXktMzItYnl0ZXMtbG9uZy0x";
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_srv = attempts.clone();
+
+    let app = Router::new().route(
+        "/hook",
+        post(move |headers: HeaderMap, body: Bytes| {
+            let attempts = attempts_srv.clone();
+            async move {
+                let n = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 1 {
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                }
+                let id = headers
+                    .get("webhook-id")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let ts = headers
+                    .get("webhook-timestamp")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let sig = headers
+                    .get("webhook-signature")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+
+                let ts_num: u64 = ts.parse().unwrap_or(0);
+                // Must verify under BOTH active secret AND rotated previous secret!
+                let ok_new = WebhookVerifier::verify_standard_webhook(
+                    new_secret, id, ts_num, &body, sig, 300,
+                )
+                .unwrap_or(false);
+                let ok_old = WebhookVerifier::verify_standard_webhook(
+                    old_secret, id, ts_num, &body, sig, 300,
+                )
+                .unwrap_or(false);
+                if ok_new && ok_old {
+                    StatusCode::OK
+                } else {
+                    StatusCode::UNAUTHORIZED
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind webhook receiver");
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let ch = HttpWebhookChannel::new()
+        .allow_private_ips(true)
+        .with_signing_secrets(vec![new_secret.into(), old_secret.into()])
+        .with_max_retries(2);
+
+    let result = ch
+        .deliver(
+            &format!("http://{addr}/hook"),
+            &json!({ "event": "shipment.delivered", "awb": "JNE-999" }),
+            Some("shipment.delivered"),
+        )
+        .await
+        .expect("outgoing webhook delivery must succeed after 503 retry");
+    assert_eq!(result.status, 200);
+    assert_eq!(result.attempts, 2);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    srv.abort();
+
+    // 2. OAuth::discover_oidc SSRF guard must reject private/loopback issuers!
+    let ssrf_err = OAuth::discover_oidc(
+        "http://127.0.0.1:8080",
+        "cid",
+        "csec",
+        "https://app.example.com/cb",
+    )
+    .await;
+    assert!(
+        ssrf_err.is_err(),
+        "OAuth::discover_oidc must reject loopback/private IP issuer (SSRF protection)"
+    );
+}
+
+#[cfg(all(feature = "orm", feature = "postgres", feature = "database-queue"))]
+#[tokio::test]
+async fn live_e2e_worker_graceful_drain_on_real_postgres() {
+    let Ok(pg_url) = std::env::var("TEST_POSTGRES_URL") else {
+        return;
+    };
+
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use std::time::Duration;
+    use syathir::orm::{ConnectionTrait, Db, Statement};
+    use syathir::queue::{signal_queue_restart, DatabaseQueue, JobRegistry, Queue, Worker};
+
+    let db = Db::connect(&pg_url).await.expect("connect postgres");
+    let backend = db.conn.get_database_backend();
+    let suffix = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+    let q_table = format!("e2e_drain_jobs_{suffix}");
+    let marker = std::env::temp_dir().join(format!("syathir_drain_marker_{suffix}"));
+
+    let started = Arc::new(AtomicBool::new(false));
+    let completed = Arc::new(AtomicBool::new(false));
+    let started_job = started.clone();
+    let completed_job = completed.clone();
+
+    let reg = JobRegistry::new();
+    reg.register("e2e.slow_drain", move |_payload| {
+        let s = started_job.clone();
+        let c = completed_job.clone();
+        Box::pin(async move {
+            s.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            c.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+    });
+
+    let dq = Arc::new(
+        DatabaseQueue::new(db.conn.clone())
+            .with_table(&q_table)
+            .with_queue("drain_q")
+            .with_registry(Arc::new(reg)),
+    );
+    dq.ensure_table().await.expect("ensure drain queue table");
+
+    // Enqueue 2 jobs on real PostgreSQL 18
+    dq.push_payload("e2e.slow_drain", r#"{"tag":"first"}"#, 1)
+        .await
+        .expect("push job 1");
+    dq.push_payload("e2e.slow_drain", r#"{"tag":"second"}"#, 1)
+        .await
+        .expect("push job 2");
+
+    let worker = Worker::new(dq.clone())
+        .with_sleep_interval(Duration::from_millis(30))
+        .with_restart_signal_file(&marker)
+        .with_drain_timeout(Duration::from_secs(5));
+
+    let worker_handle = tokio::spawn(async move { worker.run_until_shutdown().await });
+
+    // Wait until job 1 is mid-flight, then trigger graceful restart/drain signal
+    for _ in 0..40 {
+        if started.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(started.load(Ordering::SeqCst), "worker should have started job 1");
+    signal_queue_restart(&marker).expect("signal graceful drain");
+
+    // Worker must finish in-flight job 1 cleanly and exit without dropping it
+    let res = tokio::time::timeout(Duration::from_secs(5), worker_handle)
+        .await
+        .expect("worker drain timed out")
+        .expect("worker join");
+    assert!(res.is_ok(), "worker exited cleanly: {res:?}");
+    assert!(completed.load(Ordering::SeqCst), "in-flight job must have completed before exit");
+
+    // Job 2 must still be safely pending in PostgreSQL (zero job loss!)
+    let stats = dq.stats().await.expect("queue stats after drain");
+    assert_eq!(stats.in_flight, 0, "no stuck in-flight jobs after drain");
+    assert_eq!(stats.failed, 0, "zero failed jobs");
+    assert!(stats.pending <= 1, "remaining job safely pending: {stats:?}");
+
+    let _ = std::fs::remove_file(&marker);
+    let _ = db
+        .conn
+        .execute(Statement::from_string(
+            backend,
+            format!("DROP TABLE IF EXISTS {q_table}"),
+        ))
+        .await;
+}

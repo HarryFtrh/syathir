@@ -935,7 +935,19 @@ impl RustMigrator {
         Ok(())
     }
 
+    fn lock_key(&self) -> i64 {
+        crate::fnv1a_i64(&format!("syathir_rust_migrate:{}", self.table_name))
+    }
+
     pub async fn up(&self, db: &Db) -> Result<Vec<String>> {
+        let lock_key = self.lock_key();
+        let lock = crate::migrate::acquire_migration_lock(db, lock_key).await?;
+        let res = self.up_unlocked(db).await;
+        crate::migrate::release_migration_lock(lock, lock_key).await;
+        res
+    }
+
+    async fn up_unlocked(&self, db: &Db) -> Result<Vec<String>> {
         self.ensure_tracking_table(db).await?;
         let table = self.validated_table()?;
         let backend = db.conn.get_database_backend();
@@ -989,6 +1001,14 @@ impl RustMigrator {
     }
 
     pub async fn down(&self, db: &Db, steps: u32) -> Result<Vec<String>> {
+        let lock_key = self.lock_key();
+        let lock = crate::migrate::acquire_migration_lock(db, lock_key).await?;
+        let res = self.down_unlocked(db, steps).await;
+        crate::migrate::release_migration_lock(lock, lock_key).await;
+        res
+    }
+
+    async fn down_unlocked(&self, db: &Db, steps: u32) -> Result<Vec<String>> {
         self.ensure_tracking_table(db).await?;
         let table = self.validated_table()?;
         let backend = db.conn.get_database_backend();
