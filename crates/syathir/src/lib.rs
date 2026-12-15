@@ -205,6 +205,8 @@ pub use syathir_services::search as search;
 pub use syathir_services::search::MeilisearchEngine;
 #[cfg(all(feature = "search", feature = "elasticsearch"))]
 pub use syathir_services::search::{ElasticsearchAuth, ElasticsearchEngine};
+#[cfg(all(feature = "search", feature = "opensearch"))]
+pub use syathir_services::search::{OpenSearchAuth, OpenSearchEngine};
 #[cfg(feature = "search")]
 pub use syathir_services::search::{
     DatabaseEngine, DeleteDocumentsJob, FlushIndexJob, IndexDocumentsJob,

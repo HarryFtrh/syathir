@@ -169,6 +169,8 @@ pub const DEFAULT_MEILISEARCH_HOST: &str = "http://localhost:7700";
 
 pub const DEFAULT_ELASTICSEARCH_URL: &str = "http://localhost:9200";
 
+pub const DEFAULT_OPENSEARCH_URL: &str = "http://localhost:9200";
+
 pub fn parse_trusted_proxies_from_env() -> Vec<String> {
     if let Ok(raw) = env::var("TRUSTED_PROXIES").or_else(|_| env::var("APP_TRUSTED_PROXIES")) {
         let list: Vec<String> = raw
@@ -696,6 +698,11 @@ pub struct SearchConfig {
     pub elasticsearch_api_key: Option<String>,
     pub elasticsearch_user: Option<String>,
     pub elasticsearch_password: Option<String>,
+    pub opensearch_url: String,
+    pub opensearch_api_key: Option<String>,
+    pub opensearch_user: Option<String>,
+    pub opensearch_password: Option<String>,
+    pub opensearch_tls_insecure: bool,
 }
 
 impl Default for SearchConfig {
@@ -709,20 +716,32 @@ impl Default for SearchConfig {
             .filter(|s| !s.trim().is_empty());
         let elasticsearch_url = env::var("ELASTICSEARCH_URL")
             .or_else(|_| env::var("ELASTICSEARCH_HOST"))
-            .or_else(|_| env::var("OPENSEARCH_URL"))
             .unwrap_or_else(|_| DEFAULT_ELASTICSEARCH_URL.to_string());
         let elasticsearch_api_key = env::var("ELASTICSEARCH_API_KEY")
-            .or_else(|_| env::var("OPENSEARCH_API_KEY"))
             .ok()
             .filter(|s| !s.trim().is_empty());
         let elasticsearch_user = env::var("ELASTICSEARCH_USER")
-            .or_else(|_| env::var("OPENSEARCH_USER"))
             .ok()
             .filter(|s| !s.trim().is_empty());
         let elasticsearch_password = env::var("ELASTICSEARCH_PASSWORD")
-            .or_else(|_| env::var("OPENSEARCH_PASSWORD"))
             .ok()
             .filter(|s| !s.trim().is_empty());
+        let opensearch_url = env::var("OPENSEARCH_URL")
+            .or_else(|_| env::var("OPENSEARCH_HOST"))
+            .unwrap_or_else(|_| DEFAULT_OPENSEARCH_URL.to_string());
+        let opensearch_api_key = env::var("OPENSEARCH_API_KEY")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let opensearch_user = env::var("OPENSEARCH_USER")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let opensearch_password = env::var("OPENSEARCH_PASSWORD")
+            .or_else(|_| env::var("OPENSEARCH_INITIAL_ADMIN_PASSWORD"))
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let opensearch_tls_insecure = env::var("OPENSEARCH_TLS_INSECURE")
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
         Self {
             driver: env_or("SEARCH_DRIVER", DEFAULT_SEARCH_DRIVER),
             meilisearch_host,
@@ -731,6 +750,11 @@ impl Default for SearchConfig {
             elasticsearch_api_key,
             elasticsearch_user,
             elasticsearch_password,
+            opensearch_url,
+            opensearch_api_key,
+            opensearch_user,
+            opensearch_password,
+            opensearch_tls_insecure,
         }
     }
 }

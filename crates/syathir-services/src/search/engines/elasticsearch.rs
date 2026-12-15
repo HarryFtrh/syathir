@@ -1,22 +1,22 @@
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 use async_trait::async_trait;
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 use serde_json::{json, Map, Value};
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 use std::collections::HashMap;
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 use std::time::Duration;
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 use syathir_core::{Result, SyathirError};
 
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 use crate::search::document::SearchDocument;
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 use crate::search::engine::SearchEngine;
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 use crate::search::query::{RawSearchResult, SearchQuery};
 
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 #[derive(Clone, Debug, Default)]
 pub enum ElasticsearchAuth {
     #[default]
@@ -29,7 +29,7 @@ pub enum ElasticsearchAuth {
     },
 }
 
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 #[derive(Clone)]
 pub struct ElasticsearchEngine {
     client: reqwest::Client,
@@ -39,8 +39,8 @@ pub struct ElasticsearchEngine {
     refresh: String,
 }
 
-#[cfg(feature = "elasticsearch")]
-fn validate_es_index(index: &str) -> Result<String> {
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
+pub(crate) fn validate_es_index(index: &str) -> Result<String> {
     let trimmed = index.trim().to_ascii_lowercase();
     if trimmed.is_empty()
         || trimmed.len() > 128
@@ -58,8 +58,8 @@ fn validate_es_index(index: &str) -> Result<String> {
     Ok(trimmed)
 }
 
-#[cfg(feature = "elasticsearch")]
-fn validate_es_field(field: &str) -> Result<&str> {
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
+pub(crate) fn validate_es_field(field: &str) -> Result<&str> {
     let trimmed = field.trim();
     if trimmed.is_empty()
         || trimmed.len() > 128
@@ -76,7 +76,7 @@ fn validate_es_field(field: &str) -> Result<&str> {
     Ok(trimmed)
 }
 
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 fn validate_es_scope_key(key: &str) -> Result<&str> {
     let trimmed = key.trim();
     if trimmed.is_empty()
@@ -92,8 +92,8 @@ fn validate_es_scope_key(key: &str) -> Result<&str> {
     Ok(trimmed)
 }
 
-#[cfg(feature = "elasticsearch")]
-fn redact_err(err: &reqwest::Error) -> String {
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
+pub(crate) fn redact_err(err: &reqwest::Error) -> String {
     let msg = err.to_string();
     if let Some(scheme_pos) = msg.find("://") {
         let rest = &msg[scheme_pos + 3..];
@@ -106,7 +106,7 @@ fn redact_err(err: &reqwest::Error) -> String {
     msg
 }
 
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 impl ElasticsearchEngine {
     pub fn new(host: impl Into<String>, auth: ElasticsearchAuth) -> Self {
         let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
@@ -166,10 +166,12 @@ impl ElasticsearchEngine {
         self
     }
 
+    #[cfg(feature = "elasticsearch")]
     pub fn with_api_key(host: impl Into<String>, api_key: impl Into<String>) -> Self {
         Self::new(host, ElasticsearchAuth::ApiKey(api_key.into()))
     }
 
+    #[cfg(feature = "elasticsearch")]
     pub fn with_basic_auth(
         host: impl Into<String>,
         user: impl Into<String>,
@@ -184,6 +186,7 @@ impl ElasticsearchEngine {
         )
     }
 
+    #[cfg(feature = "elasticsearch")]
     pub fn from_config(config: &syathir_core::config::SearchConfig) -> Self {
         let auth = if let Some(ref key) = config.elasticsearch_api_key {
             if key.starts_with("Bearer ") {
@@ -204,7 +207,7 @@ impl ElasticsearchEngine {
         Self::new(&config.elasticsearch_url, auth)
     }
 
-    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         let url = format!("{}{}", self.host, path);
         let req = self.client.request(method, url);
         match &self.auth {
@@ -304,7 +307,7 @@ impl ElasticsearchEngine {
     }
 }
 
-#[cfg(feature = "elasticsearch")]
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 #[async_trait]
 impl SearchEngine for ElasticsearchEngine {
     fn name(&self) -> &'static str {

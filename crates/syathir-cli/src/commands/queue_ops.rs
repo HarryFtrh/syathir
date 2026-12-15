@@ -409,38 +409,19 @@ pub(crate) async fn search_flush_cmd(path: PathBuf, index: String) -> Result<()>
                 .filter(|s| !s.trim().is_empty());
             syathir_services::search::Search::meilisearch(host, api_key)
         }
-        "elasticsearch" | "opensearch" => {
-            let host = std::env::var("ELASTICSEARCH_URL")
-                .or_else(|_| std::env::var("ELASTICSEARCH_HOST"))
-                .or_else(|_| std::env::var("OPENSEARCH_URL"))
-                .unwrap_or_else(|_| syathir_core::DEFAULT_ELASTICSEARCH_URL.to_string());
-            let api_key = std::env::var("ELASTICSEARCH_API_KEY")
-                .or_else(|_| std::env::var("OPENSEARCH_API_KEY"))
-                .ok()
-                .filter(|s| !s.trim().is_empty());
-            let user = std::env::var("ELASTICSEARCH_USER")
-                .or_else(|_| std::env::var("OPENSEARCH_USER"))
-                .ok()
-                .filter(|s| !s.trim().is_empty());
-            let pass = std::env::var("ELASTICSEARCH_PASSWORD")
-                .or_else(|_| std::env::var("OPENSEARCH_PASSWORD"))
-                .ok()
-                .filter(|s| !s.trim().is_empty());
-            let auth = if let Some(key) = api_key {
-                if let Some(tok) = key.strip_prefix("Bearer ") {
-                    syathir_services::search::ElasticsearchAuth::Bearer(tok.to_string())
-                } else {
-                    syathir_services::search::ElasticsearchAuth::ApiKey(key)
-                }
-            } else if let (Some(u), Some(p)) = (user, pass) {
-                syathir_services::search::ElasticsearchAuth::Basic {
-                    user: u,
-                    password: p,
-                }
-            } else {
-                syathir_services::search::ElasticsearchAuth::None
+        "opensearch" => {
+            let cfg = syathir_core::config::SearchConfig {
+                driver: "opensearch".to_string(),
+                ..syathir_core::config::SearchConfig::default()
             };
-            syathir_services::search::Search::elasticsearch(host, auth)
+            syathir_services::search::Search::from_config(&cfg)
+        }
+        "elasticsearch" => {
+            let cfg = syathir_core::config::SearchConfig {
+                driver: "elasticsearch".to_string(),
+                ..syathir_core::config::SearchConfig::default()
+            };
+            syathir_services::search::Search::from_config(&cfg)
         }
         "database" => {
             let url = syathir_orm::resolve_database_url(&root).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -452,7 +433,7 @@ pub(crate) async fn search_flush_cmd(path: PathBuf, index: String) -> Result<()>
         "memory" => bail!(
             "SEARCH_DRIVER=memory keeps the index inside the running app process; there is nothing to flush from the CLI"
         ),
-        other => bail!("unsupported SEARCH_DRIVER '{other}' (expected meilisearch, elasticsearch, database or memory)"),
+        other => bail!("unsupported SEARCH_DRIVER '{other}' (expected meilisearch, opensearch, elasticsearch, database or memory)"),
     };
 
     println!("syathir search:flush — clearing index '{index}' on driver '{driver}'");

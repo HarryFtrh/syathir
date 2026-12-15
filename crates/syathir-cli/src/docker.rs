@@ -203,6 +203,7 @@ pub(crate) fn generate_secret_hex(num_bytes: usize) -> Result<String> {
 fn ensure_compose_env_secrets(
     root: &Path,
     with_clickhouse: bool,
+    with_opensearch: bool,
     with_elasticsearch: bool,
 ) -> Result<bool> {
     let env_path = root.join(".env");
@@ -222,12 +223,16 @@ fn ensure_compose_env_secrets(
         || existing
             .lines()
             .any(|l| l.trim_start().starts_with("CLICKHOUSE_PASSWORD="));
+    let has_os_pass = !with_opensearch
+        || existing
+            .lines()
+            .any(|l| l.trim_start().starts_with("OPENSEARCH_PASSWORD="));
     let has_es_pass = !with_elasticsearch
         || existing
             .lines()
             .any(|l| l.trim_start().starts_with("ELASTICSEARCH_PASSWORD="));
 
-    if has_pg_pass && has_redis_pass && has_ch_pass && has_es_pass {
+    if has_pg_pass && has_redis_pass && has_ch_pass && has_os_pass && has_es_pass {
         return Ok(false);
     }
 
@@ -246,6 +251,10 @@ fn ensure_compose_env_secrets(
     if !has_ch_pass {
         let pass = generate_secret_hex(16)?;
         out.push_str(&format!("CLICKHOUSE_PASSWORD={pass}\n"));
+    }
+    if !has_os_pass {
+        let hex = generate_secret_hex(12)?;
+        out.push_str(&format!("OPENSEARCH_PASSWORD=Os!{hex}A9\n"));
     }
     if !has_es_pass {
         let pass = generate_secret_hex(16)?;
@@ -274,6 +283,7 @@ pub fn init_docker(
     force: bool,
     with_replica: bool,
     with_clickhouse: bool,
+    with_opensearch: bool,
     with_elasticsearch: bool,
 ) -> Result<()> {
     let validated = validate_safe_name(app_name, "app name")?;
@@ -469,6 +479,42 @@ ENTRYPOINT ["/usr/local/bin/app", "serve"]
             String::new()
         };
         let ch_vol = if with_clickhouse { "\n  chdata:" } else { "" };
+        let os_env = if with_opensearch {
+            "\n      SEARCH_DRIVER: opensearch\n      OPENSEARCH_URL: https://opensearch:9200\n      OPENSEARCH_USER: admin\n      OPENSEARCH_PASSWORD: ${OPENSEARCH_PASSWORD:?Set OPENSEARCH_PASSWORD in .env}\n      OPENSEARCH_TLS_INSECURE: \"true\""
+        } else {
+            ""
+        };
+        let os_depends = if with_opensearch {
+            "\n      opensearch:\n        condition: service_healthy"
+        } else {
+            ""
+        };
+        let os_service = if with_opensearch {
+            format!(
+                r#"
+  opensearch:
+    image: opensearchproject/opensearch:2.18.0
+    container_name: {clean_app}_opensearch
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9200:9200"
+    environment:
+      discovery.type: single-node
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${{OPENSEARCH_PASSWORD:?Set OPENSEARCH_PASSWORD in .env}}
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - osdata:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -kfsS -u admin:\"$$OPENSEARCH_INITIAL_ADMIN_PASSWORD\" https://127.0.0.1:9200/_cluster/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+"#
+            )
+        } else {
+            String::new()
+        };
+        let os_vol = if with_opensearch { "\n  osdata:" } else { "" };
         let es_env = if with_elasticsearch {
             "\n      SEARCH_DRIVER: elasticsearch\n      ELASTICSEARCH_URL: http://elasticsearch:9200\n      ELASTICSEARCH_USER: elastic\n      ELASTICSEARCH_PASSWORD: ${ELASTICSEARCH_PASSWORD:?Set ELASTICSEARCH_PASSWORD in .env}"
         } else {
@@ -526,7 +572,7 @@ ENTRYPOINT ["/usr/local/bin/app", "serve"]
       STORAGE_DISK: local
       STORAGE_ROOT: /app/storage/uploads
       DATABASE_URL: postgres://${{POSTGRES_USER:-postgres}}:${{POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@postgres:5432/${{POSTGRES_DB:-{clean_app}}}
-      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}{es_env}
+      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}{os_env}{es_env}
       RUST_LOG: info
     volumes:
       - uploads:/app/storage/uploads
@@ -536,7 +582,7 @@ ENTRYPOINT ["/usr/local/bin/app", "serve"]
       postgres:
         condition: service_healthy
       redis:
-        condition: service_healthy{ch_depends}{es_depends}
+        condition: service_healthy{ch_depends}{os_depends}{es_depends}
 "#
             )
         } else {
@@ -587,7 +633,7 @@ services:
       STORAGE_ROOT: /app/storage/uploads
       CORS_ALLOWED_ORIGINS: ${{CORS_ALLOWED_ORIGINS:-http://localhost:{app_port},http://127.0.0.1:{app_port}}}
       DATABASE_URL: postgres://${{POSTGRES_USER:-postgres}}:${{POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}}@postgres:5432/${{POSTGRES_DB:-{clean_app}}}{replica_env}
-      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}{es_env}
+      REDIS_URL: redis://:${{REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}}@redis:6379/0{ch_env}{os_env}{es_env}
       RUST_LOG: info
     volumes:
       - uploads:/app/storage/uploads
@@ -597,7 +643,7 @@ services:
       postgres:
         condition: service_healthy{replica_depends}
       redis:
-        condition: service_healthy{ch_depends}{es_depends}
+        condition: service_healthy{ch_depends}{os_depends}{es_depends}
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:{app_port}{health_path} || exit 1"]
       interval: 15s
@@ -639,21 +685,22 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-{ch_service}{es_service}
+{ch_service}{os_service}{es_service}
 volumes:
   pgdata:{replica_vol}
   redisdata:
-  uploads:{ch_vol}{es_vol}
+  uploads:{ch_vol}{os_vol}{es_vol}
 "#
         );
         fs::write(&compose_path, compose_content)
             .with_context(|| format!("Failed to write {:?}", compose_path))?;
-        if ensure_compose_env_secrets(root, with_clickhouse, with_elasticsearch)? {
+        if ensure_compose_env_secrets(root, with_clickhouse, with_opensearch, with_elasticsearch)? {
             println!("\x1b[1;32m✓ Generated strong random secrets in .env\x1b[0m");
         }
-        println!("\x1b[1;32m✓ Created compose.yml (App, Worker, PostgreSQL{}, Redis{}{})\x1b[0m",
+        println!("\x1b[1;32m✓ Created compose.yml (App, Worker, PostgreSQL{}, Redis{}{}{})\x1b[0m",
             if with_replica { " Primary + Replica" } else { "" },
             if with_clickhouse { ", ClickHouse" } else { "" },
+            if with_opensearch { ", OpenSearch" } else { "" },
             if with_elasticsearch { ", Elasticsearch" } else { "" },
         );
     }
@@ -775,7 +822,7 @@ mod tests {
     #[test]
     fn test_init_docker_generates_all_files() {
         let dir = tempdir().unwrap();
-        init_docker(dir.path(), "my_app", false, false, false, false).unwrap();
+        init_docker(dir.path(), "my_app", false, false, false, false, false).unwrap();
 
         assert!(dir.path().join("Dockerfile").exists());
         assert!(dir.path().join("compose.yml").exists());

@@ -49,6 +49,9 @@ pub(crate) enum Commands {
         clickhouse: bool,
 
         #[arg(long)]
+        opensearch: bool,
+
+        #[arg(long)]
         elasticsearch: bool,
     },
 
@@ -1009,6 +1012,9 @@ pub(crate) enum KiriAction {
 
         #[arg(long)]
         clickhouse: bool,
+
+        #[arg(long)]
+        opensearch: bool,
 
         #[arg(long)]
         elasticsearch: bool,

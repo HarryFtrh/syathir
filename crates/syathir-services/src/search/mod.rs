@@ -12,6 +12,8 @@ pub use engine::SearchEngine;
 pub use engines::DatabaseEngine;
 #[cfg(feature = "elasticsearch")]
 pub use engines::{ElasticsearchAuth, ElasticsearchEngine};
+#[cfg(feature = "opensearch")]
+pub use engines::{OpenSearchAuth, OpenSearchEngine};
 #[cfg(feature = "meilisearch")]
 pub use engines::MeilisearchEngine;
 pub use engines::MemoryEngine;

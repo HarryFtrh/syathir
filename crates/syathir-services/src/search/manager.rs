@@ -7,6 +7,8 @@ use crate::search::engine::SearchEngine;
 use crate::search::engines::DatabaseEngine;
 #[cfg(feature = "elasticsearch")]
 use crate::search::engines::{ElasticsearchAuth, ElasticsearchEngine};
+#[cfg(feature = "opensearch")]
+use crate::search::engines::{OpenSearchAuth, OpenSearchEngine};
 #[cfg(feature = "meilisearch")]
 use crate::search::engines::MeilisearchEngine;
 use crate::search::engines::MemoryEngine;
@@ -53,6 +55,11 @@ impl Search {
         Self::new(Arc::new(ElasticsearchEngine::new(host, auth)))
     }
 
+    #[cfg(feature = "opensearch")]
+    pub fn opensearch(host: impl Into<String>, auth: OpenSearchAuth) -> Self {
+        Self::new(Arc::new(OpenSearchEngine::new(host, auth)))
+    }
+
     #[cfg(feature = "database-search")]
     pub fn from_config_with_db(
         config: &syathir_core::config::SearchConfig,
@@ -89,15 +96,25 @@ impl Search {
             );
         }
 
-        let is_es = config.driver.eq_ignore_ascii_case("elasticsearch")
-            || config.driver.eq_ignore_ascii_case("opensearch");
+        #[cfg(feature = "opensearch")]
+        if config.driver.eq_ignore_ascii_case("opensearch") {
+            return Self::new(Arc::new(OpenSearchEngine::from_config(config)));
+        }
+
+        #[cfg(not(feature = "opensearch"))]
+        if config.driver.eq_ignore_ascii_case("opensearch") {
+            tracing::warn!(
+                "SEARCH_DRIVER is configured as 'opensearch' but the 'opensearch' Cargo feature is disabled. Falling back to in-memory search."
+            );
+        }
+
         #[cfg(feature = "elasticsearch")]
-        if is_es {
+        if config.driver.eq_ignore_ascii_case("elasticsearch") {
             return Self::new(Arc::new(ElasticsearchEngine::from_config(config)));
         }
 
         #[cfg(not(feature = "elasticsearch"))]
-        if is_es {
+        if config.driver.eq_ignore_ascii_case("elasticsearch") {
             tracing::warn!(
                 "SEARCH_DRIVER is configured as 'elasticsearch' but the 'elasticsearch' Cargo feature is disabled. Falling back to in-memory search."
             );
@@ -123,7 +140,19 @@ impl Search {
                     ))
                 }
             }
-            "elasticsearch" | "opensearch" => {
+            "opensearch" => {
+                #[cfg(feature = "opensearch")]
+                {
+                    Ok(Self::new(Arc::new(OpenSearchEngine::from_config(config))))
+                }
+                #[cfg(not(feature = "opensearch"))]
+                {
+                    Err(syathir_core::SyathirError::Config(
+                        "SEARCH_DRIVER=opensearch requires the `opensearch` Cargo feature".into(),
+                    ))
+                }
+            }
+            "elasticsearch" => {
                 #[cfg(feature = "elasticsearch")]
                 {
                     Ok(Self::new(Arc::new(ElasticsearchEngine::from_config(config))))
@@ -136,7 +165,7 @@ impl Search {
                 }
             }
             other => Err(syathir_core::SyathirError::Config(format!(
-                "Unsupported SEARCH_DRIVER '{other}'. Valid values are 'memory', 'database', 'meilisearch', or 'elasticsearch'."
+                "Unsupported SEARCH_DRIVER '{other}'. Valid values are 'memory', 'database', 'meilisearch', 'opensearch', or 'elasticsearch'."
             ))),
         }
     }
