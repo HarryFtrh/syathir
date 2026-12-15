@@ -76,7 +76,7 @@ async fn test_health_security_headers_catalog_events_and_contract() {
 
     let router = app.into_router();
 
-    // Single GET / check verifying both 200 OK and all security headers together
+    // Single GET / check verifying 200 OK, security headers, and auto-generated + echoed request-id
     let (root_status, root_hdrs, _) = send_req(&router, get_req("/")).await;
     assert_eq!(root_status, StatusCode::OK);
     assert_eq!(root_hdrs.get("cross-origin-opener-policy").unwrap(), "same-origin");
@@ -89,16 +89,61 @@ async fn test_health_security_headers_catalog_events_and_contract() {
         .unwrap()
         .contains("camera=()"));
 
-    let (ready_status, _, _) = send_req(&router, get_req("/readyz")).await;
-    assert_eq!(ready_status, StatusCode::OK);
+    // Observability: server generates unique request-id headers and echoes client-provided ones
+    let req_id_1 = root_hdrs
+        .get(REQUEST_ID_HEADER)
+        .expect("Response must include request-id header")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(!req_id_1.is_empty());
 
-    // 422 validation error on invalid payload
+    let (ready_status, ready_hdrs, _) = send_req(&router, get_req("/readyz")).await;
+    assert_eq!(ready_status, StatusCode::OK);
+    let req_id_2 = ready_hdrs
+        .get(REQUEST_ID_HEADER)
+        .expect("Second response must include request-id header")
+        .to_str()
+        .unwrap();
+    assert_ne!(req_id_1, req_id_2, "Auto-generated request-id must be unique per request");
+
+    let custom_req_id = "req-trace-custom-123";
+    let (echo_status, echo_hdrs, _) = send_req(
+        &router,
+        Request::builder()
+            .uri("/readyz")
+            .header(REQUEST_ID_HEADER, custom_req_id)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(echo_status, StatusCode::OK);
+    assert_eq!(
+        echo_hdrs.get(REQUEST_ID_HEADER).unwrap().to_str().unwrap(),
+        custom_req_id,
+        "Client-supplied request-id must be echoed back"
+    );
+
+    // 422 validation error on invalid payload & 400/422 on wrong JSON field type (never 500)
     let (val_status, _, _) = send_req(
         &router,
         post_json_req("/catalog/products", &json!({ "name": "x", "price": 50, "stock": -5 })),
     )
     .await;
     assert_eq!(val_status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (bad_type_status, _, _) = send_req(
+        &router,
+        post_json_req(
+            "/catalog/products",
+            &json!({ "name": "Valid Name", "price": "seribu", "stock": 5 }),
+        ),
+    )
+    .await;
+    assert!(
+        matches!(bad_type_status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY),
+        "Malformed JSON field type must return 400 or 422 (never 500), got {bad_type_status}"
+    );
 
     // Create product and capture the dynamically assigned ID (no hardcoded `1`)
     let (create_status, _, create_body) = send_req(
@@ -357,29 +402,59 @@ async fn test_queue_single_batch_execution_and_w3c_trace() {
     }
     assert_eq!(context.queue.len().await, 0);
 
-    let job_payload = syathir::queue::JobPayload {
-        id: "job_trace_test_01".into(),
-        name: "test_job".into(),
-        queue: "default".into(),
-        payload: "{}".into(),
-        attempts: 0,
-        max_attempts: 3,
-        available_at_ms: 1000,
-        base_backoff_ms: 100,
-        leased_at_ms: None,
-        traceparent: None,
-        baggage: None,
-        retry_policy: None,
-    }
-    .with_w3c_trace(
-        Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into()),
-        Some("userId=alice".into()),
+    // Real end-to-end HTTP -> W3C trace middleware -> DatabaseQueue push_payload -> pop_payload
+    let db_queue = DatabaseQueue::new(context.db.conn.clone());
+    db_queue.ensure_table().await.unwrap();
+    let trace_router = App::with_app_config(AppConfig::default())
+        .with_w3c_trace()
+        .route(
+            "/trace-enqueue",
+            post({
+                let q = db_queue.clone();
+                move || {
+                    let q = q.clone();
+                    async move {
+                        q.push_payload("traced_job", r#"{"ok":true}"#, 3)
+                            .await
+                            .unwrap();
+                        StatusCode::ACCEPTED
+                    }
+                }
+            }),
+        )
+        .into_router();
+
+    let incoming_traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let incoming_baggage = "userId=alice";
+    let (trace_st, _, _) = send_req(
+        &trace_router,
+        Request::builder()
+            .method("POST")
+            .uri("/trace-enqueue")
+            .header("traceparent", incoming_traceparent)
+            .header("baggage", incoming_baggage)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(trace_st, StatusCode::ACCEPTED);
+
+    let popped = db_queue
+        .pop_payload()
+        .await
+        .unwrap()
+        .expect("DatabaseQueue must return persisted traced job");
+    assert_eq!(popped.name, "traced_job");
+    assert!(
+        popped
+            .traceparent
+            .as_deref()
+            .unwrap_or("")
+            .contains("4bf92f3577b34da6a3ce929d0e0e4736"),
+        "DatabaseQueue must propagate W3C trace_id from incoming HTTP request, got {:?}",
+        popped.traceparent
     );
-    assert_eq!(
-        job_payload.traceparent.as_deref(),
-        Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
-    );
-    assert_eq!(job_payload.baggage.as_deref(), Some("userId=alice"));
+    assert_eq!(popped.baggage.as_deref(), Some(incoming_baggage));
 }
 
 #[tokio::test]
@@ -477,24 +552,48 @@ async fn test_mail_dispatch_and_realtime_broadcast_side_effects() {
 async fn test_rate_limiter_concurrent_and_idempotency_conflict() {
     let (router, _context) = setup_router().await;
 
-    // 5 concurrent tasks against a 2 req/min limiter
+    // 5 concurrent tasks against a 2 req/min limiter + exact RateLimit-* & Retry-After assertions
     let mut handles = Vec::new();
     for _ in 0..5 {
         let r = router.clone();
         handles.push(tokio::spawn(async move {
             let (status, hdrs, _) = send_req(&r, get_req("/limited/action")).await;
-            (status, hdrs.contains_key("ratelimit-limit"))
+            (status, hdrs)
         }));
     }
 
     let mut ok_count = 0usize;
     let mut throttled_count = 0usize;
     for h in handles {
-        let (status, has_limit_header) = h.await.unwrap();
-        assert!(has_limit_header, "RateLimit-Limit header must be present");
+        let (status, hdrs) = h.await.unwrap();
+        assert_eq!(
+            hdrs.get("ratelimit-limit").and_then(|v| v.to_str().ok()),
+            Some("2"),
+            "RateLimit-Limit must equal exact configured limit 2"
+        );
+        let reset_secs: u64 = hdrs
+            .get("ratelimit-reset")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse().ok())
+            .expect("RateLimit-Reset must be a valid integer");
+        assert!(reset_secs > 0 && reset_secs <= 60);
+
         match status {
             StatusCode::OK => ok_count += 1,
-            StatusCode::TOO_MANY_REQUESTS => throttled_count += 1,
+            StatusCode::TOO_MANY_REQUESTS => {
+                throttled_count += 1;
+                assert_eq!(
+                    hdrs.get("ratelimit-remaining").and_then(|v| v.to_str().ok()),
+                    Some("0"),
+                    "Throttled response must report RateLimit-Remaining: 0"
+                );
+                let retry_after: u64 = hdrs
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse().ok())
+                    .expect("429 response must include numeric Retry-After header");
+                assert!(retry_after > 0 && retry_after <= 60);
+            }
             other => panic!("Unexpected status from rate limiter: {other}"),
         }
     }
@@ -784,10 +883,39 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
     assert_eq!(ce_json["specversion"], "1.0");
     assert_eq!(ce_json["source"], "/services/catalog");
 
-    let (paged_st, paged_hdrs, _) = send_req(&router, get_req("/api/items?page=2&per_page=10")).await;
+    // Pagination: middle page (body + Link), page 1 boundary (no rel="prev"), last page boundary (no rel="next"), malformed query
+    let (paged_st, paged_hdrs, paged_bytes) =
+        send_req(&router, get_req("/api/items?page=2&per_page=10")).await;
     assert_eq!(paged_st, StatusCode::OK);
     let link_hdr = paged_hdrs.get("link").unwrap().to_str().unwrap();
-    assert!(link_hdr.contains("rel=\"first\"") && link_hdr.contains("rel=\"last\""));
+    assert!(link_hdr.contains("rel=\"first\"") && link_hdr.contains("rel=\"prev\""));
+    assert!(link_hdr.contains("rel=\"next\"") && link_hdr.contains("rel=\"last\""));
+    let paged_json = parse_json(paged_st, &paged_bytes);
+    assert!(paged_json["data"].as_array().unwrap().len() <= 10);
+    assert_eq!(paged_json["meta"]["current_page"], 2);
+    assert_eq!(paged_json["meta"]["total"], 50);
+
+    let (page1_st, page1_hdrs, _) =
+        send_req(&router, get_req("/api/items?page=1&per_page=10")).await;
+    assert_eq!(page1_st, StatusCode::OK);
+    let page1_link = page1_hdrs.get("link").unwrap().to_str().unwrap();
+    assert!(!page1_link.contains("rel=\"prev\""), "Page 1 must not advertise rel=prev");
+    assert!(page1_link.contains("rel=\"next\""));
+
+    let (last_st, last_hdrs, _) =
+        send_req(&router, get_req("/api/items?page=5&per_page=10")).await;
+    assert_eq!(last_st, StatusCode::OK);
+    let last_link = last_hdrs.get("link").unwrap().to_str().unwrap();
+    assert!(last_link.contains("rel=\"prev\""));
+    assert!(!last_link.contains("rel=\"next\""), "Last page must not advertise rel=next");
+
+    let (bad_page_st, _, _) =
+        send_req(&router, get_req("/api/items?page=abc&per_page=-5")).await;
+    assert_ne!(
+        bad_page_st,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Malformed pagination query must never cause 500"
+    );
 
     let (prob_st, prob_hdrs, prob_bytes) = send_req(&router, get_req("/api/problem-demo")).await;
     assert_eq!(prob_st, StatusCode::UNPROCESSABLE_ENTITY);
@@ -799,7 +927,8 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
     let cc_hdr = cache_hdrs.get("cache-control").unwrap().to_str().unwrap();
     assert!(cc_hdr.contains("max-age=3600") && cc_hdr.contains("stale-while-revalidate=60"));
 
-    let (early_st, _, _) = send_req(
+    // RFC 8470 Early-Data: unsafe POST must be rejected with 425, safe GET must still succeed (200)
+    let (early_post_st, _, _) = send_req(
         &router,
         Request::builder()
             .method("POST")
@@ -809,7 +938,23 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
             .unwrap(),
     )
     .await;
-    assert_eq!(early_st, StatusCode::TOO_EARLY);
+    assert_eq!(early_post_st, StatusCode::TOO_EARLY);
+
+    let (early_get_st, _, _) = send_req(
+        &router,
+        Request::builder()
+            .method("GET")
+            .uri("/api/cached")
+            .header(syathir::http::HEADER_EARLY_DATA, "1")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        early_get_st,
+        StatusCode::OK,
+        "RFC 8470 safe GET requests with Early-Data: 1 must remain allowed"
+    );
 
     let (hints_st, hints_hdrs, hints_bytes) = send_req(
         &router,
@@ -826,23 +971,34 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
     assert!(hints_hdrs.contains_key("accept-ch"));
     assert_eq!(parse_json(hints_st, &hints_bytes)["platform"], "Android");
 
+    // Exact RFC 9211 Cache-Status & RFC 9209 Proxy-Status parsing via SfParser
     let (cs_st, cs_hdrs, _) = send_req(&router, get_req("/api/cache-status-demo")).await;
     assert_eq!(cs_st, StatusCode::OK);
-    assert!(cs_hdrs
-        .get("cache-status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .contains("syathir-cache; hit"));
+    let cs_raw = cs_hdrs.get("cache-status").unwrap().to_str().unwrap();
+    let cs_list = syathir::http::SfParser::new(cs_raw)
+        .parse_list()
+        .expect("Cache-Status header must be a valid RFC 8941 SFV list");
+    assert_eq!(cs_list.items.len(), 1);
+    assert_eq!(cs_list.items[0].item, syathir::http::SfItem::Token("syathir-cache".into()));
+    assert!(cs_list.items[0].parameters.iter().any(|(k, v)| k == "hit" && *v == syathir::http::SfItem::Boolean(true)));
+    assert!(cs_list.items[0].parameters.iter().any(|(k, v)| k == "ttl" && *v == syathir::http::SfItem::Integer(3600)));
 
     let (ps_st, ps_hdrs, _) = send_req(&router, get_req("/api/gateway-fail")).await;
     assert_eq!(ps_st, StatusCode::BAD_GATEWAY);
-    assert!(ps_hdrs
-        .get("proxy-status")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .contains("error=connection_refused"));
+    let ps_raw = ps_hdrs.get("proxy-status").unwrap().to_str().unwrap();
+    let ps_list = syathir::http::SfParser::new(ps_raw)
+        .parse_list()
+        .expect("Proxy-Status header must be a valid RFC 8941 SFV list");
+    assert_eq!(ps_list.items.len(), 1);
+    assert_eq!(ps_list.items[0].item, syathir::http::SfItem::Token("syathir".into()));
+    assert!(ps_list.items[0]
+        .parameters
+        .iter()
+        .any(|(k, v)| k == "error" && *v == syathir::http::SfItem::Token("connection_refused".into())));
+    assert!(ps_list.items[0]
+        .parameters
+        .iter()
+        .any(|(k, v)| k == "next-hop" && *v == syathir::http::SfItem::String("10.0.0.8:5432".into())));
 
     // Reporting API, Health JSON, UUIDv7, security.txt, ACME, SFV (valid + malformed negative case)
     let (report_st, _, _) = send_req(
@@ -877,8 +1033,17 @@ async fn test_rfc_http_standards_webhooks_negative_cases_i18n_and_docs() {
     let (u7_st, _, u7_bytes) = send_req(&router, get_req("/api/uuid7-demo")).await;
     assert_eq!(&parse_json(u7_st, &u7_bytes)["id"].as_str().unwrap()[14..15], "7");
 
-    let (sec_txt_st, _, _) = send_req(&router, get_req("/.well-known/security.txt")).await;
+    // security.txt: validate dynamic RFC 3339 Expires timestamp (no hardcoded future year)
+    let (sec_txt_st, _, sec_txt_bytes) = send_req(&router, get_req("/.well-known/security.txt")).await;
     assert_eq!(sec_txt_st, StatusCode::OK);
+    let sec_txt = String::from_utf8_lossy(&sec_txt_bytes);
+    let expires_val = sec_txt
+        .lines()
+        .find_map(|l| l.strip_prefix("Expires:"))
+        .map(str::trim)
+        .expect("security.txt must contain an Expires: directive");
+    chrono::DateTime::parse_from_rfc3339(expires_val)
+        .expect("security.txt Expires directive must be valid RFC 3339");
 
     let (acme_st, _, _) =
         send_req(&router, get_req("/.well-known/acme-challenge/acme-tok-01")).await;
