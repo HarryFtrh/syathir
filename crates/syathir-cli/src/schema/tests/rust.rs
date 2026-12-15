@@ -137,7 +137,7 @@ fn test_rust_pk_types_and_deduplicated_regex_requests() {
     assert!(combined_req.contains("fn validate_re_code("));
     assert!(combined_req.contains("fn validate_re_update_code("));
     assert!(combined_req.contains("std::sync::OnceLock"));
-    assert!(combined_req.contains("range(min = 0.0), range(max = 100.0)"));
+    assert!(combined_req.contains("range(min = 0.0, max = 100.0)"));
     assert!(!combined_req.contains("LazyLock"));
     assert_eq!(combined_req.matches("use serde::Deserialize;").count(), 1);
 }

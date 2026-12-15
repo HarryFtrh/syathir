@@ -548,18 +548,26 @@ fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
     let is_float = matches!(f.field_type, ResolvedType::Double | ResolvedType::Decimal(_));
 
     if is_str {
-        if let Some(max) = f.max_len {
-            validates.push(format!("length(max = {max})"));
-        }
+        let mut len_parts = Vec::new();
         if let Some(min) = f.min_val {
-            validates.push(format!("length(min = {min})"));
+            len_parts.push(format!("min = {min}"));
+        }
+        if let Some(max) = f.max_len {
+            len_parts.push(format!("max = {max}"));
+        }
+        if len_parts.is_empty() && !is_update && !f.optional {
+            len_parts.push("min = 1".to_string());
+        }
+        if !len_parts.is_empty() {
+            validates.push(format!("length({})", len_parts.join(", ")));
         }
     } else {
+        let mut range_parts = Vec::new();
         if let Some(min) = f.min_val {
             if is_float {
-                validates.push(format!("range(min = {min}.0)"));
+                range_parts.push(format!("min = {min}.0"));
             } else {
-                validates.push(format!("range(min = {min})"));
+                range_parts.push(format!("min = {min}"));
             }
         } else if f.foreign_key.is_some()
             && matches!(
@@ -567,14 +575,17 @@ fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
                 ResolvedType::Id | ResolvedType::Int | ResolvedType::BigInt
             )
         {
-            validates.push("range(min = 1)".to_string());
+            range_parts.push("min = 1".to_string());
         }
         if let Some(max) = f.max_len {
             if is_float {
-                validates.push(format!("range(max = {max}.0)"));
+                range_parts.push(format!("max = {max}.0"));
             } else {
-                validates.push(format!("range(max = {max})"));
+                range_parts.push(format!("max = {max}"));
             }
+        }
+        if !range_parts.is_empty() {
+            validates.push(format!("range({})", range_parts.join(", ")));
         }
         if is_float {
             validates.push("custom(function = \"syathir::validation::validate_finite_f64\")".to_string());
@@ -590,9 +601,6 @@ fn build_validation_attributes(f: &Field, is_update: bool) -> Vec<String> {
             format!("validate_re_{}", f.name)
         };
         validates.push(format!("custom(function = \"{fn_name}\")"));
-    }
-    if !is_update && !f.optional && is_str && f.max_len.is_none() && f.min_val.is_none() {
-        validates.push("length(min = 1)".to_string());
     }
 
     validates
