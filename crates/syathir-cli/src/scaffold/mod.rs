@@ -39,7 +39,7 @@ pub fn new_app(name: &str, parent: &Path, frontend: &str) -> Result<()> {
             let main_dep = if is_api {
                 format!(
                     r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
-syathir = {{ path = "{clean}", default-features = false, features = ["auth", "database-auth", "orm", "sqlite", "postgres", "validation", "module", "macros", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
+syathir = {{ path = "{clean}", default-features = false, features = ["auth", "database-auth", "orm", "postgres", "validation", "module", "macros", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
 # Switch to full web stack when needed:
 # syathir = {{ path = "{clean}" }}"#
                 )
@@ -63,7 +63,7 @@ syathir = {{ path = "{clean}", default-features = false, features = ["auth", "da
             let main_dep = if is_api {
                 format!(
                     r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
-syathir = {{ version = "{ver}", default-features = false, features = ["auth", "database-auth", "orm", "sqlite", "postgres", "validation", "module", "macros", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
+syathir = {{ version = "{ver}", default-features = false, features = ["auth", "database-auth", "orm", "postgres", "validation", "module", "macros", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
 # Switch to full web stack when needed:
 # syathir = "{ver}""#
                 )
