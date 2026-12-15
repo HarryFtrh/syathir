@@ -741,4 +741,7 @@ fn test_schema_admin_panel_and_grpc_split_module() {
     assert!(grpc_main.contains("tonic::include_proto!(\"syathir.payments.v1\")"));
     assert!(grpc_main.contains("impl PaymentsService for PaymentsGrpcServer"));
     assert!(grpc_main.contains("tokio::try_join!(http_fut, grpc_fut)?"));
+    let client_rs = fs::read_to_string(root.join("src/modules/payments/client.rs")).unwrap();
+    assert!(client_rs.contains("pub struct PaymentsClient"));
+    assert!(client_rs.contains("PAYMENTS_SERVICE_URL"));
 }

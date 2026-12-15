@@ -163,6 +163,88 @@ async fn main() -> Result<()> {{
     };
     fs::write(svc.join("src/main.rs"), main_rs)?;
 
+    // Generate typed client facade in the monolith (`src/modules/<slug>/client.rs`)
+    // so existing callers can switch from in-process `api.rs` to remote HTTP/gRPC cleanly.
+    let env_url_key = format!("{}_SERVICE_URL", slug.to_ascii_uppercase());
+    let client_path = mod_src.join("client.rs");
+    if !client_path.exists() {
+        let client_rs = if grpc {
+            format!(
+                r#"//! Remote HTTP/gRPC client facade for the extracted `{slug}` microservice.
+//! Configure `{env_url_key}` (e.g. `http://127.0.0.1:8100` or `http://127.0.0.1:50051`).
+
+use syathir::core::{{env_or, Result, SyathirError}};
+
+#[derive(Clone, Debug)]
+pub struct {pascal}Client {{
+    base_url: String,
+}}
+
+impl {pascal}Client {{
+    pub fn from_env() -> Self {{
+        Self::new(env_or("{env_url_key}", "http://127.0.0.1:8100"))
+    }}
+
+    pub fn new(base_url: impl Into<String>) -> Self {{
+        Self {{
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+        }}
+    }}
+
+    pub fn base_url(&self) -> &str {{
+        &self.base_url
+    }}
+
+    /// Endpoint URL for `{slug}` health check (HTTP `/healthz` or gRPC `syathir.{slug}.v1.{pascal}Service/HealthCheck`).
+    pub fn healthz_url(&self) -> Result<String> {{
+        if self.base_url.is_empty() {{
+            return Err(SyathirError::Config("{env_url_key} cannot be empty".into()));
+        }}
+        Ok(format!("{{}}/healthz", self.base_url))
+    }}
+}}
+"#
+            )
+        } else {
+            format!(
+                r#"//! Remote HTTP client facade for the extracted `{slug}` microservice.
+//! Configure `{env_url_key}` (e.g. `http://127.0.0.1:8100`).
+
+use syathir::core::{{env_or, Result, SyathirError}};
+
+#[derive(Clone, Debug)]
+pub struct {pascal}Client {{
+    base_url: String,
+}}
+
+impl {pascal}Client {{
+    pub fn from_env() -> Self {{
+        Self::new(env_or("{env_url_key}", "http://127.0.0.1:8100"))
+    }}
+
+    pub fn new(base_url: impl Into<String>) -> Self {{
+        Self {{
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+        }}
+    }}
+
+    pub fn base_url(&self) -> &str {{
+        &self.base_url
+    }}
+
+    pub fn healthz_url(&self) -> Result<String> {{
+        if self.base_url.is_empty() {{
+            return Err(SyathirError::Config("{env_url_key} cannot be empty".into()));
+        }}
+        Ok(format!("{{}}/healthz", self.base_url))
+    }}
+}}
+"#
+            )
+        };
+        fs::write(&client_path, client_rs)?;
+    }
+
     fs::write(
         svc.join("SPLIT.md"),
         format!(
