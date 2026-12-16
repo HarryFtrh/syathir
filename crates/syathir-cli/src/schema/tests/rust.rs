@@ -64,9 +64,10 @@ fn test_rust_code_generation() {
     assert!(ctrl_code.contains("use super::requests::CreateProductRequest;"));
     assert!(ctrl_code.contains("use super::repositories::ProductRepository;"));
     assert!(ctrl_code.contains("use syathir::prelude::*;"));
-    assert!(ctrl_code.contains("pub async fn index(db: Db)"));
+    assert!(ctrl_code.contains("db: Db,"));
+    assert!(ctrl_code.contains("Query(pagination): Query<PaginationParams>"));
     assert!(ctrl_code.contains("PathId(id): PathId"));
-    assert!(ctrl_code.contains("ProductRepository::list(&db, 100)"));
+    assert!(ctrl_code.contains("ProductRepository::paginate(&db, pagination.page, pagination.per_page)"));
     assert!(!ctrl_code.contains("INSERT INTO"));
     assert!(!ctrl_code.contains("SELECT "));
     assert!(!ctrl_code.contains("Statement::from_sql"));

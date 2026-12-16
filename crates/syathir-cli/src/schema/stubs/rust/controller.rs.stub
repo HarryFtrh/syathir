@@ -11,10 +11,21 @@ use syathir::prelude::*;
 pub struct {{ ControllerName }};
 
 impl {{ ControllerName }} {
-    /// `GET /` — List records via typed repository.
-    pub async fn index(db: {{ DbExtractorType }}) -> ApiResult {
-        let items = {{ RepositoryName }}::list(&db, 100).await?;
-        ok({{ ResourceName }}::collection(&items))
+    /// `GET /` — Paginated list via typed repository (`?page=&per_page=`).
+    pub async fn index(
+        db: {{ DbExtractorType }},
+        Query(pagination): Query<PaginationParams>,
+    ) -> ApiResult {
+        let page = {{ RepositoryName }}::paginate(&db, pagination.page, pagination.per_page).await?;
+        ok(json!({
+            "data": {{ ResourceName }}::collection(&page.items),
+            "meta": {
+                "page": page.page,
+                "per_page": page.per_page,
+                "total": page.total,
+                "last_page": page.last_page,
+            }
+        }))
     }
 
     /// `GET /{id}` — Show a single record by primary key.

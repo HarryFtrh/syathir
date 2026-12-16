@@ -8,8 +8,23 @@ import { usePage } from '@inertiajs/vue3';
 
 export function readPermissions(page) {
   const props = page?.props ?? {};
+  const out = [];
   const list = props.auth?.permissions ?? props.permissions ?? [];
-  return Array.isArray(list) ? list.map(String) : [];
+  if (Array.isArray(list)) {
+    for (const p of list) out.push(String(p));
+  }
+  const abilities = props.auth?.abilities ?? props.abilities ?? [];
+  if (Array.isArray(abilities)) {
+    for (const rule of abilities) {
+      if (!rule || typeof rule !== 'object') continue;
+      const action = rule.action === 'manage' ? '*' : String(rule.action ?? '');
+      const subject = rule.subject === 'all' ? '*' : String(rule.subject ?? '');
+      if (!action || !subject) continue;
+      const perm = action === '*' && subject === '*' ? '*' : `${subject}:${action}`;
+      out.push(rule.inverted ? `!${perm}` : perm);
+    }
+  }
+  return out;
 }
 
 function matches(granted, wanted) {

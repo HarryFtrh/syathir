@@ -18,6 +18,18 @@ impl {{ RepositoryName }} {
             .await
     }
 
+    /// Paginate records (clamped per_page, fail-closed on active scope).
+    pub async fn paginate<E: DbExec>(
+        exec: &E,
+        page: u64,
+        per_page: u64,
+    ) -> Result<Page<{{ ModelName }}>> {
+        {{ ModelName }}::query(exec)
+            .order_col_desc({{ ModelName }}::C_{{ PkConst }})
+            .paginate(page.max(1), per_page.clamp(1, 100))
+            .await
+    }
+
     /// Fetch a single record by primary key (respecting soft deletes & active scope).
     pub async fn find<E: DbExec>(exec: &E, id: {{ PkType }}) -> Result<{{ ModelName }}> {
         {{ ModelName }}::find_or_fail(exec, id).await

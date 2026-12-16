@@ -19,6 +19,25 @@ export interface AbilityRule {
   inverted?: boolean;
 }
 
+export function parsePermissionStrings(permissions: string[]): AbilityRule[] {
+  const rules: AbilityRule[] = [];
+  for (const raw of permissions) {
+    const s = String(raw ?? '').trim();
+    if (!s) continue;
+    const inverted = s.startsWith('!');
+    const body = inverted ? s.slice(1) : s;
+    if (body === '*') {
+      rules.push({ action: '*', subject: '*', inverted });
+    } else if (body.includes(':')) {
+      const idx = body.indexOf(':');
+      const subject = body.slice(0, idx);
+      const action = body.slice(idx + 1);
+      rules.push({ action, subject, inverted });
+    }
+  }
+  return rules;
+}
+
 export function canAccess(rules: AbilityRule[], action: string, subject: string): boolean {
   let allowed = false;
   for (const rule of rules) {
@@ -33,8 +52,14 @@ export function canAccess(rules: AbilityRule[], action: string, subject: string)
 }
 
 export function useAbility() {
-  const page = usePage<{ auth?: { abilities?: AbilityRule[] } }>();
-  const rules = page.props?.auth?.abilities ?? [];
+  const page = usePage<{
+    auth?: { abilities?: AbilityRule[]; permissions?: string[] };
+    permissions?: string[];
+  }>();
+  const abilityRules = Array.isArray(page.props?.auth?.abilities) ? page.props.auth.abilities : [];
+  const rawPerms = page.props?.auth?.permissions ?? page.props?.permissions ?? [];
+  const permRules = Array.isArray(rawPerms) ? parsePermissionStrings(rawPerms) : [];
+  const rules = [...abilityRules, ...permRules];
   return {
     rules,
     can: (action: string, subject: string) => canAccess(rules, action, subject),

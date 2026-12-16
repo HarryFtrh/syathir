@@ -26,7 +26,7 @@ pub fn generate_admin_panel(schema: &Schema, project_root: &Path) -> Result<Vec<
     let mut resources_json = Vec::new();
     for m in &schema.models {
         let pk = resolve_pk_name(m);
-        let slug = crate::commands::runtime::to_snake(&m.name);
+        let slug = super::sql::to_snake_plural(&m.name);
         let title = to_title(&slug);
         let mut fields_meta = Vec::new();
         for f in &m.fields {
@@ -44,7 +44,7 @@ pub fn generate_admin_panel(schema: &Schema, project_root: &Path) -> Result<Vec<
             "slug": slug,
             "title": title,
             "pk": pk,
-            "endpoint": format!("/api/v1/{slug}"),
+            "endpoint": format!("/{slug}"),
             "permissionPrefix": slug,
             "fields": fields_meta,
         }));
@@ -201,7 +201,7 @@ async function fetchRows() {
     if (search.value.trim()) params.set('q', search.value.trim());
     if (sortCol.value) {
       params.set('sort', sortCol.value);
-      params.set('dir', sortDir.value);
+      params.set('direction', sortDir.value);
     }
     const res = await fetch(`${resource.value.endpoint}?${params.toString()}`, { credentials: 'same-origin' });
     if (!res.ok) throw new Error(`Request failed (${res.status})`);
@@ -244,7 +244,11 @@ function toggleSelect(id) {
 function exportCsv() {
   if (!resource.value || rows.value.length === 0) return;
   const cols = resource.value.fields.map((f) => f.name);
-  const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const escape = (v) => {
+    const raw = String(v ?? '');
+    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
   const lines = [cols.map(escape).join(',')];
   for (const row of rows.value) {
     lines.push(cols.map((c) => escape(row[c])).join(','));
@@ -305,12 +309,18 @@ async function removeRow(row) {
 
 async function bulkDelete() {
   if (selectedIds.value.length === 0) return;
+  errorMsg.value = '';
+  const failed = [];
   for (const id of selectedIds.value) {
-    await fetch(`${resource.value.endpoint}/${id}`, {
+    const res = await fetch(`${resource.value.endpoint}/${id}`, {
       method: 'DELETE',
       credentials: 'same-origin',
       headers: csrfHeaders(),
     });
+    if (!res.ok) failed.push(`${id} (${res.status})`);
+  }
+  if (failed.length > 0) {
+    errorMsg.value = `Failed to delete: ${failed.join(', ')}`;
   }
   await fetchRows();
 }
