@@ -24,15 +24,15 @@ impl QueueFake {
     }
 
     pub fn dispatched_jobs(&self) -> Vec<DispatchedJob> {
-        self.dispatched.lock().unwrap().clone()
+        self.dispatched.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn count(&self) -> usize {
-        self.dispatched.lock().unwrap().len()
+        self.dispatched.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn assert_pushed_name(&self, job_name: &str) {
-        let jobs = self.dispatched.lock().unwrap();
+        let jobs = self.dispatched.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
             jobs.iter().any(|j| j.name == job_name),
             "Expected job `{}` to have been pushed, but it was not. Dispatched: {:?}",
@@ -42,7 +42,7 @@ impl QueueFake {
     }
 
     pub fn assert_pushed_times_name(&self, job_name: &str, times: usize) {
-        let jobs = self.dispatched.lock().unwrap();
+        let jobs = self.dispatched.lock().unwrap_or_else(|e| e.into_inner());
         let actual = jobs.iter().filter(|j| j.name == job_name).count();
         assert_eq!(
             actual, times,
@@ -52,7 +52,7 @@ impl QueueFake {
     }
 
     pub fn assert_not_pushed_name(&self, job_name: &str) {
-        let jobs = self.dispatched.lock().unwrap();
+        let jobs = self.dispatched.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
             !jobs.iter().any(|j| j.name == job_name),
             "Expected job `{}` NOT to have been pushed, but it was pushed.",
@@ -61,7 +61,7 @@ impl QueueFake {
     }
 
     pub fn assert_nothing_pushed(&self) {
-        let jobs = self.dispatched.lock().unwrap();
+        let jobs = self.dispatched.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
             jobs.is_empty(),
             "Expected no jobs to have been pushed, but found {} jobs: {:?}",
@@ -79,7 +79,7 @@ impl Queue for QueueFake {
             queue: job.queue_name().to_string(),
             payload: job.serialize_payload().unwrap_or_default(),
         };
-        self.dispatched.lock().unwrap().push(rec);
+        self.dispatched.lock().unwrap_or_else(|e| e.into_inner()).push(rec);
         Ok(())
     }
 
@@ -88,7 +88,7 @@ impl Queue for QueueFake {
     }
 
     async fn len(&self) -> usize {
-        self.dispatched.lock().unwrap().len()
+        self.dispatched.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     async fn stats(&self) -> Result<QueueStats> {

@@ -423,8 +423,9 @@ impl Blueprint {
     }
 
     fn push_col(&mut self, col: ColumnDef) -> &mut ColumnDef {
+        let idx = self.columns.len();
         self.columns.push(col);
-        self.columns.last_mut().expect("just pushed")
+        &mut self.columns[idx]
     }
 }
 

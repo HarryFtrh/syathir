@@ -27,9 +27,11 @@ impl Session {
             let db = Db::connect(&url).await.map_err(|e| {
                 anyhow::anyhow!("Failed to connect to database ({}): {e}", mask_url(&url))
             })?;
-            self.db = Some(db);
+            return Ok(self.db.insert(db));
         }
-        Ok(self.db.as_ref().expect("initialized above"))
+        self.db
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Database session is not initialized"))
     }
 }
 

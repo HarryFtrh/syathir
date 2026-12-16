@@ -146,36 +146,41 @@ async fn test_rate_limiter_keys_authenticated_users_independently_on_same_ip() {
 
     let router = app.into_router();
 
-    // User A makes 3 requests from same IP -> hits 429 on 3rd
+    // Verified User A makes 3 requests from same IP -> hits 429 on 3rd
     for expected in [StatusCode::OK, StatusCode::OK, StatusCode::TOO_MANY_REQUESTS] {
-        let req = Request::builder()
+        let mut req = Request::builder()
             .uri("/ping")
             .method("GET")
-            .header("authorization", "Bearer alice-token")
             .header("x-real-ip", "203.0.113.5")
             .body(Body::empty())
             .unwrap();
+        req.extensions_mut()
+            .insert(syathir_core::VerifiedIdentity("alice".to_string()));
         assert_eq!(router.clone().oneshot(req).await.unwrap().status(), expected);
     }
 
-    // User B on the EXACT same IP gets a fresh bucket via Bearer token
-    let req_b = Request::builder()
+    // Verified User B on the EXACT same IP gets a fresh bucket
+    let mut req_b = Request::builder()
         .uri("/ping")
         .method("GET")
-        .header("authorization", "Bearer bob-token")
         .header("x-real-ip", "203.0.113.5")
         .body(Body::empty())
         .unwrap();
+    req_b
+        .extensions_mut()
+        .insert(syathir_core::VerifiedIdentity("bob".to_string()));
     assert_eq!(router.clone().oneshot(req_b).await.unwrap().status(), StatusCode::OK);
 
-    // User C on the EXACT same IP gets a fresh bucket via session cookie
-    let req_c = Request::builder()
+    // Verified User C on the EXACT same IP gets a fresh bucket
+    let mut req_c = Request::builder()
         .uri("/ping")
         .method("GET")
-        .header("cookie", "_syathir_session=charlie-session")
         .header("x-real-ip", "203.0.113.5")
         .body(Body::empty())
         .unwrap();
+    req_c
+        .extensions_mut()
+        .insert(syathir_core::VerifiedIdentity("charlie".to_string()));
     assert_eq!(router.oneshot(req_c).await.unwrap().status(), StatusCode::OK);
 }
 
@@ -187,12 +192,14 @@ async fn test_rate_limiter_by_identity_ignores_ip_completely() {
 
     let router = app.into_router();
 
-    // Anonymous requests from different IPs all map to `"anonymous"`, never IP
-    for ip in ["10.0.0.1", "10.0.0.2"] {
+    // Unverified/anonymous requests (even with spoofed headers or different IPs)
+    // all map to the anonymous bucket and cannot bypass limits by rotating headers.
+    for (ip, spoof_hdr) in [("10.0.0.1", "fake-1"), ("10.0.0.2", "fake-2")] {
         let req = Request::builder()
             .uri("/ping")
             .method("GET")
             .header("x-real-ip", ip)
+            .header("x-api-key", spoof_hdr)
             .body(Body::empty())
             .unwrap();
         assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
@@ -201,6 +208,7 @@ async fn test_rate_limiter_by_identity_ignores_ip_completely() {
         .uri("/ping")
         .method("GET")
         .header("x-real-ip", "10.0.0.3")
+        .header("authorization", "Bearer spoofed-unverified-token")
         .body(Body::empty())
         .unwrap();
     assert_eq!(
@@ -208,24 +216,27 @@ async fn test_rate_limiter_by_identity_ignores_ip_completely() {
         StatusCode::TOO_MANY_REQUESTS
     );
 
-    // Same authenticated user keeps the same bucket even if their IP changes dynamically
+    // Same server-verified user keeps the same bucket even if their IP changes dynamically
     for ip in ["10.0.0.10", "172.16.0.99"] {
-        let req = Request::builder()
+        let mut req = Request::builder()
             .uri("/ping")
             .method("GET")
-            .header("x-api-key", "k-123")
             .header("x-real-ip", ip)
             .body(Body::empty())
             .unwrap();
+        req.extensions_mut()
+            .insert(syathir_core::VerifiedIdentity("k-123".to_string()));
         assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
     }
-    let req_key_3 = Request::builder()
+    let mut req_key_3 = Request::builder()
         .uri("/ping")
         .method("GET")
-        .header("x-api-key", "k-123")
         .header("x-real-ip", "198.51.100.42")
         .body(Body::empty())
         .unwrap();
+    req_key_3
+        .extensions_mut()
+        .insert(syathir_core::VerifiedIdentity("k-123".to_string()));
     assert_eq!(
         router.oneshot(req_key_3).await.unwrap().status(),
         StatusCode::TOO_MANY_REQUESTS

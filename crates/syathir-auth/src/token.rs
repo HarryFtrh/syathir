@@ -97,7 +97,7 @@ impl MemoryTokenStore {
 #[async_trait]
 impl TokenStore for MemoryTokenStore {
     async fn issue_with_ttl(&self, subject: &str, ttl: Option<Duration>) -> Result<String> {
-        let token = generate_secure_token();
+        let token = try_generate_secure_token()?;
         let hashed = hash_token(&token);
         let effective_ttl = if self.explicit_ttl {
             match (ttl, self.ttl) {
@@ -269,7 +269,7 @@ impl DatabaseTokenStore {
 impl TokenStore for DatabaseTokenStore {
     async fn issue_with_ttl(&self, subject: &str, ttl: Option<Duration>) -> Result<String> {
         use syathir_orm::{ConnectionTrait, Statement};
-        let token = generate_secure_token();
+        let token = try_generate_secure_token()?;
         let hashed = hash_token(&token);
         let now_ms = chrono::Utc::now().timestamp_millis();
         let effective_ttl = ttl.or(self.ttl);
@@ -443,7 +443,7 @@ impl RedisTokenStore {
 impl TokenStore for RedisTokenStore {
     async fn issue_with_ttl(&self, subject: &str, ttl: Option<Duration>) -> Result<String> {
         use redis::AsyncCommands;
-        let token = generate_secure_token();
+        let token = try_generate_secure_token()?;
         let hashed = hash_token(&token);
         let ttl_secs = ttl.unwrap_or(self.ttl).as_secs().max(1);
         let mut conn = self.conn().await?;
@@ -653,7 +653,7 @@ impl RefreshTokenStore {
         let access_token = access_store
             .issue_with_ttl(subject, Some(self.access_ttl))
             .await?;
-        let refresh_token = generate_secure_token();
+        let refresh_token = try_generate_secure_token()?;
         let hash = hash_token(&refresh_token);
         let mut map = self.records.write().await;
         if map.len() >= MAX_TOKEN_CACHE_SIZE {

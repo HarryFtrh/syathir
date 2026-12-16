@@ -453,7 +453,9 @@ impl Queue for MemoryQueue {
     async fn retry_failed(&self, job_id: &str) -> Result<bool> {
         let mut dlq = self.dlq.lock().await;
         if let Some(idx) = dlq.iter().position(|f| f.failed_job.metadata.job_id == job_id) {
-            let item = dlq.remove(idx).expect("index verified");
+            let Some(item) = dlq.remove(idx) else {
+                return Ok(false);
+            };
             drop(dlq);
 
             let mut metadata = item.failed_job.metadata;

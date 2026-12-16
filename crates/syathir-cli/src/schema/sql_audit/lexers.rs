@@ -180,7 +180,9 @@ pub(super) fn strip_rust_comments_keep_lines(src: &str) -> String {
             i = (i + 2).min(bytes.len());
             continue;
         }
-        let ch = src[i..].chars().next().unwrap();
+        let Some(ch) = src.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -198,7 +200,9 @@ pub(super) fn strip_cfg_test_blocks(src: &str) -> String {
 
     while i < bytes.len() {
         if in_line_comment {
-            let ch = src[i..].chars().next().unwrap();
+            let Some(ch) = src.get(i..).and_then(|s| s.chars().next()) else {
+                break;
+            };
             out.push(ch);
             if ch == '\n' {
                 in_line_comment = false;
@@ -219,16 +223,22 @@ pub(super) fn strip_cfg_test_blocks(src: &str) -> String {
                 i += 2;
                 continue;
             }
-            let ch = src[i..].chars().next().unwrap();
+            let Some(ch) = src.get(i..).and_then(|s| s.chars().next()) else {
+                break;
+            };
             out.push(ch);
             i += ch.len_utf8();
             continue;
         }
         if in_str {
-            let ch = src[i..].chars().next().unwrap();
+            let Some(ch) = src.get(i..).and_then(|s| s.chars().next()) else {
+                break;
+            };
             out.push(ch);
             if ch == '\\' && i + 1 < bytes.len() {
-                let next_ch = src[i + 1..].chars().next().unwrap();
+                let Some(next_ch) = src.get(i + 1..).and_then(|s| s.chars().next()) else {
+                    break;
+                };
                 out.push(next_ch);
                 i += 1 + next_ch.len_utf8();
                 continue;
@@ -266,7 +276,9 @@ pub(super) fn strip_cfg_test_blocks(src: &str) -> String {
             let mut s_bcmt = 0usize;
             while j < bytes.len() {
                 if s_lcmt {
-                    let ch = src[j..].chars().next().unwrap();
+                    let Some(ch) = src.get(j..).and_then(|s| s.chars().next()) else {
+                        break;
+                    };
                     if ch == '\n' {
                         out.push('\n');
                         s_lcmt = false;
@@ -285,7 +297,9 @@ pub(super) fn strip_cfg_test_blocks(src: &str) -> String {
                         j += 2;
                         continue;
                     }
-                    let ch = src[j..].chars().next().unwrap();
+                    let Some(ch) = src.get(j..).and_then(|s| s.chars().next()) else {
+                        break;
+                    };
                     if ch == '\n' {
                         out.push('\n');
                     }
@@ -293,9 +307,13 @@ pub(super) fn strip_cfg_test_blocks(src: &str) -> String {
                     continue;
                 }
                 if s_str {
-                    let ch = src[j..].chars().next().unwrap();
+                    let Some(ch) = src.get(j..).and_then(|s| s.chars().next()) else {
+                        break;
+                    };
                     if ch == '\\' && j + 1 < bytes.len() {
-                        let nch = src[j + 1..].chars().next().unwrap();
+                        let Some(nch) = src.get(j + 1..).and_then(|s| s.chars().next()) else {
+                            break;
+                        };
                         if nch == '\n' {
                             out.push('\n');
                         }
@@ -340,12 +358,17 @@ pub(super) fn strip_cfg_test_blocks(src: &str) -> String {
                 } else if bytes[j] == b'\n' {
                     out.push('\n');
                 }
-                j += 1;
+                j += src
+                    .get(j..)
+                    .and_then(|s| s.chars().next())
+                    .map_or(1, char::len_utf8);
             }
             i = j;
             continue;
         }
-        let ch = src[i..].chars().next().unwrap();
+        let Some(ch) = src.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -433,7 +456,9 @@ pub(super) fn strip_sql_comments(sql: &str) -> String {
             i = (i + 2).min(bytes.len());
             continue;
         }
-        let ch = sql[i..].chars().next().unwrap();
+        let Some(ch) = sql.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }

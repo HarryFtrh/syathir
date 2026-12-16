@@ -449,8 +449,12 @@ pub async fn broadcasting_auth_handler(
             .into_response();
         }
     };
-    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(ring.primary_bytes())
-        .expect("HMAC accepts any key length");
+    let Ok(mut mac) = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(ring.primary_bytes()) else {
+        return crate::problem::ProblemDetails::internal_server_error(
+            "Broadcast signing key is invalid",
+        )
+        .into_response();
+    };
     // Never HMAC-sign untrusted client-supplied `channel_data`: construct canonical presence data
     // from server-verified identity (`VerifiedIdentity`) only.
     let channel_data = if payload.channel_name.starts_with("presence-") {
