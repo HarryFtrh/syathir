@@ -371,9 +371,14 @@ pub trait Record: Sized + Send + Sync {
     ) -> Result<u64> {
         let mut pairs: Vec<(&str, Value)> = fields.to_vec();
         enforce_write_scopes_dyn(exec, Self::SCOPE_COLS, Self::TABLE, &mut pairs)?;
-        QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
-            .upsert(&pairs, conflict_cols, update_cols)
-            .await
+        let qb = bind_scopes_to_qb(
+            exec,
+            QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE),
+            Self::SCOPE_COLS,
+            Self::TABLE,
+            false,
+        );
+        qb.upsert(&pairs, conflict_cols, update_cols).await
     }
 
     async fn first_or_create<E: DbExec>(
@@ -461,20 +466,24 @@ pub trait Record: Sized + Send + Sync {
         if records.is_empty() {
             return Ok(0);
         }
-        let first_fields = records[0].insert_fields();
-        let cols: Vec<&str> = first_fields.iter().map(|(c, _)| *c).collect();
-        let mut rows = Vec::with_capacity(records.len());
-        let mut first_owned = first_fields;
+        let mut first_owned = records[0].insert_fields();
         enforce_write_scopes_with_resolved(&scope_pairs, Self::TABLE, &mut first_owned)?;
+        let cols: Vec<&str> = first_owned.iter().map(|(c, _)| *c).collect();
+        let mut rows = Vec::with_capacity(records.len());
         rows.push(first_owned.into_iter().map(|(_, v)| v).collect());
         for rec in &records[1..] {
             let mut rec_fields = rec.insert_fields();
             enforce_write_scopes_with_resolved(&scope_pairs, Self::TABLE, &mut rec_fields)?;
             rows.push(rec_fields.into_iter().map(|(_, v)| v).collect());
         }
-        QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
-            .insert_many(&cols, &rows)
-            .await
+        let qb = bind_scopes_to_qb(
+            exec,
+            QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE),
+            Self::SCOPE_COLS,
+            Self::TABLE,
+            false,
+        );
+        qb.insert_many(&cols, &rows).await
     }
 
     async fn update<E: DbExec>(&self, exec: &E) -> Result<u64> {
@@ -795,7 +804,9 @@ fn bind_scopes_to_qb<'a, E: DbExec>(
                 } else {
                     col.to_string()
                 };
-                qb = qb.with_global_scope(crate::query_builder::GlobalScope::eq(target_col, val));
+                qb = qb.with_global_scope(crate::query_builder::GlobalScope::eq_locked(
+                    target_col, val,
+                ));
             }
             qb
         }

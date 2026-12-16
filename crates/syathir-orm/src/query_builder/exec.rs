@@ -424,7 +424,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn insert_many(self, columns: &[&str], rows: &[Vec<Value>]) -> Result<u64> {
-        self.check_scope_error()?;
+        self.enforce_locked_insert_rows(columns, rows)?;
         if rows.is_empty() {
             return Ok(0);
         }
@@ -476,7 +476,7 @@ impl<'a> QueryBuilder<'a> {
         columns: &[&str],
         rows: &[Vec<Value>],
     ) -> Result<Vec<QueryResult>> {
-        self.check_scope_error()?;
+        self.enforce_locked_insert_rows(columns, rows)?;
         if rows.is_empty() {
             return Ok(Vec::new());
         }
@@ -533,7 +533,7 @@ impl<'a> QueryBuilder<'a> {
         conflict_cols: &[&str],
         update_cols: &[&str],
     ) -> Result<u64> {
-        self.check_scope_error()?;
+        self.enforce_locked_insert_rows(columns, rows)?;
         if rows.is_empty() {
             return Ok(0);
         }
@@ -591,8 +591,20 @@ impl<'a> QueryBuilder<'a> {
                         let uc = validate_ident(u)?;
                         sets.push(format!("{uc} = EXCLUDED.{uc}"));
                     }
+                    let mut conflict_where_parts = Vec::new();
+                    for (scol, sval) in self.locked_eq_scopes() {
+                        let sc = validate_ident(scol)?;
+                        conflict_where_parts.push(format!("{table}.{sc} = {}", Self::ph(backend, idx)));
+                        vals.push(sval.clone());
+                        idx += 1;
+                    }
+                    let conflict_where = if conflict_where_parts.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" WHERE {}", conflict_where_parts.join(" AND "))
+                    };
                     format!(
-                        "INSERT INTO {table} ({}) VALUES {} ON CONFLICT ({}) DO UPDATE SET {}",
+                        "INSERT INTO {table} ({}) VALUES {} ON CONFLICT ({}) DO UPDATE SET {}{conflict_where}",
                         cols.join(", "),
                         groups.join(", "),
                         ccols.join(", "),
@@ -639,6 +651,14 @@ impl<'a> QueryBuilder<'a> {
         rows: &[(Value, Vec<Value>)],
     ) -> Result<u64> {
         self.check_scope_error()?;
+        for (scope_col, _) in self.locked_eq_scopes() {
+            if update_cols
+                .iter()
+                .any(|c| c.rsplit('.').next().unwrap_or(c) == scope_col)
+            {
+                return Err(SyathirError::Forbidden);
+            }
+        }
         if rows.is_empty() {
             return Ok(0);
         }
@@ -717,7 +737,7 @@ impl<'a> QueryBuilder<'a> {
         conflict_cols: &[&str],
         update_cols: &[&str],
     ) -> Result<u64> {
-        self.check_scope_error()?;
+        self.enforce_locked_insert_fields(fields)?;
         if fields.is_empty() {
             return Err(SyathirError::Validation("Upsert requires at least 1 field".into()));
         }
@@ -756,8 +776,21 @@ impl<'a> QueryBuilder<'a> {
                         let uc = validate_ident(u)?;
                         sets.push(format!("{uc} = EXCLUDED.{uc}"));
                     }
+                    let mut next_idx = fields.len() + 1;
+                    let mut conflict_where_parts = Vec::new();
+                    for (scol, sval) in self.locked_eq_scopes() {
+                        let sc = validate_ident(scol)?;
+                        conflict_where_parts.push(format!("{table}.{sc} = {}", Self::ph(backend, next_idx)));
+                        vals.push(sval.clone());
+                        next_idx += 1;
+                    }
+                    let conflict_where = if conflict_where_parts.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" WHERE {}", conflict_where_parts.join(" AND "))
+                    };
                     format!(
-                        "INSERT INTO {table} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {}",
+                        "INSERT INTO {table} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {}{conflict_where}",
                         cols.join(", "),
                         phs.join(", "),
                         ccols.join(", "),
@@ -796,7 +829,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn insert(self, fields: &[(&str, Value)]) -> Result<u64> {
-        self.check_scope_error()?;
+        self.enforce_locked_insert_fields(fields)?;
         if fields.is_empty() {
             return Err(SyathirError::Validation("Insert requires at least 1 field".into()));
         }
@@ -827,7 +860,7 @@ impl<'a> QueryBuilder<'a> {
         fields: &[(&str, Value)],
         pk_col: &str,
     ) -> Result<i64> {
-        self.check_scope_error()?;
+        self.enforce_locked_insert_fields(fields)?;
         if fields.is_empty() {
             return Err(SyathirError::Validation("Insert requires at least 1 field".into()));
         }
@@ -882,7 +915,7 @@ impl<'a> QueryBuilder<'a> {
         fields: &[(&str, Value)],
         pk_col: &str,
     ) -> Result<QueryResult> {
-        self.check_scope_error()?;
+        self.enforce_locked_insert_fields(fields)?;
         if fields.is_empty() {
             return Err(SyathirError::Validation(
                 "Insert requires at least 1 field".into(),
@@ -963,7 +996,7 @@ impl<'a> QueryBuilder<'a> {
         conflict_cols: &[&str],
         update_cols: &[&str],
     ) -> Result<Option<QueryResult>> {
-        self.check_scope_error()?;
+        self.enforce_locked_insert_fields(fields)?;
         if fields.is_empty() {
             return Err(SyathirError::Validation(
                 "Upsert requires at least 1 field".into(),
@@ -1073,8 +1106,21 @@ impl<'a> QueryBuilder<'a> {
                 let uc = validate_ident(u)?;
                 sets.push(format!("{uc} = EXCLUDED.{uc}"));
             }
+            let mut next_idx = fields.len() + 1;
+            let mut conflict_where_parts = Vec::new();
+            for (scol, sval) in self.locked_eq_scopes() {
+                let sc = validate_ident(scol)?;
+                conflict_where_parts.push(format!("{table}.{sc} = {}", Self::ph(backend, next_idx)));
+                vals.push(sval.clone());
+                next_idx += 1;
+            }
+            let conflict_where = if conflict_where_parts.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", conflict_where_parts.join(" AND "))
+            };
             format!(
-                "INSERT INTO {table} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {} RETURNING *",
+                "INSERT INTO {table} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {}{conflict_where} RETURNING *",
                 cols.join(", "),
                 phs.join(", "),
                 ccols.join(", "),
@@ -1087,6 +1133,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn update(self, fields: &[(&str, Value)]) -> Result<u64> {
+        self.enforce_locked_update_fields(fields)?;
         if fields.is_empty() {
             return Err(SyathirError::Validation("Update requires at least 1 field".into()));
         }
@@ -1120,7 +1167,7 @@ impl<'a> QueryBuilder<'a> {
         expected_version: i64,
         fields: &[(&str, Value)],
     ) -> Result<u64> {
-        self.check_scope_error()?;
+        self.enforce_locked_update_fields(fields)?;
         if fields.is_empty() {
             return Err(SyathirError::Validation(
                 "update_versioned requires at least 1 field".into(),
@@ -1162,6 +1209,7 @@ impl<'a> QueryBuilder<'a> {
         self,
         fields: &[(&str, Value)],
     ) -> Result<Vec<QueryResult>> {
+        self.enforce_locked_update_fields(fields)?;
         if fields.is_empty() {
             return Err(SyathirError::Validation(
                 "Update requires at least 1 field".into(),

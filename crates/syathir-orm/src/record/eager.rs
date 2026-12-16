@@ -53,6 +53,7 @@ pub struct EagerSchema {
     relations: HashMap<(String, String), RelationSpec>,
     soft_deletes: HashMap<String, String>,
     table_scopes: HashMap<String, Vec<(String, Value)>>,
+    dynamic_scopes: HashMap<String, Vec<(String, String)>>,
 }
 
 impl EagerSchema {
@@ -241,11 +242,32 @@ impl EagerSchema {
         self
     }
 
+    /// Requires and applies an active `ScopedDb`/`ScopedTx` scope (`scope_name` -> `col`)
+    /// whenever `table` is eager-loaded (fail-closed `Forbidden` if the scope is missing on `exec`).
+    pub fn with_dynamic_scope(
+        mut self,
+        table: impl Into<String>,
+        scope_name: impl Into<String>,
+        col: impl Into<String>,
+    ) -> Self {
+        self.dynamic_scopes
+            .entry(table.into())
+            .or_default()
+            .push((scope_name.into(), col.into()));
+        self
+    }
+
+    /// Shorthand for `with_dynamic_scope(table, "tenant", "tenant_id")`.
+    pub fn with_tenant_scope(self, table: impl Into<String>) -> Self {
+        self.with_dynamic_scope(table, "tenant", "tenant_id")
+    }
+
     fn apply_table_constraints<'a>(
         &self,
         table: &str,
         mut qb: QueryBuilder<'a>,
         table_prefix: Option<&str>,
+        active_scopes: &[(String, String)],
     ) -> Result<QueryBuilder<'a>> {
         if let Some(del_col) = self.soft_deletes.get(table) {
             let valid_col = validate_sql_ident(del_col)?;
@@ -263,6 +285,27 @@ impl EagerSchema {
                     None => valid_col.to_string(),
                 };
                 qb = qb.where_eq(&expr, val.clone());
+            }
+        }
+        if let Some(dscopes) = self.dynamic_scopes.get(table) {
+            for (scope_name, col) in dscopes {
+                let Some((_, raw_val)) = active_scopes.iter().find(|(k, _)| k == scope_name) else {
+                    return Err(SyathirError::Forbidden);
+                };
+                if raw_val.trim().is_empty() {
+                    return Err(SyathirError::Forbidden);
+                }
+                let valid_col = validate_sql_ident(col)?;
+                let expr = match table_prefix {
+                    Some(p) => format!("{p}.{valid_col}"),
+                    None => valid_col.to_string(),
+                };
+                let val = if let Ok(n) = raw_val.trim().parse::<i64>() {
+                    Value::BigInt(Some(n))
+                } else {
+                    Value::String(Some(Box::new(raw_val.clone())))
+                };
+                qb = qb.where_eq(&expr, val);
             }
         }
         Ok(qb)
@@ -418,7 +461,7 @@ fn resolve_level<'a, E: DbExec>(
                         let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
                             .where_in(fk, ids);
                         schema
-                            .apply_table_constraints(tt, qb, None)?
+                            .apply_table_constraints(tt, qb, None, exec.active_scopes())?
                             .rows()
                             .await?
                     };
@@ -466,7 +509,7 @@ fn resolve_level<'a, E: DbExec>(
                         let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
                             .where_in(fk, ids);
                         schema
-                            .apply_table_constraints(tt, qb, None)?
+                            .apply_table_constraints(tt, qb, None, exec.active_scopes())?
                             .rows()
                             .await?
                     };
@@ -514,7 +557,7 @@ fn resolve_level<'a, E: DbExec>(
                         let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
                             .where_in(tp, ids);
                         schema
-                            .apply_table_constraints(tt, qb, None)?
+                            .apply_table_constraints(tt, qb, None, exec.active_scopes())?
                             .rows()
                             .await?
                     };
@@ -575,7 +618,7 @@ fn resolve_level<'a, E: DbExec>(
                             .join(pt, &target_pk_expr, &pivot_target_expr)
                             .where_in(&pivot_self_expr, ids);
                         schema
-                            .apply_table_constraints(tt, qb, Some(tt))?
+                            .apply_table_constraints(tt, qb, Some(tt), exec.active_scopes())?
                             .rows()
                             .await?
                     };
@@ -627,7 +670,7 @@ fn resolve_level<'a, E: DbExec>(
                             .where_eq(&type_col, parent_type.clone())
                             .where_in(&id_col, ids);
                         schema
-                            .apply_table_constraints(tt, qb, None)?
+                            .apply_table_constraints(tt, qb, None, exec.active_scopes())?
                             .rows()
                             .await?
                     };

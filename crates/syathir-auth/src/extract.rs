@@ -174,35 +174,29 @@ impl<P: PermissionSpec> RequirePermission<P> {
 async fn hydrate_user_from_rbac_store(
     extensions: &axum::http::Extensions,
     user: &User,
-) -> Option<User> {
+) -> std::result::Result<Option<User>, ()> {
     #[cfg(feature = "database")]
     if let Some(store) = extensions.get::<crate::rbac::DatabaseRbacStore>() {
         let scopes: Vec<(&str, &str)> = extensions
             .get::<syathir_core::scope::IsolationScopes>()
             .map(|iso| iso.as_slice())
             .unwrap_or_default();
-        if let Ok(eff) = store.effective_for_scopes(user.id, &scopes).await {
-            let mut hydrated = user.clone();
-            if hydrated.role.trim().is_empty() {
-                if let Some(first_role) = eff.roles.first() {
-                    hydrated.role = first_role.clone();
-                }
+        return match store.effective_for_scopes(user.id, &scopes).await {
+            Ok(eff) => {
+                let mut hydrated = user.clone();
+                hydrated.role = eff.roles.first().cloned().unwrap_or_default();
+                hydrated.roles = eff.roles;
+                hydrated.permissions = eff.permissions;
+                Ok(Some(hydrated))
             }
-            for r in eff.roles {
-                if !hydrated.roles.contains(&r) {
-                    hydrated.roles.push(r);
-                }
+            Err(err) => {
+                tracing::error!(error = %err, user_id = user.id, "DatabaseRbacStore hydration failed — failing closed");
+                Err(())
             }
-            for p in eff.permissions {
-                if !hydrated.permissions.contains(&p) {
-                    hydrated.permissions.push(p);
-                }
-            }
-            return Some(hydrated);
-        }
+        };
     }
     let _ = (extensions, user);
-    None
+    Ok(None)
 }
 
 async fn check_permission_with_extensions(
@@ -290,9 +284,11 @@ where
         let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() else {
             return Err(unauthorized_response());
         };
-        let effective_user = hydrate_user_from_rbac_store(&parts.extensions, user)
-            .await
-            .unwrap_or_else(|| user.clone());
+        let effective_user = match hydrate_user_from_rbac_store(&parts.extensions, user).await {
+            Ok(Some(u)) => u,
+            Ok(None) => user.clone(),
+            Err(()) => return Err(forbidden_response()),
+        };
         if !effective_user.is_active || !P::check(&effective_user) {
             return Err(forbidden_response());
         }

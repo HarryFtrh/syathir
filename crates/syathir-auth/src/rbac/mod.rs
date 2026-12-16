@@ -256,8 +256,21 @@ impl RbacPolicy {
             return Err("Privilege escalation blocked: cannot modify permissions of your own role");
         }
         for req in requested_permissions {
-            if !self.allows(actor_role, actor_permissions, req.as_ref()) {
+            let req_str = req.as_ref().trim();
+            if !self.allows(actor_role, actor_permissions, req_str) {
                 return Err("Privilege escalation blocked: cannot grant a permission you do not hold");
+            }
+            // Prevent stripping an explicit `!deny` restriction via a broader wildcard grant
+            // (e.g. actor has `["orders:*", "!orders:delete"]` and tries to grant `"orders:*"`).
+            if !req_str.starts_with('!') {
+                for ap in actor_permissions {
+                    if let Some(denied) = ap.as_ref().trim().strip_prefix('!') {
+                        let d = denied.trim();
+                        if !d.is_empty() && (permission_matches(req_str, d) || permission_matches(d, req_str)) {
+                            return Err("Privilege escalation blocked: cannot grant a wildcard covering a denied permission");
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -281,11 +294,31 @@ impl RbacPolicy {
         cfg: &CaslMappingConfig,
     ) -> Vec<CaslRule> {
         if self.is_super_role(role_code) {
-            return vec![CaslRule {
+            let mut rules = vec![CaslRule {
                 action: cfg.super_action.clone(),
                 subject: cfg.super_subject.clone(),
                 inverted: false,
             }];
+            for perm in granted_permissions {
+                let raw = perm.as_ref().trim();
+                if let Some(rest) = raw.strip_prefix('!') {
+                    let p = rest.trim();
+                    if p == "*" {
+                        rules.push(CaslRule {
+                            action: cfg.super_action.clone(),
+                            subject: cfg.super_subject.clone(),
+                            inverted: true,
+                        });
+                    } else if let Some((subj, act)) = p.split_once(':') {
+                        rules.push(CaslRule {
+                            action: if act == "*" { cfg.super_action.clone() } else { act.to_string() },
+                            subject: if subj == "*" { cfg.super_subject.clone() } else { subj.to_string() },
+                            inverted: true,
+                        });
+                    }
+                }
+            }
+            return rules;
         }
         let mut rules = Vec::new();
         for perm in granted_permissions {
@@ -420,10 +453,10 @@ impl RbacRegistry {
         role_code: &str,
         granted_permissions: &[S],
     ) -> bool {
-        if policy.is_super_role(role_code) {
-            return true;
-        }
         let Some(rule) = self.rules.iter().find(|r| path.starts_with(&r.path_prefix)) else {
+            if policy.is_super_role(role_code) {
+                return !granted_permissions.iter().any(|p| p.as_ref().trim() == "!*");
+            }
             return false;
         };
         let required = if is_read { &rule.read_any } else { &rule.write_any };

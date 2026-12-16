@@ -63,6 +63,21 @@ pub async fn login(
                 };
                 if let Some(mut state) = loaded {
                     if state.enabled {
+                        let totp_email_key = format!("totp:email:{}", creds.email.trim().to_ascii_lowercase());
+                        if let Err(retry_after) = auth.throttler().check(&totp_email_key).await {
+                            let _ = auth.logout(&token).await;
+                            return (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+                                Json(json!({
+                                    "success": false,
+                                    "code": ERR_CODE_TOO_MANY_REQUESTS,
+                                    "error": "Too many failed 2FA attempts. Please try again later.",
+                                    "retry_after": retry_after
+                                })),
+                            )
+                                .into_response();
+                        }
                         let supplied = body.totp_code.as_deref().map(str::trim).unwrap_or("");
                         if supplied.is_empty() {
                             let _ = auth.logout(&token).await;
@@ -90,6 +105,7 @@ pub async fn login(
                         };
                         if !totp_ok && !recovery_ok {
                             let _ = auth.logout(&token).await;
+                            auth.throttler().record_failure(&totp_email_key).await;
                             if has_known_ip {
                                 auth.throttler().record_failure(&ip_key).await;
                             }
@@ -104,8 +120,21 @@ pub async fn login(
                                 .into_response();
                         }
                         if recovery_ok {
-                            let _ = store.save(user.id, state).await;
+                            if let Err(e) = store.save(user.id, state).await {
+                                let _ = auth.logout(&token).await;
+                                tracing::error!(user_id = user.id, error = %e, "Failed to persist consumed recovery code");
+                                return (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    Json(json!({
+                                        "success": false,
+                                        "code": ERR_CODE_INTERNAL_ERROR,
+                                        "error": "Failed to persist recovery code consumption"
+                                    })),
+                                )
+                                    .into_response();
+                            }
                         }
+                        auth.throttler().clear(&totp_email_key).await;
                     }
                 }
             }
@@ -127,9 +156,8 @@ pub async fn login(
 
             let mut payload = json!({ "token": token, "user": user });
             if let Some(Extension(rstore)) = refresh_store {
-                if let Ok(pair) = rstore.issue_pair(auth.tokens(), &user.id.to_string()).await {
-                    payload["refresh_token"] = json!(pair.refresh_token);
-                }
+                let refresh_token = rstore.issue_refresh_only(&user.id.to_string()).await;
+                payload["refresh_token"] = json!(refresh_token);
             }
 
             let mut res = (StatusCode::OK, Json(payload)).into_response();
@@ -407,7 +435,14 @@ pub async fn logout(Extension(auth): Extension<Auth>, req: axum::extract::Reques
     res
 }
 
-pub async fn logout_all(AuthUser(user): AuthUser, Extension(auth): Extension<Auth>) -> Response {
+pub async fn logout_all(
+    AuthUser(user): AuthUser,
+    Extension(auth): Extension<Auth>,
+    refresh_store: Option<Extension<crate::token::RefreshTokenStore>>,
+) -> Response {
+    if let Some(Extension(rstore)) = refresh_store {
+        rstore.revoke_all_for_subject(&user.id.to_string()).await;
+    }
     let revoked = match auth.logout_all(&user).await {
         Ok(r) => r,
         Err(e) => {
@@ -531,6 +566,7 @@ pub async fn forgot_password(
 
 pub async fn reset_password(
     Extension(auth): Extension<Auth>,
+    refresh_store: Option<Extension<crate::token::RefreshTokenStore>>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     app_state: Option<Extension<Arc<AppState>>>,
     headers: HeaderMap,
@@ -693,6 +729,9 @@ pub async fn reset_password(
             .into_response();
     }
 
+    if let Some(Extension(rstore)) = refresh_store {
+        rstore.revoke_all_for_subject(&user_record.user.id.to_string()).await;
+    }
     if let Err(e) = auth.logout_all(&user_record.user).await {
         tracing::warn!(error = %e, user = %user_record.user.id, "Failed to revoke sessions after password reset");
     }
@@ -732,6 +771,37 @@ pub async fn refresh_token(
         )
             .into_response();
     };
+    if let Some(subj) = store.subject_of(&body.refresh_token).await {
+        if let Ok(uid) = subj.parse::<i64>() {
+            match auth.users().find_by_id(uid).await {
+                Ok(Some(u)) if u.is_active => {}
+                Ok(Some(_)) => {
+                    store.revoke_all_for_subject(&subj).await;
+                    let _ = auth.tokens().revoke_all_for_subject(&subj).await;
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "success": false, "code": ERR_CODE_ACCOUNT_SUSPENDED, "error": "Account is inactive or suspended" })),
+                    )
+                        .into_response();
+                }
+                Ok(None) => {
+                    store.revoke_all_for_subject(&subj).await;
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "success": false, "error": "Invalid or reused refresh token" })),
+                    )
+                        .into_response();
+                }
+                Err(_) => {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({ "success": false, "error": "User store temporarily unavailable" })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
     match store.rotate(auth.tokens(), &body.refresh_token).await {
         Ok(pair) => {
             let is_prod = syathir_core::is_production();
@@ -894,8 +964,18 @@ pub struct ChangePasswordRequest {
 pub async fn change_password(
     AuthUser(user): AuthUser,
     Extension(auth): Extension<Auth>,
+    refresh_store: Option<Extension<crate::token::RefreshTokenStore>>,
     Json(body): Json<ChangePasswordRequest>,
 ) -> Response {
+    let pw_key = format!("change_pw:user:{}", user.id);
+    if let Err(retry_after) = auth.throttler().check(&pw_key).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+            Json(json!({ "code": ERR_CODE_TOO_MANY_REQUESTS, "error": "Too many password change attempts", "retry_after": retry_after })),
+        )
+            .into_response();
+    }
     let min_len = auth.config().min_password_length.max(8);
     let max_len = crate::hasher::max_password_len();
     if body.new_password.len() < min_len {
@@ -934,12 +1014,14 @@ pub async fn change_password(
         .await
         .unwrap_or(false);
     if !ok {
+        auth.throttler().record_failure(&pw_key).await;
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "code": ERR_CODE_INVALID_CREDENTIALS, "error": "Current password is incorrect" })),
         )
             .into_response();
     }
+    auth.throttler().clear(&pw_key).await;
     let hashed = match crate::hasher::hash_password_async(body.new_password).await {
         Ok(h) => h,
         Err(_) => {
@@ -952,6 +1034,9 @@ pub async fn change_password(
     };
     match auth.users().update_password(&user.email, &hashed).await {
         Ok(true) => {
+            if let Some(Extension(rstore)) = refresh_store {
+                rstore.revoke_all_for_subject(&user.id.to_string()).await;
+            }
             let _ = auth.logout_all(&user).await;
             (StatusCode::OK, Json(json!({ "updated": true }))).into_response()
         }

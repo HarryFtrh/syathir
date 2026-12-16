@@ -413,6 +413,7 @@ pub struct BroadcastAuthResponse {
 pub async fn broadcasting_auth_handler(
     State(hub): State<Arc<BroadcastHub>>,
     auth_cfg: Option<axum::Extension<syathir_core::config::AuthConfig>>,
+    verified_id: Option<axum::Extension<syathir_core::VerifiedIdentity>>,
     headers: HeaderMap,
     axum::Json(payload): axum::Json<BroadcastAuthRequest>,
 ) -> Response {
@@ -450,9 +451,17 @@ pub async fn broadcasting_auth_handler(
     };
     let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(ring.primary_bytes())
         .expect("HMAC accepts any key length");
-    let channel_data = payload
-        .channel_data
-        .filter(|d| !d.trim().is_empty() && payload.channel_name.starts_with("presence-"));
+    // Never HMAC-sign untrusted client-supplied `channel_data`: construct canonical presence data
+    // from server-verified identity (`VerifiedIdentity`) only.
+    let channel_data = if payload.channel_name.starts_with("presence-") {
+        verified_id
+            .as_ref()
+            .map(|axum::Extension(id)| id.0.as_str())
+            .filter(|id| !id.trim().is_empty())
+            .map(|id| serde_json::json!({ "user_id": id }).to_string())
+    } else {
+        None
+    };
     let signing_string = match channel_data.as_deref() {
         Some(data) => format!("{socket}:{}:{data}", payload.channel_name),
         None => format!("{socket}:{}", payload.channel_name),
@@ -549,6 +558,7 @@ mod tests {
         let resp = broadcasting_auth_handler(
             State(hub),
             Some(axum::Extension(cfg)),
+            None,
             headers,
             axum::Json(BroadcastAuthRequest {
                 channel_name: "private-room.1".to_string(),

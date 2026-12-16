@@ -16,11 +16,20 @@ pub async fn totp_setup(
         )
             .into_response();
     };
-    if let Ok(Some(existing)) = store.load(user.id).await {
-        if existing.enabled {
+    match store.load(user.id).await {
+        Ok(Some(existing)) if existing.enabled => {
             return (
                 StatusCode::CONFLICT,
                 Json(json!({ "error": "2FA is already enabled; disable it before reconfiguring" })),
+            )
+                .into_response();
+        }
+        Ok(_) => {}
+        Err(e) => {
+            tracing::error!(user_id = user.id, error = %e, "TotpStore load failed during totp_setup; failing closed");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "Two-factor store temporarily unavailable" })),
             )
                 .into_response();
         }
@@ -268,14 +277,19 @@ pub struct OAuthCallbackRequest {
     pub state: String,
     pub expected_state: Option<String>,
     pub code_verifier: Option<String>,
+    #[serde(default)]
+    pub totp_code: Option<String>,
 }
 
 pub async fn oauth_callback(
     oauth: Option<Extension<crate::OAuth>>,
     state_store: Option<Extension<crate::OAuthStateStore>>,
     auth_ext: Option<Extension<Auth>>,
+    totp_store: Option<Extension<Arc<dyn crate::totp::TotpStore>>>,
     Json(body): Json<OAuthCallbackRequest>,
 ) -> Response {
+    #[cfg(not(feature = "oauth"))]
+    let _ = &totp_store;
     let resolved_verifier = if let Some(Extension(store)) = state_store {
         let Some(verifier) = store.consume(&body.state).await else {
             return (
@@ -308,39 +322,129 @@ pub async fn oauth_callback(
         };
         match res {
             Ok(social_user) => {
-                if let (Some(Extension(auth)), Some(email)) = (auth_ext, social_user.email.as_deref()) {
-                    if let Ok(Some(rec)) = auth.users().find_by_email(email).await {
-                        if !rec.user.is_active {
+                if let Some(Extension(auth)) = auth_ext {
+                    let Some(email) = social_user.email.as_deref() else {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({ "error": "OAuth provider did not return an email address" })),
+                        )
+                            .into_response();
+                    };
+                    match auth.users().find_by_email(email).await {
+                        Ok(Some(rec)) => {
+                            if !rec.user.is_active {
+                                return (
+                                    StatusCode::FORBIDDEN,
+                                    Json(json!({ "error": "Account is inactive or suspended" })),
+                                )
+                                    .into_response();
+                            }
+                            if let Some(Extension(store)) = totp_store {
+                                match store.load(rec.user.id).await {
+                                    Ok(Some(mut state)) if state.enabled => {
+                                        let supplied = body.totp_code.as_deref().map(str::trim).unwrap_or("");
+                                        if supplied.is_empty() {
+                                            return (
+                                                StatusCode::FORBIDDEN,
+                                                Json(json!({
+                                                    "success": false,
+                                                    "code": "TOTP_REQUIRED",
+                                                    "error": "Two-factor authentication code is required"
+                                                })),
+                                            )
+                                                .into_response();
+                                        }
+                                        let totp_ok = crate::totp::Totp::new(&state.secret_base32)
+                                            .ok()
+                                            .map(|t| t.verify(supplied))
+                                            .unwrap_or(false);
+                                        let recovery_ok = if totp_ok {
+                                            false
+                                        } else {
+                                            crate::totp::RecoveryCodeSet::verify_and_consume(
+                                                &mut state.recovery_codes,
+                                                supplied,
+                                            )
+                                        };
+                                        if !totp_ok && !recovery_ok {
+                                            return (
+                                                StatusCode::UNAUTHORIZED,
+                                                Json(json!({
+                                                    "success": false,
+                                                    "code": "INVALID_TOTP",
+                                                    "error": "Invalid two-factor authentication code"
+                                                })),
+                                            )
+                                                .into_response();
+                                        }
+                                        if recovery_ok && store.save(rec.user.id, state).await.is_err() {
+                                            return (
+                                                StatusCode::INTERNAL_SERVER_ERROR,
+                                                Json(json!({ "error": "Failed to persist recovery code consumption" })),
+                                            )
+                                                .into_response();
+                                        }
+                                    }
+                                    Ok(_) => {}
+                                    Err(_) => {
+                                        return (
+                                            StatusCode::SERVICE_UNAVAILABLE,
+                                            Json(json!({ "error": "Two-factor verification is temporarily unavailable" })),
+                                        )
+                                            .into_response();
+                                    }
+                                }
+                            }
+                            return issue_user_session_response(&auth, rec.user, StatusCode::OK).await;
+                        }
+                        Ok(None) => {
+                            let display_name = social_user
+                                .name
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or(email);
+                            if let Ok(random_pw) = crate::token::try_generate_secure_token() {
+                                if let Ok(hashed) = crate::hasher::hash_password_async(random_pw).await {
+                                    if let Ok(Some(created)) =
+                                        auth.users().create_user(display_name, email, &hashed).await
+                                    {
+                                        let _ = auth.users().mark_email_verified(email).await;
+                                        return issue_user_session_response(
+                                            &auth,
+                                            created,
+                                            StatusCode::CREATED,
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
                             return (
-                                StatusCode::FORBIDDEN,
-                                Json(json!({ "error": "Account is inactive or suspended" })),
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(json!({ "error": "Failed to provision OAuth user account" })),
                             )
                                 .into_response();
                         }
-                        return issue_user_session_response(&auth, rec.user, StatusCode::OK).await;
-                    }
-                    let display_name = social_user
-                        .name
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(email);
-                    if let Ok(random_pw) = crate::token::try_generate_secure_token() {
-                        if let Ok(hashed) = crate::hasher::hash_password_async(random_pw).await {
-                            if let Ok(Some(created)) =
-                                auth.users().create_user(display_name, email, &hashed).await
-                            {
-                                let _ = auth.users().mark_email_verified(email).await;
-                                return issue_user_session_response(
-                                    &auth,
-                                    created,
-                                    StatusCode::CREATED,
-                                )
-                                .await;
-                            }
+                        Err(_) => {
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                Json(json!({ "error": "User store temporarily unavailable" })),
+                            )
+                                .into_response();
                         }
                     }
                 }
-                (StatusCode::OK, Json(social_user)).into_response()
+                // Never leak upstream OAuth access tokens to HTTP clients
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "provider": social_user.provider,
+                        "id": social_user.id,
+                        "email": social_user.email,
+                        "name": social_user.name,
+                        "avatar": social_user.avatar,
+                    })),
+                )
+                    .into_response()
             }
             Err(e) => (
                 StatusCode::UNAUTHORIZED,

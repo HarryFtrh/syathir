@@ -222,8 +222,16 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
             .get(axum::http::header::ORIGIN)
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "null")
+            .filter(|s| !s.is_empty())
         {
+            if origin.eq_ignore_ascii_case("null") {
+                return crate::problem::ProblemDetails::new(StatusCode::FORBIDDEN, "Forbidden")
+                    .r#type(syathir_core::problem_type_uri("csrf-origin-mismatch"))
+                    .detail("CSRF null origin rejected")
+                    .with_api_envelope()
+                    .extension("error", serde_json::json!("CSRF origin mismatch"))
+                    .into_response();
+            }
             let origin_host = origin
                 .strip_prefix("https://")
                 .or_else(|| origin.strip_prefix("http://"))

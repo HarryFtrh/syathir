@@ -57,6 +57,7 @@ mod route_lifecycle_tests {
         let chg_resp = change_password(
             AuthUser(user.clone()),
             Extension(auth.clone()),
+            None,
             Json(ChangePasswordRequest {
                 current_password: "StrongPassword123!".into(),
                 new_password: "EvenStrongerPassword456!".into(),

@@ -602,6 +602,45 @@ impl RefreshTokenStore {
         self.issue_in_family(access_store, subject, &family_id).await
     }
 
+    /// Issue a refresh token in a new family without minting a redundant access token.
+    pub async fn issue_refresh_only(&self, subject: &str) -> String {
+        let family_id = uuid::Uuid::new_v4().to_string();
+        let refresh_token = generate_secure_token();
+        let hash = hash_token(&refresh_token);
+        let mut map = self.records.write().await;
+        if map.len() >= MAX_TOKEN_CACHE_SIZE {
+            let now = Instant::now();
+            map.retain(|_, r| r.expires_at > now);
+        }
+        map.insert(
+            hash,
+            RefreshRecord {
+                subject: subject.to_string(),
+                family_id,
+                expires_at: Instant::now() + self.refresh_ttl,
+                used: false,
+            },
+        );
+        refresh_token
+    }
+
+    /// Revoke all refresh tokens belonging to `subject` (call on logout_all, password reset/change, suspension).
+    pub async fn revoke_all_for_subject(&self, subject: &str) -> usize {
+        let mut map = self.records.write().await;
+        let before = map.len();
+        map.retain(|_, r| r.subject != subject);
+        before.saturating_sub(map.len())
+    }
+
+    /// Peek the subject of an unexpired refresh token without rotating it.
+    pub async fn subject_of(&self, refresh_token: &str) -> Option<String> {
+        let hash = hash_token(refresh_token);
+        let map = self.records.read().await;
+        map.get(&hash)
+            .filter(|r| Instant::now() < r.expires_at)
+            .map(|r| r.subject.clone())
+    }
+
     async fn issue_in_family(
         &self,
         access_store: &dyn TokenStore,
@@ -641,7 +680,8 @@ impl RefreshTokenStore {
         refresh_token: &str,
     ) -> Result<TokenPair> {
         let hash = hash_token(refresh_token);
-        let (subject, family_id) = {
+        let mut reused_subject: Option<String> = None;
+        let rotated = {
             let mut map = self.records.write().await;
             let Some(rec) = map.get_mut(&hash) else {
                 return Err(syathir_core::SyathirError::Unauthorized);
@@ -650,16 +690,23 @@ impl RefreshTokenStore {
                 let fam = rec.family_id.clone();
                 let subj = rec.subject.clone();
                 map.retain(|_, r| r.family_id != fam);
-                let _ = access_store.revoke_all_for_subject(&subj).await;
-                tracing::warn!(subject = %subj, "Refresh token reuse detected — revoked entire token family");
-                return Err(syathir_core::SyathirError::Unauthorized);
-            }
-            if Instant::now() >= rec.expires_at {
+                reused_subject = Some(subj);
+                None
+            } else if Instant::now() >= rec.expires_at {
                 map.remove(&hash);
                 return Err(syathir_core::SyathirError::Unauthorized);
+            } else {
+                rec.used = true;
+                Some((rec.subject.clone(), rec.family_id.clone()))
             }
-            rec.used = true;
-            (rec.subject.clone(), rec.family_id.clone())
+        };
+        if let Some(subj) = reused_subject {
+            let _ = access_store.revoke_all_for_subject(&subj).await;
+            tracing::warn!(subject = %subj, "Refresh token reuse detected — revoked entire token family");
+            return Err(syathir_core::SyathirError::Unauthorized);
+        }
+        let Some((subject, family_id)) = rotated else {
+            return Err(syathir_core::SyathirError::Unauthorized);
         };
         self.issue_in_family(access_store, &subject, &family_id).await
     }

@@ -247,7 +247,16 @@ impl IntoResponse for InertiaResponse {
 
             res.headers_mut()
                 .insert(&X_INERTIA, HeaderValue::from_static("true"));
-            if let Ok(loc_val) = HeaderValue::try_from(&self.page.url) {
+            // Guard against protocol-relative open redirects (`//evil.com/path` or `/\evil.com`).
+            let safe_loc = if self.page.url.starts_with("//")
+                || self.page.url.starts_with("/\\")
+                || !self.page.url.starts_with('/')
+            {
+                "/"
+            } else {
+                self.page.url.as_str()
+            };
+            if let Ok(loc_val) = HeaderValue::try_from(safe_loc) {
                 res.headers_mut().insert(&X_INERTIA_LOCATION, loc_val);
             }
             return res;

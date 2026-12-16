@@ -135,30 +135,60 @@ pub fn origin_matches_pattern(origin: &str, pattern: &str) -> bool {
     let Some((orig_scheme, orig_rest)) = origin.split_once("://") else {
         return false;
     };
-    let orig_host = orig_rest.split(':').next().unwrap_or(orig_rest);
+    if !orig_scheme.eq_ignore_ascii_case("https") && !orig_scheme.eq_ignore_ascii_case("http") {
+        return false;
+    }
+    // Reject path, query, fragment, userinfo (`@`), or whitespace in Origin authority.
+    if orig_rest.is_empty()
+        || orig_rest
+            .bytes()
+            .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b'\\' | b' ' | b'\t'))
+    {
+        return false;
+    }
+    let (orig_host, orig_port) = match orig_rest.rsplit_once(':') {
+        Some((h, p)) if !h.contains(']') && p.bytes().all(|b| b.is_ascii_digit()) => (h, Some(p)),
+        _ => (orig_rest, None),
+    };
+    if orig_host.is_empty()
+        || !orig_host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        return false;
+    }
 
-    if let Some((pat_scheme, pat_rest)) = pattern.split_once("://") {
-        if !orig_scheme.eq_ignore_ascii_case(pat_scheme) {
-            return false;
+    let matches_wildcard_host = |pat_host: &str, pat_port: Option<&str>| -> bool {
+        if let Some(pp) = pat_port {
+            if orig_port != Some(pp) {
+                return false;
+            }
         }
-        if let Some(suffix) = pat_rest.strip_prefix("*.") {
-
+        if let Some(suffix) = pat_host.strip_prefix("*.") {
             return orig_host.len() > suffix.len() + 1
                 && orig_host
                     .to_ascii_lowercase()
                     .ends_with(&format!(".{}", suffix.to_ascii_lowercase()));
         }
-        return false;
+        false
+    };
+
+    if let Some((pat_scheme, pat_rest)) = pattern.split_once("://") {
+        if !orig_scheme.eq_ignore_ascii_case(pat_scheme) {
+            return false;
+        }
+        let (pat_host, pat_port) = match pat_rest.rsplit_once(':') {
+            Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) => (h, Some(p)),
+            _ => (pat_rest, None),
+        };
+        return matches_wildcard_host(pat_host, pat_port);
     }
 
-    if let Some(suffix) = pattern.strip_prefix("*.") {
-        return orig_host.len() > suffix.len() + 1
-            && orig_host
-                .to_ascii_lowercase()
-                .ends_with(&format!(".{}", suffix.to_ascii_lowercase()));
-    }
-
-    false
+    let (pat_host, pat_port) = match pattern.rsplit_once(':') {
+        Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) => (h, Some(p)),
+        _ => (pattern, None),
+    };
+    matches_wildcard_host(pat_host, pat_port)
 }
 
 pub fn static_mime_for_ext(ext: &str) -> &'static str {

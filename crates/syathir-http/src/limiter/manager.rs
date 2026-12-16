@@ -283,21 +283,9 @@ fn extract_request_identity_key(req: &Request) -> Option<String> {
     if let Some(scope) = extract_scope_key(req) {
         return Some(scope);
     }
-    // Once auth middleware has evaluated the request and found no valid user, never trust raw
-    // unverified headers/cookies so attackers cannot bypass limits with forged Bearer strings.
-    if req.extensions().get::<syathir_core::AuthEvaluated>().is_some() {
-        return None;
-    }
-    if let Some(api_key) = extract_header_token(req, "api-key")
-        .or_else(|| extract_header_token(req, "x-api-key"))
-    {
-        return Some(format!("apikey:{}", hash_key_material(&api_key)));
-    }
-    if let Some(token) = extract_auth_token(req) {
-        return Some(format!("auth:{}", hash_key_material(&token)));
-    }
-    extract_session_cookie_token(req)
-        .map(|session| format!("session:{}", hash_key_material(&session)))
+    // Never trust raw unverified Authorization/API-key/Cookie headers for rate-limit bucketing;
+    // unauthenticated requests must fall back to IP/fallback bucketing so random headers cannot bypass limits.
+    None
 }
 
 fn make_identity_extractor() -> KeyExtractor {

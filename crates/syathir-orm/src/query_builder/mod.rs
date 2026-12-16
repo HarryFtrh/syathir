@@ -123,6 +123,9 @@ pub struct GlobalScope {
     pub column: String,
     pub value: Value,
     pub(crate) kind: GlobalScopeKind,
+    /// Mandatory isolation/tenant scopes bound by `ScopedDb`/`ScopedTx` cannot be stripped
+    /// via `without_global_scope` / `without_global_scopes`.
+    pub(crate) locked: bool,
 }
 
 impl GlobalScope {
@@ -132,6 +135,17 @@ impl GlobalScope {
             column: column.into(),
             value: val.clone(),
             kind: GlobalScopeKind::Eq(val),
+            locked: false,
+        }
+    }
+
+    pub(crate) fn eq_locked(column: impl Into<String>, value: impl IntoParam) -> Self {
+        let val = value.into_param();
+        Self {
+            column: column.into(),
+            value: val.clone(),
+            kind: GlobalScopeKind::Eq(val),
+            locked: true,
         }
     }
 
@@ -140,6 +154,7 @@ impl GlobalScope {
             column: column.into(),
             value: Value::String(None),
             kind: GlobalScopeKind::IsNull,
+            locked: false,
         }
     }
 
@@ -148,6 +163,7 @@ impl GlobalScope {
             column: column.into(),
             value: Value::String(None),
             kind: GlobalScopeKind::IsNotNull,
+            locked: false,
         }
     }
 }
@@ -215,6 +231,99 @@ impl<'a> QueryBuilder<'a> {
         if let Some(ref msg) = self.scope_error {
             tracing::warn!(reason = %msg, "Fail-closed ORM scope check rejected query");
             return Err(SyathirError::Forbidden);
+        }
+        Ok(())
+    }
+
+    /// Return `(unqualified_col_name, expected_value)` for all mandatory locked equality scopes.
+    pub(crate) fn locked_eq_scopes(&self) -> Vec<(&str, &Value)> {
+        self.global_scopes
+            .iter()
+            .filter_map(|s| {
+                if !s.locked {
+                    return None;
+                }
+                match &s.kind {
+                    GlobalScopeKind::Eq(v) => {
+                        let col = s.column.rsplit('.').next().unwrap_or(&s.column);
+                        Some((col, v))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// Reject any `UPDATE` attempting to mutate a mandatory locked scope column to another value.
+    pub(crate) fn enforce_locked_update_fields(&self, fields: &[(&str, Value)]) -> Result<()> {
+        self.check_scope_error()?;
+        for (scope_col, expected) in self.locked_eq_scopes() {
+            for (col, val) in fields {
+                let unqualified = col.rsplit('.').next().unwrap_or(col);
+                if unqualified == scope_col && val != expected {
+                    tracing::warn!(
+                        table = %self.table,
+                        col = %scope_col,
+                        "Cross-tenant UPDATE of locked scope column rejected"
+                    );
+                    return Err(SyathirError::Forbidden);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Require every mandatory locked scope column to be present and equal to the active scope on single-row insert/upsert.
+    pub(crate) fn enforce_locked_insert_fields(&self, fields: &[(&str, Value)]) -> Result<()> {
+        self.check_scope_error()?;
+        for (scope_col, expected) in self.locked_eq_scopes() {
+            match fields
+                .iter()
+                .find(|(col, _)| col.rsplit('.').next().unwrap_or(col) == scope_col)
+            {
+                Some((_, val)) if val == expected => {}
+                _ => {
+                    tracing::warn!(
+                        table = %self.table,
+                        col = %scope_col,
+                        "Cross-tenant or unscoped INSERT/UPSERT rejected"
+                    );
+                    return Err(SyathirError::Forbidden);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Require every mandatory locked scope column to be present and equal to the active scope across bulk rows.
+    pub(crate) fn enforce_locked_insert_rows(
+        &self,
+        columns: &[&str],
+        rows: &[Vec<Value>],
+    ) -> Result<()> {
+        self.check_scope_error()?;
+        for (scope_col, expected) in self.locked_eq_scopes() {
+            let Some(col_idx) = columns
+                .iter()
+                .position(|c| c.rsplit('.').next().unwrap_or(c) == scope_col)
+            else {
+                tracing::warn!(
+                    table = %self.table,
+                    col = %scope_col,
+                    "Bulk INSERT/UPSERT missing mandatory locked scope column"
+                );
+                return Err(SyathirError::Forbidden);
+            };
+            for row in rows {
+                if row.get(col_idx) != Some(expected) {
+                    tracing::warn!(
+                        table = %self.table,
+                        col = %scope_col,
+                        "Cross-tenant bulk INSERT/UPSERT rejected"
+                    );
+                    return Err(SyathirError::Forbidden);
+                }
+            }
         }
         Ok(())
     }
@@ -386,12 +495,12 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub fn without_global_scope(mut self, column: &str) -> Self {
-        self.global_scopes.retain(|s| s.column != column);
+        self.global_scopes.retain(|s| s.locked || s.column != column);
         self
     }
 
     pub fn without_global_scopes(mut self) -> Self {
-        self.global_scopes.clear();
+        self.global_scopes.retain(|s| s.locked);
         self
     }
 
