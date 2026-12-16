@@ -91,6 +91,7 @@ mod route_lifecycle_tests {
             .unwrap();
         let verify_resp = totp_verify(
             AuthUser(user.clone()),
+            Some(Extension(auth.clone())),
             Some(Extension(totp_store.clone())),
             Json(TotpVerifyRequest { code }),
         )

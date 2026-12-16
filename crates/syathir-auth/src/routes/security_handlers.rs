@@ -91,9 +91,21 @@ pub async fn totp_setup(
 
 pub async fn totp_verify(
     AuthUser(user): AuthUser,
+    auth_ext: Option<Extension<Auth>>,
     totp_store: Option<Extension<Arc<dyn crate::totp::TotpStore>>>,
     Json(body): Json<TotpVerifyRequest>,
 ) -> Response {
+    let throttle_key = format!("totp_verify:user:{}", user.id);
+    if let Some(Extension(ref auth)) = auth_ext {
+        if let Err(retry_after) = auth.throttler().check(&throttle_key).await {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+                Json(json!({ "verified": false, "error": "Too many 2FA verification attempts", "retry_after": retry_after })),
+            )
+                .into_response();
+        }
+    }
     let Some(Extension(store)) = totp_store else {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -122,11 +134,17 @@ pub async fn totp_verify(
         false
     };
     if !valid_totp && !valid_recovery {
+        if let Some(Extension(ref auth)) = auth_ext {
+            auth.throttler().record_failure(&throttle_key).await;
+        }
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "verified": false, "error": "Invalid TOTP or recovery code" })),
         )
             .into_response();
+    }
+    if let Some(Extension(ref auth)) = auth_ext {
+        auth.throttler().clear(&throttle_key).await;
     }
     state.enabled = true;
     if let Err(e) = store.save(user.id, state).await {
@@ -153,6 +171,15 @@ pub async fn totp_disable(
     totp_store: Option<Extension<Arc<dyn crate::totp::TotpStore>>>,
     body: Option<Json<TotpDisableRequest>>,
 ) -> Response {
+    let throttle_key = format!("totp_disable:user:{}", user.id);
+    if let Err(retry_after) = auth.throttler().check(&throttle_key).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, HeaderValue::from(retry_after))],
+            Json(json!({ "error": "Too many 2FA disable attempts", "retry_after": retry_after })),
+        )
+            .into_response();
+    }
     let Some(Extension(store)) = totp_store else {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -160,7 +187,17 @@ pub async fn totp_disable(
         )
             .into_response();
     };
-    if let Ok(Some(mut state)) = store.load(user.id).await {
+    let loaded = match store.load(user.id).await {
+        Ok(opt) => opt,
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "Two-factor store temporarily unavailable" })),
+            )
+                .into_response();
+        }
+    };
+    if let Some(mut state) = loaded {
         if state.enabled {
             let payload = body.map(|Json(b)| b).unwrap_or_default();
             let mut verified = false;
@@ -183,12 +220,14 @@ pub async fn totp_disable(
                 }
             }
             if !verified {
+                auth.throttler().record_failure(&throttle_key).await;
                 return (
                     StatusCode::UNAUTHORIZED,
                     Json(json!({ "error": "Current password or valid 2FA code is required to disable 2FA" })),
                 )
                     .into_response();
             }
+            auth.throttler().clear(&throttle_key).await;
         }
     }
     match store.delete(user.id).await {
