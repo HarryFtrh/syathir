@@ -273,10 +273,13 @@ impl TokenStore for DatabaseTokenStore {
         let hashed = hash_token(&token);
         let now_ms = chrono::Utc::now().timestamp_millis();
         let effective_ttl = ttl.or(self.ttl);
-        let expires_at_ms = effective_ttl.map(|d| now_ms + d.as_millis() as i64);
+        let expires_at_ms = effective_ttl.map(|d| {
+            let add_ms = i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
+            now_ms.saturating_add(add_ms)
+        });
 
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
         let (p1, p2, p3, p4) = if pg { ("$1", "$2", "$3", "$4") } else { ("?", "?", "?", "?") };
         let sql = format!(
@@ -304,7 +307,7 @@ impl TokenStore for DatabaseTokenStore {
         use syathir_orm::{ConnectionTrait, Statement};
         let hashed = hash_token(token);
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let p1 = if backend == syathir_orm::DatabaseBackend::Postgres { "$1" } else { "?" };
         let sql = format!("SELECT subject, expires_at FROM {table} WHERE token_hash = {p1}");
 
@@ -343,7 +346,7 @@ impl TokenStore for DatabaseTokenStore {
         use syathir_orm::{ConnectionTrait, Statement};
         let hashed = hash_token(token);
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let p1 = if backend == syathir_orm::DatabaseBackend::Postgres { "$1" } else { "?" };
         let sql = format!("DELETE FROM {table} WHERE token_hash = {p1}");
 
@@ -360,7 +363,7 @@ impl TokenStore for DatabaseTokenStore {
     async fn revoke_all_for_subject(&self, subject: &str) -> Result<usize> {
         use syathir_orm::{ConnectionTrait, Statement};
         let backend = self.db.get_database_backend();
-        let table = &self.table_name;
+        let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let p1 = if backend == syathir_orm::DatabaseBackend::Postgres { "$1" } else { "?" };
         let sql = format!("DELETE FROM {table} WHERE subject = {p1}");
 

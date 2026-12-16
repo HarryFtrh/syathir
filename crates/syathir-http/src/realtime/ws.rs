@@ -382,6 +382,9 @@ impl MessageAssembler {
                         "Received new data frame before previous fragmented message completed",
                     ));
                 }
+                if payload.len() > self.max_frame_bytes {
+                    return Err(WsError::PayloadTooLarge(payload.len()));
+                }
                 if fin {
                     if opcode == 0x1 {
                         Ok(Some(Message::Text(String::from_utf8(payload)?)))
@@ -398,10 +401,14 @@ impl MessageAssembler {
                 let initial_op = self.initial_opcode.ok_or(WsError::Protocol(
                     "Unexpected continuation frame without initial fragment",
                 ))?;
-                self.buffer.extend_from_slice(&payload);
-                if self.buffer.len() > self.max_frame_bytes {
-                    return Err(WsError::PayloadTooLarge(self.buffer.len()));
+                let new_len = self.buffer.len().saturating_add(payload.len());
+                if new_len > self.max_frame_bytes {
+                    self.buffer.clear();
+                    self.buffer.shrink_to_fit();
+                    self.initial_opcode = None;
+                    return Err(WsError::PayloadTooLarge(new_len));
                 }
+                self.buffer.extend_from_slice(&payload);
                 if fin {
                     let full = std::mem::take(&mut self.buffer);
                     self.initial_opcode = None;
@@ -548,6 +555,10 @@ impl WebSocketHub {
     }
 
     pub async fn join(&self, room: &str, client_id: &str) {
+        let clients = self.clients.read().await;
+        if !clients.contains_key(client_id) {
+            return;
+        }
         let mut rooms = self.rooms.write().await;
         let members = rooms.entry(room.to_string()).or_default();
         if !members.contains(&client_id.to_string()) {

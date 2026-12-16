@@ -333,7 +333,14 @@ impl WebhookReplayGuard {
         if guard.len() >= self.max_entries {
             guard.retain(|_, v| *v > now);
             if guard.len() >= self.max_entries {
-                guard.clear();
+                // Evict only the oldest 10% of entries rather than wiping all replay protection.
+                let evict_count = (self.max_entries / 10).max(1);
+                let mut by_exp: Vec<(String, u64)> =
+                    guard.iter().map(|(k, &v)| (k.clone(), v)).collect();
+                by_exp.sort_unstable_by_key(|(_, exp)| *exp);
+                for (k, _) in by_exp.into_iter().take(evict_count) {
+                    guard.remove(&k);
+                }
             }
         }
         if let Some(&existing_exp) = guard.get(msg_id) {

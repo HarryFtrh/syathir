@@ -67,6 +67,15 @@ impl CacheDriver for MemoryDriver {
         if store.len() > 5_000 {
             store.retain(|_, (_, exp)| now < *exp);
         }
+        if store.len() >= 10_000 {
+            let evict_count = 1_000;
+            let mut by_exp: Vec<(String, Instant)> =
+                store.iter().map(|(k, (_, exp))| (k.clone(), *exp)).collect();
+            by_exp.sort_unstable_by_key(|(_, exp)| *exp);
+            for (k, _) in by_exp.into_iter().take(evict_count) {
+                store.remove(&k);
+            }
+        }
         let expires_at = now + ttl;
         store.insert(key.to_string(), (value.to_string(), expires_at));
         Ok(true)
@@ -113,6 +122,18 @@ impl CacheDriver for MemoryDriver {
     async fn increment(&self, key: &str, delta: i64, ttl: Duration) -> Result<i64> {
         let now = Instant::now();
         let mut store = self.store.write().unwrap_or_else(|e| e.into_inner());
+        if store.len() > 5_000 {
+            store.retain(|_, (_, exp)| now < *exp);
+        }
+        if store.len() >= 10_000 && !store.contains_key(key) {
+            let evict_count = 1_000;
+            let mut by_exp: Vec<(String, Instant)> =
+                store.iter().map(|(k, (_, exp))| (k.clone(), *exp)).collect();
+            by_exp.sort_unstable_by_key(|(_, exp)| *exp);
+            for (k, _) in by_exp.into_iter().take(evict_count) {
+                store.remove(&k);
+            }
+        }
         let current_val = if let Some((val_str, expires_at)) = store.get(key) {
             if now < *expires_at {
                 val_str.parse::<i64>().unwrap_or(0)

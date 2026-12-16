@@ -122,7 +122,7 @@ pub async fn maintenance_middleware(
         return next.run(req).await;
     }
 
-    if !config.down_file.exists() {
+    if !tokio::fs::try_exists(&config.down_file).await.unwrap_or(false) {
         return next.run(req).await;
     }
 

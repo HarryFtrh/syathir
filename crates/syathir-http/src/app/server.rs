@@ -236,20 +236,30 @@ pub(super) async fn serve_spa_fallback(public_dir: &std::path::Path, uri: axum::
     }
     if !raw_path.is_empty() {
         let candidate = public_dir.join(raw_path);
-        if candidate.is_file() {
-            if let (Ok(canon_root), Ok(canon_cand)) =
-                (public_dir.canonicalize(), candidate.canonicalize())
-            {
-                if !canon_cand.starts_with(&canon_root) {
-                    return (StatusCode::FORBIDDEN, "Forbidden").into_response();
-                }
-                if let Ok(bytes) = tokio::fs::read(&canon_cand).await {
-                    let ext = canon_cand
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("");
-                    let mime = static_mime_for_ext(ext);
-                    return ([(header::CONTENT_TYPE, mime)], bytes).into_response();
+        if let Ok(meta) = tokio::fs::metadata(&candidate).await {
+            if meta.is_file() {
+                if let (Ok(canon_root), Ok(canon_cand)) = (
+                    tokio::fs::canonicalize(public_dir).await,
+                    tokio::fs::canonicalize(&candidate).await,
+                ) {
+                    if !canon_cand.starts_with(&canon_root) {
+                        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+                    }
+                    let max_bytes: u64 =
+                        syathir_core::env_parse("SPA_MAX_STATIC_BYTES", 16 * 1024 * 1024u64)
+                            .unwrap_or(16 * 1024 * 1024);
+                    if meta.len() > max_bytes {
+                        return (StatusCode::PAYLOAD_TOO_LARGE, "Static asset exceeds size limit")
+                            .into_response();
+                    }
+                    if let Ok(bytes) = tokio::fs::read(&canon_cand).await {
+                        let ext = canon_cand
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("");
+                        let mime = static_mime_for_ext(ext);
+                        return ([(header::CONTENT_TYPE, mime)], bytes).into_response();
+                    }
                 }
             }
         }

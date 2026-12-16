@@ -267,7 +267,7 @@ where
             .extensions
             .get::<IdempotencyStore>()
             .cloned()
-            .unwrap_or_default())
+            .unwrap_or_else(fallback_store))
     }
 }
 
@@ -327,10 +327,26 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
             )
         });
     let auth_scope = req
-        .headers()
-        .get("Authorization")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string())
+        .extensions()
+        .get::<syathir_core::VerifiedIdentity>()
+        .map(|v| v.0.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            req.headers()
+                .get("Authorization")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| {
+                    let trimmed = s.trim();
+                    if let Some(rest) = trimmed
+                        .strip_prefix("Bearer ")
+                        .or_else(|| trimmed.strip_prefix("bearer "))
+                    {
+                        format!("bearer:{}", rest.trim())
+                    } else {
+                        trimmed.to_string()
+                    }
+                })
+        })
         .or_else(|| {
             crate::security::extract_cookie_value(req.headers(), &cookie_name)
                 .map(|val| format!("session:{val}"))
@@ -477,7 +493,23 @@ pub async fn idempotency_middleware(req: Request, next: Next) -> Response {
         Ok(b) => b,
         Err(_) => {
             lock_guard.completed = true;
-            store.clear(&scoped_key).await;
+            if (500..=599).contains(&status_code) {
+                store.clear(&scoped_key).await;
+            } else {
+                // Mutation already succeeded downstream: record completion with empty body
+                // so retries never double-execute the side effect.
+                let mut marker_headers = cached_headers;
+                marker_headers.push(("idempotency-body-omitted".to_string(), "true".to_string()));
+                store
+                    .complete_with_hash(
+                        &scoped_key,
+                        Some(body_hash),
+                        status_code,
+                        marker_headers,
+                        Bytes::new(),
+                    )
+                    .await;
+            }
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to buffer response body for idempotency",

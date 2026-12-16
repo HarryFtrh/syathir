@@ -50,9 +50,19 @@ impl OAuthStateStore {
     }
 
     pub async fn store(&self, state: &str, code_verifier: &str, ttl_secs: u64) {
+        const MAX_OAUTH_STATES: usize = 10_000;
         let now = std::time::Instant::now();
         let mut map = self.entries.write().await;
         map.retain(|_, (_, exp)| *exp > now);
+        if map.len() >= MAX_OAUTH_STATES {
+            let evict_count = (MAX_OAUTH_STATES / 10).max(1);
+            let mut by_exp: Vec<(String, std::time::Instant)> =
+                map.iter().map(|(k, (_, exp))| (k.clone(), *exp)).collect();
+            by_exp.sort_unstable_by_key(|(_, exp)| *exp);
+            for (k, _) in by_exp.into_iter().take(evict_count) {
+                map.remove(&k);
+            }
+        }
         map.insert(
             state.to_string(),
             (

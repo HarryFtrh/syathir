@@ -116,9 +116,9 @@ impl SqlDatabaseChannel {
                     id VARCHAR(64) PRIMARY KEY,
                     notifiable_id VARCHAR(64) NOT NULL,
                     data TEXT NOT NULL,
-                    read INTEGER NOT NULL DEFAULT 0,
+                    `read` INTEGER NOT NULL DEFAULT 0,
                     created_at BIGINT NOT NULL,
-                    INDEX idx_{0}_notifiable (notifiable_id, read, created_at)
+                    INDEX idx_{0}_notifiable (notifiable_id, `read`, created_at)
                 )",
                 self.table_name
             );
@@ -169,12 +169,13 @@ impl SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
-                "SELECT id, notifiable_id, data, read, created_at FROM {table} WHERE notifiable_id = $1 ORDER BY created_at DESC LIMIT $2"
+                "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = $1 ORDER BY created_at DESC LIMIT $2"
             ),
             _ => format!(
-                "SELECT id, notifiable_id, data, read, created_at FROM {table} WHERE notifiable_id = ? ORDER BY created_at DESC LIMIT ?"
+                "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = ? ORDER BY created_at DESC LIMIT ?"
             ),
         };
 
@@ -200,12 +201,13 @@ impl SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
-                "SELECT id, notifiable_id, data, read, created_at FROM {table} WHERE notifiable_id = $1 AND read = 0 ORDER BY created_at DESC LIMIT $2"
+                "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = $1 AND {read_col} = 0 ORDER BY created_at DESC LIMIT $2"
             ),
             _ => format!(
-                "SELECT id, notifiable_id, data, read, created_at FROM {table} WHERE notifiable_id = ? AND read = 0 ORDER BY created_at DESC LIMIT ?"
+                "SELECT id, notifiable_id, data, {read_col}, created_at FROM {table} WHERE notifiable_id = ? AND {read_col} = 0 ORDER BY created_at DESC LIMIT ?"
             ),
         };
 
@@ -226,12 +228,13 @@ impl SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
-                "SELECT COUNT(*) as count FROM {table} WHERE notifiable_id = $1 AND read = 0"
+                "SELECT COUNT(*) as count FROM {table} WHERE notifiable_id = $1 AND {read_col} = 0"
             ),
             _ => format!(
-                "SELECT COUNT(*) as count FROM {table} WHERE notifiable_id = ? AND read = 0"
+                "SELECT COUNT(*) as count FROM {table} WHERE notifiable_id = ? AND {read_col} = 0"
             ),
         };
 
@@ -256,11 +259,12 @@ impl SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => {
-                format!("UPDATE {table} SET read = 1 WHERE id = $1")
+                format!("UPDATE {table} SET {read_col} = 1 WHERE id = $1")
             }
-            _ => format!("UPDATE {table} SET read = 1 WHERE id = ?"),
+            _ => format!("UPDATE {table} SET {read_col} = 1 WHERE id = ?"),
         };
 
         let stmt = Statement::from_sql_and_values(backend, sql, [id.to_string().into()]);
@@ -274,12 +278,13 @@ impl SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
-                "UPDATE {table} SET read = 1 WHERE notifiable_id = $1 AND read = 0"
+                "UPDATE {table} SET {read_col} = 1 WHERE notifiable_id = $1 AND {read_col} = 0"
             ),
             _ => format!(
-                "UPDATE {table} SET read = 1 WHERE notifiable_id = ? AND read = 0"
+                "UPDATE {table} SET {read_col} = 1 WHERE notifiable_id = ? AND {read_col} = 0"
             ),
         };
 
@@ -298,12 +303,13 @@ impl DatabaseChannel for SqlDatabaseChannel {
         use syathir_orm::{ConnectionTrait, Statement};
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let backend = self.db.get_database_backend();
+        let read_col = if backend == syathir_orm::DatabaseBackend::MySql { "`read`" } else { "read" };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
-                "INSERT INTO {table} (id, notifiable_id, data, read, created_at) VALUES ($1, $2, $3, $4, $5)"
+                "INSERT INTO {table} (id, notifiable_id, data, {read_col}, created_at) VALUES ($1, $2, $3, $4, $5)"
             ),
             _ => format!(
-                "INSERT INTO {table} (id, notifiable_id, data, read, created_at) VALUES (?, ?, ?, ?, ?)"
+                "INSERT INTO {table} (id, notifiable_id, data, {read_col}, created_at) VALUES (?, ?, ?, ?, ?)"
             ),
         };
 

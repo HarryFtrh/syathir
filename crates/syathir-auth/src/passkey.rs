@@ -270,9 +270,19 @@ impl MemoryPasskeyStore {
 #[async_trait::async_trait]
 impl PasskeyStore for MemoryPasskeyStore {
     async fn store_challenge(&self, challenge: &str, rp_id: &str, ttl_secs: u64) -> syathir_core::Result<()> {
+        const MAX_PASSKEY_CHALLENGES: usize = 10_000;
         let now = std::time::Instant::now();
         let mut map = self.challenges.write().await;
         map.retain(|_, (_, exp)| *exp > now);
+        if map.len() >= MAX_PASSKEY_CHALLENGES {
+            let evict_count = (MAX_PASSKEY_CHALLENGES / 10).max(1);
+            let mut by_exp: Vec<(String, std::time::Instant)> =
+                map.iter().map(|(k, (_, exp))| (k.clone(), *exp)).collect();
+            by_exp.sort_unstable_by_key(|(_, exp)| *exp);
+            for (k, _) in by_exp.into_iter().take(evict_count) {
+                map.remove(&k);
+            }
+        }
         map.insert(
             challenge.to_string(),
             (rp_id.to_string(), now + std::time::Duration::from_secs(ttl_secs.max(30))),
