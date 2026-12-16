@@ -280,6 +280,22 @@ pub(super) struct JoinClause {
 }
 
 #[derive(Clone)]
+pub(super) struct LateralJoinClause {
+    pub(super) kind: &'static str,
+    pub(super) sql: String,
+    pub(super) alias: String,
+    pub(super) params: Vec<Value>,
+}
+
+#[derive(Clone)]
+pub(super) struct WindowClause {
+    pub(super) func_expr: String,
+    pub(super) partition_by: Vec<String>,
+    pub(super) order_by: Vec<(String, String)>,
+    pub(super) alias: String,
+}
+
+#[derive(Clone)]
 pub(super) struct CteClause {
     pub(super) name: String,
     pub(super) recursive: bool,

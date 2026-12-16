@@ -72,14 +72,15 @@ let page = Product::query(&db)
 ```
 
 **Built-in ORM capabilities:**
-- **Advanced queries**: `WhereGroup` (nested AND/OR), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`).
-- **Batch & Upsert**: `Model::query(&db).insert_many(...)` and dialect-aware `Model::query(&db).upsert(...)` (`ON CONFLICT DO UPDATE`).
-- **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic `#[version]`, and `is_retryable_tx_error`.
+- **Advanced queries**: `WhereGroup` (nested AND/OR), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, window functions (`select_window`, `select_row_number`, `select_running_sum`), `join_lateral` / `left_join_lateral`, full-text search (`where_fulltext`), JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`), and keyset batching (`chunk_by_id`).
+- **Batch & Upsert**: `insert_many`, `insert_many_returning` / `insert_many_returning_rows`, `upsert`, `upsert_many`, and atomic single-query `update_many`.
+- **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic locking (`update_versioned` returning `409 Conflict`), per-transaction `TxOptions::lock_timeout` / `statement_timeout`, and `is_retryable_tx_error`.
+- **Transactional Outbox**: `Outbox::ensure_table`, `Outbox::enqueue(&tx, ...)`, `Outbox::claim_batch` (`FOR UPDATE SKIP LOCKED`), and `Outbox::relay_once`.
 - **Eager loading (nested & anti N+1)**: dot-nested `Model::query(&db).with("items.product")` via `EagerSchema`, plus `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, `QueryProfiler`, and `NPlusOneAlert`.
 - **Soft deletes**: `SoftDeletable`, `SoftDeleteQuery`.
 - **Global & tenant scopes**: `GlobalScope`, `ScopedDb`, `ScopedTx`.
 - **Field-level encryption & blind index**: `encrypt_field`, `decrypt_field`, `blind_index`, `EncryptionKeyring`.
-- **PostgreSQL native**: `pg_copy_csv_in` (bulk COPY), `pg_notify`, `PgEventListener` (`LISTEN`/`NOTIFY`).
+- **PostgreSQL native & DDL**: `pg_copy_csv_in` (bulk COPY), `pg_notify`, `PgEventListener` (`LISTEN`/`NOTIFY`), materialized views (`refresh_materialized_view`), range partitioning (`create_range_partition`, `drop_partition`), and zero-downtime migration linting (`lint_migration_sql`).
 
 ### 4. Transactions, Savepoints & Snapshot Isolation
 
@@ -232,14 +233,15 @@ let page = Product::query(&db)
 ```
 
 **Kemampuan ORM bawaan:**
-- **Query lanjutan**: `WhereGroup` (AND/OR bersarang), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`).
-- **Batch & Upsert**: `Model::query(&db).insert_many(...)` dan `Model::query(&db).upsert(...)` multi-dialek (`ON CONFLICT DO UPDATE`).
-- **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic `#[version]`, dan `is_retryable_tx_error`.
+- **Query lanjutan**: `WhereGroup` (AND/OR bersarang), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, window functions (`select_window`, `select_row_number`, `select_running_sum`), `join_lateral` / `left_join_lateral`, full-text search (`where_fulltext`), JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`), dan batching (`chunk_by_id`).
+- **Batch & Upsert**: `insert_many`, `insert_many_returning` / `insert_many_returning_rows`, `upsert`, `upsert_many`, dan `update_many` (1 query atomik).
+- **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic locking (`update_versioned` → `409 Conflict`), `TxOptions::lock_timeout` / `statement_timeout`, dan `is_retryable_tx_error`.
+- **Transactional Outbox**: `Outbox::ensure_table`, `Outbox::enqueue(&tx, ...)`, `Outbox::claim_batch` (`FOR UPDATE SKIP LOCKED`), dan `Outbox::relay_once`.
 - **Eager loading (nested & anti N+1)**: relasi bersarang `Model::query(&db).with("items.product")` via `EagerSchema`, plus `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, `QueryProfiler`, dan `NPlusOneAlert`.
 - **Soft delete**: `SoftDeletable`, `SoftDeleteQuery`.
 - **Global & tenant scope**: `GlobalScope`, `ScopedDb`, `ScopedTx`.
 - **Enkripsi kolom & blind index**: `encrypt_field`, `decrypt_field`, `blind_index`, `EncryptionKeyring`.
-- **Fitur native PostgreSQL**: `pg_copy_csv_in` (bulk COPY), `pg_notify`, `PgEventListener` (`LISTEN`/`NOTIFY`).
+- **Fitur native PostgreSQL & DDL**: `pg_copy_csv_in` (bulk COPY), `pg_notify`, `PgEventListener` (`LISTEN`/`NOTIFY`), materialized view (`refresh_materialized_view`), partisi range (`create_range_partition`, `drop_partition`), dan zero-downtime migration linter (`lint_migration_sql`).
 
 ### 4. Transaksi, Savepoint & Snapshot Isolation
 

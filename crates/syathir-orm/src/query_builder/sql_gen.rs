@@ -338,20 +338,66 @@ impl<'a> QueryBuilder<'a> {
         };
         let cols = if let Some(ov) = override_select {
             ov.to_string()
-        } else if self.columns.is_empty() && self.raw_selects.is_empty() {
+        } else if self.columns.is_empty()
+            && self.raw_selects.is_empty()
+            && self.window_selects.is_empty()
+        {
             "*".to_string()
         } else {
-            let mut parts = Vec::with_capacity(self.columns.len() + self.raw_selects.len());
+            let mut parts = Vec::with_capacity(
+                self.columns.len() + self.raw_selects.len() + self.window_selects.len(),
+            );
+            if self.columns.is_empty() && self.raw_selects.is_empty() && !self.window_selects.is_empty() {
+                parts.push("*".to_string());
+            }
             for c in &self.columns {
                 parts.push(validate_expr_or_alias(c)?);
             }
             for raw in &self.raw_selects {
                 parts.push(raw.clone());
             }
+            for w in &self.window_selects {
+                if w.func_expr == "INVALID_WINDOW_COL" || w.func_expr.trim().is_empty() {
+                    return Err(SyathirError::Validation(
+                        "Invalid window function expression".into(),
+                    ));
+                }
+                let alias = validate_ident(&w.alias)?;
+                let mut over_parts = Vec::new();
+                if !w.partition_by.is_empty() {
+                    let mut pcols = Vec::with_capacity(w.partition_by.len());
+                    for p in &w.partition_by {
+                        pcols.push(validate_ident(p)?);
+                    }
+                    over_parts.push(format!("PARTITION BY {}", pcols.join(", ")));
+                }
+                if !w.order_by.is_empty() {
+                    let mut ocols = Vec::with_capacity(w.order_by.len());
+                    for (col, dir) in &w.order_by {
+                        let c = validate_ident(col)?;
+                        let d = match dir.trim().to_ascii_uppercase().as_str() {
+                            "ASC" => "ASC",
+                            "DESC" => "DESC",
+                            _ => {
+                                return Err(SyathirError::Validation(format!(
+                                    "Invalid window ORDER BY direction: `{dir}`"
+                                )))
+                            }
+                        };
+                        ocols.push(format!("{c} {d}"));
+                    }
+                    over_parts.push(format!("ORDER BY {}", ocols.join(", ")));
+                }
+                parts.push(format!(
+                    "{} OVER ({}) AS {alias}",
+                    w.func_expr.trim(),
+                    over_parts.join(" ")
+                ));
+            }
             parts.join(", ")
         };
 
-        let join_sql = self.build_joins()?;
+        let mut join_sql = self.build_joins()?;
         let mut vals = Vec::new();
         let mut idx = 1usize;
 
@@ -372,6 +418,13 @@ impl<'a> QueryBuilder<'a> {
                 format!("WITH {} ", cte_parts.join(", "))
             }
         };
+
+        for lj in &self.lateral_joins {
+            let alias = validate_ident(&lj.alias)?;
+            let rewritten = rewrite_raw_placeholders(&lj.sql, backend, &mut idx);
+            vals.extend(lj.params.iter().cloned());
+            join_sql.push_str(&format!(" {} ({rewritten}) AS {alias} ON TRUE", lj.kind));
+        }
 
         let (where_sql, where_vals) = self.build_where(backend, idx)?;
         idx += where_vals.len();

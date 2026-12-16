@@ -156,6 +156,10 @@ pub struct TxOptions {
     pub read_only: bool,
     /// PostgreSQL `DEFERRABLE` hint (only valid with `SERIALIZABLE READ ONLY`; guarantees zero serialization aborts).
     pub deferrable: bool,
+    /// Optional PostgreSQL `SET LOCAL lock_timeout` guard (prevents stuck `FOR UPDATE` locks from exhausting the pool).
+    pub lock_timeout: Option<Duration>,
+    /// Optional PostgreSQL `SET LOCAL statement_timeout` guard (aborts runaway queries inside the transaction).
+    pub statement_timeout: Option<Duration>,
 }
 
 impl Default for TxOptions {
@@ -164,6 +168,8 @@ impl Default for TxOptions {
             isolation: IsolationLevel::ReadCommitted,
             read_only: false,
             deferrable: false,
+            lock_timeout: None,
+            statement_timeout: None,
         }
     }
 }
@@ -174,6 +180,8 @@ impl TxOptions {
             isolation,
             read_only: false,
             deferrable: false,
+            lock_timeout: None,
+            statement_timeout: None,
         }
     }
 
@@ -183,6 +191,8 @@ impl TxOptions {
             isolation: IsolationLevel::RepeatableRead,
             read_only: true,
             deferrable: false,
+            lock_timeout: None,
+            statement_timeout: None,
         }
     }
 
@@ -192,6 +202,8 @@ impl TxOptions {
             isolation: IsolationLevel::Serializable,
             read_only: false,
             deferrable: false,
+            lock_timeout: None,
+            statement_timeout: None,
         }
     }
 
@@ -201,6 +213,8 @@ impl TxOptions {
             isolation: IsolationLevel::Serializable,
             read_only: true,
             deferrable: true,
+            lock_timeout: None,
+            statement_timeout: None,
         }
     }
 
@@ -214,6 +228,18 @@ impl TxOptions {
         self
     }
 
+    /// Set PostgreSQL `SET LOCAL lock_timeout` for this transaction.
+    pub fn lock_timeout(mut self, timeout: Duration) -> Self {
+        self.lock_timeout = Some(timeout);
+        self
+    }
+
+    /// Set PostgreSQL `SET LOCAL statement_timeout` for this transaction.
+    pub fn statement_timeout(mut self, timeout: Duration) -> Self {
+        self.statement_timeout = Some(timeout);
+        self
+    }
+
     /// Render the PostgreSQL `SET TRANSACTION ...` statement for these options.
     pub fn postgres_set_transaction_sql(self) -> String {
         let access = if self.read_only { "READ ONLY" } else { "READ WRITE" };
@@ -222,6 +248,20 @@ impl TxOptions {
         } else {
             format!("SET TRANSACTION ISOLATION LEVEL {} {access}", self.isolation.as_sql())
         }
+    }
+
+    /// Render optional PostgreSQL `SET LOCAL lock_timeout` / `statement_timeout` statements.
+    pub fn postgres_timeout_sqls(self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(d) = self.lock_timeout {
+            let ms = d.as_millis().max(1);
+            out.push(format!("SET LOCAL lock_timeout = '{ms}ms'"));
+        }
+        if let Some(d) = self.statement_timeout {
+            let ms = d.as_millis().max(1);
+            out.push(format!("SET LOCAL statement_timeout = '{ms}ms'"));
+        }
+        out
     }
 }
 
@@ -311,7 +351,7 @@ impl Db {
         Ok(crate::Tx(txn))
     }
 
-    /// Begin a transaction with explicit [`TxOptions`] (isolation level, read-only, deferrable).
+    /// Begin a transaction with explicit [`TxOptions`] (isolation level, read-only, deferrable, timeouts).
     pub async fn begin_with_options(&self, opts: TxOptions) -> Result<crate::Tx> {
         let tx = self.begin().await?;
         if self.backend() == Backend::Postgres {
@@ -319,6 +359,11 @@ impl Db {
             tx.0.execute_unprepared(&sql)
                 .await
                 .map_err(|e| SyathirError::Database(e.to_string()))?;
+            for timeout_sql in opts.postgres_timeout_sqls() {
+                tx.0.execute_unprepared(&timeout_sql)
+                    .await
+                    .map_err(|e| SyathirError::Database(e.to_string()))?;
+            }
         }
         Ok(tx)
     }
@@ -914,6 +959,16 @@ mod tests {
         assert_eq!(
             TxOptions::serializable_read_only().postgres_set_transaction_sql(),
             "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE"
+        );
+        let with_timeouts = TxOptions::default()
+            .lock_timeout(Duration::from_secs(3))
+            .statement_timeout(Duration::from_secs(10));
+        assert_eq!(
+            with_timeouts.postgres_timeout_sqls(),
+            vec![
+                "SET LOCAL lock_timeout = '3000ms'".to_string(),
+                "SET LOCAL statement_timeout = '10000ms'".to_string(),
+            ]
         );
     }
 

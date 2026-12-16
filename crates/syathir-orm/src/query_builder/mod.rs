@@ -21,8 +21,8 @@ use syathir_core::{Result, SyathirError};
 
 use types::{
     escape_like_literal, rewrite_raw_placeholders, sanitize_search_query, validate_col_op,
-    validate_expr_or_alias, validate_ident, CteClause, HavingClause, JoinClause, LockMode,
-    UnionClause, WhereClause,
+    validate_expr_or_alias, validate_ident, CteClause, HavingClause, JoinClause,
+    LateralJoinClause, LockMode, UnionClause, WhereClause, WindowClause,
 };
 
 #[derive(Clone, Copy)]
@@ -160,7 +160,9 @@ pub struct QueryBuilder<'a> {
     distinct_flag: bool,
     columns: Vec<String>,
     raw_selects: Vec<String>,
+    window_selects: Vec<WindowClause>,
     joins: Vec<JoinClause>,
+    lateral_joins: Vec<LateralJoinClause>,
     wheres: Vec<WhereClause>,
     global_scopes: Vec<GlobalScope>,
     group_bys: Vec<String>,
@@ -187,7 +189,9 @@ impl<'a> QueryBuilder<'a> {
             distinct_flag: false,
             columns: Vec::new(),
             raw_selects: Vec::new(),
+            window_selects: Vec::new(),
             joins: Vec::new(),
+            lateral_joins: Vec::new(),
             wheres: Vec::new(),
             global_scopes: Vec::new(),
             group_bys: Vec::new(),
@@ -287,6 +291,58 @@ impl<'a> QueryBuilder<'a> {
 
     pub fn select_raw(mut self, expr: &str) -> Self {
         self.raw_selects.push(expr.to_string());
+        self
+    }
+
+    /// Add a SQL window function select expression (`<func_expr> OVER (PARTITION BY ... ORDER BY ...) AS <alias>`).
+    pub fn select_window(
+        mut self,
+        func_expr: &str,
+        partition_by: &[&str],
+        order_by: &[(&str, &str)],
+        alias: &str,
+    ) -> Self {
+        self.window_selects.push(WindowClause {
+            func_expr: func_expr.to_string(),
+            partition_by: partition_by.iter().map(|c| (*c).to_string()).collect(),
+            order_by: order_by
+                .iter()
+                .map(|(c, d)| ((*c).to_string(), (*d).to_string()))
+                .collect(),
+            alias: alias.to_string(),
+        });
+        self
+    }
+
+    /// Add an `INNER JOIN LATERAL (<subquery_sql>) AS <alias> ON TRUE` clause (PostgreSQL / MySQL 8+).
+    pub fn join_lateral(
+        mut self,
+        subquery_sql: &str,
+        alias: &str,
+        params: Vec<Value>,
+    ) -> Self {
+        self.lateral_joins.push(LateralJoinClause {
+            kind: "JOIN LATERAL",
+            sql: subquery_sql.to_string(),
+            alias: alias.to_string(),
+            params,
+        });
+        self
+    }
+
+    /// Add a `LEFT JOIN LATERAL (<subquery_sql>) AS <alias> ON TRUE` clause (PostgreSQL / MySQL 8+).
+    pub fn left_join_lateral(
+        mut self,
+        subquery_sql: &str,
+        alias: &str,
+        params: Vec<Value>,
+    ) -> Self {
+        self.lateral_joins.push(LateralJoinClause {
+            kind: "LEFT JOIN LATERAL",
+            sql: subquery_sql.to_string(),
+            alias: alias.to_string(),
+            params,
+        });
         self
     }
 

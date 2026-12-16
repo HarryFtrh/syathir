@@ -167,26 +167,9 @@ impl<'a> QueryBuilder<'a> {
         self.offset_val = None;
 
         loop {
-            let mut batch_qb = QueryBuilder {
-                conn: self.conn,
-                table: self.table.clone(),
-                ctes: self.ctes.clone(),
-                distinct_flag: self.distinct_flag,
-                columns: self.columns.clone(),
-                raw_selects: self.raw_selects.clone(),
-                joins: self.joins.clone(),
-                wheres: self.wheres.clone(),
-                global_scopes: self.global_scopes.clone(),
-                group_bys: self.group_bys.clone(),
-                havings: self.havings.clone(),
-                unions: self.unions.clone(),
-                orders: self.orders.clone(),
-                raw_orders: self.raw_orders.clone(),
-                limit_val: Some(batch_size),
-                offset_val: None,
-                lock_mode: self.lock_mode,
-                scope_error: self.scope_error.clone(),
-            };
+            let mut batch_qb = self.clone();
+            batch_qb.limit_val = Some(batch_size);
+            batch_qb.offset_val = None;
             if let Some(cursor) = last_id {
                 batch_qb = batch_qb.where_gt(id_col, cursor);
             }
@@ -480,6 +463,247 @@ impl<'a> QueryBuilder<'a> {
             cols.join(", "),
             groups.join(", ")
         );
+        let res = self
+            .conn
+            .execute(Statement::from_sql_and_values(backend, sql, vals))
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Bulk-insert multiple rows and return all inserted rows via `RETURNING *` (PostgreSQL & SQLite).
+    pub async fn insert_many_returning_rows(
+        self,
+        columns: &[&str],
+        rows: &[Vec<Value>],
+    ) -> Result<Vec<QueryResult>> {
+        self.check_scope_error()?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        if columns.is_empty() {
+            return Err(SyathirError::Validation(
+                "insert_many_returning_rows requires at least 1 column".into(),
+            ));
+        }
+        let backend = self.conn.backend();
+        if backend == DatabaseBackend::MySql {
+            return Err(SyathirError::Validation(
+                "insert_many_returning_rows is not supported on MySQL".into(),
+            ));
+        }
+        let table = validate_ident(&self.table)?;
+        let mut cols = Vec::with_capacity(columns.len());
+        for c in columns {
+            cols.push(validate_ident(c)?);
+        }
+        let mut groups = Vec::with_capacity(rows.len());
+        let mut vals = Vec::with_capacity(rows.len() * columns.len());
+        let mut idx = 1usize;
+        for row in rows {
+            if row.len() != columns.len() {
+                return Err(SyathirError::Validation(format!(
+                    "insert_many_returning_rows row length {} does not match columns length {}",
+                    row.len(),
+                    columns.len()
+                )));
+            }
+            let mut phs = Vec::with_capacity(row.len());
+            for v in row {
+                phs.push(Self::ph(backend, idx));
+                vals.push(v.clone());
+                idx += 1;
+            }
+            groups.push(format!("({})", phs.join(", ")));
+        }
+        let sql = format!(
+            "INSERT INTO {table} ({}) VALUES {} RETURNING *",
+            cols.join(", "),
+            groups.join(", ")
+        );
+        self.conn
+            .query_all(Statement::from_sql_and_values(backend, sql, vals))
+            .await
+    }
+
+    /// Bulk-upsert multiple rows in a single SQL statement across PostgreSQL, SQLite, and MySQL.
+    pub async fn upsert_many(
+        self,
+        columns: &[&str],
+        rows: &[Vec<Value>],
+        conflict_cols: &[&str],
+        update_cols: &[&str],
+    ) -> Result<u64> {
+        self.check_scope_error()?;
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        if columns.is_empty() {
+            return Err(SyathirError::Validation(
+                "upsert_many requires at least 1 column".into(),
+            ));
+        }
+        let backend = self.conn.backend();
+        let table = validate_ident(&self.table)?;
+        let mut cols = Vec::with_capacity(columns.len());
+        for c in columns {
+            cols.push(validate_ident(c)?);
+        }
+        let mut groups = Vec::with_capacity(rows.len());
+        let mut vals = Vec::with_capacity(rows.len() * columns.len());
+        let mut idx = 1usize;
+        for row in rows {
+            if row.len() != columns.len() {
+                return Err(SyathirError::Validation(format!(
+                    "upsert_many row length {} does not match columns length {}",
+                    row.len(),
+                    columns.len()
+                )));
+            }
+            let mut phs = Vec::with_capacity(row.len());
+            for v in row {
+                phs.push(Self::ph(backend, idx));
+                vals.push(v.clone());
+                idx += 1;
+            }
+            groups.push(format!("({})", phs.join(", ")));
+        }
+        let sql = match backend {
+            DatabaseBackend::Postgres | DatabaseBackend::Sqlite => {
+                if conflict_cols.is_empty() {
+                    return Err(SyathirError::Validation(
+                        "upsert_many requires at least 1 conflict column on Postgres/SQLite".into(),
+                    ));
+                }
+                let mut ccols = Vec::with_capacity(conflict_cols.len());
+                for c in conflict_cols {
+                    ccols.push(validate_ident(c)?);
+                }
+                if update_cols.is_empty() {
+                    format!(
+                        "INSERT INTO {table} ({}) VALUES {} ON CONFLICT ({}) DO NOTHING",
+                        cols.join(", "),
+                        groups.join(", "),
+                        ccols.join(", ")
+                    )
+                } else {
+                    let mut sets = Vec::with_capacity(update_cols.len());
+                    for u in update_cols {
+                        let uc = validate_ident(u)?;
+                        sets.push(format!("{uc} = EXCLUDED.{uc}"));
+                    }
+                    format!(
+                        "INSERT INTO {table} ({}) VALUES {} ON CONFLICT ({}) DO UPDATE SET {}",
+                        cols.join(", "),
+                        groups.join(", "),
+                        ccols.join(", "),
+                        sets.join(", ")
+                    )
+                }
+            }
+            DatabaseBackend::MySql => {
+                if update_cols.is_empty() {
+                    format!(
+                        "INSERT IGNORE INTO {table} ({}) VALUES {}",
+                        cols.join(", "),
+                        groups.join(", ")
+                    )
+                } else {
+                    let mut sets = Vec::with_capacity(update_cols.len());
+                    for u in update_cols {
+                        let uc = validate_ident(u)?;
+                        sets.push(format!("{uc} = VALUES({uc})"));
+                    }
+                    format!(
+                        "INSERT INTO {table} ({}) VALUES {} ON DUPLICATE KEY UPDATE {}",
+                        cols.join(", "),
+                        groups.join(", "),
+                        sets.join(", ")
+                    )
+                }
+            }
+        };
+        let res = self
+            .conn
+            .execute(Statement::from_sql_and_values(backend, sql, vals))
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Bulk-update multiple rows by key in a single atomic SQL statement (`CASE key WHEN ... THEN ... END`).
+    ///
+    /// Each entry in `rows` is `(key_value, values_matching_update_cols)`.
+    pub async fn update_many(
+        self,
+        key_col: &str,
+        update_cols: &[&str],
+        rows: &[(Value, Vec<Value>)],
+    ) -> Result<u64> {
+        self.check_scope_error()?;
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        if update_cols.is_empty() {
+            return Err(SyathirError::Validation(
+                "update_many requires at least 1 update column".into(),
+            ));
+        }
+        let backend = self.conn.backend();
+        let table = validate_ident(&self.table)?;
+        let key_ident = validate_ident(key_col)?;
+        let mut col_idents = Vec::with_capacity(update_cols.len());
+        for c in update_cols {
+            col_idents.push(validate_ident(c)?);
+        }
+        for (_, row_vals) in rows {
+            if row_vals.len() != update_cols.len() {
+                return Err(SyathirError::Validation(format!(
+                    "update_many row value count {} does not match update_cols count {}",
+                    row_vals.len(),
+                    update_cols.len()
+                )));
+            }
+        }
+
+        let mut vals = Vec::with_capacity(rows.len() * (update_cols.len() * 2 + 1));
+        let mut idx = 1usize;
+        let mut sets = Vec::with_capacity(col_idents.len());
+        for (col_idx, col_ident) in col_idents.iter().enumerate() {
+            let mut cases = Vec::with_capacity(rows.len());
+            for (key_val, row_vals) in rows {
+                let k_ph = Self::ph(backend, idx);
+                vals.push(key_val.clone());
+                idx += 1;
+                let v_ph = Self::ph(backend, idx);
+                vals.push(row_vals[col_idx].clone());
+                idx += 1;
+                cases.push(format!("WHEN {k_ph} THEN {v_ph}"));
+            }
+            sets.push(format!(
+                "{col_ident} = CASE {key_ident} {} ELSE {col_ident} END",
+                cases.join(" ")
+            ));
+        }
+
+        let mut in_phs = Vec::with_capacity(rows.len());
+        for (key_val, _) in rows {
+            in_phs.push(Self::ph(backend, idx));
+            vals.push(key_val.clone());
+            idx += 1;
+        }
+        let (extra_where, extra_vals) = self.build_where(backend, idx)?;
+        vals.extend(extra_vals);
+
+        let where_clause = if extra_where.is_empty() {
+            format!(" WHERE {key_ident} IN ({})", in_phs.join(", "))
+        } else {
+            let trimmed = extra_where.trim_start().strip_prefix("WHERE ").unwrap_or(&extra_where);
+            format!(
+                " WHERE {key_ident} IN ({}) AND ({trimmed})",
+                in_phs.join(", ")
+            )
+        };
+
+        let sql = format!("UPDATE {table} SET {}{where_clause}", sets.join(", "));
         let res = self
             .conn
             .execute(Statement::from_sql_and_values(backend, sql, vals))
@@ -886,6 +1110,52 @@ impl<'a> QueryBuilder<'a> {
             .execute(Statement::from_sql_and_values(backend, sql, vals))
             .await?;
         Ok(res.rows_affected())
+    }
+
+    /// Optimistic-locking update: requires `version_col = expected_version` and atomically increments
+    /// `version_col = version_col + 1`. Returns `SyathirError::Conflict` (`409`) if 0 rows matched.
+    pub async fn update_versioned(
+        mut self,
+        version_col: &str,
+        expected_version: i64,
+        fields: &[(&str, Value)],
+    ) -> Result<u64> {
+        self.check_scope_error()?;
+        if fields.is_empty() {
+            return Err(SyathirError::Validation(
+                "update_versioned requires at least 1 field".into(),
+            ));
+        }
+        let backend = self.conn.backend();
+        let table = validate_ident(&self.table)?;
+        let vcol = validate_ident(version_col)?;
+        self = self.where_eq(version_col, expected_version);
+
+        let mut sets = Vec::with_capacity(fields.len() + 1);
+        let mut vals = Vec::with_capacity(fields.len());
+        for (i, (col, val)) in fields.iter().enumerate() {
+            sets.push(format!(
+                "{} = {}",
+                validate_ident(col)?,
+                Self::ph(backend, i + 1)
+            ));
+            vals.push(val.clone());
+        }
+        sets.push(format!("{vcol} = {vcol} + 1"));
+        let (where_sql, where_vals) = self.build_where(backend, fields.len() + 1)?;
+        vals.extend(where_vals);
+        let sql = format!("UPDATE {table} SET {}{where_sql}", sets.join(", "));
+        let res = self
+            .conn
+            .execute(Statement::from_sql_and_values(backend, sql, vals))
+            .await?;
+        let affected = res.rows_affected();
+        if affected == 0 {
+            return Err(SyathirError::Conflict(format!(
+                "Optimistic lock conflict on `{table}`: expected `{version_col}` = {expected_version}"
+            )));
+        }
+        Ok(affected)
     }
 
     pub async fn update_returning_rows(

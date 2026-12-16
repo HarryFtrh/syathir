@@ -6,9 +6,11 @@ pub mod clickhouse;
 pub mod crypto;
 pub mod cursor;
 mod db;
+pub mod ddl_ext;
 pub mod decimal;
 pub mod driver;
 mod migrate;
+pub mod outbox;
 #[cfg(feature = "postgres")]
 pub mod pg_ext;
 pub mod profiler;
@@ -71,7 +73,14 @@ pub use clickhouse::{
     ClickHouseMigrator, ClickHouseQuery, ClickHouseTableBuilder,
 };
 pub use db::{is_retryable_tx_error, sql_placeholder, Backend, Db, DbOptions, IsolationLevel, TxOptions};
+pub use ddl_ext::{
+    create_materialized_view_sql, create_range_partition, create_range_partition_sql,
+    create_range_partition_table_sql, drop_materialized_view_sql, drop_partition,
+    drop_partition_sql, lint_migration_sql, refresh_materialized_view,
+    refresh_materialized_view_sql, MigrationWarning,
+};
 pub use decimal::Decimal;
+pub use outbox::{Outbox, OutboxMessage, OutboxRelayReport};
 #[cfg(feature = "postgres")]
 pub use pg_ext::{
     build_copy_to_stdout_sql, pg_advisory_lock, pg_advisory_unlock, pg_advisory_xact_lock,

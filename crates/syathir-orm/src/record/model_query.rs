@@ -421,6 +421,39 @@ impl<'a, M: Record> ModelQuery<'a, M> {
         self
     }
 
+    pub fn select_window(
+        mut self,
+        func_expr: &str,
+        partition_by: &[&str],
+        order_by: &[(&str, &str)],
+        alias: &str,
+    ) -> Self {
+        self.inner = self
+            .inner
+            .select_window(func_expr, partition_by, order_by, alias);
+        self
+    }
+
+    pub fn join_lateral(
+        mut self,
+        subquery_sql: &str,
+        alias: &str,
+        params: Vec<Value>,
+    ) -> Self {
+        self.inner = self.inner.join_lateral(subquery_sql, alias, params);
+        self
+    }
+
+    pub fn left_join_lateral(
+        mut self,
+        subquery_sql: &str,
+        alias: &str,
+        params: Vec<Value>,
+    ) -> Self {
+        self.inner = self.inner.left_join_lateral(subquery_sql, alias, params);
+        self
+    }
+
     pub fn with_recursive_cte(mut self, name: &str, cte_sql: &str, params: Vec<Value>) -> Self {
         self.inner = self.inner.with_recursive_cte(name, cte_sql, params);
         self
@@ -697,6 +730,58 @@ impl<'a, M: Record> ModelQuery<'a, M> {
             }
         }
         self.inner.update(&pairs).await
+    }
+
+    /// Optimistic-locking update (`WHERE version_col = expected_version`, `SET version_col = version_col + 1`).
+    /// Returns `SyathirError::Conflict` (`409`) if another writer modified the row first.
+    pub async fn update_versioned(
+        self,
+        version_col: &str,
+        expected_version: i64,
+        fields: &[(&str, Value)],
+    ) -> Result<u64> {
+        let mut pairs: Vec<(&str, Value)> = fields.to_vec();
+        if let Some(col) = M::UPDATED_AT_COL {
+            if !pairs.iter().any(|(c, _)| *c == col) {
+                pairs.push((col, chrono::Utc::now().to_rfc3339().into_param()));
+            }
+        }
+        self.inner
+            .update_versioned(version_col, expected_version, &pairs)
+            .await
+    }
+
+    /// Bulk-insert multiple rows and decode all returned models via `RETURNING *` (PostgreSQL & SQLite).
+    pub async fn insert_many_returning(
+        self,
+        columns: &[&str],
+        rows: &[Vec<Value>],
+    ) -> Result<Vec<M>> {
+        let raw = self.inner.insert_many_returning_rows(columns, rows).await?;
+        raw.iter().map(M::from_row).collect()
+    }
+
+    /// Bulk-upsert multiple rows in a single SQL statement.
+    pub async fn upsert_many(
+        self,
+        columns: &[&str],
+        rows: &[Vec<Value>],
+        conflict_cols: &[&str],
+        update_cols: &[&str],
+    ) -> Result<u64> {
+        self.inner
+            .upsert_many(columns, rows, conflict_cols, update_cols)
+            .await
+    }
+
+    /// Bulk-update multiple rows by key in a single atomic SQL statement.
+    pub async fn update_many(
+        self,
+        key_col: &str,
+        update_cols: &[&str],
+        rows: &[(Value, Vec<Value>)],
+    ) -> Result<u64> {
+        self.inner.update_many(key_col, update_cols, rows).await
     }
 
     pub async fn update_returning(self, fields: &[(&str, Value)]) -> Result<Vec<M>> {
