@@ -1,4 +1,4 @@
-//! Auto Admin Panel codegen (Vue 3 + Inertia + Tailwind + RBAC `v-can`) from `schema.syathir`.
+//! Auto Admin Panel codegen (Vue 3 + Inertia + Tailwind + CASL-style `useAbility()`) from `schema.syathir`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -64,8 +64,15 @@ pub fn generate_admin_panel(schema: &Schema, project_root: &Path) -> Result<Vec<
     fs::write(
         &layout_path,
         r#"<script setup>
+import { computed } from 'vue';
 import { Link } from '@inertiajs/vue3';
+import { useAbility } from '../../composables/useAbility';
 import { adminResources } from './resources';
+
+const { can } = useAbility();
+const visibleResources = computed(() =>
+  adminResources.filter((res) => can('read', res.permissionPrefix))
+);
 
 defineProps({
   activeSlug: { type: String, default: '' },
@@ -81,9 +88,8 @@ defineProps({
       </Link>
       <nav class="flex-1 space-y-1">
         <Link
-          v-for="res in adminResources"
+          v-for="res in visibleResources"
           :key="res.slug"
-          v-can="`${res.permissionPrefix}:read`"
           :href="`/admin/${res.slug}`"
           :class="[
             'block rounded-lg px-3 py-2 text-sm font-medium transition-colors',
@@ -110,9 +116,16 @@ defineProps({
     fs::write(
         &index_path,
         r#"<script setup>
+import { computed } from 'vue';
 import { Head, Link } from '@inertiajs/vue3';
+import { useAbility } from '../../composables/useAbility';
 import AdminLayout from './AdminLayout.vue';
 import { adminResources } from './resources';
+
+const { can } = useAbility();
+const visibleResources = computed(() =>
+  adminResources.filter((res) => can('read', res.permissionPrefix))
+);
 </script>
 
 <template>
@@ -120,9 +133,8 @@ import { adminResources } from './resources';
   <AdminLayout title="Admin Overview">
     <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
       <Link
-        v-for="res in adminResources"
+        v-for="res in visibleResources"
         :key="res.slug"
-        v-can="`${res.permissionPrefix}:read`"
         :href="`/admin/${res.slug}`"
         class="rounded-xl border border-slate-800 bg-slate-900/70 hover:border-indigo-500/60 p-5 transition-colors"
       >
@@ -143,8 +155,11 @@ import { adminResources } from './resources';
         r#"<script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { Head } from '@inertiajs/vue3';
+import { useAbility } from '../../composables/useAbility';
 import AdminLayout from './AdminLayout.vue';
 import { adminResources } from './resources';
+
+const { can } = useAbility();
 
 const props = defineProps({
   slug: { type: String, required: true },
@@ -325,8 +340,7 @@ onMounted(fetchRows);
           class="w-72 rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white"
         />
         <button
-          v-if="selectedIds.length > 0"
-          v-can="`${resource?.permissionPrefix}:delete`"
+          v-if="selectedIds.length > 0 && can('delete', resource?.permissionPrefix)"
           type="button"
           @click="bulkDelete"
           class="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-2 text-xs font-semibold text-white"
@@ -343,7 +357,7 @@ onMounted(fetchRows);
           Export CSV
         </button>
         <button
-          v-can="`${resource?.permissionPrefix}:create`"
+          v-if="can('create', resource?.permissionPrefix)"
           type="button"
           @click="openCreate"
           class="rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-sm font-semibold text-white"
@@ -392,7 +406,7 @@ onMounted(fetchRows);
             </td>
             <td class="px-4 py-3 text-right space-x-2">
               <button
-                v-can="`${resource.permissionPrefix}:update`"
+                v-if="can('update', resource.permissionPrefix)"
                 type="button"
                 @click="openEdit(row)"
                 class="text-indigo-400 hover:text-indigo-300 text-xs font-medium"
@@ -400,7 +414,7 @@ onMounted(fetchRows);
                 Edit
               </button>
               <button
-                v-can="`${resource.permissionPrefix}:delete`"
+                v-if="can('delete', resource.permissionPrefix)"
                 type="button"
                 @click="removeRow(row)"
                 class="text-rose-400 hover:text-rose-300 text-xs font-medium"

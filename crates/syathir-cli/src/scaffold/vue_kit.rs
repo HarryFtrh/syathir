@@ -6,7 +6,7 @@ use anyhow::Result;
 const USE_ABILITY_JS: &str = r#"import { computed } from 'vue';
 import { usePage } from '@inertiajs/vue3';
 
-function readPermissions(page) {
+export function readPermissions(page) {
   const props = page?.props ?? {};
   const list = props.auth?.permissions ?? props.permissions ?? [];
   return Array.isArray(list) ? list.map(String) : [];
@@ -28,6 +28,11 @@ export function checkPermission(permissions, wanted) {
 export function normalizePermission(actionOrPerm, subject) {
   if (Array.isArray(actionOrPerm)) return `${actionOrPerm[1]}:${actionOrPerm[0]}`;
   return subject ? `${subject}:${actionOrPerm}` : String(actionOrPerm ?? '');
+}
+
+export function canFromPage(page, actionOrPerm, subject) {
+  const wanted = normalizePermission(actionOrPerm, subject);
+  return wanted !== '' && checkPermission(readPermissions(page), wanted);
 }
 
 export function useAbility() {
@@ -52,12 +57,17 @@ export function useAbility() {
 }
 "#;
 
-const CAN_DIRECTIVE_JS: &str = r#"import { useAbility } from '../composables/useAbility';
+const CAN_DIRECTIVE_JS: &str = r#"import { canFromPage } from '../composables/useAbility';
 
+// Note: Prefer `const { can } = useAbility()` with `v-if="can('delete', 'product')"` in Vue 3
+// so unauthorized elements are not mounted into the DOM at all. This directive reads
+// `binding.instance?.$page` safely outside `setup()` for quick show/hide UX.
 function apply(el, binding) {
   const value = binding.value;
-  const { can } = useAbility();
-  const allowed = Array.isArray(value) ? can(value) : typeof value === 'string' && can(value);
+  const page = binding.instance?.$page;
+  const allowed = Array.isArray(value)
+    ? canFromPage(page, value)
+    : typeof value === 'string' && canFromPage(page, value);
   if (allowed) {
     el.style.removeProperty('display');
     el.removeAttribute('aria-hidden');
@@ -72,7 +82,9 @@ export const vCan = { mounted: apply, updated: apply };
 export default {
   install(app) {
     app.directive('can', vCan);
-    app.config.globalProperties.$can = (perm, subject) => useAbility().can(perm, subject);
+    app.config.globalProperties.$can = function (perm, subject) {
+      return canFromPage(this?.$page, perm, subject);
+    };
   },
 };
 "#;
