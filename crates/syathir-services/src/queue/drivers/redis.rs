@@ -467,21 +467,6 @@ impl RedisQueue {
             .map_err(|e| SyathirError::Internal(format!("Failed to serialize DLQ job: {e}")))
     }
 
-    async fn push_failed_payload(
-        &self,
-        conn: &mut redis::aio::MultiplexedConnection,
-        job: JobPayload,
-        error: &str,
-    ) -> Result<()> {
-        use redis::AsyncCommands;
-        let dlq_json = Self::serialize_failed_job(job, error)?;
-        let _: () = conn
-            .rpush(self.failed_key(), dlq_json)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis RPUSH DLQ error: {e}")))?;
-        Ok(())
-    }
-
     pub async fn failed_jobs(&self) -> Result<Vec<FailedJob>> {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;

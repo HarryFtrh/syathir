@@ -94,6 +94,7 @@ pub(super) fn register_database_commands(app: App) -> App {
 }
 
 
+#[cfg(any(feature = "queue", feature = "schedule"))]
 pub(super) async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;

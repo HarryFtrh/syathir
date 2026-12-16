@@ -258,14 +258,14 @@ impl JobBatch {
     }
 
     pub fn record_success(&self) {
-        let _ = self.pending_jobs.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |p| {
+        let _ = self.pending_jobs.try_update(Ordering::SeqCst, Ordering::SeqCst, |p| {
             Some(p.saturating_sub(1))
         });
     }
 
     pub fn record_failure(&self) {
         self.failed_jobs.fetch_add(1, Ordering::SeqCst);
-        let _ = self.pending_jobs.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |p| {
+        let _ = self.pending_jobs.try_update(Ordering::SeqCst, Ordering::SeqCst, |p| {
             Some(p.saturating_sub(1))
         });
     }
