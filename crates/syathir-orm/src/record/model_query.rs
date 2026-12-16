@@ -760,6 +760,21 @@ impl<'a, M: Record> ModelQuery<'a, M> {
             .collect())
     }
 
+    /// Batch insert multiple rows into this model's table.
+    pub async fn insert_many(self, columns: &[&str], rows: &[Vec<Value>]) -> Result<u64> {
+        self.inner.insert_many(columns, rows).await
+    }
+
+    /// Dialect-aware `INSERT ... ON CONFLICT (...) DO UPDATE` (PostgreSQL/SQLite) or `ON DUPLICATE KEY UPDATE` (MySQL).
+    pub async fn upsert(
+        self,
+        fields: &[(&str, Value)],
+        conflict_cols: &[&str],
+        update_cols: &[&str],
+    ) -> Result<u64> {
+        self.inner.upsert(fields, conflict_cols, update_cols).await
+    }
+
     pub async fn get_with_belongs_to<P, K, E, FC, FP>(
         self,
         exec: &E,

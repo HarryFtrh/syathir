@@ -309,6 +309,45 @@ impl Tx {
         self.fetch_optional(sql, params).await
     }
 
+    pub async fn savepoint(&self, name: &str) -> Result<()> {
+        self.0
+            .savepoint(name)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))
+    }
+
+    pub async fn release_savepoint(&self, name: &str) -> Result<()> {
+        self.0
+            .release_savepoint(name)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))
+    }
+
+    pub async fn rollback_to_savepoint(&self, name: &str) -> Result<()> {
+        self.0
+            .rollback_to_savepoint(name)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))
+    }
+
+    /// Execute an async block inside a named SQL `SAVEPOINT` (auto-releases on `Ok`, auto-rolls back on `Err`).
+    pub async fn with_savepoint<T, Fut>(&self, name: &str, fut: Fut) -> Result<T>
+    where
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        self.savepoint(name).await?;
+        match fut.await {
+            Ok(val) => {
+                self.release_savepoint(name).await?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = self.rollback_to_savepoint(name).await;
+                Err(err)
+            }
+        }
+    }
+
     pub async fn commit(self) -> Result<()> {
         self.0
             .commit()

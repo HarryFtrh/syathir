@@ -72,17 +72,24 @@ let page = Product::query(&db)
 ```
 
 **Built-in ORM capabilities:**
-- **Eager loading** (anti N+1): `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, plus `QueryProfiler` & `NPlusOneAlert`.
+- **Advanced queries**: `WhereGroup` (nested AND/OR), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`).
+- **Batch & Upsert**: `Model::query(&db).insert_many(...)` and dialect-aware `Model::query(&db).upsert(...)` (`ON CONFLICT DO UPDATE`).
+- **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic `#[version]`, and `is_retryable_tx_error`.
+- **Eager loading (nested & anti N+1)**: dot-nested `Model::query(&db).with("items.product")` via `EagerSchema`, plus `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, `QueryProfiler`, and `NPlusOneAlert`.
 - **Soft deletes**: `SoftDeletable`, `SoftDeleteQuery`.
 - **Global & tenant scopes**: `GlobalScope`, `ScopedDb`, `ScopedTx`.
 - **Field-level encryption & blind index**: `encrypt_field`, `decrypt_field`, `blind_index`, `EncryptionKeyring`.
 - **PostgreSQL native**: `pg_copy_csv_in` (bulk COPY), `pg_notify`, `PgEventListener` (`LISTEN`/`NOTIFY`).
 
-### 4. Transactions
+### 4. Transactions & Savepoints
 
 ```rust
 let tx = db.begin().await?;
-// execute queries against &tx
+// Nested savepoint: auto-releases on Ok, auto-rolls back to sp_item on Err
+tx.with_savepoint("sp_item", async {
+    // queries against &tx
+    Ok(())
+}).await?;
 tx.commit().await?; // auto-rolls back on drop if not committed
 ```
 
@@ -211,17 +218,24 @@ let page = Product::query(&db)
 ```
 
 **Kemampuan ORM bawaan:**
-- **Eager loading** (anti N+1): `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, plus `QueryProfiler` & `NPlusOneAlert`.
+- **Query lanjutan**: `WhereGroup` (AND/OR bersarang), `with_cte` / `with_recursive_cte`, `union` / `union_all`, `with_count`, JSONB (`where_json_eq`, `where_json_contains`, `where_json_has_key`).
+- **Batch & Upsert**: `Model::query(&db).insert_many(...)` dan `Model::query(&db).upsert(...)` multi-dialek (`ON CONFLICT DO UPDATE`).
+- **Row locking & concurrency**: `for_update()`, `for_update_skip_locked()`, `for_update_nowait()`, optimistic `#[version]`, dan `is_retryable_tx_error`.
+- **Eager loading (nested & anti N+1)**: relasi bersarang `Model::query(&db).with("items.product")` via `EagerSchema`, plus `preload_belongs_to`, `preload_has_many`, `preload_many_to_many`, `preload_morph_many`, `QueryProfiler`, dan `NPlusOneAlert`.
 - **Soft delete**: `SoftDeletable`, `SoftDeleteQuery`.
 - **Global & tenant scope**: `GlobalScope`, `ScopedDb`, `ScopedTx`.
 - **Enkripsi kolom & blind index**: `encrypt_field`, `decrypt_field`, `blind_index`, `EncryptionKeyring`.
 - **Fitur native PostgreSQL**: `pg_copy_csv_in` (bulk COPY), `pg_notify`, `PgEventListener` (`LISTEN`/`NOTIFY`).
 
-### 4. Transaksi Database
+### 4. Transaksi & Savepoint
 
 ```rust
 let tx = db.begin().await?;
-// jalankan query terhadap &tx
+// Savepoint bersarang: otomatis release saat Ok, otomatis rollback ke sp_item saat Err
+tx.with_savepoint("sp_item", async {
+    // jalankan query terhadap &tx
+    Ok(())
+}).await?;
 tx.commit().await?; // otomatis rollback jika drop sebelum commit
 ```
 
