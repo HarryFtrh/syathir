@@ -636,6 +636,8 @@ pub mod prelude {
         DbErr,
         DbExec,
         DbOptions,
+        IsolationLevel,
+        TxOptions,
         DbRule,
         EagerSchema,
         EncryptionKeyring,

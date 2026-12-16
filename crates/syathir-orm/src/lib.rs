@@ -70,7 +70,7 @@ pub use clickhouse::{
     ClickHouseClient, ClickHouseConfig, ClickHouseDdl, ClickHouseEngine, ClickHouseMigration,
     ClickHouseMigrator, ClickHouseQuery, ClickHouseTableBuilder,
 };
-pub use db::{is_retryable_tx_error, sql_placeholder, Backend, Db, DbOptions};
+pub use db::{is_retryable_tx_error, sql_placeholder, Backend, Db, DbOptions, IsolationLevel, TxOptions};
 pub use decimal::Decimal;
 #[cfg(feature = "postgres")]
 pub use pg_ext::{

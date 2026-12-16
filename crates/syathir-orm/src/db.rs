@@ -128,6 +128,103 @@ impl DbOptions {
     }
 }
 
+/// SQL transaction isolation levels (PostgreSQL / MySQL / SQLite).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IsolationLevel {
+    /// Default PostgreSQL level (`READ COMMITTED`): good for standard OLTP / POS writes with `for_update()`.
+    ReadCommitted,
+    /// Snapshot Isolation (`REPEATABLE READ`): consistent point-in-time reads across multiple tables (POS shift closing / EOD / financial reports).
+    RepeatableRead,
+    /// Strictest isolation (`SERIALIZABLE`): prevents write skew across multi-table invariants (use with `transaction_with_options_retry`).
+    Serializable,
+}
+
+impl IsolationLevel {
+    pub fn as_sql(self) -> &'static str {
+        match self {
+            Self::ReadCommitted => "READ COMMITTED",
+            Self::RepeatableRead => "REPEATABLE READ",
+            Self::Serializable => "SERIALIZABLE",
+        }
+    }
+}
+
+/// Configuration for starting an isolated or read-only snapshot transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TxOptions {
+    pub isolation: IsolationLevel,
+    pub read_only: bool,
+    /// PostgreSQL `DEFERRABLE` hint (only valid with `SERIALIZABLE READ ONLY`; guarantees zero serialization aborts).
+    pub deferrable: bool,
+}
+
+impl Default for TxOptions {
+    fn default() -> Self {
+        Self {
+            isolation: IsolationLevel::ReadCommitted,
+            read_only: false,
+            deferrable: false,
+        }
+    }
+}
+
+impl TxOptions {
+    pub fn new(isolation: IsolationLevel) -> Self {
+        Self {
+            isolation,
+            read_only: false,
+            deferrable: false,
+        }
+    }
+
+    /// Consistent point-in-time snapshot (`REPEATABLE READ READ ONLY`) for reports, shift closing, and audits.
+    pub fn snapshot() -> Self {
+        Self {
+            isolation: IsolationLevel::RepeatableRead,
+            read_only: true,
+            deferrable: false,
+        }
+    }
+
+    /// Strict `SERIALIZABLE READ WRITE` transaction for complex financial/inventory invariants.
+    pub fn serializable() -> Self {
+        Self {
+            isolation: IsolationLevel::Serializable,
+            read_only: false,
+            deferrable: false,
+        }
+    }
+
+    /// PostgreSQL `SERIALIZABLE READ ONLY DEFERRABLE` snapshot for zero-abort analytical/EOD closing queries.
+    pub fn serializable_read_only() -> Self {
+        Self {
+            isolation: IsolationLevel::Serializable,
+            read_only: true,
+            deferrable: true,
+        }
+    }
+
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    pub fn deferrable(mut self, deferrable: bool) -> Self {
+        self.deferrable = deferrable;
+        self
+    }
+
+    /// Render the PostgreSQL `SET TRANSACTION ...` statement for these options.
+    pub fn postgres_set_transaction_sql(self) -> String {
+        let access = if self.read_only { "READ ONLY" } else { "READ WRITE" };
+        if self.deferrable && self.read_only && self.isolation == IsolationLevel::Serializable {
+            format!("SET TRANSACTION ISOLATION LEVEL {} {access} DEFERRABLE", self.isolation.as_sql())
+        } else {
+            format!("SET TRANSACTION ISOLATION LEVEL {} {access}", self.isolation.as_sql())
+        }
+    }
+}
+
 impl Db {
 
     pub async fn connect(url: &str) -> Result<Self> {
@@ -212,6 +309,98 @@ impl Db {
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(crate::Tx(txn))
+    }
+
+    /// Begin a transaction with explicit [`TxOptions`] (isolation level, read-only, deferrable).
+    pub async fn begin_with_options(&self, opts: TxOptions) -> Result<crate::Tx> {
+        let tx = self.begin().await?;
+        if self.backend() == Backend::Postgres {
+            let sql = opts.postgres_set_transaction_sql();
+            tx.0.execute_unprepared(&sql)
+                .await
+                .map_err(|e| SyathirError::Database(e.to_string()))?;
+        }
+        Ok(tx)
+    }
+
+    /// Begin a transaction with an explicit [`IsolationLevel`] and `read_only` mode.
+    pub async fn begin_with_isolation(
+        &self,
+        isolation: IsolationLevel,
+        read_only: bool,
+    ) -> Result<crate::Tx> {
+        self.begin_with_options(TxOptions::new(isolation).read_only(read_only))
+            .await
+    }
+
+    /// Begin a consistent point-in-time snapshot transaction (`REPEATABLE READ READ ONLY` on PostgreSQL).
+    pub async fn begin_snapshot(&self) -> Result<crate::Tx> {
+        self.begin_with_options(TxOptions::snapshot()).await
+    }
+
+    /// Begin a strict `SERIALIZABLE` transaction (pair with `transaction_with_options_retry` on high contention).
+    pub async fn begin_serializable(&self) -> Result<crate::Tx> {
+        self.begin_with_options(TxOptions::serializable()).await
+    }
+
+    /// Run a closure inside a transaction configured with [`TxOptions`], auto-committing on `Ok` and rolling back on `Err`.
+    pub async fn transaction_with_options<F, T>(&self, opts: TxOptions, f: F) -> Result<T>
+    where
+        F: for<'c> FnOnce(
+            &'c crate::Tx,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
+        let tx = self.begin_with_options(opts).await?;
+        match f(&tx).await {
+            Ok(val) => {
+                tx.commit().await?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = tx.rollback().await;
+                Err(err)
+            }
+        }
+    }
+
+    /// Run a [`TxOptions`] transaction (e.g. `TxOptions::serializable()`) with automatic retry on transient `40001` / deadlock conflicts.
+    pub async fn transaction_with_options_retry<F, T>(
+        &self,
+        opts: TxOptions,
+        max_attempts: u32,
+        base_delay: Duration,
+        f: F,
+    ) -> Result<T>
+    where
+        F: for<'c> Fn(
+            &'c crate::Tx,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
+        >,
+    {
+        let attempts = max_attempts.max(1);
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            match self.transaction_with_options(opts, &f).await {
+                Ok(v) => return Ok(v),
+                Err(err) if attempt < attempts && is_retryable_tx_error(&err) => {
+                    let delay = retry_backoff_delay(base_delay, attempt);
+                    tracing::warn!(
+                        attempt,
+                        max_attempts = attempts,
+                        delay_ms = delay.as_millis() as u64,
+                        isolation = opts.isolation.as_sql(),
+                        error = %err,
+                        "transient isolated transaction conflict — retrying"
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     pub fn table(&self, table: impl Into<String>) -> crate::QueryBuilder<'_> {
@@ -706,6 +895,60 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("simulated failure"));
+    }
+
+    #[test]
+    fn tx_options_renders_postgres_isolation_and_snapshot_sql() {
+        assert_eq!(
+            TxOptions::default().postgres_set_transaction_sql(),
+            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE"
+        );
+        assert_eq!(
+            TxOptions::snapshot().postgres_set_transaction_sql(),
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+        );
+        assert_eq!(
+            TxOptions::serializable().postgres_set_transaction_sql(),
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ WRITE"
+        );
+        assert_eq!(
+            TxOptions::serializable_read_only().postgres_set_transaction_sql(),
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE"
+        );
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn snapshot_and_serializable_retry_transactions_work_on_sqlite() {
+        let db = Db::memory().await.unwrap();
+        let snap = db.begin_snapshot().await.unwrap();
+        snap.commit().await.unwrap();
+
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let attempts_c = attempts.clone();
+        let val = db
+            .transaction_with_options_retry(
+                TxOptions::serializable(),
+                3,
+                Duration::from_millis(1),
+                move |_tx| {
+                    let a = attempts_c.clone();
+                    Box::pin(async move {
+                        let n = a.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                        if n == 1 {
+                            Err(SyathirError::Database(
+                                "SQLSTATE 40001: could not serialize access due to concurrent update".into(),
+                            ))
+                        } else {
+                            Ok(99)
+                        }
+                    })
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(val, 99);
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
 }

@@ -81,16 +81,30 @@ let page = Product::query(&db)
 - **Field-level encryption & blind index**: `encrypt_field`, `decrypt_field`, `blind_index`, `EncryptionKeyring`.
 - **PostgreSQL native**: `pg_copy_csv_in` (bulk COPY), `pg_notify`, `PgEventListener` (`LISTEN`/`NOTIFY`).
 
-### 4. Transactions & Savepoints
+### 4. Transactions, Savepoints & Snapshot Isolation
 
 ```rust
+// Standard OLTP / POS write with row lock + nested savepoint
 let tx = db.begin().await?;
-// Nested savepoint: auto-releases on Ok, auto-rolls back to sp_item on Err
+let product = Product::query(&tx).where_eq("id", id).for_update().first_or_fail().await?;
 tx.with_savepoint("sp_item", async {
-    // queries against &tx
+    Product::query(&tx).where_eq("id", product.id).update(&[("stock", (product.stock - 1).into_param())]).await?;
     Ok(())
 }).await?;
 tx.commit().await?; // auto-rolls back on drop if not committed
+
+// Consistent point-in-time Snapshot (`REPEATABLE READ READ ONLY`) for POS shift closing / financial reports
+let snap = db.begin_snapshot().await?;
+// All reads inside `snap` see the exact same point-in-time snapshot without blocking live writes
+snap.commit().await?;
+
+// Strict `SERIALIZABLE` with automatic retry on SQLSTATE 40001 / deadlock
+db.transaction_with_options_retry(TxOptions::serializable(), 3, Duration::from_millis(20), |tx| {
+    Box::pin(async move {
+        // multi-table invariant checks & writes
+        Ok(())
+    })
+}).await?;
 ```
 
 ### 5. SQL Migrations (Disk & Embedded)
@@ -227,16 +241,30 @@ let page = Product::query(&db)
 - **Enkripsi kolom & blind index**: `encrypt_field`, `decrypt_field`, `blind_index`, `EncryptionKeyring`.
 - **Fitur native PostgreSQL**: `pg_copy_csv_in` (bulk COPY), `pg_notify`, `PgEventListener` (`LISTEN`/`NOTIFY`).
 
-### 4. Transaksi & Savepoint
+### 4. Transaksi, Savepoint & Snapshot Isolation
 
 ```rust
+// Transaksi POS / OLTP dengan row lock + savepoint bersarang
 let tx = db.begin().await?;
-// Savepoint bersarang: otomatis release saat Ok, otomatis rollback ke sp_item saat Err
+let product = Product::query(&tx).where_eq("id", id).for_update().first_or_fail().await?;
 tx.with_savepoint("sp_item", async {
-    // jalankan query terhadap &tx
+    Product::query(&tx).where_eq("id", product.id).update(&[("stock", (product.stock - 1).into_param())]).await?;
     Ok(())
 }).await?;
 tx.commit().await?; // otomatis rollback jika drop sebelum commit
+
+// Snapshot konsisten (`REPEATABLE READ READ ONLY`) untuk Tutup Shift POS / EOD / laporan keuangan
+let snap = db.begin_snapshot().await?;
+// Semua SELECT di dalam `snap` membaca dari 1 titik waktu yang sama persis tanpa nge-lock kasir
+snap.commit().await?;
+
+// `SERIALIZABLE` ketat dengan auto-retry saat konflik SQLSTATE 40001 / deadlock
+db.transaction_with_options_retry(TxOptions::serializable(), 3, Duration::from_millis(20), |tx| {
+    Box::pin(async move {
+        // cek & tulis aturan bisnis lintas tabel
+        Ok(())
+    })
+}).await?;
 ```
 
 ### 5. Migrasi SQL (File Disk & Embedded)
