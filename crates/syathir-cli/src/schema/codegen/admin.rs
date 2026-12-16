@@ -153,10 +153,22 @@ const props = defineProps({
 const resource = computed(() => adminResources.find((r) => r.slug === props.slug) || adminResources[0]);
 const rows = ref([]);
 const search = ref('');
+const page = ref(1);
+const perPage = ref(20);
+const total = ref(0);
+const sortCol = ref('');
+const sortDir = ref('desc');
+const selectedIds = ref([]);
 const loading = ref(false);
+const errorMsg = ref('');
 const modalOpen = ref(false);
 const editingId = ref(null);
 const form = reactive({});
+
+const lastPage = computed(() => Math.max(1, Math.ceil((total.value || rows.value.length) / perPage.value)));
+const allSelected = computed(
+  () => rows.value.length > 0 && rows.value.every((r) => selectedIds.value.includes(r[resource.value.pk]))
+);
 
 function csrfHeaders() {
   const match = document.cookie.match(/(?:^|;\s*)_syathir_csrf=([^;]+)/);
@@ -166,14 +178,69 @@ function csrfHeaders() {
 async function fetchRows() {
   if (!resource.value) return;
   loading.value = true;
+  errorMsg.value = '';
   try {
-    const q = search.value ? `?q=${encodeURIComponent(search.value)}` : '';
-    const res = await fetch(`${resource.value.endpoint}${q}`, { credentials: 'same-origin' });
+    const params = new URLSearchParams();
+    params.set('page', String(page.value));
+    params.set('per_page', String(perPage.value));
+    if (search.value.trim()) params.set('q', search.value.trim());
+    if (sortCol.value) {
+      params.set('sort', sortCol.value);
+      params.set('dir', sortDir.value);
+    }
+    const res = await fetch(`${resource.value.endpoint}?${params.toString()}`, { credentials: 'same-origin' });
+    if (!res.ok) throw new Error(`Request failed (${res.status})`);
     const json = await res.json();
-    rows.value = Array.isArray(json.data) ? json.data : Array.isArray(json) ? json : [];
+    rows.value = Array.isArray(json.data) ? json.data : Array.isArray(json.items) ? json.items : Array.isArray(json) ? json : [];
+    total.value = Number(json.meta?.total ?? json.total ?? rows.value.length);
+    selectedIds.value = [];
+  } catch (err) {
+    errorMsg.value = err?.message || 'Failed to load records';
   } finally {
     loading.value = false;
   }
+}
+
+function toggleSort(col) {
+  if (sortCol.value === col) {
+    sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
+  } else {
+    sortCol.value = col;
+    sortDir.value = 'asc';
+  }
+  page.value = 1;
+  fetchRows();
+}
+
+function toggleSelectAll() {
+  if (allSelected.value) {
+    selectedIds.value = [];
+  } else {
+    selectedIds.value = rows.value.map((r) => r[resource.value.pk]);
+  }
+}
+
+function toggleSelect(id) {
+  const idx = selectedIds.value.indexOf(id);
+  if (idx >= 0) selectedIds.value.splice(idx, 1);
+  else selectedIds.value.push(id);
+}
+
+function exportCsv() {
+  if (!resource.value || rows.value.length === 0) return;
+  const cols = resource.value.fields.map((f) => f.name);
+  const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [cols.map(escape).join(',')];
+  for (const row of rows.value) {
+    lines.push(cols.map((c) => escape(row[c])).join(','));
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${resource.value.slug}-page-${page.value}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 function openCreate() {
@@ -193,26 +260,49 @@ function openEdit(row) {
 }
 
 async function save() {
+  errorMsg.value = '';
   const isEdit = editingId.value !== null;
   const url = isEdit ? `${resource.value.endpoint}/${editingId.value}` : resource.value.endpoint;
-  await fetch(url, {
+  const res = await fetch(url, {
     method: isEdit ? 'PUT' : 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
     body: JSON.stringify(form),
   });
+  if (!res.ok) {
+    errorMsg.value = `Save failed (${res.status})`;
+    return;
+  }
   modalOpen.value = false;
   await fetchRows();
 }
 
 async function removeRow(row) {
   const id = row[resource.value.pk];
-  await fetch(`${resource.value.endpoint}/${id}`, {
+  const res = await fetch(`${resource.value.endpoint}/${id}`, {
     method: 'DELETE',
     credentials: 'same-origin',
     headers: csrfHeaders(),
   });
+  if (!res.ok) errorMsg.value = `Delete failed (${res.status})`;
   await fetchRows();
+}
+
+async function bulkDelete() {
+  if (selectedIds.value.length === 0) return;
+  for (const id of selectedIds.value) {
+    await fetch(`${resource.value.endpoint}/${id}`, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers: csrfHeaders(),
+    });
+  }
+  await fetchRows();
+}
+
+function goPage(next) {
+  page.value = Math.min(lastPage.value, Math.max(1, next));
+  fetchRows();
 }
 
 onMounted(fetchRows);
@@ -221,39 +311,82 @@ onMounted(fetchRows);
 <template>
   <Head :title="resource?.title || 'Admin'" />
   <AdminLayout :active-slug="resource?.slug" :title="resource?.title || 'Resource'">
-    <div class="flex items-center justify-between gap-4">
-      <input
-        v-model="search"
-        type="search"
-        placeholder="Search..."
-        @keyup.enter="fetchRows"
-        class="w-72 rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white"
-      />
-      <button
-        v-can="`${resource?.permissionPrefix}:create`"
-        type="button"
-        @click="openCreate"
-        class="rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-sm font-semibold text-white"
-      >
-        + Create {{ resource?.name }}
-      </button>
+    <div v-if="errorMsg" class="rounded-lg border border-rose-500/40 bg-rose-950/60 px-4 py-3 text-sm text-rose-200">
+      {{ errorMsg }}
+    </div>
+
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2">
+        <input
+          v-model="search"
+          type="search"
+          placeholder="Search..."
+          @keyup.enter="() => { page = 1; fetchRows(); }"
+          class="w-72 rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white"
+        />
+        <button
+          v-if="selectedIds.length > 0"
+          v-can="`${resource?.permissionPrefix}:delete`"
+          type="button"
+          @click="bulkDelete"
+          class="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-2 text-xs font-semibold text-white"
+        >
+          Delete Selected ({{ selectedIds.length }})
+        </button>
+      </div>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          @click="exportCsv"
+          class="rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-200"
+        >
+          Export CSV
+        </button>
+        <button
+          v-can="`${resource?.permissionPrefix}:create`"
+          type="button"
+          @click="openCreate"
+          class="rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-sm font-semibold text-white"
+        >
+          + Create {{ resource?.name }}
+        </button>
+      </div>
     </div>
 
     <div class="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/60">
       <table class="min-w-full text-sm">
         <thead class="bg-slate-900 text-slate-400 text-left">
           <tr>
-            <th v-for="f in resource?.fields.slice(0, 6)" :key="f.name" class="px-4 py-3 font-medium">
+            <th class="px-4 py-3 w-10">
+              <input type="checkbox" :checked="allSelected" @change="toggleSelectAll" />
+            </th>
+            <th
+              v-for="f in resource?.fields.slice(0, 6)"
+              :key="f.name"
+              @click="toggleSort(f.name)"
+              class="px-4 py-3 font-medium cursor-pointer hover:text-white select-none"
+            >
               {{ f.label }}
+              <span v-if="sortCol === f.name" class="ml-1 text-indigo-400">{{ sortDir === 'asc' ? '▲' : '▼' }}</span>
             </th>
             <th class="px-4 py-3 text-right font-medium">Actions</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-800">
           <tr v-if="loading">
-            <td colspan="7" class="px-4 py-6 text-center text-slate-400">Loading...</td>
+            <td colspan="8" class="px-4 py-6 text-center text-slate-400">Loading...</td>
+          </tr>
+          <tr v-else-if="rows.length === 0">
+            <td colspan="8" class="px-4 py-6 text-center text-slate-500">No records found.</td>
           </tr>
           <tr v-for="row in rows" :key="row[resource.pk]" class="hover:bg-slate-800/40">
+            <td class="px-4 py-3">
+              <input
+                type="checkbox"
+                :checked="selectedIds.includes(row[resource.pk])"
+                @change="toggleSelect(row[resource.pk])"
+              />
+            </td>
             <td v-for="f in resource.fields.slice(0, 6)" :key="f.name" class="px-4 py-3 text-slate-200">
               {{ row[f.name] }}
             </td>
@@ -278,6 +411,28 @@ onMounted(fetchRows);
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <div class="flex items-center justify-between text-xs text-slate-400">
+      <span>Page {{ page }} of {{ lastPage }} ({{ total }} total)</span>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          :disabled="page <= 1"
+          @click="goPage(page - 1)"
+          class="rounded border border-slate-700 px-3 py-1 disabled:opacity-40 hover:bg-slate-800"
+        >
+          Prev
+        </button>
+        <button
+          type="button"
+          :disabled="page >= lastPage"
+          @click="goPage(page + 1)"
+          class="rounded border border-slate-700 px-3 py-1 disabled:opacity-40 hover:bg-slate-800"
+        >
+          Next
+        </button>
+      </div>
     </div>
 
     <div v-if="modalOpen" class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
