@@ -341,6 +341,7 @@ pub(crate) fn wire_module_into_main(root: &Path, slug: &str, type_name: &str) ->
     {
         let insert = format!("    let app = app.module(&modules::{slug}::{type_name});\n");
         src.insert_str(pos, &insert);
+        src = src.replace("::{config, routes};", "::{config, modules, routes};");
         fs::write(&main_path, src)?;
         return Ok(true);
     }

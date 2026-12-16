@@ -296,70 +296,76 @@ async fn status() -> ApiResult {
 "#,
     )?;
 
+    let crate_ident = name.replace('-', "_");
+    fs::write(
+        src.join("lib.rs"),
+        "pub mod config;\npub mod modules;\npub mod routes;\n",
+    )?;
+
     if is_api {
         fs::write(
             src.join("main.rs"),
-            r#"mod config;
-mod modules;
-mod routes;
+            format!(
+                r#"use {crate_ident}::{{config, routes}};
 
 use syathir::prelude::*;
 
 #[syathir::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<()> {{
     let cfg = config::Config::load()?;
     let app = syathir::boot_with_config(cfg.app).await?;
 
     let app = app
-        .get("/", || async {
-            ok(json!({
+        .get("/", || async {{
+            ok(json!({{
                 "framework": "Syathir",
                 "mode": "api",
                 "status": "ok"
-            }))
-        })
+            }}))
+        }})
         .routes(routes::api::routes());
 
     app.run_cli().await
-}
-"#,
+}}
+"#
+            ),
         )?;
     } else {
         fs::write(
             src.join("main.rs"),
-            r#"mod config;
-mod modules;
-mod routes;
+            format!(
+                r#"use {crate_ident}::{{config, routes}};
 
 use syathir::prelude::*;
 
 #[syathir::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<()> {{
     let cfg = config::Config::load()?;
     let app = syathir::boot_with_config(cfg.app).await?;
 
     let app = app
-        .get("/login", |inertia: Inertia| async move {
-            inertia.render("Auth/Login", json!({ "canResetPassword": true }))
-        })
-        .get("/dashboard", |AuthUser(user): AuthUser, inertia: Inertia| async move {
+        .get("/login", |inertia: Inertia| async move {{
+            inertia.render("Auth/Login", json!({{ "canResetPassword": true }}))
+        }})
+        .get("/dashboard", |AuthUser(user): AuthUser, inertia: Inertia| async move {{
             inertia.render(
                 "Dashboard",
-                json!({
-                    "user": {
+                json!({{
+                    "user": {{
                         "id": user.id,
                         "name": user.name,
                         "email": user.email,
                         "role": user.role,
-                    }
-                }),
+                    }}
+                }}),
             )
-        })
+        }})
         .routes(routes::api::routes());
 
     app.run_cli().await
-}
-"#,
+}}
+"#
+            ),
         )?;
     }
 

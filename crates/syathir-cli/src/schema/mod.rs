@@ -171,7 +171,7 @@ pub fn generate_from_schema(
                 fs::write(
                     &api_path,
                     format!(
-                        "//! Public bounded-context API for `{snake}` — cross-module imports go ONLY through here.\n\n#[allow(unused_imports)]\npub use super::models::{};\n#[allow(unused_imports)]\npub use super::resources::{}Resource;\n",
+                        "//! Public bounded-context API for `{snake}` — cross-module imports go ONLY through here.\n\npub use super::models::{};\npub use super::resources::{}Resource;\n",
                         model.name, model.name
                     ),
                 )?;
@@ -187,7 +187,7 @@ pub fn generate_from_schema(
             generated.push(mod_path);
 
             module_mod_lines.push(format!(
-                "pub mod {snake};\n#[allow(unused_imports)]\npub use {snake}::{}Module;",
+                "pub mod {snake};\npub use {snake}::{}Module;",
                 model.name
             ));
         }

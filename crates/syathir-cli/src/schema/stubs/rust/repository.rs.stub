@@ -9,16 +9,6 @@ use syathir::prelude::*;
 pub struct {{ RepositoryName }};
 
 impl {{ RepositoryName }} {
-    /// List up to `limit` records (clamped to `1..=100`, fail-closed on active scope).
-    #[allow(dead_code)]
-    pub async fn list<E: DbExec>(exec: &E, limit: u64) -> Result<Vec<{{ ModelName }}>> {
-        {{ ModelName }}::query(exec)
-            .order_col_desc({{ ModelName }}::C_{{ PkConst }})
-            .limit(limit.clamp(1, 100))
-            .get()
-            .await
-    }
-
     /// Paginate records (clamped per_page, fail-closed on active scope).
     pub async fn paginate<E: DbExec>(
         exec: &E,
