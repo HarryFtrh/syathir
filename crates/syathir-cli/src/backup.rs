@@ -453,7 +453,7 @@ mod tests {
         let legacy_key = derive_legacy_sha256_key(secret);
         let cipher = Aes256Gcm::new_from_slice(&legacy_key).unwrap();
         let nonce_bytes = [9u8; 12];
-        let legacy_body = cipher.encrypt(Nonce::from_slice(&nonce_bytes), plain.as_ref()).unwrap();
+        let legacy_body = cipher.encrypt(&Nonce::try_from(nonce_bytes.as_slice()).unwrap(), plain.as_ref()).unwrap();
         let mut legacy_payload = Vec::new();
         legacy_payload.extend_from_slice(BACKUP_MAGIC);
         legacy_payload.extend_from_slice(&nonce_bytes);

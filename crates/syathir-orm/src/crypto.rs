@@ -292,7 +292,7 @@ mod tests {
         let cipher = Aes256Gcm::new_from_slice(&legacy_key).unwrap();
         let nonce_bytes = [7u8; 12];
         let ct = cipher
-            .encrypt(Nonce::from_slice(&nonce_bytes), b"legacy-ssn-999".as_slice())
+            .encrypt(&Nonce::try_from(nonce_bytes.as_slice()).unwrap(), b"legacy-ssn-999".as_slice())
             .unwrap();
         let mut raw = Vec::with_capacity(12 + ct.len());
         raw.extend_from_slice(&nonce_bytes);
