@@ -437,11 +437,10 @@ pub async fn oauth_callback(
                 (
                     StatusCode::OK,
                     Json(json!({
-                        "provider": social_user.provider,
                         "id": social_user.id,
                         "email": social_user.email,
                         "name": social_user.name,
-                        "avatar": social_user.avatar,
+                        "avatar_url": social_user.avatar_url,
                     })),
                 )
                     .into_response()

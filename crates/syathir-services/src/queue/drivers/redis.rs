@@ -360,21 +360,7 @@ impl RedisQueue {
                 .await
                 .map_err(|e| SyathirError::Internal(format!("Redis atomic retry move error: {e}")))?;
         } else {
-            let failed = FailedJob {
-                id: job.id,
-                queue: self.queue_name.clone(),
-                name: job.name,
-                payload: job.payload,
-                attempts: job.attempts,
-                max_attempts: job.max_attempts,
-                error: error.to_string(),
-                failed_at: current_timestamp_ms(),
-                traceparent: job.traceparent,
-                baggage: job.baggage,
-                retry_policy: job.retry_policy,
-            };
-            let failed_json = serde_json::to_string(&failed)
-                .map_err(|e| SyathirError::Internal(format!("Failed to serialize failed job: {e}")))?;
+            let failed_json = Self::serialize_failed_job(job, error)?;
             let _: i32 = script
                 .key(&inflight_key)
                 .key(self.failed_key())
@@ -402,21 +388,7 @@ impl RedisQueue {
         };
         let job: JobPayload = serde_json::from_str(&json)
             .map_err(|e| SyathirError::Internal(format!("Invalid job JSON in inflight: {e}")))?;
-        let failed = FailedJob {
-            id: job.id,
-            queue: self.queue_name.clone(),
-            name: job.name,
-            payload: job.payload,
-            attempts: job.attempts,
-            max_attempts: job.max_attempts,
-            error: error.to_string(),
-            failed_at: current_timestamp_ms(),
-            traceparent: job.traceparent,
-            baggage: job.baggage,
-            retry_policy: job.retry_policy,
-        };
-        let failed_json = serde_json::to_string(&failed)
-            .map_err(|e| SyathirError::Internal(format!("Failed to serialize failed job: {e}")))?;
+        let failed_json = Self::serialize_failed_job(job, error)?;
         let script = redis::Script::new(
             "if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then \
                redis.call('RPUSH', KEYS[2], ARGV[2]); \
@@ -471,13 +443,7 @@ impl RedisQueue {
         Ok(())
     }
 
-    async fn push_failed_payload(
-        &self,
-        conn: &mut redis::aio::MultiplexedConnection,
-        job: JobPayload,
-        error: &str,
-    ) -> Result<()> {
-        use redis::AsyncCommands;
+    fn serialize_failed_job(job: JobPayload, error: &str) -> Result<String> {
         let failed = FailedJob {
             job_name: job.name.clone(),
             attempts: job.attempts,
@@ -497,8 +463,18 @@ impl RedisQueue {
                 retry_policy: job.retry_policy,
             },
         };
-        let dlq_json = serde_json::to_string(&failed)
-            .map_err(|e| SyathirError::Internal(format!("Failed to serialize DLQ job: {e}")))?;
+        serde_json::to_string(&failed)
+            .map_err(|e| SyathirError::Internal(format!("Failed to serialize DLQ job: {e}")))
+    }
+
+    async fn push_failed_payload(
+        &self,
+        conn: &mut redis::aio::MultiplexedConnection,
+        job: JobPayload,
+        error: &str,
+    ) -> Result<()> {
+        use redis::AsyncCommands;
+        let dlq_json = Self::serialize_failed_job(job, error)?;
         let _: () = conn
             .rpush(self.failed_key(), dlq_json)
             .await
