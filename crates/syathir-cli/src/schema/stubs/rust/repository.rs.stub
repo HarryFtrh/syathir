@@ -10,6 +10,7 @@ pub struct {{ RepositoryName }};
 
 impl {{ RepositoryName }} {
     /// List up to `limit` records (clamped to `1..=100`, fail-closed on active scope).
+    #[allow(dead_code)]
     pub async fn list<E: DbExec>(exec: &E, limit: u64) -> Result<Vec<{{ ModelName }}>> {
         {{ ModelName }}::query(exec)
             .order_col_desc({{ ModelName }}::C_{{ PkConst }})

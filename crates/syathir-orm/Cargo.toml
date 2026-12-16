@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 rust-version.workspace = true
 description = "Native Syathir ORM on pure sqlx — Record, QueryBuilder, SqlExt, Migrator, Factory, Seeder"

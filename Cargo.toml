@@ -28,10 +28,7 @@ edition = "2021"
 license = "MIT"
 authors = ["Syathir Contributors"]
 repository = "https://github.com/HarryFtrh/syathir"
-homepage = "https://github.com/HarryFtrh/syathir"
 documentation = "https://github.com/HarryFtrh/syathir/tree/master/docs"
-keywords = ["framework", "web-framework", "rust", "axum", "modular-monolith"]
-categories = ["web-programming::http-server", "asynchronous", "development-tools"]
 rust-version = "1.85"
 
 [workspace.lints.rust]
@@ -41,7 +38,6 @@ unsafe_code = "forbid"
 all = "warn"
 
 [workspace.dependencies]
-syathir = { version = "3.0.0", path = "crates/syathir" }
 syathir-core = { version = "3.0.0", path = "crates/syathir-core" }
 syathir-http = { version = "3.0.0", path = "crates/syathir-http", default-features = false }
 syathir-orm = { version = "3.0.0", path = "crates/syathir-orm", default-features = false }
