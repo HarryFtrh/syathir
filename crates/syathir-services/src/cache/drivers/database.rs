@@ -119,7 +119,22 @@ impl CacheDriver for DatabaseDriver {
             .map_err(|e| SyathirError::Database(e.to_string()))?;
 
         if exp <= now {
-            if let Err(e) = self.delete(key).await {
+            // Conditional delete: only delete if still expired so a concurrent live write/lock is never removed.
+            let del_sql = match backend {
+                syathir_orm::DatabaseBackend::Postgres => {
+                    format!("DELETE FROM {table} WHERE {k} = $1 AND expiration_ms <= $2")
+                }
+                _ => format!("DELETE FROM {table} WHERE {k} = ? AND expiration_ms <= ?"),
+            };
+            if let Err(e) = self
+                .db
+                .execute(Statement::from_sql_and_values(
+                    backend,
+                    &del_sql,
+                    [key.to_string().into(), now.into()],
+                ))
+                .await
+            {
                 tracing::warn!(key = %key, error = %e, "Failed to delete expired database cache entry");
             }
             return Ok(None);

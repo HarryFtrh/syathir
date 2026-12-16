@@ -328,16 +328,21 @@ impl RedisQueue {
             .hget(&inflight_key, id)
             .await
             .map_err(|e| SyathirError::Internal(format!("Redis HGET inflight error: {e}")))?;
-        let _: () = conn
-            .hdel(&inflight_key, id)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis HDEL inflight error: {e}")))?;
 
         let Some(json) = raw else {
             return Ok(());
         };
         let mut job: JobPayload = serde_json::from_str(&json)
             .map_err(|e| SyathirError::Internal(format!("Invalid job JSON in inflight: {e}")))?;
+
+        let script = redis::Script::new(
+            "if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then \
+               redis.call('RPUSH', KEYS[2], ARGV[2]); \
+               redis.call('HDEL', KEYS[1], ARGV[1]); \
+               return 1; \
+             end \
+             return 0;",
+        );
 
         if job.attempts < job.max_attempts {
             let backoff = delay_ms
@@ -346,12 +351,38 @@ impl RedisQueue {
             job.leased_at_ms = None;
             let retry_json = serde_json::to_string(&job)
                 .map_err(|e| SyathirError::Internal(format!("Failed to serialize retry job: {e}")))?;
-            let _: () = conn
-                .rpush(self.redis_key(), retry_json)
+            let _: i32 = script
+                .key(&inflight_key)
+                .key(self.redis_key())
+                .arg(id)
+                .arg(retry_json)
+                .invoke_async(&mut conn)
                 .await
-                .map_err(|e| SyathirError::Internal(format!("Redis RPUSH retry error: {e}")))?;
+                .map_err(|e| SyathirError::Internal(format!("Redis atomic retry move error: {e}")))?;
         } else {
-            self.push_failed_payload(&mut conn, job, error).await?;
+            let failed = FailedJob {
+                id: job.id,
+                queue: self.queue_name.clone(),
+                name: job.name,
+                payload: job.payload,
+                attempts: job.attempts,
+                max_attempts: job.max_attempts,
+                error: error.to_string(),
+                failed_at: current_timestamp_ms(),
+                traceparent: job.traceparent,
+                baggage: job.baggage,
+                retry_policy: job.retry_policy,
+            };
+            let failed_json = serde_json::to_string(&failed)
+                .map_err(|e| SyathirError::Internal(format!("Failed to serialize failed job: {e}")))?;
+            let _: i32 = script
+                .key(&inflight_key)
+                .key(self.failed_key())
+                .arg(id)
+                .arg(failed_json)
+                .invoke_async(&mut conn)
+                .await
+                .map_err(|e| SyathirError::Internal(format!("Redis atomic DLQ move error: {e}")))?;
         }
         Ok(())
     }
@@ -365,17 +396,44 @@ impl RedisQueue {
             .hget(&inflight_key, id)
             .await
             .map_err(|e| SyathirError::Internal(format!("Redis HGET inflight error: {e}")))?;
-        let _: () = conn
-            .hdel(&inflight_key, id)
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis HDEL inflight error: {e}")))?;
 
         let Some(json) = raw else {
             return Ok(());
         };
         let job: JobPayload = serde_json::from_str(&json)
             .map_err(|e| SyathirError::Internal(format!("Invalid job JSON in inflight: {e}")))?;
-        self.push_failed_payload(&mut conn, job, error).await
+        let failed = FailedJob {
+            id: job.id,
+            queue: self.queue_name.clone(),
+            name: job.name,
+            payload: job.payload,
+            attempts: job.attempts,
+            max_attempts: job.max_attempts,
+            error: error.to_string(),
+            failed_at: current_timestamp_ms(),
+            traceparent: job.traceparent,
+            baggage: job.baggage,
+            retry_policy: job.retry_policy,
+        };
+        let failed_json = serde_json::to_string(&failed)
+            .map_err(|e| SyathirError::Internal(format!("Failed to serialize failed job: {e}")))?;
+        let script = redis::Script::new(
+            "if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then \
+               redis.call('RPUSH', KEYS[2], ARGV[2]); \
+               redis.call('HDEL', KEYS[1], ARGV[1]); \
+               return 1; \
+             end \
+             return 0;",
+        );
+        let _: i32 = script
+            .key(&inflight_key)
+            .key(self.failed_key())
+            .arg(id)
+            .arg(failed_json)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis atomic DLQ move error: {e}")))?;
+        Ok(())
     }
 
     pub async fn extend_lease(&self, id: &str) -> Result<()> {
@@ -390,10 +448,23 @@ impl RedisQueue {
             if let Ok(mut job) = serde_json::from_str::<JobPayload>(&json) {
                 job.leased_at_ms = Some(current_timestamp_ms());
                 if let Ok(updated) = serde_json::to_string(&job) {
-                    let _: () = conn
-                        .hset(&inflight_key, id, updated)
+                    // Atomic conditional HSET: never resurrect a job that was already acked/removed.
+                    let script = redis::Script::new(
+                        "if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then \
+                           redis.call('HSET', KEYS[1], ARGV[1], ARGV[2]); \
+                           return 1; \
+                         end \
+                         return 0;",
+                    );
+                    let _: i32 = script
+                        .key(&inflight_key)
+                        .arg(id)
+                        .arg(updated)
+                        .invoke_async(&mut conn)
                         .await
-                        .map_err(|e| SyathirError::Internal(format!("Redis HSET extend_lease error: {e}")))?;
+                        .map_err(|e| {
+                            SyathirError::Internal(format!("Redis atomic extend_lease error: {e}"))
+                        })?;
                 }
             }
         }

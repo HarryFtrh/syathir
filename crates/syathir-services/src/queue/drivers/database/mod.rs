@@ -704,16 +704,52 @@ impl DatabaseQueue {
         let failed_table = self.resolved_failed_table()?;
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
-        let insert_sql = if pg {
-            format!(
+        let insert_sql = match backend {
+            syathir_orm::DatabaseBackend::Postgres => format!(
                 "INSERT INTO {failed_table} (id, queue, name, payload, attempts, max_attempts, error, failed_at, traceparent, baggage, retry_policy_json)
-                 SELECT id, queue, name, payload, attempts, max_attempts, $1, $2, traceparent, baggage, retry_policy_json FROM {table} WHERE id = $3"
-            )
-        } else {
-            format!(
+                 SELECT id, queue, name, payload, attempts, max_attempts, $1, $2, traceparent, baggage, retry_policy_json FROM {table} WHERE id = $3
+                 ON CONFLICT (id) DO UPDATE SET
+                    queue = EXCLUDED.queue,
+                    name = EXCLUDED.name,
+                    payload = EXCLUDED.payload,
+                    attempts = EXCLUDED.attempts,
+                    max_attempts = EXCLUDED.max_attempts,
+                    error = EXCLUDED.error,
+                    failed_at = EXCLUDED.failed_at,
+                    traceparent = EXCLUDED.traceparent,
+                    baggage = EXCLUDED.baggage,
+                    retry_policy_json = EXCLUDED.retry_policy_json"
+            ),
+            syathir_orm::DatabaseBackend::Sqlite => format!(
                 "INSERT INTO {failed_table} (id, queue, name, payload, attempts, max_attempts, error, failed_at, traceparent, baggage, retry_policy_json)
-                 SELECT id, queue, name, payload, attempts, max_attempts, ?, ?, traceparent, baggage, retry_policy_json FROM {table} WHERE id = ?"
-            )
+                 SELECT id, queue, name, payload, attempts, max_attempts, ?, ?, traceparent, baggage, retry_policy_json FROM {table} WHERE id = ?
+                 ON CONFLICT (id) DO UPDATE SET
+                    queue = excluded.queue,
+                    name = excluded.name,
+                    payload = excluded.payload,
+                    attempts = excluded.attempts,
+                    max_attempts = excluded.max_attempts,
+                    error = excluded.error,
+                    failed_at = excluded.failed_at,
+                    traceparent = excluded.traceparent,
+                    baggage = excluded.baggage,
+                    retry_policy_json = excluded.retry_policy_json"
+            ),
+            syathir_orm::DatabaseBackend::MySql => format!(
+                "INSERT INTO {failed_table} (id, queue, name, payload, attempts, max_attempts, error, failed_at, traceparent, baggage, retry_policy_json)
+                 SELECT id, queue, name, payload, attempts, max_attempts, ?, ?, traceparent, baggage, retry_policy_json FROM {table} WHERE id = ?
+                 ON DUPLICATE KEY UPDATE
+                    queue = VALUES(queue),
+                    name = VALUES(name),
+                    payload = VALUES(payload),
+                    attempts = VALUES(attempts),
+                    max_attempts = VALUES(max_attempts),
+                    error = VALUES(error),
+                    failed_at = VALUES(failed_at),
+                    traceparent = VALUES(traceparent),
+                    baggage = VALUES(baggage),
+                    retry_policy_json = VALUES(retry_policy_json)"
+            ),
         };
         let delete_sql = if pg {
             format!("DELETE FROM {table} WHERE id = $1")

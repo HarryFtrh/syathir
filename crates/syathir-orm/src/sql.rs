@@ -114,7 +114,10 @@ impl IntoParam for bool {
 }
 impl IntoParam for serde_json::Value {
     fn into_param(self) -> Value {
-        Value::String(Some(Box::new(self.to_string())))
+        Value::Json(Some(Box::new(self)))
+    }
+    fn null_param() -> Value {
+        Value::Json(None)
     }
 }
 impl IntoParam for Vec<u8> {

@@ -132,6 +132,7 @@ fn has_mutating_select_function(upper_collapsed: &str) -> bool {
         || upper_collapsed.contains("FOR SHARE")
         || upper_collapsed.contains("FOR NO KEY UPDATE")
         || upper_collapsed.contains("FOR KEY SHARE")
+        || upper_collapsed.contains("LOCK IN SHARE MODE")
         || upper_collapsed.contains(" INTO ")
         || upper_collapsed.contains("SET_CONFIG(")
         || upper_collapsed.contains("SET_CONFIG (")
@@ -140,6 +141,10 @@ fn has_mutating_select_function(upper_collapsed: &str) -> bool {
         || upper_collapsed.contains("SETVAL(")
         || upper_collapsed.contains("SETVAL (")
         || upper_collapsed.contains("PG_ADVISORY_LOCK")
+        || upper_collapsed.contains("PG_TRY_ADVISORY_LOCK")
+        || upper_collapsed.contains("PG_ADVISORY_XACT_LOCK")
+        || upper_collapsed.contains("PG_TRY_ADVISORY_XACT_LOCK")
+        || upper_collapsed.contains("PG_NOTIFY")
         || upper_collapsed.contains("CURRVAL")
         || upper_collapsed.contains("LASTVAL")
 }

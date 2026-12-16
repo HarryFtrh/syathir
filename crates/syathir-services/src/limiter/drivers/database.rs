@@ -35,9 +35,9 @@ impl DatabaseLimiter {
         let create_table_sql = if backend == syathir_orm::DatabaseBackend::MySql {
             format!(
                 "CREATE TABLE IF NOT EXISTS {table} (
-                    key VARCHAR(255) NOT NULL,
+                    `key` VARCHAR(255) NOT NULL,
                     timestamp_ms BIGINT NOT NULL,
-                    INDEX idx_{table}_key_ts (key, timestamp_ms)
+                    INDEX idx_{table}_key_ts (`key`, timestamp_ms)
                 )"
             )
         } else {
@@ -80,10 +80,12 @@ impl LimiterDriver for DatabaseLimiter {
         let window_start = now.saturating_sub(window_ms);
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
+        let key_col = if matches!(backend, syathir_orm::DatabaseBackend::MySql) { "`key`" } else { "\"key\"" };
+
         let del_sql = if pg {
-            format!("DELETE FROM {table} WHERE key = $1 AND timestamp_ms < $2")
+            format!("DELETE FROM {table} WHERE {key_col} = $1 AND timestamp_ms < $2")
         } else {
-            format!("DELETE FROM {table} WHERE key = ? AND timestamp_ms < ?")
+            format!("DELETE FROM {table} WHERE {key_col} = ? AND timestamp_ms < ?")
         };
         if let Err(e) = self
             .db
@@ -96,8 +98,6 @@ impl LimiterDriver for DatabaseLimiter {
         {
             tracing::warn!(key = %key, error = %e, "Failed to prune expired database rate-limit records");
         }
-
-        let key_col = if matches!(backend, syathir_orm::DatabaseBackend::MySql) { "`key`" } else { "\"key\"" };
         let count_sql = if pg {
             format!("SELECT COUNT(*) AS cnt, MIN(timestamp_ms) AS oldest_ts FROM {table} WHERE {key_col} = $1 AND timestamp_ms >= $2")
         } else {
@@ -174,10 +174,11 @@ impl LimiterDriver for DatabaseLimiter {
         let backend = self.db.get_database_backend();
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
+        let key_col = if matches!(backend, syathir_orm::DatabaseBackend::MySql) { "`key`" } else { "\"key\"" };
         let sql = if pg {
-            format!("DELETE FROM {table} WHERE key = $1")
+            format!("DELETE FROM {table} WHERE {key_col} = $1")
         } else {
-            format!("DELETE FROM {table} WHERE key = ?")
+            format!("DELETE FROM {table} WHERE {key_col} = ?")
         };
 
         self.db

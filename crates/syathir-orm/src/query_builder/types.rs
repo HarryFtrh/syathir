@@ -98,6 +98,20 @@ pub(super) fn validate_ident(ident: &str) -> Result<String> {
     Ok(quoted)
 }
 
+pub(super) fn validate_json_key(key: &str) -> Result<String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+    {
+        return Err(SyathirError::Validation(format!(
+            "Invalid JSON key path: `{key}`"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
 pub(super) fn validate_col_op(op: &str) -> Result<&'static str> {
     match op.trim() {
         "=" => Ok("="),

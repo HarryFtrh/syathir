@@ -87,7 +87,11 @@ impl Job for TrackedBatchJob {
         if res.is_err() {
             self.handle.failed_jobs.fetch_add(1, Ordering::SeqCst);
         }
-        let prev = self.handle.pending_jobs.fetch_sub(1, Ordering::SeqCst);
+        let prev = self
+            .handle
+            .pending_jobs
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |p| p.checked_sub(1))
+            .unwrap_or(0);
         if prev == 1 {
             if self.handle.has_failures() {
                 if let Some(ref cb) = self.on_catch {
@@ -109,6 +113,42 @@ impl Job for TrackedBatchJob {
 
     fn job_id(&self) -> Option<&str> {
         self.inner.job_id()
+    }
+
+    fn serialize_payload(&self) -> Result<String> {
+        self.inner.serialize_payload()
+    }
+
+    fn queue_name(&self) -> &str {
+        self.inner.queue_name()
+    }
+
+    fn max_retries(&self) -> u32 {
+        self.inner.max_retries()
+    }
+
+    fn retry_policy(&self) -> Option<crate::retry::RetryPolicy> {
+        self.inner.retry_policy()
+    }
+
+    fn delay_ms(&self) -> u64 {
+        self.inner.delay_ms()
+    }
+
+    fn timeout_secs(&self) -> Option<u64> {
+        self.inner.timeout_secs()
+    }
+
+    fn unique_id(&self) -> Option<String> {
+        self.inner.unique_id()
+    }
+
+    fn traceparent(&self) -> Option<&str> {
+        self.inner.traceparent()
+    }
+
+    fn baggage(&self) -> Option<&str> {
+        self.inner.baggage()
     }
 }
 

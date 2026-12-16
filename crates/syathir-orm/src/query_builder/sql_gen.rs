@@ -168,7 +168,7 @@ impl<'a> QueryBuilder<'a> {
                 }
                 WhereClause::JsonEq { or, col, path, val } => {
                     let c = validate_ident(col)?;
-                    let p_clean = validate_ident(path)?;
+                    let p_clean = super::types::validate_json_key(path)?;
                     let p = Self::ph(backend, *idx);
                     vals.push(val.clone());
                     *idx += 1;
@@ -212,7 +212,7 @@ impl<'a> QueryBuilder<'a> {
                                 } else {
                                     let mut parts = Vec::with_capacity(obj.len());
                                     for (k, v) in obj {
-                                        let vk = validate_ident(k)?;
+                                        let vk = super::types::validate_json_key(k)?;
                                         let p = Self::ph(backend, *idx);
                                         let param = match v {
                                             serde_json::Value::String(s) => s.clone().into_param(),
@@ -257,7 +257,7 @@ impl<'a> QueryBuilder<'a> {
                 }
                 WhereClause::JsonHasKey { or, col, key } => {
                     let c = validate_ident(col)?;
-                    let k = validate_ident(key)?;
+                    let k = super::types::validate_json_key(key)?;
                     let frag = match backend {
                         DatabaseBackend::Postgres => {
                             let p = Self::ph(backend, *idx);

@@ -84,10 +84,21 @@ impl WorkflowStore for MemoryWorkflowStore {
     }
 
     async fn save(&self, state: &WorkflowState) -> Result<()> {
-        self.states
-            .write()
-            .await
-            .insert(state.id.clone(), state.clone());
+        let mut guard = self.states.write().await;
+        let mut merged = state.clone();
+        if let Some(existing) = guard.get(&state.id) {
+            for (sig_k, sig_v) in &existing.signals {
+                merged.signals.entry(sig_k.clone()).or_insert_with(|| sig_v.clone());
+            }
+        }
+        if let WorkflowStatus::WaitingSignal(s)
+        | WorkflowStatus::WaitingSignalWithDeadline { signal: s, .. } = &merged.status
+        {
+            if merged.signals.contains_key(s) {
+                merged.status = WorkflowStatus::Running;
+            }
+        }
+        guard.insert(merged.id.clone(), merged);
         Ok(())
     }
 
@@ -219,6 +230,13 @@ impl WorkflowStore for DatabaseWorkflowStore {
                         merged.signals.entry(sig_k).or_insert(sig_v);
                     }
                 }
+            }
+        }
+        if let WorkflowStatus::WaitingSignal(s)
+        | WorkflowStatus::WaitingSignalWithDeadline { signal: s, .. } = &merged.status
+        {
+            if merged.signals.contains_key(s) {
+                merged.status = WorkflowStatus::Running;
             }
         }
 
