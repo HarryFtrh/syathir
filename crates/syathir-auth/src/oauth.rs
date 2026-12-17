@@ -174,6 +174,19 @@ impl OAuth {
         self
     }
 
+    pub fn try_generate_state() -> Result<String> {
+        crate::token::try_generate_secure_token()
+    }
+
+    pub fn try_generate_pkce() -> Result<(String, String)> {
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        let verifier = crate::token::try_generate_secure_token()?;
+        let digest = Sha256::digest(verifier.as_bytes());
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
+        Ok((verifier, challenge))
+    }
+
     pub fn generate_state() -> String {
         crate::token::generate_secure_token()
     }

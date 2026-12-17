@@ -605,6 +605,28 @@ impl RefreshTokenStore {
         self.issue_in_family(access_store, subject, &family_id).await
     }
 
+    /// Issue a refresh token in a new family without minting a redundant access token (fallible CSPRNG).
+    pub async fn try_issue_refresh_only(&self, subject: &str) -> Result<String> {
+        let family_id = uuid::Uuid::new_v4().to_string();
+        let refresh_token = try_generate_secure_token()?;
+        let hash = hash_token(&refresh_token);
+        let mut map = self.records.write().await;
+        if map.len() >= MAX_TOKEN_CACHE_SIZE {
+            let now = Instant::now();
+            map.retain(|_, r| r.expires_at > now);
+        }
+        map.insert(
+            hash,
+            RefreshRecord {
+                subject: subject.to_string(),
+                family_id,
+                expires_at: Instant::now() + self.refresh_ttl,
+                used: false,
+            },
+        );
+        Ok(refresh_token)
+    }
+
     /// Issue a refresh token in a new family without minting a redundant access token.
     pub async fn issue_refresh_only(&self, subject: &str) -> String {
         let family_id = uuid::Uuid::new_v4().to_string();

@@ -285,8 +285,20 @@ pub async fn oauth_authorize(
         )
             .into_response();
     };
-    let state = crate::OAuth::generate_state();
-    let (verifier, challenge) = crate::OAuth::generate_pkce();
+    let Ok(state) = crate::OAuth::try_generate_state() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Failed to generate OAuth state" })),
+        )
+            .into_response();
+    };
+    let Ok((verifier, challenge)) = crate::OAuth::try_generate_pkce() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Failed to generate OAuth PKCE challenge" })),
+        )
+            .into_response();
+    };
     let url = provider.redirect_url_with_pkce(&state, &challenge);
     if let Some(Extension(store)) = state_store {
         store.store(&state, &verifier, 600).await;

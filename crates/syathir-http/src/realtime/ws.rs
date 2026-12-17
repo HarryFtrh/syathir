@@ -613,13 +613,16 @@ impl WebSocketHub {
     }
 
     pub async fn broadcast_local(&self, room: &str, msg: Message) -> usize {
-        let senders: Vec<mpsc::Sender<Message>> = {
+        let member_ids: Vec<String> = {
             let rooms = self.rooms.read().await;
             let Some(members) = rooms.get(room) else {
                 return 0;
             };
+            members.clone()
+        };
+        let senders: Vec<mpsc::Sender<Message>> = {
             let clients = self.clients.read().await;
-            members
+            member_ids
                 .iter()
                 .filter_map(|member_id| clients.get(member_id).cloned())
                 .collect()

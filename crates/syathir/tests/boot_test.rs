@@ -57,7 +57,7 @@ async fn test_boot_registers_database_cli_commands_and_env_rate_limit() {
         .await
         .expect("boot succeeds");
 
-    for cmd in ["migrate", "migrate:status", "migrate:rollback", "db:seed", "work"] {
+    for cmd in ["migrate", "migrate-status", "migrate-rollback", "seed", "work"] {
         assert!(app.has_command(cmd), "missing built-in runtime CLI command `{cmd}`");
     }
 
@@ -80,6 +80,7 @@ async fn test_boot_auto_migrate_and_auto_seed_on_startup() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("db/migrations")).unwrap();
     std::fs::create_dir_all(dir.join("db/seeders")).unwrap();
+    std::fs::create_dir_all(dir.join("database")).unwrap();
 
     std::fs::write(
         dir.join("db/migrations/20261214000001_create_boot_items.sql"),

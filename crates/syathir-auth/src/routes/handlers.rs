@@ -156,8 +156,19 @@ pub async fn login(
 
             let mut payload = json!({ "token": token, "user": user });
             if let Some(Extension(rstore)) = refresh_store {
-                let refresh_token = rstore.issue_refresh_only(&user.id.to_string()).await;
-                payload["refresh_token"] = json!(refresh_token);
+                match rstore.try_issue_refresh_only(&user.id.to_string()).await {
+                    Ok(refresh_token) => {
+                        payload["refresh_token"] = json!(refresh_token);
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to generate refresh token: {e}");
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": "Failed to issue refresh token" })),
+                        )
+                            .into_response();
+                    }
+                }
             }
 
             let mut res = (StatusCode::OK, Json(payload)).into_response();

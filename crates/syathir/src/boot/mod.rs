@@ -625,7 +625,7 @@ impl AppBootExt for App {
 
                 let mut auth_wired = false;
 
-                if auth_driver == "none" || auth_driver == "custom" {
+                if !_mount_auth_routes || auth_driver == "none" || auth_driver == "custom" {
                     auth_wired = true;
                 }
 
