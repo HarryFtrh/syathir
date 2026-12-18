@@ -339,7 +339,14 @@ impl OAuth {
             .dns_resolver(std::sync::Arc::new(SafeOAuthDnsResolver))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_else(|err| {
+                tracing::error!(error = %err, "Failed to build SafeOAuthDnsResolver client; falling back to no-redirect client");
+                reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap_or_default()
+            });
 
         Self {
             provider,
@@ -563,11 +570,22 @@ impl OAuth {
         redirect_uri: impl Into<String>,
     ) -> Result<Self> {
         let issuer = issuer_url.as_ref().trim().trim_end_matches('/');
+        let env = syathir_core::env_or("APP_ENV", "local").to_ascii_lowercase();
+        let is_prod_like =
+            syathir_core::is_production() || matches!(env.as_str(), "staging" | "stage");
+        if is_prod_like && !issuer.starts_with("https://") {
+            return Err(SyathirError::Config(
+                "OIDC issuer_url must use https:// in production/staging".into(),
+            ));
+        }
         if !issuer.starts_with("https://") && !issuer.starts_with("http://") {
             return Err(SyathirError::Config(
                 "OIDC issuer_url must start with https:// or http://".into(),
             ));
         }
+        let expected_issuer = issuer
+            .strip_suffix("/.well-known/openid-configuration")
+            .unwrap_or(issuer);
         let discovery_url = if issuer.ends_with("/.well-known/openid-configuration") {
             issuer.to_string()
         } else {
@@ -595,6 +613,18 @@ impl OAuth {
             .json()
             .await
             .map_err(|e| SyathirError::Config(format!("Invalid OIDC discovery JSON: {e}")))?;
+        let doc_issuer = doc
+            .get("issuer")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().trim_end_matches('/'))
+            .ok_or_else(|| {
+                SyathirError::Config("OIDC discovery document missing required 'issuer'".into())
+            })?;
+        if doc_issuer != expected_issuer {
+            return Err(SyathirError::Config(format!(
+                "OIDC discovery issuer mismatch: expected '{expected_issuer}', got '{doc_issuer}'"
+            )));
+        }
         Self::from_oidc_discovery_doc(&doc, client_id, client_secret, redirect_uri)
     }
 

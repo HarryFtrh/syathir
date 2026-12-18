@@ -136,9 +136,9 @@ pub async fn login(
                 }
             }
 
-            if has_known_ip {
-                auth.throttler().clear(&ip_key).await;
-            }
+            // Note: intentionally do NOT clear `ip_key` on login success — clearing
+            // the per-IP counter would let an attacker with one valid account reset
+            // brute-force throttling for all other accounts from the same IP.
 
             let is_prod = syathir_core::is_production();
 
@@ -791,13 +791,14 @@ pub async fn refresh_token(
         )
             .into_response();
     };
-    if let Some(subj) = store.subject_of(&body.refresh_token).await {
+    let subject_before_rotate = store.subject_of(&body.refresh_token).await;
+    if let Some(ref subj) = subject_before_rotate {
         if let Ok(uid) = subj.parse::<i64>() {
             match auth.users().find_by_id(uid).await {
                 Ok(Some(u)) if u.is_active => {}
                 Ok(Some(_)) => {
-                    store.revoke_all_for_subject(&subj).await;
-                    let _ = auth.tokens().revoke_all_for_subject(&subj).await;
+                    store.revoke_all_for_subject(subj).await;
+                    let _ = auth.tokens().revoke_all_for_subject(subj).await;
                     return (
                         StatusCode::FORBIDDEN,
                         Json(json!({ "success": false, "code": ERR_CODE_ACCOUNT_SUSPENDED, "error": "Account is inactive or suspended" })),
@@ -805,7 +806,7 @@ pub async fn refresh_token(
                         .into_response();
                 }
                 Ok(None) => {
-                    store.revoke_all_for_subject(&subj).await;
+                    store.revoke_all_for_subject(subj).await;
                     return (
                         StatusCode::UNAUTHORIZED,
                         Json(json!({ "success": false, "error": "Invalid or reused refresh token" })),
@@ -824,6 +825,22 @@ pub async fn refresh_token(
     }
     match store.rotate(auth.tokens(), &body.refresh_token).await {
         Ok(pair) => {
+            if let (Some(reg), Some(uid)) = (
+                auth.session_registry(),
+                subject_before_rotate.as_deref().and_then(|s| s.parse::<i64>().ok()),
+            ) {
+                let sid = crate::token::hash_token(&pair.access_token);
+                let _ = reg
+                    .register_async(
+                        sid,
+                        uid,
+                        None,
+                        None,
+                        Vec::new(),
+                        Some(std::time::Duration::from_secs(pair.expires_in)),
+                    )
+                    .await;
+            }
             let is_prod = syathir_core::is_production();
             let cookie = build_session_cookie_with_config(
                 auth.config(),

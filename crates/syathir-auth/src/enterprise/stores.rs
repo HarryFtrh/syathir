@@ -143,12 +143,12 @@ impl SessionRegistryStore for DatabaseSessionRegistryStore {
             syathir_orm::Backend::MySql => format!(
                 "INSERT INTO {table} (session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, revoked_at_ms) \
                  VALUES ({vals_placeholders}, NULL) \
-                 ON DUPLICATE KEY UPDATE ip_address = VALUES(ip_address), user_agent = VALUES(user_agent), scopes_json = VALUES(scopes_json), last_used_at_ms = VALUES(last_used_at_ms), expires_at_ms = VALUES(expires_at_ms), revoked_at_ms = NULL"
+                 ON DUPLICATE KEY UPDATE ip_address = VALUES(ip_address), user_agent = VALUES(user_agent), scopes_json = VALUES(scopes_json), last_used_at_ms = VALUES(last_used_at_ms), expires_at_ms = VALUES(expires_at_ms)"
             ),
             _ => format!(
                 "INSERT INTO {table} (session_id, user_id, ip_address, user_agent, scopes_json, created_at_ms, last_used_at_ms, expires_at_ms, revoked_at_ms) \
                  VALUES ({vals_placeholders}, NULL) \
-                 ON CONFLICT (session_id) DO UPDATE SET ip_address = EXCLUDED.ip_address, user_agent = EXCLUDED.user_agent, scopes_json = EXCLUDED.scopes_json, last_used_at_ms = EXCLUDED.last_used_at_ms, expires_at_ms = EXCLUDED.expires_at_ms, revoked_at_ms = NULL"
+                 ON CONFLICT (session_id) DO UPDATE SET ip_address = EXCLUDED.ip_address, user_agent = EXCLUDED.user_agent, scopes_json = EXCLUDED.scopes_json, last_used_at_ms = EXCLUDED.last_used_at_ms, expires_at_ms = EXCLUDED.expires_at_ms WHERE {table}.revoked_at_ms IS NULL"
             ),
         };
         self.db
@@ -451,15 +451,15 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             .query_async(&mut conn)
             .await
             .map_err(|e| SyathirError::Database(format!("Redis session del error: {e}")))?;
-        if let Err(e) = redis::cmd("SETEX")
+        redis::cmd("SETEX")
             .arg(&rev_key)
             .arg(self.default_ttl_secs)
             .arg("1")
             .query_async::<()>(&mut conn)
             .await
-        {
-            tracing::warn!(session_id, error = %e, "Failed to write Redis session revocation marker");
-        }
+            .map_err(|e| {
+                SyathirError::Database(format!("Redis session revocation marker error: {e}"))
+            })?;
         if let Some(sess) = raw.and_then(|s| serde_json::from_str::<DeviceSession>(&s).ok()) {
             if let Err(e) = redis::cmd("SREM")
                 .arg(self.user_key(sess.user_id))

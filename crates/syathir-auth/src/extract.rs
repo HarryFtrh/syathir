@@ -127,6 +127,9 @@ where
         let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() else {
             return Err(unauthorized_response());
         };
+        if !user.is_active {
+            return Err(forbidden_response());
+        }
         #[cfg(feature = "database")]
         if let Some(store) = parts.extensions.get::<crate::rbac::DatabaseRbacStore>() {
             let scopes: Vec<(&str, &str)> = parts
@@ -242,6 +245,9 @@ where
         let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() else {
             return Err(unauthorized_response());
         };
+        if !user.is_active {
+            return Err(forbidden_response());
+        }
         if !check_permission_with_extensions(&parts.extensions, user, P::PERMISSION).await {
             return Err(forbidden_response());
         }
@@ -284,6 +290,9 @@ where
         let Some(CurrentUser(Some(user))) = parts.extensions.get::<CurrentUser>() else {
             return Err(unauthorized_response());
         };
+        if !user.is_active {
+            return Err(forbidden_response());
+        }
         let effective_user = match hydrate_user_from_rbac_store(&parts.extensions, user).await {
             Ok(Some(u)) => u,
             Ok(None) => user.clone(),

@@ -328,19 +328,12 @@ impl RbacPolicy {
                 None => (false, raw),
             };
             if p == "*" {
-                if inverted {
-                    rules.push(CaslRule {
-                        action: cfg.super_action.clone(),
-                        subject: cfg.super_subject.clone(),
-                        inverted: true,
-                    });
-                    continue;
-                }
-                return vec![CaslRule {
+                rules.push(CaslRule {
                     action: cfg.super_action.clone(),
                     subject: cfg.super_subject.clone(),
-                    inverted: false,
-                }];
+                    inverted,
+                });
+                continue;
             }
             if let Some(subject) = cfg.read_prefixes.iter().find_map(|pfx| p.strip_prefix(pfx.as_str())) {
                 if !subject.is_empty() {
@@ -453,7 +446,18 @@ impl RbacRegistry {
         role_code: &str,
         granted_permissions: &[S],
     ) -> bool {
-        let Some(rule) = self.rules.iter().find(|r| path.starts_with(&r.path_prefix)) else {
+        let Some(rule) = self.rules.iter().find(|r| {
+            let pfx = r.path_prefix.as_str();
+            if pfx == "/" {
+                path.starts_with('/')
+            } else if pfx.ends_with('/') {
+                path.starts_with(pfx)
+            } else {
+                path == pfx
+                    || (path.starts_with(pfx)
+                        && path.as_bytes().get(pfx.len()) == Some(&b'/'))
+            }
+        }) else {
             if policy.is_super_role(role_code) {
                 return !granted_permissions.iter().any(|p| p.as_ref().trim() == "!*");
             }

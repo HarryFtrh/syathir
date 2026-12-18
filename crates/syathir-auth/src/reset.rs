@@ -55,6 +55,9 @@ pub fn verify_reset_token_bound(
     let sig_hex = parts[2];
 
     let exp: u64 = exp_str.parse().map_err(|_| SyathirError::Unauthorized)?;
+    if exp_str != exp.to_string() {
+        return Err(SyathirError::Unauthorized);
+    }
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     if now > exp {
         return Err(SyathirError::Unauthorized);
@@ -84,6 +87,9 @@ pub fn extract_token_email(token: &str) -> Result<String> {
     let email_hex = parts[0];
     let exp_str = parts[1];
     let exp: u64 = exp_str.parse().map_err(|_| SyathirError::Unauthorized)?;
+    if exp_str != exp.to_string() {
+        return Err(SyathirError::Unauthorized);
+    }
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     if now > exp {
         return Err(SyathirError::Unauthorized);

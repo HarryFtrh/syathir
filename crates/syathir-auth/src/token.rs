@@ -730,6 +730,15 @@ impl RefreshTokenStore {
                 if map.len() >= MAX_TOKEN_CACHE_SIZE {
                     let now = Instant::now();
                     map.retain(|_, r| r.expires_at > now);
+                    if map.len() >= MAX_TOKEN_CACHE_SIZE {
+                        let excess = map.len() - MAX_TOKEN_CACHE_SIZE + 1;
+                        let mut by_exp: Vec<(String, Instant)> =
+                            map.iter().map(|(k, v)| (k.clone(), v.expires_at)).collect();
+                        by_exp.sort_by_key(|(_, exp)| *exp);
+                        for (k, _) in by_exp.into_iter().take(excess) {
+                            map.remove(&k);
+                        }
+                    }
                 }
                 map.insert(
                     hash,
@@ -880,7 +889,7 @@ impl RefreshTokenStore {
             RefreshBackend::Memory(records) => {
                 let map = records.read().await;
                 map.get(&hash)
-                    .filter(|r| Instant::now() < r.expires_at)
+                    .filter(|r| !r.used && Instant::now() < r.expires_at)
                     .map(|r| r.subject.clone())
             }
             #[cfg(feature = "database")]
@@ -892,7 +901,7 @@ impl RefreshTokenStore {
                 let p2 = if backend == syathir_orm::DatabaseBackend::Postgres { "$2" } else { "?" };
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 let sql = format!(
-                    "SELECT subject FROM {tbl} WHERE token_hash = {p1} AND expires_at_ms > {p2}"
+                    "SELECT subject FROM {tbl} WHERE token_hash = {p1} AND used = 0 AND expires_at_ms > {p2}"
                 );
                 let row = db
                     .query_one(Statement::from_sql_and_values(
@@ -910,7 +919,7 @@ impl RefreshTokenStore {
                 let mut c = Self::redis_conn(client, conn).await.ok()?;
                 let raw: Option<String> = c.get(format!("{prefix}:rt:{hash}")).await.ok()?;
                 let rec: PersistedRefreshRecord = serde_json::from_str(&raw?).ok()?;
-                if chrono::Utc::now().timestamp_millis() >= rec.expires_at_ms {
+                if rec.used || chrono::Utc::now().timestamp_millis() >= rec.expires_at_ms {
                     return None;
                 }
                 Some(rec.subject)
