@@ -167,7 +167,7 @@ impl MemoryQueue {
                             envelope.metadata.attempts,
                             envelope.job.base_backoff_ms(),
                         );
-                        envelope.metadata.available_at_ms = current_timestamp_ms() + delay_ms;
+                        envelope.metadata.available_at_ms = current_timestamp_ms().saturating_add(delay_ms);
 
                         tracing::warn!(
                             job_id = %envelope.metadata.job_id,
@@ -425,7 +425,7 @@ impl Queue for MemoryQueue {
             let delay_ms = retry_delay_ms.unwrap_or_else(|| {
                 calculate_backoff_ms(envelope.metadata.attempts, envelope.job.base_backoff_ms())
             });
-            envelope.metadata.available_at_ms = current_timestamp_ms() + delay_ms;
+            envelope.metadata.available_at_ms = current_timestamp_ms().saturating_add(delay_ms);
             self.inner.lock().await.push_back(envelope);
         } else {
             self.push_to_dlq(envelope, error).await;

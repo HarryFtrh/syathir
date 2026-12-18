@@ -140,6 +140,15 @@ impl MetricsRegistry {
             c.fetch_add(amount, Ordering::Relaxed);
         } else {
             let mut write = self.custom_counters.write().await;
+            if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
+                let overflow_key = format!(
+                    "{}{{overflow=\"true\"}}",
+                    Self::escape_prometheus_label(name)
+                );
+                let entry = write.entry(overflow_key).or_default();
+                entry.fetch_add(amount, Ordering::Relaxed);
+                return;
+            }
             let entry = write.entry(key).or_default();
             entry.fetch_add(amount, Ordering::Relaxed);
         }
@@ -152,6 +161,9 @@ impl MetricsRegistry {
             g.store(value, Ordering::Relaxed);
         } else {
             let mut write = self.custom_gauges.write().await;
+            if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
+                return;
+            }
             let entry = write.entry(key).or_default();
             entry.store(value, Ordering::Relaxed);
         }
@@ -164,6 +176,9 @@ impl MetricsRegistry {
             g.fetch_add(amount, Ordering::Relaxed);
         } else {
             let mut write = self.custom_gauges.write().await;
+            if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
+                return;
+            }
             let entry = write.entry(key).or_default();
             entry.fetch_add(amount, Ordering::Relaxed);
         }
@@ -176,6 +191,9 @@ impl MetricsRegistry {
             g.fetch_sub(amount, Ordering::Relaxed);
         } else {
             let mut write = self.custom_gauges.write().await;
+            if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
+                return;
+            }
             let entry = write.entry(key).or_default();
             entry.fetch_sub(amount, Ordering::Relaxed);
         }
@@ -191,6 +209,17 @@ impl MetricsRegistry {
             h.observe(value_secs);
         } else {
             let mut write = self.custom_histograms.write().await;
+            if !write.contains_key(&key) && write.len() >= self.config.max_cardinality {
+                let overflow_key = format!(
+                    "{}{{overflow=\"true\"}}",
+                    Self::escape_prometheus_label(name)
+                );
+                let entry = write
+                    .entry(overflow_key)
+                    .or_insert_with(|| Arc::new(HistogramData::new(&self.config.buckets)));
+                entry.observe(value_secs);
+                return;
+            }
             let entry = write
                 .entry(key)
                 .or_insert_with(|| Arc::new(HistogramData::new(&self.config.buckets)));

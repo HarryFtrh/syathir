@@ -27,6 +27,8 @@ impl PresenceDiff {
     }
 }
 
+const MAX_PRESENCE_CHANNELS: usize = 10_000;
+
 #[derive(Clone, Default)]
 pub struct PresenceTracker {
 
@@ -47,6 +49,16 @@ impl PresenceTracker {
         let channel = channel.into();
         let user_id = user_id.into();
         let mut guard = self.channels.write().unwrap_or_else(|e| e.into_inner());
+        if !guard.contains_key(&channel) && guard.len() >= MAX_PRESENCE_CHANNELS {
+            guard.retain(|_, room| !room.is_empty());
+            if guard.len() >= MAX_PRESENCE_CHANNELS {
+                return PresenceDiff {
+                    channel,
+                    joins: Vec::new(),
+                    leaves: Vec::new(),
+                };
+            }
+        }
         let room = guard.entry(channel.clone()).or_default();
 
         if let Some(existing) = room.get_mut(&user_id) {

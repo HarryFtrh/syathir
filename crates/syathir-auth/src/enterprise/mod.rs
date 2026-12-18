@@ -79,6 +79,24 @@ impl MemorySessionRegistryStore {
         removed
     }
 
+    fn prune_revoked_locked(
+        rev: &mut HashMap<String, chrono::DateTime<chrono::Utc>>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        rev.retain(|_, exp| *exp > now);
+        while rev.len() >= MAX_MEMORY_DEVICE_SESSIONS {
+            if let Some(oldest_key) = rev
+                .iter()
+                .min_by_key(|(_, exp)| **exp)
+                .map(|(k, _)| k.clone())
+            {
+                rev.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+    }
+
     pub fn register_sync(&self, rec: DeviceSession) -> DeviceSession {
         let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         let now = chrono::Utc::now();
@@ -127,45 +145,66 @@ impl MemorySessionRegistryStore {
             .remove(session_id)
             .is_some();
         if removed {
-            self.revoked
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(
-                    session_id.to_string(),
-                    chrono::Utc::now() + Self::revoked_retention(),
-                );
+            let now = chrono::Utc::now();
+            let mut rev = self.revoked.write().unwrap_or_else(|e| e.into_inner());
+            if rev.len() >= MAX_MEMORY_DEVICE_SESSIONS {
+                Self::prune_revoked_locked(&mut rev, now);
+            }
+            rev.insert(session_id.to_string(), now + Self::revoked_retention());
         }
         removed
     }
 
     pub fn revoke_others_sync(&self, user_id: i64, keep_session_id: &str) -> usize {
-        let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
-        let to_revoke: Vec<String> = map
-            .iter()
-            .filter(|(id, s)| s.user_id == user_id && id.as_str() != keep_session_id)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let exp = chrono::Utc::now() + Self::revoked_retention();
-        let mut rev = self.revoked.write().unwrap_or_else(|e| e.into_inner());
-        for id in &to_revoke {
-            map.remove(id);
-            rev.insert(id.clone(), exp);
+        let to_revoke: Vec<String> = {
+            let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = map
+                .iter()
+                .filter(|(id, s)| s.user_id == user_id && id.as_str() != keep_session_id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &ids {
+                map.remove(id);
+            }
+            ids
+        };
+        if !to_revoke.is_empty() {
+            let now = chrono::Utc::now();
+            let exp = now + Self::revoked_retention();
+            let mut rev = self.revoked.write().unwrap_or_else(|e| e.into_inner());
+            if rev.len().saturating_add(to_revoke.len()) >= MAX_MEMORY_DEVICE_SESSIONS {
+                Self::prune_revoked_locked(&mut rev, now);
+            }
+            for id in &to_revoke {
+                rev.insert(id.clone(), exp);
+            }
         }
         to_revoke.len()
     }
 
     pub fn revoke_all_sync(&self, user_id: i64) -> usize {
-        let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
-        let to_revoke: Vec<String> = map
-            .iter()
-            .filter(|(_, s)| s.user_id == user_id)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let exp = chrono::Utc::now() + Self::revoked_retention();
-        let mut rev = self.revoked.write().unwrap_or_else(|e| e.into_inner());
-        for id in &to_revoke {
-            map.remove(id);
-            rev.insert(id.clone(), exp);
+        let to_revoke: Vec<String> = {
+            let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = map
+                .iter()
+                .filter(|(_, s)| s.user_id == user_id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &ids {
+                map.remove(id);
+            }
+            ids
+        };
+        if !to_revoke.is_empty() {
+            let now = chrono::Utc::now();
+            let exp = now + Self::revoked_retention();
+            let mut rev = self.revoked.write().unwrap_or_else(|e| e.into_inner());
+            if rev.len().saturating_add(to_revoke.len()) >= MAX_MEMORY_DEVICE_SESSIONS {
+                Self::prune_revoked_locked(&mut rev, now);
+            }
+            for id in &to_revoke {
+                rev.insert(id.clone(), exp);
+            }
         }
         to_revoke.len()
     }
@@ -219,9 +258,11 @@ impl SessionRegistryStore for MemorySessionRegistryStore {
 use syathir_orm::SqlExt;
 
 
+#[cfg(any(feature = "database", feature = "redis"))]
 mod stores;
 mod tokens;
 
+#[cfg(any(feature = "database", feature = "redis"))]
 pub use stores::*;
 pub use tokens::*;
 
