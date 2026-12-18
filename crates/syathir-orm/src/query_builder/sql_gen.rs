@@ -7,6 +7,85 @@ use super::{
     validate_ident, LockMode, QueryBuilder, WhereClause, MAX_SEARCH_TOKENS,
 };
 
+fn validate_window_func_expr(expr: &str) -> Result<String> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() || trimmed == "INVALID_WINDOW_COL" || trimmed.len() > 128 {
+        return Err(SyathirError::Validation(
+            "Invalid window function expression".into(),
+        ));
+    }
+    let Some(open) = trimmed.find('(') else {
+        return Err(SyathirError::Validation(format!(
+            "Invalid window function expression: `{trimmed}`"
+        )));
+    };
+    if !trimmed.ends_with(')') || open == 0 {
+        return Err(SyathirError::Validation(format!(
+            "Invalid window function expression: `{trimmed}`"
+        )));
+    }
+    let func = trimmed[..open].trim().to_ascii_uppercase();
+    let raw_args = trimmed[open + 1..trimmed.len() - 1].trim();
+
+    match func.as_str() {
+        "ROW_NUMBER" | "RANK" | "DENSE_RANK" | "PERCENT_RANK" | "CUME_DIST" => {
+            if !raw_args.is_empty() {
+                return Err(SyathirError::Validation(format!(
+                    "Window function `{func}` takes no arguments"
+                )));
+            }
+            Ok(format!("{func}()"))
+        }
+        "NTILE" => {
+            let n: u32 = raw_args.parse().map_err(|_| {
+                SyathirError::Validation("NTILE() requires a positive integer argument".into())
+            })?;
+            if n == 0 {
+                return Err(SyathirError::Validation(
+                    "NTILE() argument must be >= 1".into(),
+                ));
+            }
+            Ok(format!("NTILE({n})"))
+        }
+        "COUNT" => {
+            if raw_args == "*" {
+                Ok("COUNT(*)".to_string())
+            } else {
+                let col = validate_ident(raw_args)?;
+                Ok(format!("COUNT({col})"))
+            }
+        }
+        "SUM" | "AVG" | "MIN" | "MAX" | "FIRST_VALUE" | "LAST_VALUE" => {
+            let col = validate_ident(raw_args)?;
+            Ok(format!("{func}({col})"))
+        }
+        "LAG" | "LEAD" => {
+            let parts: Vec<&str> = raw_args.split(',').map(str::trim).collect();
+            match parts.as_slice() {
+                [col] => {
+                    let c = validate_ident(col)?;
+                    Ok(format!("{func}({c})"))
+                }
+                [col, offset] => {
+                    let c = validate_ident(col)?;
+                    let off: u32 = offset.parse().map_err(|_| {
+                        SyathirError::Validation(format!(
+                            "{func}() offset must be a non-negative integer"
+                        ))
+                    })?;
+                    Ok(format!("{func}({c}, {off})"))
+                }
+                _ => Err(SyathirError::Validation(format!(
+                    "Invalid arguments for window function `{func}`"
+                ))),
+            }
+        }
+        _ => Err(SyathirError::Validation(format!(
+            "Unsupported or disallowed window function: `{func}`"
+        ))),
+    }
+}
+
 impl<'a> QueryBuilder<'a> {
     pub(super) fn ph(backend: DatabaseBackend, idx: usize) -> String {
         crate::sql_placeholder(backend, idx)
@@ -357,11 +436,7 @@ impl<'a> QueryBuilder<'a> {
                 parts.push(raw.clone());
             }
             for w in &self.window_selects {
-                if w.func_expr == "INVALID_WINDOW_COL" || w.func_expr.trim().is_empty() {
-                    return Err(SyathirError::Validation(
-                        "Invalid window function expression".into(),
-                    ));
-                }
+                let func_sql = validate_window_func_expr(&w.func_expr)?;
                 let alias = validate_ident(&w.alias)?;
                 let mut over_parts = Vec::new();
                 if !w.partition_by.is_empty() {
@@ -389,8 +464,7 @@ impl<'a> QueryBuilder<'a> {
                     over_parts.push(format!("ORDER BY {}", ocols.join(", ")));
                 }
                 parts.push(format!(
-                    "{} OVER ({}) AS {alias}",
-                    w.func_expr.trim(),
+                    "{func_sql} OVER ({}) AS {alias}",
                     over_parts.join(" ")
                 ));
             }

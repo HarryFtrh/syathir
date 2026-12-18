@@ -431,11 +431,40 @@ pub async fn broadcasting_auth_handler(
         .filter(|s| !s.is_empty())
         .or_else(|| extract_cookie_session_token_with_name(&headers, cookie_name));
 
-    if !hub.can_access(&payload.channel_name, auth_token.as_deref()).await {
-        return StatusCode::FORBIDDEN.into_response();
+    // C-1: Only private-/presence- channels may obtain signed auth tokens, and both
+    // `channel_name` and `socket_id` must strictly forbid the `:` HMAC delimiter.
+    let valid_token_chars = |s: &str| -> bool {
+        !s.is_empty()
+            && s.len() <= 128
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    if !BroadcastHub::is_protected_channel(&payload.channel_name)
+        || !valid_token_chars(&payload.channel_name)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({
+                "error": "Invalid or unprotected broadcast channel name"
+            })),
+        )
+            .into_response();
     }
 
     let socket = payload.socket_id.as_deref().unwrap_or("default");
+    if !valid_token_chars(socket) {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({
+                "error": "Invalid broadcast socket_id"
+            })),
+        )
+            .into_response();
+    }
+
+    if !hub.can_access(&payload.channel_name, auth_token.as_deref()).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let ring = match syathir_core::DomainKeyRing::resolve(
         syathir_core::KeyDomain::Broadcast,
         "syathir-dev-broadcast-secret",
@@ -458,11 +487,14 @@ pub async fn broadcasting_auth_handler(
     // Never HMAC-sign untrusted client-supplied `channel_data`: construct canonical presence data
     // from server-verified identity (`VerifiedIdentity`) only.
     let channel_data = if payload.channel_name.starts_with("presence-") {
-        verified_id
+        let Some(uid) = verified_id
             .as_ref()
             .map(|axum::Extension(id)| id.0.as_str())
             .filter(|id| !id.trim().is_empty())
-            .map(|id| serde_json::json!({ "user_id": id }).to_string())
+        else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        Some(serde_json::json!({ "user_id": uid }).to_string())
     } else {
         None
     };

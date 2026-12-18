@@ -16,6 +16,10 @@ pub struct ClickHouseQuery<'a> {
     invalid: bool,
 }
 
+fn is_valid_ch_ident_or_dotted(s: &str) -> bool {
+    !s.is_empty() && s.split('.').all(is_valid_sql_ident)
+}
+
 fn validate_select_expr(expr: &str) -> Option<String> {
     let trimmed = expr.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
@@ -24,16 +28,58 @@ fn validate_select_expr(expr: &str) -> Option<String> {
     if trimmed == "*" {
         return Some("*".to_string());
     }
-    if trimmed.contains(';') || trimmed.contains("--") || trimmed.contains("/*") || trimmed.contains("*/") {
-        return None;
-    }
-    if trimmed
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '(' | ')' | '*' | ' ' | ',' | '.'))
-    {
-        Some(trimmed.to_string())
+    // Optional `AS <alias>` suffix (case-insensitive)
+    let (lhs, alias) = {
+        let upper = trimmed.to_ascii_uppercase();
+        if let Some(pos) = upper.rfind(" AS ") {
+            let a = trimmed[pos + 4..].trim();
+            if !is_valid_sql_ident(a) {
+                return None;
+            }
+            (trimmed[..pos].trim(), Some(a))
+        } else {
+            (trimmed, None)
+        }
+    };
+
+    // Case 1: plain identifier (`col` or `table.col`)
+    let canonical_lhs = if is_valid_ch_ident_or_dotted(lhs) {
+        lhs.to_string()
+    } else if let (Some(open), Some(close)) = (lhs.find('('), lhs.rfind(')')) {
+        // Case 2: strictly allowlisted aggregate function `agg(*)` or `agg(col)`
+        if close != lhs.len() - 1 || open == 0 {
+            return None;
+        }
+        let func = lhs[..open].trim();
+        let arg = lhs[open + 1..close].trim();
+        let func_lower = func.to_ascii_lowercase();
+        let allowed_func = match func_lower.as_str() {
+            "count" => "count",
+            "sum" => "sum",
+            "avg" => "avg",
+            "min" => "min",
+            "max" => "max",
+            "uniq" => "uniq",
+            "uniqexact" => "uniqExact",
+            "any" => "any",
+            _ => return None,
+        };
+        if arg.is_empty() && allowed_func == "count" {
+            "count()".to_string()
+        } else if arg == "*" && allowed_func == "count" {
+            "count(*)".to_string()
+        } else if is_valid_ch_ident_or_dotted(arg) {
+            format!("{allowed_func}({arg})")
+        } else {
+            return None;
+        }
     } else {
-        None
+        return None;
+    };
+
+    match alias {
+        Some(a) => Some(format!("{canonical_lhs} AS {a}")),
+        None => Some(canonical_lhs),
     }
 }
 

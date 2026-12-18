@@ -84,7 +84,8 @@ impl ScopedDb {
     }
 
     /// Start a scoped [`crate::QueryBuilder`] on `table` with all active isolation scopes
-    /// automatically applied as `WHERE <scope>_id = <value>` predicates.
+    /// automatically enforced as locked [`crate::GlobalScope`] predicates (immune to OR-precedence
+    /// leaks, `without_global_scope`, and enforced on writes/upserts/updates).
     pub fn table(&self, table: impl Into<String>) -> crate::QueryBuilder<'_> {
         let mut qb = crate::QueryBuilder::new_conn(QueryConn::Db(&self.conn), table);
         for (k, v) in &self.scopes {
@@ -93,11 +94,12 @@ impl ScopedDb {
             } else {
                 format!("{k}_id")
             };
-            if let Ok(n) = v.parse::<i64>() {
-                qb = qb.where_eq(&col, n);
+            let val: crate::Value = if let Ok(n) = v.parse::<i64>() {
+                n.into()
             } else {
-                qb = qb.where_eq(&col, v.as_str());
-            }
+                v.clone().into()
+            };
+            qb = qb.with_global_scope(crate::GlobalScope::eq_locked(col, val));
         }
         qb
     }
@@ -150,7 +152,7 @@ impl ScopedTx {
     }
 
     /// Start a scoped [`crate::QueryBuilder`] inside this transaction with all active
-    /// isolation scopes automatically applied as `WHERE <scope>_id = <value>` predicates.
+    /// isolation scopes automatically enforced as locked [`crate::GlobalScope`] predicates.
     pub fn table(&self, table: impl Into<String>) -> crate::QueryBuilder<'_> {
         let mut qb = crate::QueryBuilder::new_conn(QueryConn::Tx(&self.tx), table);
         for (k, v) in &self.scopes {
@@ -159,11 +161,12 @@ impl ScopedTx {
             } else {
                 format!("{k}_id")
             };
-            if let Ok(n) = v.parse::<i64>() {
-                qb = qb.where_eq(&col, n);
+            let val: crate::Value = if let Ok(n) = v.parse::<i64>() {
+                n.into()
             } else {
-                qb = qb.where_eq(&col, v.as_str());
-            }
+                v.clone().into()
+            };
+            qb = qb.with_global_scope(crate::GlobalScope::eq_locked(col, val));
         }
         qb
     }

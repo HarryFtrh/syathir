@@ -220,6 +220,9 @@ pub fn verify_attestation_statement(
     if (flags & 0x01) == 0 {
         return Err("Authenticator data missing User Present (UP) flag");
     }
+    if (flags & 0x40) == 0 {
+        return Err("Authenticator data missing Attested Credential Data (AT) flag");
+    }
     match fmt {
         "none" => Ok(()),
         "packed" => {
@@ -299,12 +302,10 @@ impl PasskeyStore for MemoryPasskeyStore {
 
     async fn save_credential(&self, record: PasskeyRecord) -> syathir_core::Result<()> {
         let mut creds = self.credentials.write().await;
-        if let Some(existing) = creds.get(&record.credential.credential_id) {
-            if existing.credential.user_id != record.credential.user_id {
-                return Err(syathir_core::SyathirError::Conflict(
-                    "Passkey credential_id is already registered to another user".into(),
-                ));
-            }
+        if creds.contains_key(&record.credential.credential_id) {
+            return Err(syathir_core::SyathirError::Conflict(
+                "Passkey credential_id is already registered".into(),
+            ));
         }
         creds.insert(record.credential.credential_id.clone(), record);
         Ok(())

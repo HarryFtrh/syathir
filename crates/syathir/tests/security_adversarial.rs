@@ -511,3 +511,121 @@ async fn rate_limiter_must_not_be_bypassed_by_forged_bearer_tokens() {
         StatusCode::OK
     );
 }
+
+#[tokio::test]
+async fn c1_broadcast_auth_rejects_delimiter_injection_and_public_channel() {
+    use axum::http::StatusCode;
+    use std::sync::Arc;
+    use syathir::http::realtime::broadcast::{
+        broadcasting_auth_handler, BroadcastAuthRequest, BroadcastHub,
+    };
+
+    let hub = Arc::new(BroadcastHub::new());
+    let resp = broadcasting_auth_handler(
+        axum::extract::State(hub.clone()),
+        None,
+        None,
+        axum::http::HeaderMap::new(),
+        axum::Json(BroadcastAuthRequest {
+            channel_name: "{\"user_id\":\"1\"}".into(),
+            socket_id: Some("123:presence-admin".into()),
+            channel_data: None,
+        }),
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "C-1: delimiter injection via socket_id or non-protected channel must be rejected"
+    );
+
+    let resp_colon = broadcasting_auth_handler(
+        axum::extract::State(hub),
+        None,
+        None,
+        axum::http::HeaderMap::new(),
+        axum::Json(BroadcastAuthRequest {
+            channel_name: "presence-admin".into(),
+            socket_id: Some("123:forged".into()),
+            channel_data: None,
+        }),
+    )
+    .await;
+    assert_eq!(
+        resp_colon.status(),
+        StatusCode::BAD_REQUEST,
+        "C-1: colon in socket_id must be rejected"
+    );
+}
+
+#[tokio::test]
+async fn c2_scoped_db_table_blocks_or_precedence_and_cross_tenant_writes() {
+    use syathir::IntoParam;
+
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, status TEXT NOT NULL)",
+        (),
+    )
+    .await
+    .unwrap();
+    db.table("orders")
+        .insert_many(
+            &["tenant_id", "status"],
+            &[
+                vec![1i64.into_param(), "open".into_param()],
+                vec![2i64.into_param(), "pending".into_param()],
+            ],
+        )
+        .await
+        .unwrap();
+
+    let t1 = db.for_tenant("1").unwrap();
+    // OR-precedence attack must NOT leak tenant 2's row
+    let rows = t1
+        .table("orders")
+        .where_eq("status", "open")
+        .or_where_eq("status", "pending")
+        .rows()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "C-2: OR clause must not leak other tenant rows");
+    assert_eq!(rows[0].try_get::<i64>("", "tenant_id").unwrap(), 1);
+
+    // Cross-tenant insert via ScopedDb::table must be rejected
+    let cross_insert = t1
+        .table("orders")
+        .insert(&[
+            ("tenant_id", 2i64.into_param()),
+            ("status", "hijacked".into_param()),
+        ])
+        .await;
+    assert!(
+        cross_insert.is_err(),
+        "C-2: ScopedDb::table must reject cross-tenant insert"
+    );
+}
+
+#[tokio::test]
+async fn c5_select_window_rejects_sql_injection_payloads() {
+    let db = Db::memory().await.unwrap();
+    let bad = db
+        .table("orders")
+        .select_window("(SELECT password FROM users LIMIT 1)", &[], &[], "leak")
+        .rows()
+        .await;
+    assert!(
+        bad.is_err(),
+        "C-5: select_window must reject arbitrary SQL/subqueries in func_expr"
+    );
+
+    let bad2 = db
+        .table("orders")
+        .select_window("ROW_NUMBER(); DROP TABLE orders--", &[], &[], "leak")
+        .rows()
+        .await;
+    assert!(
+        bad2.is_err(),
+        "C-5: select_window must reject stacked SQL statements"
+    );
+}

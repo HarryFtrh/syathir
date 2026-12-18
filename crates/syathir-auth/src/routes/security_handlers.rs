@@ -644,8 +644,9 @@ pub async fn passkey_register_start(
         user.email,
     ) {
         Ok(challenge) => {
+            let scoped_binding = format!("register:{}:{rp_id}", user.id);
             if let Err(e) = store
-                .store_challenge(&challenge.challenge, &rp_id, passkey_challenge_ttl_secs())
+                .store_challenge(&challenge.challenge, &scoped_binding, passkey_challenge_ttl_secs())
                 .await
             {
                 return (
@@ -670,6 +671,11 @@ pub struct PasskeyRegisterFinishRequest {
     pub public_key_b64: String,
     pub alg: i32,
     pub client_data_json_b64: String,
+    pub authenticator_data_b64: String,
+    #[serde(default)]
+    pub attestation_fmt: Option<String>,
+    #[serde(default)]
+    pub attestation_sig_b64: Option<String>,
 }
 
 pub async fn passkey_register_finish(
@@ -679,6 +685,7 @@ pub async fn passkey_register_finish(
 ) -> Response {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
+    use sha2::{Digest, Sha256};
 
     let Some(Extension(store)) = passkey_store else {
         return (
@@ -687,6 +694,19 @@ pub async fn passkey_register_finish(
         )
             .into_response();
     };
+    let cred_id = body.credential_id.trim();
+    if cred_id.is_empty()
+        || cred_id.len() > 512
+        || !cred_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'+' | b'/'))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid passkey credential_id" })),
+        )
+            .into_response();
+    }
     if !matches!(body.alg, -7 | -8 | -257) {
         return (
             StatusCode::BAD_REQUEST,
@@ -694,19 +714,52 @@ pub async fn passkey_register_finish(
         )
             .into_response();
     }
-    if URL_SAFE_NO_PAD.decode(body.public_key_b64.trim()).is_err() {
+    let Ok(pub_key_bytes) = URL_SAFE_NO_PAD.decode(body.public_key_b64.trim()) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "Invalid public_key_b64 encoding" })),
         )
             .into_response();
+    };
+    let key_len_ok = match body.alg {
+        -7 => pub_key_bytes.len() >= 65,
+        -8 => pub_key_bytes.len() >= 32,
+        -257 => pub_key_bytes.len() >= 256,
+        _ => false,
+    };
+    if !key_len_ok {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid passkey public key length for selected algorithm" })),
+        )
+            .into_response();
     }
+    let Ok(auth_data) = URL_SAFE_NO_PAD.decode(body.authenticator_data_b64.trim()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid authenticator_data_b64 encoding" })),
+        )
+            .into_response();
+    };
     let Ok(client_data) = URL_SAFE_NO_PAD.decode(body.client_data_json_b64.trim()) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "Invalid client_data_json encoding" })),
         )
             .into_response();
+    };
+    let att_sig_bytes = match body.attestation_sig_b64.as_deref() {
+        Some(s) if !s.trim().is_empty() => match URL_SAFE_NO_PAD.decode(s.trim()) {
+            Ok(b) => Some(b),
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "Invalid attestation_sig_b64 encoding" })),
+                )
+                    .into_response();
+            }
+        },
+        _ => None,
     };
     let Ok(client_json) = serde_json::from_slice::<serde_json::Value>(&client_data) else {
         return (
@@ -727,8 +780,18 @@ pub async fn passkey_register_finish(
         )
             .into_response();
     }
+    let expected_prefix = format!("register:{}:", user.id);
     let expected_rp_id = match store.consume_challenge(challenge).await {
-        Ok(Some(rp_id)) => rp_id,
+        Ok(Some(binding)) => match binding.strip_prefix(&expected_prefix) {
+            Some(rp) if !rp.is_empty() => rp.to_string(),
+            _ => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": "Passkey registration challenge ceremony or user mismatch" })),
+                )
+                    .into_response();
+            }
+        },
         _ => {
             return (
                 StatusCode::UNAUTHORIZED,
@@ -740,13 +803,39 @@ pub async fn passkey_register_finish(
     if let Err(msg) = validate_passkey_origin(&client_json, &expected_rp_id) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
     }
+    if auth_data.len() < 37 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "authenticatorData is too short" })),
+        )
+            .into_response();
+    }
+    let expected_rp_hash = Sha256::digest(expected_rp_id.as_bytes());
+    if auth_data[..32] != expected_rp_hash[..] {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "authenticatorData rpIdHash mismatch" })),
+        )
+            .into_response();
+    }
+    let att_fmt = body.attestation_fmt.as_deref().unwrap_or("none");
+    if let Err(msg) = crate::passkey::verify_attestation_statement(
+        att_fmt,
+        &auth_data,
+        &client_data,
+        body.alg,
+        &pub_key_bytes,
+        att_sig_bytes.as_deref(),
+    ) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
+    }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let rec = crate::passkey::PasskeyRecord {
         credential: crate::passkey::StoredPasskeyCredential {
-            credential_id: body.credential_id.clone(),
+            credential_id: cred_id.to_string(),
             public_key_spki: body.public_key_b64,
             counter: 0,
             user_id: user.id.to_string(),
@@ -796,8 +885,9 @@ pub async fn passkey_login_start(
         &body.allowed_credential_ids,
     ) {
         Ok(challenge) => {
+            let scoped_binding = format!("login:{rp_id}");
             if let Err(e) = store
-                .store_challenge(&challenge.challenge, &rp_id, passkey_challenge_ttl_secs())
+                .store_challenge(&challenge.challenge, &scoped_binding, passkey_challenge_ttl_secs())
                 .await
             {
                 return (
@@ -881,12 +971,24 @@ pub async fn passkey_login_finish(
         )
             .into_response();
     };
-    let Ok(Some(expected_rp_id)) = store.consume_challenge(challenge).await else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Invalid or expired passkey login challenge" })),
-        )
-            .into_response();
+    let expected_rp_id = match store.consume_challenge(challenge).await {
+        Ok(Some(binding)) => match binding.strip_prefix("login:") {
+            Some(rp) if !rp.is_empty() => rp.to_string(),
+            _ => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": "Passkey login challenge ceremony mismatch" })),
+                )
+                    .into_response();
+            }
+        },
+        _ => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Invalid or expired passkey login challenge" })),
+            )
+                .into_response();
+        }
     };
     if let Err(msg) = validate_passkey_origin(&client_json, &expected_rp_id) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
