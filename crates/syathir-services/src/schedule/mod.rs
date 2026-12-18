@@ -434,8 +434,7 @@ impl Task {
 
         // Renew execution lock while task is running so long jobs never lose mutual exclusion.
         let (hb_stop_tx, mut hb_stop_rx) = tokio::sync::watch::channel(false);
-        let lock_lost = Arc::new(tokio::sync::Notify::new());
-        let lock_lost_tx = lock_lost.clone();
+        let (lock_lost_tx, mut lock_lost_rx) = tokio::sync::watch::channel(false);
         let hb_driver = driver.clone();
         let hb_key = exec_key.clone();
         let hb_ttl = self.lock_ttl;
@@ -462,7 +461,7 @@ impl Task {
                                     traceparent: Some(hb_tp.clone()),
                                 });
                                 dispatch_alerts(&hb_sinks, &ev).await;
-                                lock_lost_tx.notify_waiters();
+                                let _ = lock_lost_tx.send(true);
                                 break;
                             }
                             Err(err) => {
@@ -499,7 +498,7 @@ impl Task {
         let task_name = self.name.clone();
         let res = tokio::select! {
             r = self.execute_job(current_minute, run_id, trace_ctx, baggage) => r,
-            _ = lock_lost.notified() => {
+            _ = lock_lost_rx.wait_for(|&lost| lost) => {
                 tracing::error!(task = %task_name, "Aborting scheduled task because distributed exec lock was lost");
                 Err(SyathirError::Conflict(format!("Scheduled task '{task_name}' aborted after losing distributed lock")))
             }

@@ -61,7 +61,7 @@ pub async fn login(
                             .into_response();
                     }
                 };
-                if let Some(mut state) = loaded {
+                if let Some(state) = loaded {
                     if state.enabled {
                         let totp_email_key = format!("totp:email:{}", creds.email.trim().to_ascii_lowercase());
                         if let Err(retry_after) = auth.throttler().check(&totp_email_key).await {
@@ -98,10 +98,22 @@ pub async fn login(
                         let recovery_ok = if totp_ok {
                             false
                         } else {
-                            crate::totp::RecoveryCodeSet::verify_and_consume(
-                                &mut state.recovery_codes,
-                                supplied,
-                            )
+                            match store.consume_recovery_code(user.id, supplied).await {
+                                Ok(ok) => ok,
+                                Err(e) => {
+                                    let _ = auth.logout(&token).await;
+                                    tracing::error!(user_id = user.id, error = %e, "Failed to atomically consume recovery code");
+                                    return (
+                                        StatusCode::INTERNAL_SERVER_ERROR,
+                                        Json(json!({
+                                            "success": false,
+                                            "code": ERR_CODE_INTERNAL_ERROR,
+                                            "error": "Failed to persist recovery code consumption"
+                                        })),
+                                    )
+                                        .into_response();
+                                }
+                            }
                         };
                         if !totp_ok && !recovery_ok {
                             let _ = auth.logout(&token).await;
@@ -118,21 +130,6 @@ pub async fn login(
                                 })),
                             )
                                 .into_response();
-                        }
-                        if recovery_ok {
-                            if let Err(e) = store.save(user.id, state).await {
-                                let _ = auth.logout(&token).await;
-                                tracing::error!(user_id = user.id, error = %e, "Failed to persist consumed recovery code");
-                                return (
-                                    StatusCode::INTERNAL_SERVER_ERROR,
-                                    Json(json!({
-                                        "success": false,
-                                        "code": ERR_CODE_INTERNAL_ERROR,
-                                        "error": "Failed to persist recovery code consumption"
-                                    })),
-                                )
-                                    .into_response();
-                            }
                         }
                         auth.throttler().clear(&totp_email_key).await;
                     }

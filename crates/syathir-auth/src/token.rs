@@ -1030,37 +1030,52 @@ impl RefreshTokenStore {
             }
             #[cfg(feature = "redis")]
             RefreshBackend::Redis { client, conn, prefix } => {
-                use redis::AsyncCommands;
+                const ROTATE_LUA: &str = r#"
+local raw = redis.call('GET', KEYS[1])
+if not raw then return {'MISSING'} end
+local ok, rec = pcall(cjson.decode, raw)
+if not ok or type(rec) ~= 'table' then return {'MISSING'} end
+local now_ms = tonumber(ARGV[1])
+local exp_ms = tonumber(rec.expires_at_ms) or 0
+if rec.used == true then
+    local fk = ARGV[2] .. ':fam:' .. tostring(rec.family_id or '')
+    local hashes = redis.call('SMEMBERS', fk)
+    for _, h in ipairs(hashes) do
+        redis.call('DEL', ARGV[2] .. ':rt:' .. h)
+    end
+    redis.call('DEL', fk)
+    return {'REUSED', tostring(rec.subject or '')}
+end
+if now_ms >= exp_ms then
+    redis.call('DEL', KEYS[1])
+    return {'EXPIRED'}
+end
+rec.used = true
+local rem = math.floor((exp_ms - now_ms) / 1000)
+if rem < 1 then rem = 1 end
+redis.call('SET', KEYS[1], cjson.encode(rec), 'EX', rem)
+return {'OK', tostring(rec.subject or ''), tostring(rec.family_id or '')}
+"#;
                 let mut c = Self::redis_conn(client, conn).await?;
                 let rk = format!("{prefix}:rt:{hash}");
-                let raw: Option<String> = c.get(&rk).await
-                    .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
-                let Some(raw_str) = raw else {
-                    return Err(syathir_core::SyathirError::Unauthorized);
-                };
-                let mut rec: PersistedRefreshRecord = serde_json::from_str(&raw_str)
-                    .map_err(|_| syathir_core::SyathirError::Unauthorized)?;
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                if rec.used {
-                    let fk = format!("{prefix}:fam:{}", rec.family_id);
-                    let hashes: Vec<String> = c.smembers(&fk).await.unwrap_or_default();
-                    for h in hashes {
-                        let _: std::result::Result<(), _> = c.del(format!("{prefix}:rt:{h}")).await;
+                let script = redis::Script::new(ROTATE_LUA);
+                let reply: Vec<String> = script
+                    .key(&rk)
+                    .arg(now_ms)
+                    .arg(prefix)
+                    .invoke_async(&mut c)
+                    .await
+                    .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
+                match reply.first().map(String::as_str) {
+                    Some("OK") if reply.len() >= 3 => {
+                        Some((reply[1].clone(), reply[2].clone()))
                     }
-                    let _: std::result::Result<(), _> = c.del(&fk).await;
-                    reused_subject = Some(rec.subject);
-                    None
-                } else if now_ms >= rec.expires_at_ms {
-                    let _: std::result::Result<(), _> = c.del(&rk).await;
-                    return Err(syathir_core::SyathirError::Unauthorized);
-                } else {
-                    rec.used = true;
-                    let rem_secs = ((rec.expires_at_ms - now_ms) / 1000).max(1) as u64;
-                    let updated = serde_json::to_string(&rec)
-                        .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
-                    let _: () = c.set_ex(&rk, updated, rem_secs).await
-                        .map_err(|e| syathir_core::SyathirError::Internal(e.to_string()))?;
-                    Some((rec.subject, rec.family_id))
+                    Some("REUSED") if reply.len() >= 2 => {
+                        reused_subject = Some(reply[1].clone());
+                        None
+                    }
+                    _ => return Err(syathir_core::SyathirError::Unauthorized),
                 }
             }
         };

@@ -362,6 +362,23 @@ pub trait TotpStore: Send + Sync {
     async fn save(&self, user_id: i64, state: UserTotpState) -> Result<()>;
     async fn load(&self, user_id: i64) -> Result<Option<UserTotpState>>;
     async fn delete(&self, user_id: i64) -> Result<bool>;
+
+    /// Atomically verify and consume a single-use recovery code.
+    /// Returns `Ok(true)` if the code matched and was atomically removed, `Ok(false)` otherwise.
+    async fn consume_recovery_code(&self, user_id: i64, code: &str) -> Result<bool> {
+        let Some(mut state) = self.load(user_id).await? else {
+            return Ok(false);
+        };
+        if !state.enabled {
+            return Ok(false);
+        }
+        if RecoveryCodeSet::verify_and_consume(&mut state.recovery_codes, code) {
+            self.save(user_id, state).await?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -388,6 +405,20 @@ impl TotpStore for MemoryTotpStore {
 
     async fn delete(&self, user_id: i64) -> Result<bool> {
         Ok(self.entries.write().await.remove(&user_id).is_some())
+    }
+
+    async fn consume_recovery_code(&self, user_id: i64, code: &str) -> Result<bool> {
+        let mut guard = self.entries.write().await;
+        let Some(state) = guard.get_mut(&user_id) else {
+            return Ok(false);
+        };
+        if !state.enabled {
+            return Ok(false);
+        }
+        Ok(RecoveryCodeSet::verify_and_consume(
+            &mut state.recovery_codes,
+            code,
+        ))
     }
 }
 
@@ -545,6 +576,60 @@ impl TotpStore for DatabaseTotpStore {
             .await
             .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore delete error: {e}")))?;
         Ok(res.rows_affected() > 0)
+    }
+
+    async fn consume_recovery_code(&self, user_id: i64, code: &str) -> Result<bool> {
+        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table)?;
+        let backend = self.db.get_database_backend();
+        let (sel_sql, upd_sql) = if backend == DatabaseBackend::Postgres {
+            (
+                format!("SELECT enabled, recovery_codes FROM {table} WHERE user_id = $1 LIMIT 1"),
+                format!("UPDATE {table} SET recovery_codes = $1 WHERE user_id = $2 AND recovery_codes = $3"),
+            )
+        } else {
+            (
+                format!("SELECT enabled, recovery_codes FROM {table} WHERE user_id = ? LIMIT 1"),
+                format!("UPDATE {table} SET recovery_codes = ? WHERE user_id = ? AND recovery_codes = ?"),
+            )
+        };
+        for _ in 0..4 {
+            let Some(row) = self
+                .db
+                .query_one(Statement::from_sql_and_values(backend, &sel_sql, [user_id.into()]))
+                .await
+                .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore consume load error: {e}")))?
+            else {
+                return Ok(false);
+            };
+            let enabled = row
+                .try_get::<bool>("", "enabled")
+                .or_else(|_| row.try_get::<i64>("", "enabled").map(|v| v != 0))
+                .unwrap_or(false);
+            if !enabled {
+                return Ok(false);
+            }
+            let prev_json: String = row.try_get("", "recovery_codes").unwrap_or_else(|_| "[]".into());
+            let mut codes: Vec<String> = serde_json::from_str(&prev_json).unwrap_or_default();
+            if !RecoveryCodeSet::verify_and_consume(&mut codes, code) {
+                return Ok(false);
+            }
+            let next_json = serde_json::to_string(&codes)
+                .map_err(|e| SyathirError::Internal(format!("TOTP recovery_codes encode: {e}")))?;
+            let res = self
+                .db
+                .execute(Statement::from_sql_and_values(
+                    backend,
+                    &upd_sql,
+                    [next_json.into(), user_id.into(), prev_json.into()],
+                ))
+                .await
+                .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore consume CAS error: {e}")))?;
+            if res.rows_affected() == 1 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

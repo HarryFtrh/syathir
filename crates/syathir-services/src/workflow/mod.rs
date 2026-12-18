@@ -98,8 +98,20 @@ impl WorkflowStore for MemoryWorkflowStore {
         let mut guard = self.states.write().await;
         let mut merged = state.clone();
         if let Some(existing) = guard.get(&state.id) {
+            for (step_k, step_v) in &existing.completed_steps {
+                merged
+                    .completed_steps
+                    .entry(step_k.clone())
+                    .or_insert_with(|| step_v.clone());
+            }
             for (sig_k, sig_v) in &existing.signals {
                 merged.signals.entry(sig_k.clone()).or_insert_with(|| sig_v.clone());
+            }
+            if existing.status == WorkflowStatus::Completed && merged.status != WorkflowStatus::Completed {
+                merged.status = WorkflowStatus::Completed;
+                if merged.output.is_none() {
+                    merged.output = existing.output.clone();
+                }
             }
         }
         if let WorkflowStatus::WaitingSignal(s)
@@ -237,8 +249,19 @@ impl WorkflowStore for DatabaseWorkflowStore {
         {
             if let Ok(raw) = row.try_get::<String>("", "state_json") {
                 if let Ok(existing) = serde_json::from_str::<WorkflowState>(&raw) {
+                    for (step_k, step_v) in existing.completed_steps {
+                        merged.completed_steps.entry(step_k).or_insert(step_v);
+                    }
                     for (sig_k, sig_v) in existing.signals {
                         merged.signals.entry(sig_k).or_insert(sig_v);
+                    }
+                    if existing.status == WorkflowStatus::Completed
+                        && merged.status != WorkflowStatus::Completed
+                    {
+                        merged.status = WorkflowStatus::Completed;
+                        if merged.output.is_none() {
+                            merged.output = existing.output;
+                        }
                     }
                 }
             }
@@ -521,11 +544,15 @@ impl WorkflowContext {
 #[derive(Clone)]
 pub struct WorkflowRunner {
     store: Arc<dyn WorkflowStore>,
+    active_runs: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl WorkflowRunner {
     pub fn new(store: Arc<dyn WorkflowStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            active_runs: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        }
     }
 
     pub fn memory() -> Self {
@@ -574,6 +601,36 @@ impl WorkflowRunner {
         F: FnOnce(WorkflowContext) -> Fut,
         Fut: Future<Output = Result<WorkflowOutcome<T>>>,
     {
+        // Serialize concurrent runs/resumes of the same workflow_id so completed steps
+        // and external side effects are never duplicated or overwritten.
+        let run_lock = {
+            let mut map = self.active_runs.lock().await;
+            map.entry(workflow_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        struct RunLockCleaner {
+            map: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+            id: String,
+        }
+        impl Drop for RunLockCleaner {
+            fn drop(&mut self) {
+                if let Ok(mut map) = self.map.try_lock() {
+                    if map
+                        .get(&self.id)
+                        .is_some_and(|entry| Arc::strong_count(entry) <= 1)
+                    {
+                        map.remove(&self.id);
+                    }
+                }
+            }
+        }
+        let _cleaner = RunLockCleaner {
+            map: self.active_runs.clone(),
+            id: workflow_id.to_string(),
+        };
+        let _run_guard = run_lock.lock_owned().await;
+
         let existing = self.store.load(workflow_id).await?;
         if let Some(ref st) = existing {
             if st.status == WorkflowStatus::Completed {
