@@ -8,7 +8,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MaintenancePayload {
 
     pub time: u64,
@@ -18,6 +18,17 @@ pub struct MaintenancePayload {
     pub retry: Option<u64>,
 
     pub secret: Option<String>,
+}
+
+impl std::fmt::Debug for MaintenancePayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MaintenancePayload")
+            .field("time", &self.time)
+            .field("message", &self.message)
+            .field("retry", &self.retry)
+            .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug)]

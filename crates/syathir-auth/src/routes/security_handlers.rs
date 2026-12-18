@@ -157,12 +157,21 @@ pub async fn totp_verify(
     (StatusCode::OK, Json(json!({ "verified": true, "enabled": true }))).into_response()
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct TotpDisableRequest {
     #[serde(default)]
     pub password: Option<String>,
     #[serde(default)]
     pub code: Option<String>,
+}
+
+impl std::fmt::Debug for TotpDisableRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TotpDisableRequest")
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("code", &self.code.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 pub async fn totp_disable(
