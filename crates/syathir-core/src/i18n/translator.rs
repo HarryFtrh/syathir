@@ -197,18 +197,24 @@ impl Translator {
 }
 
 fn interpolate(template: &str, params: &[(&str, &str)]) -> String {
-    let mut sorted_params: Vec<(&str, &str)> = params.to_vec();
-    sorted_params.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    if params.is_empty() {
+        return template.to_string();
+    }
 
-    let mut result = template.to_string();
-    for (k, v) in sorted_params {
-
-        result = result.replace(&format!(":{k}"), v);
-        result = result.replace(&format!("{{{k}}}"), v);
+    // Build exact placeholder lookup table in a single pass so substituted values
+    // are never re-scanned (prevents second-order placeholder injection / DoS).
+    let mut colon_map: HashMap<String, String> = HashMap::with_capacity(params.len() * 3);
+    let mut brace_map: HashMap<&str, &str> = HashMap::with_capacity(params.len());
+    for &(k, v) in params {
+        if k.is_empty() {
+            continue;
+        }
+        brace_map.insert(k, v);
+        colon_map.insert(k.to_string(), v.to_string());
 
         let upper_k = k.to_ascii_uppercase();
         if upper_k != k {
-            result = result.replace(&format!(":{upper_k}"), &v.to_uppercase());
+            colon_map.entry(upper_k.clone()).or_insert_with(|| v.to_uppercase());
         }
 
         let mut chars = k.chars();
@@ -220,11 +226,44 @@ fn interpolate(template: &str, params: &[(&str, &str)]) -> String {
                     Some(f) => format!("{}{}", f.to_uppercase(), vchars.as_str()),
                     None => String::new(),
                 };
-                result = result.replace(&format!(":{title_k}"), &title_v);
+                colon_map.entry(title_k).or_insert(title_v);
             }
         }
     }
-    result
+
+    let mut out = String::with_capacity(template.len());
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            if let Some(rel_end) = template[i + 1..].find('}') {
+                let key = &template[i + 1..i + 1 + rel_end];
+                if let Some(val) = brace_map.get(key) {
+                    out.push_str(val);
+                    i += rel_end + 2;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b':' {
+            let rest = &template[i + 1..];
+            let key_len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            if key_len > 0 {
+                let key = &rest[..key_len];
+                if let Some(val) = colon_map.get(key) {
+                    out.push_str(val);
+                    i += 1 + key_len;
+                    continue;
+                }
+            }
+        }
+        let ch = template[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn flatten_json(prefix: &str, value: &Value, out: &mut HashMap<String, String>) {

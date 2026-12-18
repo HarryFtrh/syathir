@@ -128,8 +128,18 @@ pub async fn totp_verify(
             .into_response();
     };
     let valid_totp = totp.verify(&body.code);
-    let valid_recovery = if !valid_totp {
-        crate::totp::RecoveryCodeSet::verify_and_consume(&mut state.recovery_codes, &body.code)
+    // Disallow activating 2FA with a recovery code; for already-enabled 2FA, consume atomically.
+    let valid_recovery = if !valid_totp && state.enabled {
+        match store.consume_recovery_code(user.id, &body.code).await {
+            Ok(ok) => ok,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
     } else {
         false
     };
@@ -146,13 +156,15 @@ pub async fn totp_verify(
     if let Some(Extension(ref auth)) = auth_ext {
         auth.throttler().clear(&throttle_key).await;
     }
-    state.enabled = true;
-    if let Err(e) = store.save(user.id, state).await {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response();
+    if !state.enabled {
+        state.enabled = true;
+        if let Err(e) = store.save(user.id, state).await {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
     }
     (StatusCode::OK, Json(json!({ "verified": true, "enabled": true }))).into_response()
 }
@@ -401,7 +413,20 @@ pub async fn oauth_callback(
                             }
                             if let Some(Extension(store)) = totp_store {
                                 match store.load(rec.user.id).await {
-                                    Ok(Some(mut state)) if state.enabled => {
+                                    Ok(Some(state)) if state.enabled => {
+                                        let oauth_totp_key = format!("totp:oauth:{}", rec.user.id);
+                                        if let Err(retry_after) = auth.throttler().check(&oauth_totp_key).await {
+                                            return (
+                                                StatusCode::TOO_MANY_REQUESTS,
+                                                Json(json!({
+                                                    "success": false,
+                                                    "code": ERR_CODE_TOO_MANY_REQUESTS,
+                                                    "error": "Too many failed 2FA attempts. Please try again later.",
+                                                    "retry_after": retry_after
+                                                })),
+                                            )
+                                                .into_response();
+                                        }
                                         let supplied = body.totp_code.as_deref().map(str::trim).unwrap_or("");
                                         if supplied.is_empty() {
                                             return (
@@ -421,12 +446,19 @@ pub async fn oauth_callback(
                                         let recovery_ok = if totp_ok {
                                             false
                                         } else {
-                                            crate::totp::RecoveryCodeSet::verify_and_consume(
-                                                &mut state.recovery_codes,
-                                                supplied,
-                                            )
+                                            match store.consume_recovery_code(rec.user.id, supplied).await {
+                                                Ok(ok) => ok,
+                                                Err(_) => {
+                                                    return (
+                                                        StatusCode::INTERNAL_SERVER_ERROR,
+                                                        Json(json!({ "error": "Failed to persist recovery code consumption" })),
+                                                    )
+                                                        .into_response();
+                                                }
+                                            }
                                         };
                                         if !totp_ok && !recovery_ok {
+                                            auth.throttler().record_failure(&oauth_totp_key).await;
                                             return (
                                                 StatusCode::UNAUTHORIZED,
                                                 Json(json!({
@@ -437,13 +469,7 @@ pub async fn oauth_callback(
                                             )
                                                 .into_response();
                                         }
-                                        if recovery_ok && store.save(rec.user.id, state).await.is_err() {
-                                            return (
-                                                StatusCode::INTERNAL_SERVER_ERROR,
-                                                Json(json!({ "error": "Failed to persist recovery code consumption" })),
-                                            )
-                                                .into_response();
-                                        }
+                                        auth.throttler().clear(&oauth_totp_key).await;
                                     }
                                     Ok(_) => {}
                                     Err(_) => {

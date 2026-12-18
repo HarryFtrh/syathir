@@ -412,9 +412,10 @@ fn render_scoped(template: &str, data: &serde_json::Value, depth: usize) -> Stri
             }
         }
 
-        let next_at = remainder[1..]
+        let step = remainder.chars().next().map_or(1, char::len_utf8);
+        let next_at = remainder[step..]
             .find('@')
-            .map(|offset| 1 + offset)
+            .map(|offset| step + offset)
             .unwrap_or(remainder.len());
         out.push_str(&interpolate_variables(&remainder[..next_at], data));
         i += next_at;

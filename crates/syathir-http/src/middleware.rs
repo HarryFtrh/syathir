@@ -102,11 +102,15 @@ pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
     }
 
     if let Some(ref csp) = sec_config.csp {
-        if let Ok(val) = axum::http::HeaderValue::from_str(csp) {
-            headers.insert(
-                axum::http::header::HeaderName::from_static("content-security-policy"),
-                val,
-            );
+        if !headers.contains_key(axum::http::header::HeaderName::from_static(
+            "content-security-policy",
+        )) {
+            if let Ok(val) = axum::http::HeaderValue::from_str(csp) {
+                headers.insert(
+                    axum::http::header::HeaderName::from_static("content-security-policy"),
+                    val,
+                );
+            }
         }
     }
 

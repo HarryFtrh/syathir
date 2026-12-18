@@ -213,6 +213,7 @@ impl WebhookAlertSink {
     pub fn new(url: impl Into<String>) -> Self {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -228,7 +229,11 @@ impl WebhookAlertSink {
     }
 
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
-        if let Ok(client) = reqwest::Client::builder().timeout(timeout).build() {
+        if let Ok(client) = reqwest::Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+        {
             self.client = client;
         }
         self
@@ -244,6 +249,7 @@ impl WebhookAlertSink {
 #[async_trait]
 impl ScheduleAlertSink for WebhookAlertSink {
     async fn notify(&self, event: &AlertEvent) -> Result<()> {
+        syathir_core::proxy::parse_and_validate_outbound_host(&self.url)?;
         let mut req = self.client.post(&self.url).json(event);
         if let Some(ref token) = self.bearer_token {
             req = req.bearer_auth(token);

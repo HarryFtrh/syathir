@@ -269,8 +269,12 @@ fn is_read_only(sql: &str) -> bool {
     if body.contains(';') {
         return false;
     }
-    let upper = body.to_ascii_uppercase();
-    if upper.contains(" INTO ") {
+    let norm_upper = body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_uppercase();
+    if norm_upper.contains(" INTO ") {
         return false;
     }
     classify_statement(body) == QueryIntent::Read

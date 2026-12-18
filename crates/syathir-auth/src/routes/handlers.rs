@@ -532,7 +532,12 @@ pub async fn forgot_password(
         }
     };
 
-    let is_prod = syathir_core::is_production();
+    // Only expose reset_token in HTTP response during local development/test (never in production or staging).
+    let app_env = std::env::var("APP_ENV")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let is_prod_or_staging = syathir_core::is_production() || app_env == "staging" || app_env == "stage";
 
     let mut res_data = serde_json::Map::new();
     res_data.insert("ok".into(), json!(true));
@@ -549,8 +554,7 @@ pub async fn forgot_password(
             auth.secret(),
             auth.config().reset_token_ttl_secs,
         ) {
-
-            if !is_prod {
+            if !is_prod_or_staging {
                 res_data.insert("reset_token".into(), json!(token));
             }
             if let Some(sender) = auth.password_reset_sender() {

@@ -520,6 +520,13 @@ impl Auth {
     }
 
     pub async fn user_from_token(&self, token: &str) -> Result<Option<User>> {
+        if let Some(ref reg) = self.session_registry {
+            let sid = crate::token::hash_token(token);
+            if reg.is_revoked_async(&sid).await? {
+                let _ = self.tokens.revoke(token).await;
+                return Ok(None);
+            }
+        }
         let Some(subject) = self.tokens.subject(token).await? else {
             return Ok(None);
         };

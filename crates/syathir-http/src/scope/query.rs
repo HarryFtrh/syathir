@@ -72,10 +72,13 @@ pub async fn query_scope_middleware(
             .get::<IsolationScopes>()
             .cloned()
             .unwrap_or_default();
-        iso.push(&scope_name, &scope_val);
-        super::insert_typed_scope_context(&mut req, scope_name.as_str(), &scope_val);
-
-        req.extensions_mut().insert(iso);
+        // Never allow untrusted query parameters to overwrite an already-established
+        // scope (e.g. from subdomain, JWT/auth, or trusted header middleware).
+        if iso.get(&scope_name).is_none() {
+            iso.push(&scope_name, &scope_val);
+            super::insert_typed_scope_context(&mut req, scope_name.as_str(), &scope_val);
+            req.extensions_mut().insert(iso);
+        }
     }
 
     next.run(req).await

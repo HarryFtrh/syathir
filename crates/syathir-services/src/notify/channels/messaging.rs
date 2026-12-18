@@ -376,6 +376,7 @@ impl SlackChannel {
     }
 
     async fn post_payload(&self, payload: Value) -> Result<()> {
+        syathir_core::proxy::parse_and_validate_outbound_host(&self.webhook_url)?;
         let resp = self
             .client
             .post(&self.webhook_url)

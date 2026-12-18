@@ -63,7 +63,10 @@ impl OpsConfig {
 
     fn is_authorized(&self, headers: &HeaderMap) -> bool {
         let Some(ref expected) = self.bearer_token else {
-            return !syathir_core::is_production();
+            let env = syathir_core::env_or("APP_ENV", "local").to_ascii_lowercase();
+            let is_prod_like = syathir_core::is_production()
+                || matches!(env.as_str(), "staging" | "stage");
+            return !is_prod_like;
         };
         let Some(raw) = headers
             .get(header::AUTHORIZATION)
@@ -85,12 +88,19 @@ pub fn is_sensitive_env_key(key: &str) -> bool {
         "SECRET",
         "PASSWORD",
         "PASSWD",
+        "_PASS",
         "TOKEN",
         "API_KEY",
         "APP_KEY",
+        "ACCESS_KEY",
+        "MASTER_KEY",
+        "SIGNING_KEY",
+        "JWT_KEY",
+        "ENCRYPTION_KEY",
         "PRIVATE_KEY",
-        "DATABASE_URL",
-        "REDIS_URL",
+        "PRIVATE",
+        "_URL",
+        "_DSN",
         "AUTH",
         "CREDENTIAL",
         "AWS_SECRET",

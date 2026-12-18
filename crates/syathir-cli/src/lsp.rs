@@ -22,8 +22,12 @@ pub fn run_lsp_server() -> Result<()> {
 
         let line_trimmed = line.trim();
         if let Some(rest) = line_trimmed.strip_prefix("Content-Length:") {
+            const MAX_LSP_CONTENT_LEN: usize = 4 * 1024 * 1024;
             let len_str = rest.trim();
             let content_len: usize = len_str.parse().unwrap_or(0);
+            if content_len == 0 || content_len > MAX_LSP_CONTENT_LEN {
+                anyhow::bail!("invalid or oversized LSP Content-Length: {content_len}");
+            }
 
             loop {
                 let mut hdr = String::new();

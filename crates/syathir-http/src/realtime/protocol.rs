@@ -188,25 +188,78 @@ impl RealtimeSession {
                 }
                 if channel.starts_with("presence-") {
                     if let Some(ref tracker) = self.presence {
-                        let user_id = cmd
-                            .data
-                            .get("user_id")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                            .unwrap_or_else(|| self.socket_id.clone());
-                        let meta = cmd
-                            .data
-                            .get("user_info")
-                            .cloned()
-                            .unwrap_or_else(|| json!({}));
-                        let diff = tracker.join(&channel, &user_id, meta);
-                        if !diff.is_empty() {
-                            let _ = self
-                                .hub
-                                .publish(&channel, "syathir:presence_diff", json!(diff))
-                                .await;
+                        // C-2: Never trust raw client-supplied `user_id` without verifying the
+                        // server-issued broadcast HMAC signature over `{socket_id}:{channel}:{channel_data}`.
+                        let mut verified_user_id: Option<String> = None;
+                        let mut verified_meta = json!({});
+                        if let (Some(auth_sig), Some(ch_data_str)) = (
+                            cmd.data.get("auth").and_then(|v| v.as_str()),
+                            cmd.data.get("channel_data").and_then(|v| v.as_str()),
+                        ) {
+                            if let Some((sig_sock, sig_hex)) = auth_sig.split_once(':') {
+                                if sig_sock == self.socket_id {
+                                    if let Ok(ring) = syathir_core::DomainKeyRing::resolve(
+                                        syathir_core::KeyDomain::Broadcast,
+                                        "syathir-dev-broadcast-secret",
+                                    ) {
+                                        let signing_string = format!("{}:{}:{}", self.socket_id, channel, ch_data_str);
+                                        let expected_valid = ring.all_keys().any(|k| {
+                                            use hmac::Mac as _;
+                                            if let Ok(mut mac) = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(k) {
+                                                mac.update(signing_string.as_bytes());
+                                                let expected = hex::encode(mac.finalize().into_bytes());
+                                                use subtle::ConstantTimeEq as _;
+                                                expected.len() == sig_hex.len()
+                                                    && bool::from(expected.as_bytes().ct_eq(sig_hex.as_bytes()))
+                                            } else {
+                                                false
+                                            }
+                                        });
+                                        if expected_valid {
+                                            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(ch_data_str) {
+                                                verified_user_id = parsed
+                                                    .get("user_id")
+                                                    .and_then(|v| v.as_str())
+                                                    .map(str::to_string);
+                                                if let Some(info) = parsed.get("user_info") {
+                                                    verified_meta = info.clone();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        self.presence_members.insert(channel.clone(), user_id);
+                        let user_id = verified_user_id.unwrap_or_else(|| self.socket_id.clone());
+                        // Prevent ghost members on repeated subscribe to the same channel.
+                        if let Some(prev_uid) = self.presence_members.get(&channel).cloned() {
+                            if prev_uid != user_id {
+                                let leave_diff = tracker.leave(&channel, &prev_uid);
+                                if !leave_diff.is_empty() {
+                                    let _ = self
+                                        .hub
+                                        .publish(&channel, "syathir:presence_diff", json!(leave_diff))
+                                        .await;
+                                }
+                                let diff = tracker.join(&channel, &user_id, verified_meta);
+                                if !diff.is_empty() {
+                                    let _ = self
+                                        .hub
+                                        .publish(&channel, "syathir:presence_diff", json!(diff))
+                                        .await;
+                                }
+                                self.presence_members.insert(channel.clone(), user_id);
+                            }
+                        } else {
+                            let diff = tracker.join(&channel, &user_id, verified_meta);
+                            if !diff.is_empty() {
+                                let _ = self
+                                    .hub
+                                    .publish(&channel, "syathir:presence_diff", json!(diff))
+                                    .await;
+                            }
+                            self.presence_members.insert(channel.clone(), user_id);
+                        }
                         let members = tracker.list(&channel);
                         return Some(RealtimeServerFrame {
                             event: "syathir:subscription_succeeded".to_string(),

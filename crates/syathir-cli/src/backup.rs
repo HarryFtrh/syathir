@@ -135,6 +135,7 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ));
         let cmd_res = Command::new("sqlite3")
+            .arg("--")
             .arg(&db_path)
             .arg(format!(".backup '{}'", snapshot.display().to_string().replace('\'', "''")))
             .output();
@@ -192,7 +193,10 @@ fn capture_database_dump(project_root: &Path, database_url: &str) -> Result<(Vec
         if let Some(p) = parsed.password {
             cmd.env("MYSQL_PWD", p);
         }
-        cmd.arg(&parsed.database);
+        if parsed.database.starts_with('-') {
+            bail!("Invalid MySQL database name starting with '-'");
+        }
+        cmd.arg("--").arg(&parsed.database);
         let output = cmd
             .output()
             .context("Failed to invoke `mysqldump` — ensure mysql-client is installed")?;
