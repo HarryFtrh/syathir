@@ -36,47 +36,251 @@ pub enum SocialProvider {
     },
 }
 
+#[derive(Clone)]
+enum OAuthStateBackend {
+    Memory(
+        std::sync::Arc<
+            tokio::sync::RwLock<std::collections::HashMap<String, (String, std::time::Instant)>>,
+        >,
+    ),
+    #[cfg(feature = "database")]
+    Database {
+        db: std::sync::Arc<syathir_orm::DatabaseConnection>,
+        table_name: String,
+    },
+    #[cfg(feature = "redis")]
+    Redis {
+        client: redis::Client,
+        conn: std::sync::Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
+        prefix: String,
+    },
+}
+
 /// Server-side one-time OAuth state + PKCE verifier store with automatic expiry pruning.
-#[derive(Clone, Default)]
+/// Supports in-memory (dev), Database, and Redis backends for multi-node deployments.
+#[derive(Clone)]
 pub struct OAuthStateStore {
-    entries: std::sync::Arc<
-        tokio::sync::RwLock<std::collections::HashMap<String, (String, std::time::Instant)>>,
-    >,
+    backend: OAuthStateBackend,
+}
+
+impl Default for OAuthStateStore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl OAuthStateStore {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            backend: OAuthStateBackend::Memory(std::sync::Arc::new(tokio::sync::RwLock::new(
+                std::collections::HashMap::new(),
+            ))),
+        }
+    }
+
+    /// Create a multi-node database-backed OAuth state store (auto-ensures `auth_oauth_states`).
+    #[cfg(feature = "database")]
+    pub async fn database(db: std::sync::Arc<syathir_orm::DatabaseConnection>) -> Result<Self> {
+        let store = Self {
+            backend: OAuthStateBackend::Database {
+                db,
+                table_name: "auth_oauth_states".to_string(),
+            },
+        };
+        store.ensure_table().await?;
+        Ok(store)
+    }
+
+    /// Create a multi-node Redis-backed OAuth state store.
+    #[cfg(feature = "redis")]
+    pub fn redis(url: &str) -> Result<Self> {
+        let client = redis::Client::open(url).map_err(|e| {
+            SyathirError::Config(format!("Invalid Redis URL for OAuthStateStore: {e}"))
+        })?;
+        let prefix = syathir_core::env_or("AUTH_OAUTH_STATE_REDIS_PREFIX", "syathir:auth:oauth_state");
+        Ok(Self {
+            backend: OAuthStateBackend::Redis {
+                client,
+                conn: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+                prefix,
+            },
+        })
+    }
+
+    #[cfg(feature = "database")]
+    pub async fn ensure_table(&self) -> Result<()> {
+        use syathir_orm::ConnectionTrait;
+        let OAuthStateBackend::Database { db, table_name } = &self.backend else {
+            return Ok(());
+        };
+        let tbl = syathir_orm::validate_sql_ident(table_name)?;
+        let ddl = match db.get_database_backend() {
+            syathir_orm::DatabaseBackend::MySql => format!(
+                "CREATE TABLE IF NOT EXISTS {tbl} (\
+                    state_key VARCHAR(255) PRIMARY KEY, \
+                    code_verifier TEXT NOT NULL, \
+                    expires_at_ms BIGINT NOT NULL\
+                )"
+            ),
+            _ => format!(
+                "CREATE TABLE IF NOT EXISTS {tbl} (\
+                    state_key TEXT PRIMARY KEY, \
+                    code_verifier TEXT NOT NULL, \
+                    expires_at_ms BIGINT NOT NULL\
+                )"
+            ),
+        };
+        db.execute_unprepared(&ddl)
+            .await
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    #[cfg(feature = "redis")]
+    async fn redis_conn(
+        client: &redis::Client,
+        conn: &std::sync::Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
+    ) -> Result<redis::aio::MultiplexedConnection> {
+        let mut guard = conn.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let fresh = client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Redis OAuth state error: {e}")))?;
+        *guard = Some(fresh.clone());
+        Ok(fresh)
     }
 
     pub async fn store(&self, state: &str, code_verifier: &str, ttl_secs: u64) {
-        const MAX_OAUTH_STATES: usize = 10_000;
-        let now = std::time::Instant::now();
-        let mut map = self.entries.write().await;
-        map.retain(|_, (_, exp)| *exp > now);
-        if map.len() >= MAX_OAUTH_STATES {
-            let evict_count = (MAX_OAUTH_STATES / 10).max(1);
-            let mut by_exp: Vec<(String, std::time::Instant)> =
-                map.iter().map(|(k, (_, exp))| (k.clone(), *exp)).collect();
-            by_exp.sort_unstable_by_key(|(_, exp)| *exp);
-            for (k, _) in by_exp.into_iter().take(evict_count) {
-                map.remove(&k);
+        let ttl = ttl_secs.max(60);
+        match &self.backend {
+            OAuthStateBackend::Memory(entries) => {
+                const MAX_OAUTH_STATES: usize = 10_000;
+                let now = std::time::Instant::now();
+                let mut map = entries.write().await;
+                map.retain(|_, (_, exp)| *exp > now);
+                if map.len() >= MAX_OAUTH_STATES {
+                    let evict_count = (MAX_OAUTH_STATES / 10).max(1);
+                    let mut by_exp: Vec<(String, std::time::Instant)> =
+                        map.iter().map(|(k, (_, exp))| (k.clone(), *exp)).collect();
+                    by_exp.sort_unstable_by_key(|(_, exp)| *exp);
+                    for (k, _) in by_exp.into_iter().take(evict_count) {
+                        map.remove(&k);
+                    }
+                }
+                map.insert(
+                    state.to_string(),
+                    (
+                        code_verifier.to_string(),
+                        now + std::time::Duration::from_secs(ttl),
+                    ),
+                );
+            }
+            #[cfg(feature = "database")]
+            OAuthStateBackend::Database { db, table_name } => {
+                use syathir_orm::{ConnectionTrait, Statement};
+                let Ok(tbl) = syathir_orm::validate_sql_ident(table_name) else {
+                    return;
+                };
+                let backend = db.get_database_backend();
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let exp_ms = now_ms.saturating_add((ttl as i64).saturating_mul(1000));
+                let (p1, p2, p3) = if backend == syathir_orm::DatabaseBackend::Postgres {
+                    ("$1", "$2", "$3")
+                } else {
+                    ("?", "?", "?")
+                };
+                let del_exp = format!("DELETE FROM {tbl} WHERE expires_at_ms <= {p1}");
+                let _ = db
+                    .execute(Statement::from_sql_and_values(backend, del_exp, vec![now_ms.into()]))
+                    .await;
+                let sql = match backend {
+                    syathir_orm::DatabaseBackend::MySql => format!(
+                        "REPLACE INTO {tbl} (state_key, code_verifier, expires_at_ms) VALUES ({p1}, {p2}, {p3})"
+                    ),
+                    _ => format!(
+                        "INSERT INTO {tbl} (state_key, code_verifier, expires_at_ms) VALUES ({p1}, {p2}, {p3}) \
+                         ON CONFLICT (state_key) DO UPDATE SET code_verifier = EXCLUDED.code_verifier, expires_at_ms = EXCLUDED.expires_at_ms"
+                    ),
+                };
+                let _ = db
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        sql,
+                        vec![state.to_string().into(), code_verifier.to_string().into(), exp_ms.into()],
+                    ))
+                    .await;
+            }
+            #[cfg(feature = "redis")]
+            OAuthStateBackend::Redis { client, conn, prefix } => {
+                use redis::AsyncCommands;
+                if let Ok(mut c) = Self::redis_conn(client, conn).await {
+                    let key = format!("{prefix}:{state}");
+                    let _: std::result::Result<(), _> = c.set_ex(key, code_verifier, ttl).await;
+                }
             }
         }
-        map.insert(
-            state.to_string(),
-            (
-                code_verifier.to_string(),
-                now + std::time::Duration::from_secs(ttl_secs.max(60)),
-            ),
-        );
     }
 
     pub async fn consume(&self, state: &str) -> Option<String> {
-        let now = std::time::Instant::now();
-        let mut map = self.entries.write().await;
-        map.retain(|_, (_, exp)| *exp > now);
-        map.remove(state).map(|(verifier, _)| verifier)
+        match &self.backend {
+            OAuthStateBackend::Memory(entries) => {
+                let now = std::time::Instant::now();
+                let mut map = entries.write().await;
+                map.retain(|_, (_, exp)| *exp > now);
+                map.remove(state).map(|(verifier, _)| verifier)
+            }
+            #[cfg(feature = "database")]
+            OAuthStateBackend::Database { db, table_name } => {
+                use syathir_orm::{ConnectionTrait, Statement};
+                let tbl = syathir_orm::validate_sql_ident(table_name).ok()?;
+                let backend = db.get_database_backend();
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let (p1, p2) = if backend == syathir_orm::DatabaseBackend::Postgres {
+                    ("$1", "$2")
+                } else {
+                    ("?", "?")
+                };
+                let sel_sql = format!(
+                    "SELECT code_verifier FROM {tbl} WHERE state_key = {p1} AND expires_at_ms > {p2}"
+                );
+                let row = db
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        sel_sql,
+                        vec![state.to_string().into(), now_ms.into()],
+                    ))
+                    .await
+                    .ok()??;
+                let verifier: String = row.try_get("", "code_verifier").ok()?;
+                let del_sql = format!("DELETE FROM {tbl} WHERE state_key = {p1}");
+                let res = db
+                    .execute(Statement::from_sql_and_values(
+                        backend,
+                        del_sql,
+                        vec![state.to_string().into()],
+                    ))
+                    .await
+                    .ok()?;
+                if res.rows_affected() == 0 {
+                    return None;
+                }
+                Some(verifier)
+            }
+            #[cfg(feature = "redis")]
+            OAuthStateBackend::Redis { client, conn, prefix } => {
+                let mut c = Self::redis_conn(client, conn).await.ok()?;
+                let key = format!("{prefix}:{state}");
+                redis::cmd("GETDEL")
+                    .arg(&key)
+                    .query_async::<Option<String>>(&mut c)
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        }
     }
 }
 

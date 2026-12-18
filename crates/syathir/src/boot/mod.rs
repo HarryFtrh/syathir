@@ -687,9 +687,43 @@ impl AppBootExt for App {
                             auth
                         };
 
+                        let refresh_store = {
+                            #[cfg(feature = "redis-auth")]
+                            let from_redis = redis_url_opt
+                                .as_deref()
+                                .and_then(|rurl| syathir_auth::RefreshTokenStore::redis(rurl).ok());
+                            #[cfg(not(feature = "redis-auth"))]
+                            let from_redis: Option<syathir_auth::RefreshTokenStore> = None;
+                            if let Some(rs) = from_redis {
+                                rs
+                            } else {
+                                syathir_auth::RefreshTokenStore::database(std::sync::Arc::new(
+                                    db.conn.clone(),
+                                ))
+                                .await
+                                .unwrap_or_else(|_| syathir_auth::RefreshTokenStore::default())
+                            }
+                        };
+                        let oauth_state_store = {
+                            #[cfg(feature = "redis-auth")]
+                            let from_redis = redis_url_opt
+                                .as_deref()
+                                .and_then(|rurl| syathir_auth::OAuthStateStore::redis(rurl).ok());
+                            #[cfg(not(feature = "redis-auth"))]
+                            let from_redis: Option<syathir_auth::OAuthStateStore> = None;
+                            if let Some(os) = from_redis {
+                                os
+                            } else {
+                                syathir_auth::OAuthStateStore::database(std::sync::Arc::new(
+                                    db.conn.clone(),
+                                ))
+                                .await
+                                .unwrap_or_else(|_| syathir_auth::OAuthStateStore::default())
+                            }
+                        };
                         app = app
-                            .with_extension(syathir_auth::RefreshTokenStore::default())
-                            .with_extension(syathir_auth::OAuthStateStore::default());
+                            .with_extension(refresh_store)
+                            .with_extension(oauth_state_store);
                         app = if _mount_auth_routes {
                             app.with_auth(auth)
                         } else {

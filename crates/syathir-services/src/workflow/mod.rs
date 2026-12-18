@@ -30,10 +30,16 @@ type CompensationHook = Box<
     dyn FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync,
 >;
 
+fn default_workflow_version() -> u32 {
+    1
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkflowState {
     pub id: String,
     pub name: String,
+    #[serde(default = "default_workflow_version")]
+    pub version: u32,
     pub status: WorkflowStatus,
     pub completed_steps: HashMap<String, Value>,
     pub signals: HashMap<String, Value>,
@@ -42,9 +48,14 @@ pub struct WorkflowState {
 
 impl WorkflowState {
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self::with_version(id, name, 1)
+    }
+
+    pub fn with_version(id: impl Into<String>, name: impl Into<String>, version: u32) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
+            version: version.max(1),
             status: WorkflowStatus::Running,
             completed_steps: HashMap::new(),
             signals: HashMap::new(),
@@ -500,6 +511,11 @@ impl WorkflowContext {
             signal: signal.into(),
         }
     }
+
+    /// Returns the pinned schema version of this workflow execution (for safe in-flight replay branching).
+    pub async fn version(&self) -> u32 {
+        self.state.read().await.version
+    }
 }
 
 #[derive(Clone)]
@@ -540,6 +556,24 @@ impl WorkflowRunner {
         F: FnOnce(WorkflowContext) -> Fut,
         Fut: Future<Output = Result<WorkflowOutcome<T>>>,
     {
+        self.run_versioned(workflow_id, workflow_name, 1, f).await
+    }
+
+    /// Run or resume a workflow pinned to `version`.
+    /// New executions record `version`; resumed executions retain their original persisted version
+    /// so in-flight workflows can branch safely via `ctx.version().await`.
+    pub async fn run_versioned<T, F, Fut>(
+        &self,
+        workflow_id: &str,
+        workflow_name: &str,
+        version: u32,
+        f: F,
+    ) -> Result<WorkflowOutcome<T>>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce(WorkflowContext) -> Fut,
+        Fut: Future<Output = Result<WorkflowOutcome<T>>>,
+    {
         let existing = self.store.load(workflow_id).await?;
         if let Some(ref st) = existing {
             if st.status == WorkflowStatus::Completed {
@@ -555,7 +589,8 @@ impl WorkflowRunner {
             }
         }
 
-        let initial = existing.unwrap_or_else(|| WorkflowState::new(workflow_id, workflow_name));
+        let initial = existing
+            .unwrap_or_else(|| WorkflowState::with_version(workflow_id, workflow_name, version));
         self.store.save(&initial).await?;
         let ctx = WorkflowContext {
             store: self.store.clone(),

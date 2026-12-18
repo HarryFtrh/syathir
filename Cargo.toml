@@ -23,7 +23,7 @@ default-members = [
 
 
 [workspace.package]
-version = "3.0.0"
+version = "3.0.1"
 edition = "2021"
 license = "MIT"
 authors = ["Syathir Contributors"]
@@ -38,12 +38,12 @@ unsafe_code = "forbid"
 all = "warn"
 
 [workspace.dependencies]
-syathir-core = { version = "3.0.0", path = "crates/syathir-core" }
-syathir-http = { version = "3.0.0", path = "crates/syathir-http", default-features = false }
-syathir-orm = { version = "3.0.0", path = "crates/syathir-orm", default-features = false }
-syathir-auth = { version = "3.0.0", path = "crates/syathir-auth" }
-syathir-services = { version = "3.0.0", path = "crates/syathir-services", default-features = false }
-syathir-macros = { version = "3.0.0", path = "crates/syathir-macros" }
+syathir-core = { version = "3.0.1", path = "crates/syathir-core" }
+syathir-http = { version = "3.0.1", path = "crates/syathir-http", default-features = false }
+syathir-orm = { version = "3.0.1", path = "crates/syathir-orm", default-features = false }
+syathir-auth = { version = "3.0.1", path = "crates/syathir-auth" }
+syathir-services = { version = "3.0.1", path = "crates/syathir-services", default-features = false }
+syathir-macros = { version = "3.0.1", path = "crates/syathir-macros" }
 
 aes-gcm = "0.11"
 anyhow = "1"

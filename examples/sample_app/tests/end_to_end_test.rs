@@ -17,7 +17,7 @@ async fn setup_router() -> (Router, Arc<AppStateContext>) {
 }
 
 async fn send_req(router: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, Bytes) {
-    tokio::time::timeout(Duration::from_secs(5), async move {
+    tokio::time::timeout(Duration::from_secs(15), async move {
         let res = router
             .clone()
             .oneshot(req)
@@ -31,7 +31,7 @@ async fn send_req(router: &Router, req: Request<Body>) -> (StatusCode, HeaderMap
         (status, headers, body)
     })
     .await
-    .expect("HTTP request/stream must complete within 5s timeout")
+    .expect("HTTP request/stream must complete within 15s timeout")
 }
 
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {

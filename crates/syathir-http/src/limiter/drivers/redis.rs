@@ -24,6 +24,10 @@ pub const DEFAULT_REDIS_LIMITER_PREFIX: &str = "syathir:ratelimit:";
 
 impl RedisLimiter {
 
+    pub fn connect(redis_url: &str) -> Result<Self> {
+        Self::new(redis_url)
+    }
+
     pub fn new(redis_url: &str) -> Result<Self> {
         let client = redis::Client::open(redis_url)
             .map_err(|e| SyathirError::Internal(format!("Redis limiter connection error: {e}")))?;

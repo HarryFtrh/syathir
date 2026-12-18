@@ -640,6 +640,7 @@ pub mod prelude {
         DbErr,
         DbExec,
         DbOptions,
+        DbManager,
         IsolationLevel,
         TxOptions,
         DbRule,

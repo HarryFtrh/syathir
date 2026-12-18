@@ -603,6 +603,16 @@ impl DatabaseRbacStore {
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
 
+        let upsert_perm_sql = match backend {
+            syathir_orm::Backend::MySql => format!(
+                "INSERT IGNORE INTO {} (code, module, description) VALUES ({p1}, {p2}, '')",
+                t.permissions
+            ),
+            _ => format!(
+                "INSERT INTO {} (code, module, description) VALUES ({p1}, {p2}, '') ON CONFLICT (code) DO NOTHING",
+                t.permissions
+            ),
+        };
         let sql = match backend {
             syathir_orm::Backend::MySql => format!(
                 "INSERT IGNORE INTO {} (role_id, permission_id) \
@@ -616,6 +626,15 @@ impl DatabaseRbacStore {
             ),
         };
         for code in codes {
+            let module = code
+                .trim_start_matches('!')
+                .split('.')
+                .next()
+                .unwrap_or("general")
+                .to_string();
+            tx.exec(&upsert_perm_sql, syathir_orm::params![code.clone(), module])
+                .await
+                .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
             tx.exec(&sql, syathir_orm::params![role_id, code.clone()])
                 .await
                 .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;

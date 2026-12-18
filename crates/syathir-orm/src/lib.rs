@@ -72,7 +72,7 @@ pub use clickhouse::{
     ClickHouseClient, ClickHouseConfig, ClickHouseDdl, ClickHouseEngine, ClickHouseMigration,
     ClickHouseMigrator, ClickHouseQuery, ClickHouseTableBuilder,
 };
-pub use db::{is_retryable_tx_error, sql_placeholder, Backend, Db, DbOptions, IsolationLevel, TxOptions};
+pub use db::{is_retryable_tx_error, sql_placeholder, Backend, Db, DbManager, DbOptions, IsolationLevel, TxOptions};
 pub use ddl_ext::{
     create_materialized_view_sql, create_range_partition, create_range_partition_sql,
     create_range_partition_table_sql, drop_materialized_view_sql, drop_partition,

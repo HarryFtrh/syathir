@@ -83,6 +83,25 @@ impl ScopedDb {
         &self.scopes
     }
 
+    /// Start a scoped [`crate::QueryBuilder`] on `table` with all active isolation scopes
+    /// automatically applied as `WHERE <scope>_id = <value>` predicates.
+    pub fn table(&self, table: impl Into<String>) -> crate::QueryBuilder<'_> {
+        let mut qb = crate::QueryBuilder::new_conn(QueryConn::Db(&self.conn), table);
+        for (k, v) in &self.scopes {
+            let col = if k.ends_with("_id") {
+                k.clone()
+            } else {
+                format!("{k}_id")
+            };
+            if let Ok(n) = v.parse::<i64>() {
+                qb = qb.where_eq(&col, n);
+            } else {
+                qb = qb.where_eq(&col, v.as_str());
+            }
+        }
+        qb
+    }
+
     /// Run a scoped transaction carrying active scopes on [`ScopedTx`] (all backends)
     /// and binding `app.current_<scope>_id` session settings on Postgres for RLS.
     pub async fn transaction<F, T>(&self, f: F) -> Result<T>
@@ -122,6 +141,31 @@ impl ScopedDb {
                 Err(err)
             }
         }
+    }
+}
+
+impl ScopedTx {
+    pub fn scopes(&self) -> &[(String, String)] {
+        &self.scopes
+    }
+
+    /// Start a scoped [`crate::QueryBuilder`] inside this transaction with all active
+    /// isolation scopes automatically applied as `WHERE <scope>_id = <value>` predicates.
+    pub fn table(&self, table: impl Into<String>) -> crate::QueryBuilder<'_> {
+        let mut qb = crate::QueryBuilder::new_conn(QueryConn::Tx(&self.tx), table);
+        for (k, v) in &self.scopes {
+            let col = if k.ends_with("_id") {
+                k.clone()
+            } else {
+                format!("{k}_id")
+            };
+            if let Ok(n) = v.parse::<i64>() {
+                qb = qb.where_eq(&col, n);
+            } else {
+                qb = qb.where_eq(&col, v.as_str());
+            }
+        }
+        qb
     }
 }
 

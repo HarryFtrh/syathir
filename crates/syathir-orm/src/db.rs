@@ -734,6 +734,51 @@ pub fn sql_placeholder(backend: impl Into<Backend>, idx: usize) -> String {
     }
 }
 
+/// Named multi-database connection pool registry (e.g. `"default"`, `"reporting"`, `"billing"`).
+#[derive(Clone, Default)]
+pub struct DbManager {
+    connections: std::sync::Arc<std::collections::HashMap<String, Db>>,
+    default_name: String,
+}
+
+impl DbManager {
+    pub fn new() -> Self {
+        Self {
+            connections: std::sync::Arc::new(std::collections::HashMap::new()),
+            default_name: "default".to_string(),
+        }
+    }
+
+    pub fn with_default(mut self, name: impl Into<String>, db: Db) -> Self {
+        let name = name.into();
+        self.default_name = name.clone();
+        self.register(name, db)
+    }
+
+    pub fn register(mut self, name: impl Into<String>, db: Db) -> Self {
+        let mut map = (*self.connections).clone();
+        map.insert(name.into(), db);
+        self.connections = std::sync::Arc::new(map);
+        self
+    }
+
+    pub fn connection(&self, name: &str) -> Result<&Db> {
+        self.connections.get(name).ok_or_else(|| {
+            SyathirError::Config(format!(
+                "Database connection `{name}` is not registered in DbManager"
+            ))
+        })
+    }
+
+    pub fn default_connection(&self) -> Result<&Db> {
+        self.connection(&self.default_name)
+    }
+
+    pub fn names(&self) -> Vec<&str> {
+        self.connections.keys().map(String::as_str).collect()
+    }
+}
+
 fn ensure_driver(url: &str) -> Result<()> {
     let backend = Backend::from_url(url);
     if backend.is_enabled() {
