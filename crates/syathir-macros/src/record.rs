@@ -203,7 +203,8 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let Some(ident) = &field.ident else {
             continue;
         };
-        let mut col_name = ident.to_string();
+        let raw_ident = ident.to_string();
+        let mut col_name = raw_ident.strip_prefix("r#").unwrap_or(&raw_ident).to_string();
         let mut cast_type: Option<String> = None;
         let mut scope_name: Option<String> = None;
         let mut is_pk = false;
@@ -437,7 +438,11 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
         if f.skip {
             continue;
         }
-        let upper = f.ident.to_string().to_ascii_uppercase();
+        let raw_ident = f.ident.to_string();
+        let upper = raw_ident
+            .strip_prefix("r#")
+            .unwrap_or(&raw_ident)
+            .to_ascii_uppercase();
         let const_ident = syn::Ident::new(&format!("COL_{upper}"), f.ident.span());
         let typed_ident = syn::Ident::new(&format!("C_{upper}"), f.ident.span());
         let col = &f.col_name;
@@ -502,6 +507,11 @@ pub(crate) fn expand_record(input: &DeriveInput) -> syn::Result<TokenStream2> {
     if let Some(ref del_col) = soft_delete_col {
         rel_calls.push(quote! {
             schema = schema.with_soft_delete(#table_name, #del_col);
+        });
+    }
+    for (sname, scol) in &scope_pairs {
+        rel_calls.push(quote! {
+            schema = schema.with_dynamic_scope(#table_name, #sname, #scol);
         });
     }
 
@@ -605,7 +615,8 @@ pub(crate) fn expand_from_row(input: &DeriveInput) -> syn::Result<TokenStream2> 
         let Some(ident) = &field.ident else {
             continue;
         };
-        let mut col_name = ident.to_string();
+        let raw_ident = ident.to_string();
+        let mut col_name = raw_ident.strip_prefix("r#").unwrap_or(&raw_ident).to_string();
         let mut skip = false;
         for attr in &field.attrs {
             if attr.path().is_ident("col") {

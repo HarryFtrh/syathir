@@ -260,7 +260,7 @@ impl<'a> QueryBuilder<'a> {
         for (scope_col, expected) in self.locked_eq_scopes() {
             for (col, val) in fields {
                 let unqualified = col.rsplit('.').next().unwrap_or(col);
-                if unqualified == scope_col && val != expected {
+                if unqualified.eq_ignore_ascii_case(scope_col) && val != expected {
                     tracing::warn!(
                         table = %self.table,
                         col = %scope_col,
@@ -277,19 +277,28 @@ impl<'a> QueryBuilder<'a> {
     pub(crate) fn enforce_locked_insert_fields(&self, fields: &[(&str, Value)]) -> Result<()> {
         self.check_scope_error()?;
         for (scope_col, expected) in self.locked_eq_scopes() {
-            match fields
-                .iter()
-                .find(|(col, _)| col.rsplit('.').next().unwrap_or(col) == scope_col)
-            {
-                Some((_, val)) if val == expected => {}
-                _ => {
-                    tracing::warn!(
-                        table = %self.table,
-                        col = %scope_col,
-                        "Cross-tenant or unscoped INSERT/UPSERT rejected"
-                    );
-                    return Err(SyathirError::Forbidden);
+            let mut matched_any = false;
+            for (col, val) in fields {
+                let unqualified = col.rsplit('.').next().unwrap_or(col);
+                if unqualified.eq_ignore_ascii_case(scope_col) {
+                    matched_any = true;
+                    if val != expected {
+                        tracing::warn!(
+                            table = %self.table,
+                            col = %scope_col,
+                            "Cross-tenant INSERT/UPSERT rejected"
+                        );
+                        return Err(SyathirError::Forbidden);
+                    }
                 }
+            }
+            if !matched_any {
+                tracing::warn!(
+                    table = %self.table,
+                    col = %scope_col,
+                    "Unscoped INSERT/UPSERT rejected"
+                );
+                return Err(SyathirError::Forbidden);
             }
         }
         Ok(())
@@ -303,26 +312,54 @@ impl<'a> QueryBuilder<'a> {
     ) -> Result<()> {
         self.check_scope_error()?;
         for (scope_col, expected) in self.locked_eq_scopes() {
-            let Some(col_idx) = columns
+            let matching_indices: Vec<usize> = columns
                 .iter()
-                .position(|c| c.rsplit('.').next().unwrap_or(c) == scope_col)
-            else {
+                .enumerate()
+                .filter_map(|(i, c)| {
+                    c.rsplit('.')
+                        .next()
+                        .unwrap_or(c)
+                        .eq_ignore_ascii_case(scope_col)
+                        .then_some(i)
+                })
+                .collect();
+            if matching_indices.is_empty() {
                 tracing::warn!(
                     table = %self.table,
                     col = %scope_col,
                     "Bulk INSERT/UPSERT missing mandatory locked scope column"
                 );
                 return Err(SyathirError::Forbidden);
-            };
+            }
             for row in rows {
-                if row.get(col_idx) != Some(expected) {
-                    tracing::warn!(
-                        table = %self.table,
-                        col = %scope_col,
-                        "Cross-tenant bulk INSERT/UPSERT rejected"
-                    );
-                    return Err(SyathirError::Forbidden);
+                for &col_idx in &matching_indices {
+                    if row.get(col_idx) != Some(expected) {
+                        tracing::warn!(
+                            table = %self.table,
+                            col = %scope_col,
+                            "Cross-tenant bulk INSERT/UPSERT rejected"
+                        );
+                        return Err(SyathirError::Forbidden);
+                    }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reject single-column mutators (`increment`, `decrement`, `soft_delete`, `restore`)
+    /// when targeting a locked scope column.
+    pub(crate) fn enforce_not_locked_scope_col(&self, col: &str) -> Result<()> {
+        self.check_scope_error()?;
+        let unqualified = col.rsplit('.').next().unwrap_or(col);
+        for (scope_col, _) in self.locked_eq_scopes() {
+            if unqualified.eq_ignore_ascii_case(scope_col) {
+                tracing::warn!(
+                    table = %self.table,
+                    col = %scope_col,
+                    "Mutation of locked scope column rejected"
+                );
+                return Err(SyathirError::Forbidden);
             }
         }
         Ok(())

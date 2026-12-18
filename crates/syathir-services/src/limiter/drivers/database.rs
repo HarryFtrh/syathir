@@ -10,6 +10,7 @@ pub const DEFAULT_LIMITER_TABLE: &str = "rate_limits";
 pub struct DatabaseLimiter {
     db: syathir_orm::DatabaseConnection,
     table_name: String,
+    local_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl DatabaseLimiter {
@@ -17,6 +18,7 @@ impl DatabaseLimiter {
         Self {
             db,
             table_name: DEFAULT_LIMITER_TABLE.to_string(),
+            local_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -104,12 +106,31 @@ impl LimiterDriver for DatabaseLimiter {
             format!("SELECT COUNT(*) AS cnt, MIN(timestamp_ms) AS oldest_ts FROM {table} WHERE {key_col} = ? AND timestamp_ms >= ?")
         };
 
+        // Serialize check+insert per key to prevent Read-Committed TOCTOU bypasses:
+        // - PostgreSQL: transaction-scoped advisory lock across all nodes
+        // - SQLite/MySQL: in-process mutex guard
+        let _local_guard = if !pg {
+            Some(self.local_lock.lock().await)
+        } else {
+            None
+        };
+
         use syathir_orm::TransactionTrait;
         let txn = self
             .db
             .begin()
             .await
             .map_err(|e| SyathirError::Database(format!("Database limiter tx begin error: {e}")))?;
+
+        if pg {
+            txn.execute(Statement::from_sql_and_values(
+                backend,
+                "SELECT pg_advisory_xact_lock(hashtext($1))",
+                [key.to_string().into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Database limiter lock error: {e}")))?;
+        }
 
         let opt_row = txn
             .query_one(Statement::from_sql_and_values(

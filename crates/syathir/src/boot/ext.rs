@@ -548,7 +548,12 @@ mod auto_crud_handlers {
         Path(id): Path<String>,
     ) -> ApiResult {
         let pk = auto_crud_pk_value(&id);
-        let deleted = db.table(M::TABLE).where_eq(M::PK, pk).delete().await?;
+        let item = M::query(&db)
+            .where_eq(M::PK, pk)
+            .first()
+            .await?
+            .ok_or_else(|| ApiError::not_found(format!("{} not found", M::TABLE)))?;
+        let deleted = item.delete(&db).await?;
         if deleted == 0 {
             return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
         }
@@ -569,9 +574,10 @@ impl RouteGroupAutoCrudExt for syathir_http::RouteGroup {
             db: Db,
             Query(q): Query<AutoCrudQuery>,
         ) -> ApiResult {
+            let per_page = q.per_page.clamp(1, syathir_orm::query_builder::max_per_page_limit());
             let page = M::query(&db)
                 .order_desc(M::PK)
-                .paginate(q.page, q.per_page)
+                .paginate(q.page.max(1), per_page)
                 .await?;
             ok(serde_json::to_value(page).map_err(|e| ApiError::internal(e.to_string()))?)
         }
@@ -594,10 +600,11 @@ impl RouteGroupAutoCrudExt for syathir_http::RouteGroup {
         use syathir_orm::Db;
 
         let index = move |db: Db, Query(q): Query<AutoCrudQuery>| async move {
+            let per_page = q.per_page.clamp(1, syathir_orm::query_builder::max_per_page_limit());
             let page = M::query(&db)
                 .search(search_cols, q.q.as_deref())
                 .order_desc(M::PK)
-                .paginate(q.page, q.per_page)
+                .paginate(q.page.max(1), per_page)
                 .await?;
             ok(serde_json::to_value(page).map_err(|e| ApiError::internal(e.to_string()))?)
         };

@@ -394,6 +394,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn increment(self, col: &str, amount: i64) -> Result<u64> {
+        self.enforce_not_locked_scope_col(col)?;
         let backend = self.conn.backend();
         let table = validate_ident(&self.table)?;
         let c = validate_ident(col)?;
@@ -409,6 +410,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn decrement(self, col: &str, amount: i64) -> Result<u64> {
+        self.enforce_not_locked_scope_col(col)?;
         let backend = self.conn.backend();
         let table = validate_ident(&self.table)?;
         let c = validate_ident(col)?;
@@ -1269,6 +1271,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn soft_delete(self, deleted_col: &str) -> Result<u64> {
+        self.enforce_not_locked_scope_col(deleted_col)?;
         let backend = self.conn.backend();
         let table = validate_ident(&self.table)?;
         let col = validate_ident(deleted_col)?;
@@ -1282,6 +1285,7 @@ impl<'a> QueryBuilder<'a> {
     }
 
     pub async fn restore(self, deleted_col: &str) -> Result<u64> {
+        self.enforce_not_locked_scope_col(deleted_col)?;
         let backend = self.conn.backend();
         let table = validate_ident(&self.table)?;
         let col = validate_ident(deleted_col)?;

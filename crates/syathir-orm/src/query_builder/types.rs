@@ -129,40 +129,171 @@ pub(super) fn validate_col_op(op: &str) -> Result<&'static str> {
 
 pub(super) fn rewrite_raw_placeholders(raw: &str, backend: DatabaseBackend, idx: &mut usize) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
     let mut in_single_quote = false;
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\'' {
-            out.push(c);
-            if in_single_quote && chars.peek() == Some(&'\'') {
-                if let Some(next_c) = chars.next() {
-                    out.push(next_c);
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    let mut dollar_tag: Option<&str> = None;
+
+    while i < len {
+        let b = bytes[i];
+
+        if in_line_comment {
+            let ch = raw[i..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            i += ch.len_utf8();
+            if ch == '\n' {
+                in_line_comment = false;
+            }
+            continue;
+        }
+
+        if in_block_comment {
+            if b == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
+                out.push_str("*/");
+                i += 2;
+                in_block_comment = false;
+            } else {
+                let ch = raw[i..].chars().next().unwrap_or('\0');
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+
+        if let Some(tag) = dollar_tag {
+            if raw[i..].starts_with(tag) {
+                out.push_str(tag);
+                i += tag.len();
+                dollar_tag = None;
+            } else {
+                let ch = raw[i..].chars().next().unwrap_or('\0');
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+
+        if in_single_quote {
+            if b == b'\'' {
+                out.push('\'');
+                if i + 1 < len && bytes[i + 1] == b'\'' {
+                    out.push('\'');
+                    i += 2;
+                } else {
+                    i += 1;
+                    in_single_quote = false;
                 }
             } else {
-                in_single_quote = !in_single_quote;
+                let ch = raw[i..].chars().next().unwrap_or('\0');
+                out.push(ch);
+                i += ch.len_utf8();
             }
-        } else if c == '?' && !in_single_quote {
+            continue;
+        }
+
+        // Start of single-quoted string
+        if b == b'\'' {
+            out.push('\'');
+            i += 1;
+            in_single_quote = true;
+            continue;
+        }
+
+        // Start of `--` line comment
+        if b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+            out.push_str("--");
+            i += 2;
+            in_line_comment = true;
+            continue;
+        }
+
+        // Start of `/*` block comment
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            out.push_str("/*");
+            i += 2;
+            in_block_comment = true;
+            continue;
+        }
+
+        // Start of PostgreSQL dollar-quoted string (`$$...$$` or `$tag$...$tag$`)
+        if b == b'$' {
+            if let Some(rel_end) = raw[i + 1..].find('$') {
+                let inner = &raw[i + 1..i + 1 + rel_end];
+                if inner.is_empty()
+                    || (inner.as_bytes()[0].is_ascii_alphabetic() || inner.as_bytes()[0] == b'_')
+                        && inner
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                {
+                    let tag = &raw[i..=i + 1 + rel_end];
+                    out.push_str(tag);
+                    i += tag.len();
+                    dollar_tag = Some(tag);
+                    continue;
+                }
+            }
+        }
+
+        // Preserve PostgreSQL JSONB operators `?|`, `?&`, and escaped `\?`
+        if b == b'\\' && i + 1 < len && bytes[i + 1] == b'?' {
+            out.push('?');
+            i += 2;
+            continue;
+        }
+        if b == b'?' {
+            if i + 1 < len && (bytes[i + 1] == b'|' || bytes[i + 1] == b'&') {
+                out.push('?');
+                out.push(bytes[i + 1] as char);
+                i += 2;
+                continue;
+            }
             match backend {
                 DatabaseBackend::Postgres => out.push_str(&format!("${}", *idx)),
                 _ => out.push('?'),
             }
             *idx += 1;
-        } else {
-            out.push(c);
+            i += 1;
+            continue;
         }
+
+        let ch = raw[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
+}
+
+fn is_allowed_cast_type(ty_lower: &str) -> bool {
+    matches!(
+        ty_lower,
+        "text"
+            | "bigint"
+            | "int"
+            | "integer"
+            | "smallint"
+            | "numeric"
+            | "decimal"
+            | "real"
+            | "float"
+            | "double"
+            | "boolean"
+            | "bool"
+            | "date"
+            | "varchar"
+            | "char"
+            | "signed"
+            | "unsigned"
+    )
 }
 
 fn validate_ident_or_cast(expr: &str) -> Result<String> {
     if let Some((col, ty)) = expr.split_once("::") {
         let c = validate_ident(col)?;
         let ty_lower = ty.trim().to_ascii_lowercase();
-        let allowed = matches!(
-            ty_lower.as_str(),
-            "text" | "bigint" | "int" | "integer" | "smallint" | "numeric" | "boolean" | "bool" | "date" | "varchar"
-        );
-        if !allowed {
+        if !is_allowed_cast_type(&ty_lower) {
             return Err(SyathirError::Validation(format!(
                 "Disallowed SQL cast type: `{ty}`"
             )));
@@ -180,6 +311,37 @@ pub(super) fn validate_expr_or_alias(expr: &str) -> Result<String> {
     if let Some(prefix) = trimmed.strip_suffix(".*") {
         let p = validate_ident(prefix)?;
         return Ok(format!("{p}.*"));
+    }
+
+    // Support ANSI `CAST(col AS type)` and `CAST(col AS type) AS alias` (used by `#[cast(...)]` on SQLite/MySQL)
+    if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("CAST(") {
+        if let Some(close_idx) = trimmed.find(')') {
+            let inner = trimmed[5..close_idx].trim();
+            let rest = trimmed[close_idx + 1..].trim();
+            let inner_parts: Vec<&str> = inner.split_whitespace().collect();
+            if let [col, as_kw, ty] = inner_parts.as_slice() {
+                if as_kw.eq_ignore_ascii_case("AS") {
+                    let c = validate_ident(col)?;
+                    let ty_lower = ty.trim().to_ascii_lowercase();
+                    if !is_allowed_cast_type(&ty_lower) {
+                        return Err(SyathirError::Validation(format!(
+                            "Disallowed SQL cast type: `{ty}`"
+                        )));
+                    }
+                    let cast_sql = format!("CAST({c} AS {})", ty.trim().to_ascii_uppercase());
+                    if rest.is_empty() {
+                        return Ok(cast_sql);
+                    }
+                    let rest_parts: Vec<&str> = rest.split_whitespace().collect();
+                    if let [kw, alias] = rest_parts.as_slice() {
+                        if kw.eq_ignore_ascii_case("AS") {
+                            let a = validate_ident(alias)?;
+                            return Ok(format!("{cast_sql} AS {a}"));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let parts: Vec<&str> = trimmed.split_whitespace().collect();

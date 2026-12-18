@@ -35,32 +35,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Exact topological DAG order across all 24 crates (dependencies + dev-dependencies)
+# Exact topological DAG order across all 8 v3 workspace crates
 CRATES=(
   "syathir-core"
-  "syathir-i18n"
-  "syathir-inertia"
   "syathir-orm"
-  "syathir-cache"
-  "syathir-feature"
-  "syathir-queue"
-  "syathir-event"
-  "syathir-mail"
-  "syathir-notify"
-  "syathir-schedule"
-  "syathir-search"
-  "syathir-cli"
-  "syathir-storage"
+  "syathir-macros"
   "syathir-http"
   "syathir-auth"
-  "syathir-limiter"
-  "syathir-module"
-  "syathir-macros"
-  "syathir-telemetry"
-  "syathir-test"
-  "syathir-validation"
-  "syathir-view"
+  "syathir-services"
   "syathir"
+  "syathir-cli"
 )
 
 STARTED=false

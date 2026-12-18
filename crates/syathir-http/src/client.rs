@@ -283,7 +283,17 @@ impl HttpClient {
                     attempt.follow()
                 }));
         }
-        builder.build().unwrap_or_default()
+        match builder.build() {
+            Ok(client) => client,
+            Err(err) => {
+                tracing::error!(error = %err, "Failed to build configured HttpClient; falling back to hardened no-redirect client");
+                reqwest::Client::builder()
+                    .timeout(Duration::from_secs(timeout_secs))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap_or_default()
+            }
+        }
     }
 
     pub fn new() -> Self {
@@ -461,11 +471,26 @@ impl RequestBuilder {
     }
 
     pub async fn send(self) -> Result<HttpResponse, HttpClientError> {
-        if let Some(ref cb) = self.client.circuit_breaker {
+        struct CircuitBreakerGuard<'a> {
+            cb: &'a CircuitBreaker,
+            armed: bool,
+        }
+        impl Drop for CircuitBreakerGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.cb.record_failure();
+                }
+            }
+        }
+
+        let mut cb_guard = if let Some(ref cb) = self.client.circuit_breaker {
             if !cb.allow() {
                 return Err(HttpClientError::Network("Circuit breaker is open".into()));
             }
-        }
+            Some(CircuitBreakerGuard { cb, armed: true })
+        } else {
+            None
+        };
         let mut attempts = 0;
         let max_attempts = 1 + self.retries;
 
@@ -477,11 +502,12 @@ impl RequestBuilder {
                 Ok(resp) => {
                     let retryable = resp.status == 429 || resp.status >= 500;
                     if !retryable || attempts >= max_attempts {
-                        if let Some(ref cb) = self.client.circuit_breaker {
+                        if let Some(ref mut g) = cb_guard {
+                            g.armed = false;
                             if resp.status >= 500 {
-                                cb.record_failure();
+                                g.cb.record_failure();
                             } else {
-                                cb.record_success();
+                                g.cb.record_success();
                             }
                         }
                         return Ok(resp);
@@ -491,8 +517,9 @@ impl RequestBuilder {
                     tokio::time::sleep(backoff).await;
                 }
                 Err(err) if attempts >= max_attempts => {
-                    if let Some(ref cb) = self.client.circuit_breaker {
-                        cb.record_failure();
+                    if let Some(ref mut g) = cb_guard {
+                        g.armed = false;
+                        g.cb.record_failure();
                     }
                     return Err(err);
                 }
@@ -559,11 +586,30 @@ impl RequestBuilder {
             }
         }
 
-        let body = resp
-            .bytes()
+        let max_body_bytes = syathir_core::env_parse("HTTP_CLIENT_MAX_BODY_BYTES", 32usize * 1024 * 1024)
+            .unwrap_or(32 * 1024 * 1024)
+            .max(1024);
+        if let Some(cl) = resp.content_length() {
+            if cl as usize > max_body_bytes {
+                return Err(HttpClientError::Network(format!(
+                    "Response body ({cl} bytes) exceeds HTTP_CLIENT_MAX_BODY_BYTES ({max_body_bytes})"
+                )));
+            }
+        }
+        let mut resp = resp;
+        let mut body = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
             .map_err(|e| HttpClientError::Network(e.to_string()))?
-            .to_vec();
+        {
+            if body.len().saturating_add(chunk.len()) > max_body_bytes {
+                return Err(HttpClientError::Network(format!(
+                    "Response body exceeded HTTP_CLIENT_MAX_BODY_BYTES ({max_body_bytes})"
+                )));
+            }
+            body.extend_from_slice(&chunk);
+        }
 
         Ok(HttpResponse {
             status,

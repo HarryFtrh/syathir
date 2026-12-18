@@ -354,7 +354,14 @@ pub trait Record: Sized + Send + Sync {
                     && !Self::SCOPE_COLS.iter().any(|(_, col)| col == c)
             })
             .collect();
-        let row = QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE)
+        let qb = bind_scopes_to_qb(
+            exec,
+            QueryBuilder::new_conn(exec.as_query_conn(), Self::TABLE),
+            Self::SCOPE_COLS,
+            Self::TABLE,
+            false,
+        );
+        let row = qb
             .upsert_returning_row(&pairs, &[Self::PK], &update_cols)
             .await?
             .ok_or_else(|| SyathirError::Database("UPSERT RETURNING * returned no row".into()))?;
