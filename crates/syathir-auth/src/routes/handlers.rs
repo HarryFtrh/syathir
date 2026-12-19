@@ -91,9 +91,9 @@ pub async fn login(
                             )
                                 .into_response();
                         }
-                        let totp_ok = crate::totp::Totp::new(&state.secret_base32)
-                            .ok()
-                            .map(|t| t.verify(supplied))
+                        let totp_ok = store
+                            .verify_and_record_totp(user.id, supplied)
+                            .await
                             .unwrap_or(false);
                         let recovery_ok = if totp_ok {
                             false

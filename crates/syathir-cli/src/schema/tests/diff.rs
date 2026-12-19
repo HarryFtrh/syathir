@@ -63,7 +63,8 @@ fn test_diff_add_column_alter_table() {
 
     let sqlite_sql =
         generate_diff_migration_sql(&diff, "add_sku_and_stock_to_products", &SqliteDialect);
-    assert!(sqlite_sql.contains("ALTER TABLE products ADD COLUMN sku VARCHAR(50) NOT NULL UNIQUE;"));
+    assert!(sqlite_sql.contains("ALTER TABLE products ADD COLUMN sku VARCHAR(50) NOT NULL;"));
+    assert!(sqlite_sql.contains("CREATE UNIQUE INDEX idx_products_sku ON products (sku);"));
     assert!(
         sqlite_sql.contains("ALTER TABLE products ADD COLUMN stock INTEGER NOT NULL DEFAULT 0;")
     );

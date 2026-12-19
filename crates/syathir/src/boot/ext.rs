@@ -483,6 +483,18 @@ pub trait RouteGroupAutoCrudExt {
     fn auto_crud_searchable<M>(self, prefix: &str, search_cols: &'static [&'static str]) -> Self
     where
         M: syathir_orm::Record + serde::Serialize + serde::de::DeserializeOwned + 'static;
+
+    /// Mass-assignment-safe Auto-CRUD using explicit `CreateDto` and `UpdateDto` allowlists
+    /// instead of deserializing directly onto the ORM model `M`.
+    fn auto_crud_dto<M, CreateDto, UpdateDto>(self, prefix: &str) -> Self
+    where
+        M: syathir_orm::Record + serde::Serialize + 'static,
+        CreateDto: serde::de::DeserializeOwned + Into<M> + Send + Sync + 'static,
+        UpdateDto: serde::de::DeserializeOwned
+            + Into<Vec<(&'static str, syathir_orm::Value)>>
+            + Send
+            + Sync
+            + 'static;
 }
 
 #[cfg(feature = "orm")]
@@ -524,6 +536,59 @@ mod auto_crud_handlers {
         created(serde_json::Value::Object(obj))
     }
 
+    pub(super) async fn store_dto<
+        M: syathir_orm::Record + 'static,
+        CreateDto: serde::de::DeserializeOwned + Into<M> + Send + Sync + 'static,
+    >(
+        db: Db,
+        Json(dto): Json<CreateDto>,
+    ) -> CreatedResult {
+        let model: M = dto.into();
+        let id = model.insert(&db).await?;
+        let mut obj = serde_json::Map::new();
+        obj.insert(M::PK.to_string(), serde_json::json!(id));
+        if M::PK != "id" {
+            obj.insert("id".to_string(), serde_json::json!(id));
+        }
+        created(serde_json::Value::Object(obj))
+    }
+
+    pub(super) async fn update_dto<
+        M: syathir_orm::Record + 'static,
+        UpdateDto: serde::de::DeserializeOwned
+            + Into<Vec<(&'static str, syathir_orm::Value)>>
+            + Send
+            + Sync
+            + 'static,
+    >(
+        db: Db,
+        Path(id): Path<String>,
+        Json(dto): Json<UpdateDto>,
+    ) -> ApiResult {
+        let pk = auto_crud_pk_value(&id);
+        let raw_fields: Vec<(&'static str, syathir_orm::Value)> = dto.into();
+        let pairs: Vec<(&str, syathir_orm::Value)> = raw_fields
+            .into_iter()
+            .filter(|(c, _)| {
+                !c.eq_ignore_ascii_case(M::PK)
+                    && M::CREATED_AT_COL.map_or(true, |ca| !c.eq_ignore_ascii_case(ca))
+                    && !M::SCOPE_COLS.iter().any(|(_, sc)| c.eq_ignore_ascii_case(sc))
+            })
+            .collect();
+        if pairs.is_empty() {
+            return Err(ApiError::bad_request("No updatable fields provided"));
+        }
+        let mut qb = db.table(M::TABLE).where_eq(M::PK, pk);
+        if let Some(del_col) = M::SOFT_DELETE_COL {
+            qb = qb.where_null(del_col);
+        }
+        let updated = qb.update(&pairs).await?;
+        if updated == 0 {
+            return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
+        }
+        ok(serde_json::json!({ "updated": updated }))
+    }
+
     pub(super) async fn update<M: syathir_orm::Record + serde::de::DeserializeOwned + 'static>(
         db: Db,
         Path(id): Path<String>,
@@ -531,12 +596,19 @@ mod auto_crud_handlers {
     ) -> ApiResult {
         let pk = auto_crud_pk_value(&id);
         let fields = body.update_fields();
-        let pairs: Vec<(&str, syathir_orm::Value)> = fields.into_iter().collect();
-        let updated = db
-            .table(M::TABLE)
-            .where_eq(M::PK, pk)
-            .update(&pairs)
-            .await?;
+        let pairs: Vec<(&str, syathir_orm::Value)> = fields
+            .into_iter()
+            .filter(|(c, _)| {
+                !c.eq_ignore_ascii_case(M::PK)
+                    && M::CREATED_AT_COL.map_or(true, |ca| !c.eq_ignore_ascii_case(ca))
+                    && !M::SCOPE_COLS.iter().any(|(_, sc)| c.eq_ignore_ascii_case(sc))
+            })
+            .collect();
+        let mut qb = db.table(M::TABLE).where_eq(M::PK, pk);
+        if let Some(del_col) = M::SOFT_DELETE_COL {
+            qb = qb.where_null(del_col);
+        }
+        let updated = qb.update(&pairs).await?;
         if updated == 0 {
             return Err(ApiError::not_found(format!("{} not found", M::TABLE)));
         }
@@ -615,6 +687,41 @@ impl RouteGroupAutoCrudExt for syathir_http::RouteGroup {
             auto_crud_handlers::store::<M>,
             auto_crud_handlers::show::<M>,
             auto_crud_handlers::update::<M>,
+            auto_crud_handlers::destroy::<M>,
+        )
+    }
+
+    fn auto_crud_dto<M, CreateDto, UpdateDto>(self, prefix: &str) -> Self
+    where
+        M: syathir_orm::Record + serde::Serialize + 'static,
+        CreateDto: serde::de::DeserializeOwned + Into<M> + Send + Sync + 'static,
+        UpdateDto: serde::de::DeserializeOwned
+            + Into<Vec<(&'static str, syathir_orm::Value)>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        use syathir_http::{ok, ApiError, ApiResult, Query};
+        use syathir_orm::Db;
+
+        async fn index<M: syathir_orm::Record + serde::Serialize + 'static>(
+            db: Db,
+            Query(q): Query<AutoCrudQuery>,
+        ) -> ApiResult {
+            let per_page = q.per_page.clamp(1, syathir_orm::query_builder::max_per_page_limit());
+            let page = M::query(&db)
+                .order_desc(M::PK)
+                .paginate(q.page.max(1), per_page)
+                .await?;
+            ok(serde_json::to_value(page).map_err(|e| ApiError::internal(e.to_string()))?)
+        }
+
+        self.crud(
+            prefix,
+            index::<M>,
+            auto_crud_handlers::store_dto::<M, CreateDto>,
+            auto_crud_handlers::show::<M>,
+            auto_crud_handlers::update_dto::<M, UpdateDto>,
             auto_crud_handlers::destroy::<M>,
         )
     }

@@ -120,14 +120,16 @@ pub async fn totp_verify(
         )
             .into_response();
     };
-    let Ok(totp) = crate::totp::Totp::new(&state.secret_base32) else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Stored TOTP secret is invalid" })),
-        )
-            .into_response();
+    let valid_totp = match store.verify_and_record_totp(user.id, &body.code).await {
+        Ok(ok) => ok,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
     };
-    let valid_totp = totp.verify(&body.code);
     // Disallow activating 2FA with a recovery code; for already-enabled 2FA, consume atomically.
     let valid_recovery = if !valid_totp && state.enabled {
         match store.consume_recovery_code(user.id, &body.code).await {
@@ -439,9 +441,9 @@ pub async fn oauth_callback(
                                             )
                                                 .into_response();
                                         }
-                                        let totp_ok = crate::totp::Totp::new(&state.secret_base32)
-                                            .ok()
-                                            .map(|t| t.verify(supplied))
+                                        let totp_ok = store
+                                            .verify_and_record_totp(rec.user.id, supplied)
+                                            .await
                                             .unwrap_or(false);
                                         let recovery_ok = if totp_ok {
                                             false

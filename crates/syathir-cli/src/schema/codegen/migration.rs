@@ -98,44 +98,49 @@ pub fn generate_diff_migration_sql(
             && dialect.name() != "mysql"
             && !model_diff.altered_fields.is_empty();
 
-        for field in &model_diff.added_fields {
-            let col_def = generate_column_def(field, dialect);
-            up_lines.push(format!("ALTER TABLE {table_name} ADD COLUMN {col_def};"));
-            if !sqlite_will_rebuild {
+        if !sqlite_will_rebuild {
+            for field in &model_diff.added_fields {
+                let mut col_def = generate_column_def(field, dialect);
+                if dialect.name() == "sqlite" {
+                    // SQLite forbids `ALTER TABLE ADD COLUMN ... UNIQUE`; enforce via CREATE UNIQUE INDEX below.
+                    col_def = col_def.replace(" UNIQUE", "");
+                }
+                up_lines.push(format!("ALTER TABLE {table_name} ADD COLUMN {col_def};"));
                 down_lines.insert(
                     0,
                     format!("ALTER TABLE {table_name} DROP COLUMN {};", field.name),
                 );
-            }
 
-            if (field.is_unique || field.is_indexed) && !field.is_primary {
-                let idx_name = format!("idx_{table_name}_{}", field.name);
-                let unique = if field.is_unique { "UNIQUE " } else { "" };
-                up_lines.push(format!(
-                    "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
-                    field.name
-                ));
-                if !sqlite_will_rebuild {
+                if (field.is_unique || field.is_indexed) && !field.is_primary {
+                    let idx_name = format!("idx_{table_name}_{}", field.name);
+                    let unique = if field.is_unique { "UNIQUE " } else { "" };
+                    up_lines.push(format!(
+                        "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
+                        field.name
+                    ));
                     down_lines.insert(0, drop_index_sql(dialect, &table_name, &idx_name));
                 }
             }
-        }
 
-        for field in &model_diff.dropped_fields {
-            up_lines.push(format!(
-                "ALTER TABLE {table_name} DROP COLUMN {};",
-                field.name
-            ));
-            let col_def = generate_column_def(field, dialect);
-            down_lines.insert(0, format!("ALTER TABLE {table_name} ADD COLUMN {col_def};"));
-
-            if (field.is_unique || field.is_indexed) && !field.is_primary {
-                let idx_name = format!("idx_{table_name}_{}", field.name);
-                let unique = if field.is_unique { "UNIQUE " } else { "" };
-                down_lines.push(format!(
-                    "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
+            for field in &model_diff.dropped_fields {
+                up_lines.push(format!(
+                    "ALTER TABLE {table_name} DROP COLUMN {};",
                     field.name
                 ));
+                let mut col_def = generate_column_def(field, dialect);
+                if dialect.name() == "sqlite" {
+                    col_def = col_def.replace(" UNIQUE", "");
+                }
+                down_lines.insert(0, format!("ALTER TABLE {table_name} ADD COLUMN {col_def};"));
+
+                if (field.is_unique || field.is_indexed) && !field.is_primary {
+                    let idx_name = format!("idx_{table_name}_{}", field.name);
+                    let unique = if field.is_unique { "UNIQUE " } else { "" };
+                    down_lines.push(format!(
+                        "CREATE {unique}INDEX {idx_name} ON {table_name} ({});",
+                        field.name
+                    ));
+                }
             }
         }
 
@@ -284,10 +289,12 @@ pub fn generate_diff_migration_sql(
 
             up_lines.push(format!(
                 "PRAGMA foreign_keys=off;\n\
+BEGIN TRANSACTION;\n\
 {new_temp_ddl}\n\
 INSERT INTO {temp_table} ({common_cols_str}) SELECT {common_cols_str} FROM {table_name};\n\
 DROP TABLE {table_name};\n\
 ALTER TABLE {temp_table} RENAME TO {table_name};{new_idx_block}\n\
+COMMIT;\n\
 PRAGMA foreign_keys=on;"
             ));
 
@@ -325,10 +332,12 @@ PRAGMA foreign_keys=on;"
                 0,
                 format!(
                     "PRAGMA foreign_keys=off;\n\
+BEGIN TRANSACTION;\n\
 {old_temp_ddl}\n\
 INSERT INTO {temp_table} ({common_cols_str}) SELECT {common_cols_str} FROM {table_name};\n\
 DROP TABLE {table_name};\n\
 ALTER TABLE {temp_table} RENAME TO {table_name};{old_idx_block}\n\
+COMMIT;\n\
 PRAGMA foreign_keys=on;"
                 ),
             );

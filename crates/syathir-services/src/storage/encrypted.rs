@@ -7,7 +7,28 @@ use syathir_core::{Result, SyathirError};
 use crate::storage::{resolve_storage_ring, Driver};
 
 const ENC_MAGIC: &[u8; 6] = b"SYENC1";
+const ENC_MAGIC_V2: &[u8; 6] = b"SYENC2";
 const NONCE_LEN: usize = 12;
+const STREAM_CHUNK_SIZE: usize = 64 * 1024;
+const V2_HEADER_LEN: usize = ENC_MAGIC_V2.len() + NONCE_LEN + 4 + 8;
+
+fn derive_chunk_nonce(base_nonce: &[u8; NONCE_LEN], chunk_idx: u64) -> [u8; NONCE_LEN] {
+    let mut nonce = *base_nonce;
+    let idx_bytes = chunk_idx.to_be_bytes();
+    for i in 0..8 {
+        nonce[4 + i] ^= idx_bytes[i];
+    }
+    nonce
+}
+
+fn chunk_aad(path: &str, chunk_idx: u64, is_final: bool) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(path.len() + 10);
+    aad.extend_from_slice(path.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(&chunk_idx.to_be_bytes());
+    aad.push(u8::from(is_final));
+    aad
+}
 
 fn derive_legacy_storage_key(secret: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
@@ -98,7 +119,137 @@ impl<D: Driver> EncryptedDisk<D> {
         Ok(out)
     }
 
+    /// Encrypts a byte stream in bounded 64 KiB AES-256-GCM chunks (`SYENC2` envelope)
+    /// without duplicating the full plaintext in memory, binding each chunk to `(path, chunk_idx, is_final)`.
+    pub async fn put_stream<R: tokio::io::AsyncRead + Unpin + Send>(
+        &self,
+        path: &str,
+        reader: &mut R,
+    ) -> Result<u64> {
+        use tokio::io::AsyncReadExt;
+
+        let mut base_nonce = [0u8; NONCE_LEN];
+        getrandom::fill(&mut base_nonce)
+            .map_err(|e| SyathirError::Internal(format!("CSPRNG failure: {e}")))?;
+        let cipher = Aes256Gcm::new_from_slice(&self.key)
+            .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
+
+        let mut out = Vec::with_capacity(V2_HEADER_LEN + STREAM_CHUNK_SIZE + 32);
+        out.extend_from_slice(ENC_MAGIC_V2);
+        out.extend_from_slice(&base_nonce);
+        out.extend_from_slice(&(STREAM_CHUNK_SIZE as u32).to_be_bytes());
+        let len_pos = out.len();
+        out.extend_from_slice(&0u64.to_be_bytes());
+
+        let mut total_plain: u64 = 0;
+        let mut chunk_idx: u64 = 0;
+        let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
+
+        loop {
+            let mut filled = 0usize;
+            while filled < STREAM_CHUNK_SIZE {
+                let n = reader
+                    .read(&mut buf[filled..])
+                    .await
+                    .map_err(|e| SyathirError::Internal(format!("Stream read error: {e}")))?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            let is_final = filled < STREAM_CHUNK_SIZE;
+            if filled == 0 && chunk_idx > 0 {
+                break;
+            }
+            let nonce = Nonce::from(derive_chunk_nonce(&base_nonce, chunk_idx));
+            let aad = chunk_aad(path, chunk_idx, is_final);
+            let ct = cipher
+                .encrypt(
+                    &nonce,
+                    aes_gcm::aead::Payload {
+                        msg: &buf[..filled],
+                        aad: &aad,
+                    },
+                )
+                .map_err(|e| SyathirError::Internal(format!("Chunk encryption failed: {e}")))?;
+            out.extend_from_slice(&(ct.len() as u32).to_be_bytes());
+            out.extend_from_slice(&ct);
+            total_plain = total_plain.saturating_add(filled as u64);
+            chunk_idx += 1;
+            if is_final {
+                break;
+            }
+        }
+
+        out[len_pos..len_pos + 8].copy_from_slice(&total_plain.to_be_bytes());
+        self.inner.put(path, &out).await?;
+        Ok(total_plain)
+    }
+
+    fn decrypt_v2_chunks(&self, path: &str, blob: &[u8]) -> Result<Vec<u8>> {
+        if blob.len() < V2_HEADER_LEN {
+            return Err(SyathirError::Internal(
+                "Stored SYENC2 object is truncated".into(),
+            ));
+        }
+        let mut base_nonce = [0u8; NONCE_LEN];
+        base_nonce.copy_from_slice(&blob[ENC_MAGIC_V2.len()..ENC_MAGIC_V2.len() + NONCE_LEN]);
+        let plain_len_offset = ENC_MAGIC_V2.len() + NONCE_LEN + 4;
+        let expected_plain_len = u64::from_be_bytes(
+            blob[plain_len_offset..plain_len_offset + 8]
+                .try_into()
+                .map_err(|_| SyathirError::Internal("Invalid SYENC2 length header".into()))?,
+        );
+
+        for candidate in std::iter::once(&self.key).chain(self.previous_keys.iter()) {
+            let cipher = Aes256Gcm::new_from_slice(candidate)
+                .map_err(|e| SyathirError::Internal(format!("Cipher init failed: {e}")))?;
+            let mut pos = V2_HEADER_LEN;
+            let mut chunk_idx: u64 = 0;
+            let mut plain = Vec::with_capacity((expected_plain_len as usize).min(1024 * 1024));
+            let mut ok = true;
+
+            while pos < blob.len() {
+                if pos + 4 > blob.len() {
+                    ok = false;
+                    break;
+                }
+                let ct_len = u32::from_be_bytes(
+                    blob[pos..pos + 4].try_into().unwrap_or([0; 4]),
+                ) as usize;
+                pos += 4;
+                if ct_len < 16 || pos + ct_len > blob.len() {
+                    ok = false;
+                    break;
+                }
+                let ct = &blob[pos..pos + ct_len];
+                pos += ct_len;
+                let is_final = pos == blob.len();
+                let nonce = Nonce::from(derive_chunk_nonce(&base_nonce, chunk_idx));
+                let aad = chunk_aad(path, chunk_idx, is_final);
+                match cipher.decrypt(&nonce, aes_gcm::aead::Payload { msg: ct, aad: &aad }) {
+                    Ok(pt) => plain.extend_from_slice(&pt),
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+                chunk_idx += 1;
+            }
+
+            if ok && chunk_idx > 0 && plain.len() as u64 == expected_plain_len {
+                return Ok(plain);
+            }
+        }
+        Err(SyathirError::Internal(
+            "Storage SYENC2 decryption/authentication failed (wrong key, wrong path, or tampered data)".into(),
+        ))
+    }
+
     fn decrypt_bytes(&self, path: &str, blob: &[u8]) -> Result<Vec<u8>> {
+        if blob.len() >= ENC_MAGIC_V2.len() && &blob[..ENC_MAGIC_V2.len()] == ENC_MAGIC_V2 {
+            return self.decrypt_v2_chunks(path, blob);
+        }
         let min_len = ENC_MAGIC.len() + NONCE_LEN + 16;
         if blob.len() < min_len || &blob[..ENC_MAGIC.len()] != ENC_MAGIC {
             return Err(SyathirError::Internal(
@@ -198,6 +349,21 @@ mod tests {
 
         let raw1 = disk.inner().get("invoices/inv-01.pdf").await.unwrap();
         let raw2 = disk.inner().get("invoices/inv-02.pdf").await.unwrap();
+
+        // Also verify SYENC2 chunked streaming encryption (> 2 chunks) roundtrip & tamper detection
+        let large_plain: Vec<u8> = (0..(STREAM_CHUNK_SIZE * 2 + 1234))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let mut cursor = std::io::Cursor::new(large_plain.as_slice());
+        let written = disk.put_stream("backups/big.bin", &mut cursor).await.unwrap();
+        assert_eq!(written, large_plain.len() as u64);
+        let decoded = disk.get("backups/big.bin").await.unwrap();
+        assert_eq!(decoded, large_plain);
+        let raw_stream = disk.inner().get("backups/big.bin").await.unwrap();
+        assert_eq!(&raw_stream[..6], ENC_MAGIC_V2);
+        // Cross-path ciphertext swap must fail AAD authentication
+        disk.inner().put("backups/swapped.bin", &raw_stream).await.unwrap();
+        assert!(disk.get("backups/swapped.bin").await.is_err());
         assert_ne!(raw1, plaintext);
         assert_ne!(raw1, raw2);
         assert_eq!(&raw1[..6], b"SYENC1");

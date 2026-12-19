@@ -139,6 +139,26 @@ impl Totp {
         self.verify_at(code, Self::now_secs(), DEFAULT_TOTP_TOLERANCE_STEPS)
     }
 
+    /// Verifies `code` against an external/distributed `last_verified_step` (e.g. from DB/Redis)
+    /// and returns `Some(matched_step)` when valid and strictly newer than `last_verified_step`.
+    pub fn verify_with_external_step(
+        &self,
+        code: &str,
+        last_verified_step: Option<u64>,
+    ) -> Option<u64> {
+        let mut tracker = last_verified_step;
+        if self.verify_with_step_tracker(
+            code,
+            Self::now_secs(),
+            DEFAULT_TOTP_TOLERANCE_STEPS,
+            &mut tracker,
+        ) {
+            tracker
+        } else {
+            None
+        }
+    }
+
     pub fn verify_at(&self, code: &str, timestamp: u64, tolerance_steps: u64) -> bool {
         let mut instance_guard = self
             .last_verified_step
@@ -383,6 +403,16 @@ pub trait TotpStore: Send + Sync {
     async fn load(&self, user_id: i64) -> Result<Option<UserTotpState>>;
     async fn delete(&self, user_id: i64) -> Result<bool>;
 
+    /// Atomically verify a TOTP code and record its matched time-step in the store so
+    /// replay protection works across multi-node / multi-pod deployments and restarts.
+    async fn verify_and_record_totp(&self, user_id: i64, code: &str) -> Result<bool> {
+        let Some(state) = self.load(user_id).await? else {
+            return Ok(false);
+        };
+        let totp = Totp::new(&state.secret_base32)?;
+        Ok(totp.verify(code))
+    }
+
     /// Atomically verify and consume a single-use recovery code.
     /// Returns `Ok(true)` if the code matched and was atomically removed, `Ok(false)` otherwise.
     async fn consume_recovery_code(&self, user_id: i64, code: &str) -> Result<bool> {
@@ -404,6 +434,7 @@ pub trait TotpStore: Send + Sync {
 #[derive(Clone, Default)]
 pub struct MemoryTotpStore {
     entries: std::sync::Arc<tokio::sync::RwLock<std::collections::HashMap<i64, UserTotpState>>>,
+    last_steps: std::sync::Arc<tokio::sync::RwLock<std::collections::HashMap<i64, u64>>>,
 }
 
 impl MemoryTotpStore {
@@ -424,7 +455,24 @@ impl TotpStore for MemoryTotpStore {
     }
 
     async fn delete(&self, user_id: i64) -> Result<bool> {
+        self.last_steps.write().await.remove(&user_id);
         Ok(self.entries.write().await.remove(&user_id).is_some())
+    }
+
+    async fn verify_and_record_totp(&self, user_id: i64, code: &str) -> Result<bool> {
+        let entries = self.entries.read().await;
+        let Some(state) = entries.get(&user_id) else {
+            return Ok(false);
+        };
+        let totp = Totp::new(&state.secret_base32)?;
+        let mut steps = self.last_steps.write().await;
+        let prev = steps.get(&user_id).copied();
+        if let Some(matched) = totp.verify_with_external_step(code, prev) {
+            steps.insert(user_id, matched);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     async fn consume_recovery_code(&self, user_id: i64, code: &str) -> Result<bool> {
@@ -481,7 +529,8 @@ impl DatabaseTotpStore {
                     user_id BIGINT PRIMARY KEY,
                     secret_base32 TEXT NOT NULL,
                     enabled BOOLEAN NOT NULL DEFAULT FALSE,
-                    recovery_codes TEXT NOT NULL DEFAULT '[]'
+                    recovery_codes TEXT NOT NULL DEFAULT '[]',
+                    last_verified_step BIGINT
                 )"
             ),
             DatabaseBackend::MySql => format!(
@@ -489,7 +538,8 @@ impl DatabaseTotpStore {
                     user_id BIGINT PRIMARY KEY,
                     secret_base32 VARCHAR(255) NOT NULL,
                     enabled BOOLEAN NOT NULL DEFAULT FALSE,
-                    recovery_codes TEXT NOT NULL
+                    recovery_codes TEXT NOT NULL,
+                    last_verified_step BIGINT
                 )"
             ),
             DatabaseBackend::Sqlite => format!(
@@ -497,7 +547,8 @@ impl DatabaseTotpStore {
                     user_id INTEGER PRIMARY KEY,
                     secret_base32 TEXT NOT NULL,
                     enabled INTEGER NOT NULL DEFAULT 0,
-                    recovery_codes TEXT NOT NULL DEFAULT '[]'
+                    recovery_codes TEXT NOT NULL DEFAULT '[]',
+                    last_verified_step INTEGER
                 )"
             ),
         };
@@ -505,6 +556,12 @@ impl DatabaseTotpStore {
             .execute(Statement::from_string(backend, sql))
             .await
             .map_err(|e| SyathirError::Database(format!("Failed to create {table} table: {e}")))?;
+        // Best-effort migration for pre-existing tables missing `last_verified_step`.
+        let alter_sql = format!("ALTER TABLE {table} ADD COLUMN last_verified_step BIGINT");
+        let _ = self
+            .db
+            .execute(Statement::from_string(backend, alter_sql))
+            .await;
         Ok(())
     }
 }
@@ -595,6 +652,55 @@ impl TotpStore for DatabaseTotpStore {
             .execute(Statement::from_sql_and_values(backend, &sql, [user_id.into()]))
             .await
             .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore delete error: {e}")))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn verify_and_record_totp(&self, user_id: i64, code: &str) -> Result<bool> {
+        use syathir_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        let table = syathir_orm::validate_sql_ident(&self.table)?;
+        let backend = self.db.get_database_backend();
+        let (sel_sql, upd_sql) = if backend == DatabaseBackend::Postgres {
+            (
+                format!("SELECT secret_base32, last_verified_step FROM {table} WHERE user_id = $1 LIMIT 1"),
+                format!("UPDATE {table} SET last_verified_step = $1 WHERE user_id = $2 AND (last_verified_step IS NULL OR last_verified_step < $1)"),
+            )
+        } else {
+            (
+                format!("SELECT secret_base32, last_verified_step FROM {table} WHERE user_id = ? LIMIT 1"),
+                format!("UPDATE {table} SET last_verified_step = ? WHERE user_id = ? AND (last_verified_step IS NULL OR last_verified_step < ?)"),
+            )
+        };
+        let Some(row) = self
+            .db
+            .query_one(Statement::from_sql_and_values(backend, &sel_sql, [user_id.into()]))
+            .await
+            .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore verify load error: {e}")))?
+        else {
+            return Ok(false);
+        };
+        let secret_base32: String = row
+            .try_get("", "secret_base32")
+            .map_err(|e| SyathirError::Database(e.to_string()))?;
+        let prev_step: Option<u64> = row
+            .try_get::<Option<i64>>("", "last_verified_step")
+            .ok()
+            .flatten()
+            .and_then(|v| u64::try_from(v).ok());
+        let totp = Totp::new(&secret_base32)?;
+        let Some(matched_step) = totp.verify_with_external_step(code, prev_step) else {
+            return Ok(false);
+        };
+        let step_i64 = i64::try_from(matched_step).unwrap_or(i64::MAX);
+        let params: Vec<syathir_orm::Value> = if backend == DatabaseBackend::Postgres {
+            vec![step_i64.into(), user_id.into()]
+        } else {
+            vec![step_i64.into(), user_id.into(), step_i64.into()]
+        };
+        let res = self
+            .db
+            .execute(Statement::from_sql_and_values(backend, &upd_sql, params))
+            .await
+            .map_err(|e| SyathirError::Database(format!("DatabaseTotpStore step update error: {e}")))?;
         Ok(res.rows_affected() > 0)
     }
 
