@@ -168,7 +168,12 @@ pub fn validate_app_key(secret: &str, is_prod: bool) -> Result<()> {
             ));
         }
     }
-    if trimmed.len() < 32 {
+    let key_len = if trimmed.starts_with("base64:") {
+        syathir_core::decode_key_material(trimmed).len()
+    } else {
+        trimmed.len()
+    };
+    if key_len < 32 {
         let level = if is_prod { "production" } else { "development" };
         return Err(SyathirError::Config(format!(
             "APP_KEY must be at least 32 bytes for {level} (recommended: `openssl rand -base64 32`)"

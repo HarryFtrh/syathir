@@ -44,7 +44,14 @@ pub fn build_clear_session_cookie_with_config(config: &syathir_core::config::Aut
         parts.push(format!("Domain={domain}"));
     }
 
-    if syathir_core::is_production() || config.cookie_same_site.eq_ignore_ascii_case("none") {
+    let env = syathir_core::env_or("APP_ENV", "local").to_ascii_lowercase();
+    let is_prod_like =
+        syathir_core::is_production() || matches!(env.as_str(), "staging" | "stage");
+    if is_prod_like
+        || config.cookie_same_site.eq_ignore_ascii_case("none")
+        || config.cookie_name.starts_with("__Host-")
+        || config.cookie_name.starts_with("__Secure-")
+    {
         parts.push("Secure".to_string());
     }
 
@@ -100,7 +107,14 @@ pub fn build_clear_session_hint_cookie_with_config(
     if let Some(domain) = &config.cookie_domain {
         parts.push(format!("Domain={domain}"));
     }
-    if syathir_core::is_production() || config.cookie_same_site.eq_ignore_ascii_case("none") {
+    let env = syathir_core::env_or("APP_ENV", "local").to_ascii_lowercase();
+    let is_prod_like =
+        syathir_core::is_production() || matches!(env.as_str(), "staging" | "stage");
+    if is_prod_like
+        || config.cookie_same_site.eq_ignore_ascii_case("none")
+        || cookie_name.starts_with("__Host-")
+        || cookie_name.starts_with("__Secure-")
+    {
         parts.push("Secure".to_string());
     }
     parts.join("; ")

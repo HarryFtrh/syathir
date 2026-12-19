@@ -177,7 +177,15 @@ impl ProblemDetails {
             Self::unprocessable_entity(format!("{context}: required field must not be null"))
                 .r#type(syathir_core::problem_type_uri("db-not-null-violation"))
         } else {
-            Self::bad_request(format!("{context}: {raw_error}"))
+            let env = syathir_core::env_or("APP_ENV", "local").to_ascii_lowercase();
+            let is_prod_like =
+                syathir_core::is_production() || matches!(env.as_str(), "staging" | "stage");
+            if is_prod_like {
+                tracing::error!(context, error = %raw_error, "Database error sanitized in response");
+                Self::bad_request(format!("{context}: database operation failed"))
+            } else {
+                Self::bad_request(format!("{context}: {raw_error}"))
+            }
         };
 
         if let Some(c) = constraint {

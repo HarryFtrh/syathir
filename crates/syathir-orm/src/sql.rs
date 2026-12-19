@@ -346,6 +346,7 @@ impl Tx {
             }
             Err(err) => {
                 let _ = self.rollback_to_savepoint(name).await;
+                let _ = self.release_savepoint(name).await;
                 Err(err)
             }
         }

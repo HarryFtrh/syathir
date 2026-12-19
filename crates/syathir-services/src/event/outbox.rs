@@ -353,15 +353,21 @@ impl DatabaseOutbox {
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         let claim_sql = format!(
-            "UPDATE {table} SET available_at_ms = {} WHERE id = {}",
+            "UPDATE {table} SET available_at_ms = {} WHERE id = {} AND dispatched_at_ms IS NULL AND available_at_ms <= {}",
             Self::ph(b, 1),
             Self::ph(b, 2),
+            Self::ph(b, 3),
         );
-        for row in &rows {
+        let mut claimed_rows = Vec::with_capacity(rows.len());
+        for row in rows {
             if let Some(id) = row.str("id") {
-                tx.exec(&claim_sql, syathir_orm::params![lease_until_ms, id])
+                let affected = tx
+                    .exec(&claim_sql, syathir_orm::params![lease_until_ms, id, now_ms])
                     .await
                     .map_err(|e| SyathirError::Database(e.to_string()))?;
+                if affected > 0 {
+                    claimed_rows.push(row);
+                }
             }
         }
         tx.commit()
@@ -371,7 +377,7 @@ impl DatabaseOutbox {
         let base = base_backoff_ms.max(10);
         let cap = max_backoff_ms.max(base);
         let mut report = OutboxDispatchReport::default();
-        for row in rows {
+        for row in claimed_rows {
             let msg = OutboxMessage {
                 id: row.str("id").unwrap_or_default(),
                 topic: row.str("topic").unwrap_or_default(),
@@ -386,12 +392,20 @@ impl DatabaseOutbox {
             match handler(msg.clone()).await {
                 Ok(()) => {
                     let done_sql = format!(
-                        "UPDATE {table} SET dispatched_at_ms = {} WHERE id = {}",
+                        "UPDATE {table} SET dispatched_at_ms = {} WHERE id = {} AND available_at_ms = {}",
                         Self::ph(b, 1),
                         Self::ph(b, 2),
+                        Self::ph(b, 3),
                     );
                     self.db
-                        .exec(&done_sql, syathir_orm::params![syathir_core::current_timestamp_ms(), msg.id])
+                        .exec(
+                            &done_sql,
+                            syathir_orm::params![
+                                syathir_core::current_timestamp_ms(),
+                                msg.id,
+                                lease_until_ms
+                            ],
+                        )
                         .await
                         .map_err(|e| SyathirError::Database(e.to_string()))?;
                     report.dispatched += 1;

@@ -496,40 +496,47 @@ impl RedisQueue {
         for raw in raw_items {
             if let Ok(failed) = serde_json::from_str::<FailedJob>(&raw) {
                 if failed.metadata.job_id == id {
-                    let removed: i64 = conn
-                        .lrem(&failed_key, 1, &raw)
+                    let job = JobPayload {
+                        id: failed.metadata.job_id,
+                        name: failed.job_name,
+                        queue: failed.metadata.queue,
+                        payload: failed.payload.unwrap_or_default(),
+                        attempts: 0,
+                        max_attempts: failed.metadata.max_attempts,
+                        available_at_ms: current_timestamp_ms(),
+                        base_backoff_ms: failed
+                            .metadata
+                            .retry_policy
+                            .as_ref()
+                            .map(|p| p.base_backoff_ms)
+                            .unwrap_or_else(default_base_backoff_ms),
+                        leased_at_ms: None,
+                        traceparent: failed.metadata.traceparent,
+                        baggage: failed.metadata.baggage,
+                        retry_policy: failed.metadata.retry_policy,
+                    };
+                    let json = serde_json::to_string(&job).map_err(|e| {
+                        SyathirError::Internal(format!("Failed to serialize retried job: {e}"))
+                    })?;
+                    let script = redis::Script::new(
+                        "local removed = redis.call('LREM', KEYS[1], 1, ARGV[1]); \
+                         if removed > 0 then \
+                           redis.call('RPUSH', KEYS[2], ARGV[2]); \
+                           return 1; \
+                         end \
+                         return 0;",
+                    );
+                    let moved: i32 = script
+                        .key(&failed_key)
+                        .key(self.redis_key())
+                        .arg(&raw)
+                        .arg(&json)
+                        .invoke_async(&mut conn)
                         .await
                         .map_err(|e| {
-                            SyathirError::Internal(format!("Redis LREM retry_failed error: {e}"))
+                            SyathirError::Internal(format!("Redis atomic retry_failed error: {e}"))
                         })?;
-                    if removed > 0 {
-                        let job = JobPayload {
-                            id: failed.metadata.job_id,
-                            name: failed.job_name,
-                            queue: failed.metadata.queue,
-                            payload: failed.payload.unwrap_or_default(),
-                            attempts: 0,
-                            max_attempts: failed.metadata.max_attempts,
-                            available_at_ms: current_timestamp_ms(),
-                            base_backoff_ms: failed
-                                .metadata
-                                .retry_policy
-                                .as_ref()
-                                .map(|p| p.base_backoff_ms)
-                                .unwrap_or_else(default_base_backoff_ms),
-                            leased_at_ms: None,
-                            traceparent: failed.metadata.traceparent,
-                            baggage: failed.metadata.baggage,
-                            retry_policy: failed.metadata.retry_policy,
-                        };
-                        let json = serde_json::to_string(&job).map_err(|e| {
-                            SyathirError::Internal(format!(
-                                "Failed to serialize retried job: {e}"
-                            ))
-                        })?;
-                        let _: () = conn.rpush(self.redis_key(), json).await.map_err(|e| {
-                            SyathirError::Internal(format!("Redis RPUSH retry_failed error: {e}"))
-                        })?;
+                    if moved > 0 {
                         return Ok(true);
                     }
                 }

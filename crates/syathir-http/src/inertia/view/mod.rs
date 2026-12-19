@@ -77,11 +77,16 @@ impl IntoResponse for View {
                 res
             }
             Err(e) => {
-                let mut res = (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("View rendering error: {e}"),
-                )
-                    .into_response();
+                let env = syathir_core::env_or("APP_ENV", "local").to_ascii_lowercase();
+                let is_prod_like =
+                    syathir_core::is_production() || matches!(env.as_str(), "staging" | "stage");
+                let body = if is_prod_like {
+                    tracing::error!(error = %e, "View rendering error");
+                    "Internal Server Error".to_string()
+                } else {
+                    format!("View rendering error: {e}")
+                };
+                let mut res = (StatusCode::INTERNAL_SERVER_ERROR, body).into_response();
                 res.headers_mut().insert(
                     header::CONTENT_TYPE,
                     HeaderValue::from_static("text/plain; charset=utf-8"),

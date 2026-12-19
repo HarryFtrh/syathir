@@ -232,6 +232,15 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
                     .extension("error", serde_json::json!("CSRF origin mismatch"))
                     .into_response();
             }
+            let origin_is_https = origin.starts_with("https://");
+            let req_is_https = req
+                .headers()
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .map(|p| p.trim().eq_ignore_ascii_case("https"))
+                .unwrap_or(false)
+                || req.uri().scheme_str() == Some("https");
+            let scheme_downgrade = req_is_https && !origin_is_https;
             let origin_host = origin
                 .strip_prefix("https://")
                 .or_else(|| origin.strip_prefix("http://"))
@@ -239,12 +248,13 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
                 .split('/')
                 .next()
                 .unwrap_or("");
-            let host_matches = req
-                .headers()
-                .get(axum::http::header::HOST)
-                .and_then(|v| v.to_str().ok())
-                .map(|h| h.trim().eq_ignore_ascii_case(origin_host))
-                .unwrap_or(false);
+            let host_matches = !scheme_downgrade
+                && req
+                    .headers()
+                    .get(axum::http::header::HOST)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|h| h.trim().eq_ignore_ascii_case(origin_host))
+                    .unwrap_or(false);
             let allowed_cors = std::env::var("CORS_ALLOWED_ORIGINS")
                 .ok()
                 .map(|raw| {

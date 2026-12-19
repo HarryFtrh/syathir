@@ -1117,6 +1117,12 @@ impl<'a> QueryBuilder<'a> {
         self
     }
 
+    pub fn reorder(mut self) -> Self {
+        self.orders.clear();
+        self.raw_orders.clear();
+        self
+    }
+
     pub fn order_asc(mut self, col: &str) -> Self {
         self.orders.push((col.to_string(), "ASC"));
         self
