@@ -140,7 +140,7 @@ pub async fn login(
             // the per-IP counter would let an attacker with one valid account reset
             // brute-force throttling for all other accounts from the same IP.
 
-            let is_prod = syathir_core::is_production();
+            let is_prod = syathir_core::is_production_like();
 
             let max_age = if body.remember_me {
                 Some(auth.config().remember_me_max_age_secs)
@@ -711,12 +711,18 @@ pub async fn reset_password(
     let hashed = match crate::hasher::hash_password_async(body.password.clone()).await {
         Ok(h) => h,
         Err(e) => {
+            tracing::error!("Password reset hashing failure: {e}");
+            let msg = if syathir_core::is_production_like() {
+                "Internal server error".to_string()
+            } else {
+                format!("Hashing failure: {e}")
+            };
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({
                     "success": false,
                     "code": ERR_CODE_HASHING_FAILED,
-                    "error": format!("Hashing failure: {e}")
+                    "error": msg
                 })),
             )
                 .into_response();
@@ -841,7 +847,7 @@ pub async fn refresh_token(
                     )
                     .await;
             }
-            let is_prod = syathir_core::is_production();
+            let is_prod = syathir_core::is_production_like();
             let cookie = build_session_cookie_with_config(
                 auth.config(),
                 &pair.access_token,
@@ -867,9 +873,15 @@ pub(super) async fn issue_user_session_response(auth: &Auth, user: User, status:
     let token = match auth.tokens().issue_with_ttl(&user.id.to_string(), Some(ttl)).await {
         Ok(t) => t,
         Err(e) => {
+            tracing::error!("Session token issue failure: {e}");
+            let msg = if syathir_core::is_production_like() {
+                "Internal server error".to_string()
+            } else {
+                e.to_string()
+            };
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
+                Json(json!({ "error": msg })),
             )
                 .into_response();
         }
@@ -886,7 +898,7 @@ pub(super) async fn issue_user_session_response(auth: &Auth, user: User, status:
             .register_async(sess_id, user.id, None, None, scopes, Some(ttl))
             .await;
     }
-    let is_prod = syathir_core::is_production();
+    let is_prod = syathir_core::is_production_like();
     let cookie = build_session_cookie_with_config(
         auth.config(),
         &token,
@@ -995,17 +1007,34 @@ pub async fn register(
             Json(json!({ "error": msg })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => {
+            tracing::error!("User registration failed: {e}");
+            let msg = if syathir_core::is_production_like() {
+                "Internal server error".to_string()
+            } else {
+                e.to_string()
+            };
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": msg })),
+            )
+                .into_response()
+        }
     }
 }
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
+}
+
+impl std::fmt::Debug for ChangePasswordRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChangePasswordRequest")
+            .field("current_password", &"[REDACTED]")
+            .field("new_password", &"[REDACTED]")
+            .finish()
+    }
 }
 
 pub async fn change_password(

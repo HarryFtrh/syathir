@@ -261,12 +261,24 @@ impl BroadcastHub {
         };
 
         if let Some(cluster) = &self.cluster {
-            let cluster = cluster.clone();
-            let ch = channel.to_string();
-            let m = msg.clone();
-            tokio::spawn(async move {
-                let _ = cluster.publish(&ch, &m).await;
-            });
+            static CLUSTER_PUBLISH_SEM: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
+                std::sync::OnceLock::new();
+            let sem = CLUSTER_PUBLISH_SEM
+                .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(256)));
+            if let Ok(permit) = sem.clone().try_acquire_owned() {
+                let cluster = cluster.clone();
+                let ch = channel.to_string();
+                let m = msg.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let _ = cluster.publish(&ch, &m).await;
+                });
+            } else {
+                tracing::warn!(
+                    channel,
+                    "BroadcastHub cluster publish backpressure limit (256) reached; dropping cluster fanout"
+                );
+            }
         }
 
         let guard = self.channels.read().await;

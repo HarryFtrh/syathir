@@ -23,6 +23,7 @@ fn ssr_http_client() -> &'static reqwest::Client {
             .max(50);
         reqwest::Client::builder()
             .timeout(std::time::Duration::from_millis(timeout_ms))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
@@ -162,8 +163,8 @@ impl Inertia {
 
                 if !self.partial_data.is_empty() {
                     map.retain(|k, _| self.partial_data.iter().any(|d| d == k));
-                } else if !self.partial_except.is_empty() {
-
+                }
+                if !self.partial_except.is_empty() {
                     map.retain(|k, _| !self.partial_except.iter().any(|e| e == k));
                 }
             }
@@ -201,18 +202,54 @@ impl Inertia {
                     .send()
                     .await
                 {
-                    Ok(resp) => {
+                    Ok(mut resp) => {
                         if resp.status().is_success() {
-                            match resp.json::<SsrResponse>().await {
-                                Ok(ssr_data) => {
-                                    let html = res.build_ssr_html(&ssr_data.head, &ssr_data.body);
-                                    res = res.with_ssr_rendered(html);
+                            let max_bytes = syathir_core::env_parse(
+                                "INERTIA_SSR_MAX_BODY_BYTES",
+                                16 * 1024 * 1024usize,
+                            )
+                            .unwrap_or(16 * 1024 * 1024);
+                            let mut buf = Vec::new();
+                            let mut exceeded = false;
+                            let mut read_err = None;
+                            loop {
+                                match resp.chunk().await {
+                                    Ok(Some(chunk)) => {
+                                        if buf.len().saturating_add(chunk.len()) > max_bytes {
+                                            exceeded = true;
+                                            break;
+                                        }
+                                        buf.extend_from_slice(&chunk);
+                                    }
+                                    Ok(None) => break,
+                                    Err(err) => {
+                                        read_err = Some(err);
+                                        break;
+                                    }
                                 }
-                                Err(err) => {
-                                    tracing::warn!(
-                                        "Failed to deserialize Inertia SSR response for component '{}' from '{}': {}",
-                                        component, self.config.ssr_url, err
-                                    );
+                            }
+                            if exceeded {
+                                tracing::warn!(
+                                    "Inertia SSR response exceeded {} bytes for component '{}'; falling back to client-side rendering",
+                                    max_bytes, component
+                                );
+                            } else if let Some(err) = read_err {
+                                tracing::warn!(
+                                    "Failed to read Inertia SSR response body for component '{}' from '{}': {}",
+                                    component, self.config.ssr_url, err
+                                );
+                            } else {
+                                match serde_json::from_slice::<SsrResponse>(&buf) {
+                                    Ok(ssr_data) => {
+                                        let html = res.build_ssr_html(&ssr_data.head, &ssr_data.body);
+                                        res = res.with_ssr_rendered(html);
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            "Failed to deserialize Inertia SSR response for component '{}' from '{}': {}",
+                                            component, self.config.ssr_url, err
+                                        );
+                                    }
                                 }
                             }
                         } else {

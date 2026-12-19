@@ -353,10 +353,18 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
         let _: () = redis::pipe()
             .set_ex(&sk, payload, ttl_secs)
             .sadd(&uk, &session.session_id)
-            .expire(&uk, ttl_secs as i64)
             .query_async(&mut conn)
             .await
             .map_err(|e| SyathirError::Database(format!("Redis session register error: {e}")))?;
+        let current_ttl: i64 = redis::cmd("TTL").arg(&uk).query_async(&mut conn).await.unwrap_or(-1);
+        if current_ttl < ttl_secs as i64 {
+            let _: () = redis::cmd("EXPIRE")
+                .arg(&uk)
+                .arg(ttl_secs as i64)
+                .query_async(&mut conn)
+                .await
+                .unwrap_or(());
+        }
         Ok(session)
     }
 
@@ -367,6 +375,15 @@ impl SessionRegistryStore for RedisSessionRegistryStore {
             .await
             .map_err(|e| SyathirError::Database(format!("Redis session registry error: {e}")))?;
         let sk = self.sess_key(session_id);
+        let rev_key = format!("{}:rev:{session_id}", self.prefix);
+        let is_rev: i64 = redis::cmd("EXISTS")
+            .arg(&rev_key)
+            .query_async(&mut conn)
+            .await
+            .unwrap_or(0);
+        if is_rev > 0 {
+            return Ok(false);
+        }
         let raw: Option<String> = redis::cmd("GET")
             .arg(&sk)
             .query_async(&mut conn)

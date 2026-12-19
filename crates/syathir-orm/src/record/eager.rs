@@ -455,16 +455,16 @@ fn resolve_level<'a, E: DbExec>(
                         }
                     }
 
-                    let child_rows = if ids.is_empty() {
-                        Vec::new()
-                    } else {
+                    let mut child_rows = Vec::new();
+                    for chunk in ids.chunks(500) {
                         let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
-                            .where_in(fk, ids);
-                        schema
+                            .where_in(fk, chunk.to_vec());
+                        let mut batch = schema
                             .apply_table_constraints(tt, qb, None, exec.active_scopes())?
                             .rows()
-                            .await?
-                    };
+                            .await?;
+                        child_rows.append(&mut batch);
+                    }
                     let child_json =
                         resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
                     let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
@@ -503,16 +503,16 @@ fn resolve_level<'a, E: DbExec>(
                             owner_keys.push(None);
                         }
                     }
-                    let child_rows = if ids.is_empty() {
-                        Vec::new()
-                    } else {
+                    let mut child_rows = Vec::new();
+                    for chunk in ids.chunks(500) {
                         let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
-                            .where_in(fk, ids);
-                        schema
+                            .where_in(fk, chunk.to_vec());
+                        let mut batch = schema
                             .apply_table_constraints(tt, qb, None, exec.active_scopes())?
                             .rows()
-                            .await?
-                    };
+                            .await?;
+                        child_rows.append(&mut batch);
+                    }
                     let child_json =
                         resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
                     let mut by_owner: HashMap<String, JsonValue> = HashMap::new();
@@ -551,16 +551,16 @@ fn resolve_level<'a, E: DbExec>(
                             fk_keys.push(None);
                         }
                     }
-                    let parent_rows = if ids.is_empty() {
-                        Vec::new()
-                    } else {
+                    let mut parent_rows = Vec::new();
+                    for chunk in ids.chunks(500) {
                         let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
-                            .where_in(tp, ids);
-                        schema
+                            .where_in(tp, chunk.to_vec());
+                        let mut batch = schema
                             .apply_table_constraints(tt, qb, None, exec.active_scopes())?
                             .rows()
-                            .await?
-                    };
+                            .await?;
+                        parent_rows.append(&mut batch);
+                    }
                     let parent_json =
                         resolve_level(exec, schema, tt, &parent_rows, sub_tree).await?;
                     let mut by_pk: HashMap<String, JsonValue> = HashMap::new();
@@ -605,23 +605,31 @@ fn resolve_level<'a, E: DbExec>(
                             owner_keys.push(None);
                         }
                     }
-                    let child_rows = if ids.is_empty() {
-                        Vec::new()
-                    } else {
+                    let mut child_rows = Vec::new();
+                    if !ids.is_empty() {
                         let target_star = format!("{tt}.*");
                         let owner_alias = format!("{pt}.{sfk} AS __syathir_pivot_owner_id");
                         let target_pk_expr = format!("{tt}.{tpk}");
                         let pivot_target_expr = format!("{pt}.{tfk}");
                         let pivot_self_expr = format!("{pt}.{sfk}");
-                        let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
-                            .select(&[&target_star, &owner_alias])
-                            .join(pt, &target_pk_expr, &pivot_target_expr)
-                            .where_in(&pivot_self_expr, ids);
-                        schema
-                            .apply_table_constraints(tt, qb, Some(tt), exec.active_scopes())?
-                            .rows()
-                            .await?
-                    };
+                        for chunk in ids.chunks(500) {
+                            let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
+                                .select(&[&target_star, &owner_alias])
+                                .join(pt, &target_pk_expr, &pivot_target_expr)
+                                .where_in(&pivot_self_expr, chunk.to_vec());
+                            let qb = schema.apply_table_constraints(
+                                tt,
+                                qb,
+                                Some(tt),
+                                exec.active_scopes(),
+                            )?;
+                            let mut batch = schema
+                                .apply_table_constraints(pt, qb, Some(pt), exec.active_scopes())?
+                                .rows()
+                                .await?;
+                            child_rows.append(&mut batch);
+                        }
+                    }
                     let child_json =
                         resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
                     let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();
@@ -663,17 +671,17 @@ fn resolve_level<'a, E: DbExec>(
                             owner_keys.push(None);
                         }
                     }
-                    let child_rows = if ids.is_empty() {
-                        Vec::new()
-                    } else {
+                    let mut child_rows = Vec::new();
+                    for chunk in ids.chunks(500) {
                         let qb = QueryBuilder::new_conn(exec.as_query_conn(), tt)
                             .where_eq(&type_col, parent_type.clone())
-                            .where_in(&id_col, ids);
-                        schema
+                            .where_in(&id_col, chunk.to_vec());
+                        let mut batch = schema
                             .apply_table_constraints(tt, qb, None, exec.active_scopes())?
                             .rows()
-                            .await?
-                    };
+                            .await?;
+                        child_rows.append(&mut batch);
+                    }
                     let child_json =
                         resolve_level(exec, schema, tt, &child_rows, sub_tree).await?;
                     let mut grouped: HashMap<String, Vec<JsonValue>> = HashMap::new();

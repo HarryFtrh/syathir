@@ -470,6 +470,23 @@ impl WorkflowContext {
             return Ok(Some(decoded));
         }
 
+        // Reload from store to catch signals delivered while the previous step was running.
+        let id = self.id().await;
+        if let Some(fresh) = self.store.load(&id).await? {
+            if let Some(payload) = fresh.signals.get(signal).cloned() {
+                let mut st = self.state.write().await;
+                for (k, v) in fresh.signals {
+                    st.signals.entry(k).or_insert(v);
+                }
+                let decoded: T = serde_json::from_value(payload).map_err(|e| {
+                    SyathirError::Validation(format!(
+                        "Workflow signal '{signal}' payload decode failed: {e}"
+                    ))
+                })?;
+                return Ok(Some(decoded));
+            }
+        }
+
         let snapshot = {
             let mut st = self.state.write().await;
             st.status = WorkflowStatus::WaitingSignal(signal.to_string());
@@ -491,6 +508,22 @@ impl WorkflowContext {
                 ))
             })?;
             return Ok(SignalWaitResult::Received(decoded));
+        }
+
+        let id = self.id().await;
+        if let Some(fresh) = self.store.load(&id).await? {
+            if let Some(payload) = fresh.signals.get(signal).cloned() {
+                let mut st = self.state.write().await;
+                for (k, v) in fresh.signals {
+                    st.signals.entry(k).or_insert(v);
+                }
+                let decoded: T = serde_json::from_value(payload).map_err(|e| {
+                    SyathirError::Validation(format!(
+                        "Workflow signal '{signal}' payload decode failed: {e}"
+                    ))
+                })?;
+                return Ok(SignalWaitResult::Received(decoded));
+            }
         }
 
         let now_ms = syathir_core::current_timestamp_ms();
@@ -515,7 +548,8 @@ impl WorkflowContext {
             return Ok(SignalWaitResult::Pending);
         }
 
-        let deadline_ms = now_ms.saturating_add(timeout.as_millis() as i64);
+        let timeout_ms = i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX);
+        let deadline_ms = now_ms.saturating_add(timeout_ms);
         let snapshot = {
             let mut st = self.state.write().await;
             st.status = WorkflowStatus::WaitingSignalWithDeadline {

@@ -267,7 +267,22 @@ fn build_request_fields_and_statics(
 
         let skip_pk = f.is_primary
             && (is_update || f.is_autoincrement || matches!(f.field_type, ResolvedType::Uuid));
+        let is_sensitive_mass_assign = matches!(
+            f.name.as_str(),
+            "password"
+                | "password_hash"
+                | "secret"
+                | "token"
+                | "api_key"
+                | "refresh_token"
+                | "role"
+                | "roles"
+                | "is_admin"
+                | "is_superuser"
+                | "permissions"
+        );
         if skip_pk
+            || is_sensitive_mass_assign
             || f.name == "created_at"
             || f.name == "updated_at"
             || f.name == "deleted_at"

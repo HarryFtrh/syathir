@@ -498,13 +498,36 @@ impl Task {
 
         let trace_for_release = trace_ctx.clone();
         let task_name = self.name.clone();
+        let lock_lost_started_at = current_timestamp_ms();
+        let mut aborted_lock_lost = false;
         let res = tokio::select! {
             r = self.execute_job(current_minute, run_id, trace_ctx, baggage) => r,
             _ = lock_lost_rx.wait_for(|&lost| lost) => {
+                aborted_lock_lost = true;
+                let err_msg = format!("Scheduled task '{task_name}' aborted after losing distributed lock");
                 tracing::error!(task = %task_name, "Aborting scheduled task because distributed exec lock was lost");
-                Err(SyathirError::Conflict(format!("Scheduled task '{task_name}' aborted after losing distributed lock")))
+                Err(SyathirError::Conflict(err_msg))
             }
         };
+        if aborted_lock_lost {
+            let now_ms = current_timestamp_ms();
+            let err_msg = format!("Scheduled task '{task_name}' aborted after losing distributed lock");
+            self.save_run(ScheduleRunRecord {
+                run_id: run_id.to_string(),
+                task_name: task_name.clone(),
+                attempt: 1,
+                max_attempts: self.retry_policy.max_attempts.max(1),
+                status: ScheduleRunStatus::Failed,
+                started_at_ms: lock_lost_started_at,
+                finished_at_ms: Some(now_ms),
+                duration_ms: Some(now_ms.saturating_sub(lock_lost_started_at).max(0)),
+                error: Some(err_msg),
+                node_id: self.node_id.clone(),
+                traceparent: Some(trace_for_release.to_traceparent()),
+                baggage: None,
+            })
+            .await;
+        }
 
         let _ = hb_stop_tx.send(true);
         if let Some(h) = hb_guard.0.take() {

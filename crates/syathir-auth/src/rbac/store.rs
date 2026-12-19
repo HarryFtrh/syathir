@@ -81,6 +81,8 @@ pub struct DatabaseRbacStore {
     #[cfg(feature = "redis")]
     redis_client: Option<redis::Client>,
     #[cfg(feature = "redis")]
+    redis_conn: std::sync::Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
+    #[cfg(feature = "redis")]
     redis_prefix: String,
 }
 
@@ -95,6 +97,8 @@ impl DatabaseRbacStore {
             cache_max_entries: DEFAULT_RBAC_CACHE_MAX_ENTRIES,
             #[cfg(feature = "redis")]
             redis_client: None,
+            #[cfg(feature = "redis")]
+            redis_conn: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
             #[cfg(feature = "redis")]
             redis_prefix: "syathir:rbac".to_string(),
         }
@@ -135,18 +139,38 @@ impl DatabaseRbacStore {
         self
     }
 
+    #[cfg(feature = "redis")]
+    async fn get_redis_conn(&self) -> Option<redis::aio::MultiplexedConnection> {
+        let client = self.redis_client.as_ref()?;
+        let mut guard = self.redis_conn.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Some(existing.clone());
+        }
+        if let Ok(fresh) = client.get_multiplexed_async_connection().await {
+            *guard = Some(fresh.clone());
+            return Some(fresh);
+        }
+        None
+    }
+
     async fn current_version_stamp(&self, user_id: i64) -> (u64, u64) {
         #[cfg(feature = "redis")]
-        if let Some(ref client) = self.redis_client {
-            if let Ok(mut conn) = client.get_multiplexed_async_connection().await {
+        if self.redis_client.is_some() {
+            if let Some(mut conn) = self.get_redis_conn().await {
                 let gkey = format!("{}:v:global", self.redis_prefix);
                 let ukey = format!("{}:v:user:{user_id}", self.redis_prefix);
                 let res: std::result::Result<(Option<u64>, Option<u64>), _> =
                     redis::cmd("MGET").arg(&gkey).arg(&ukey).query_async(&mut conn).await;
-                if let Ok((gv, uv)) = res {
-                    return (gv.unwrap_or(0), uv.unwrap_or(0));
+                match res {
+                    Ok((gv, uv)) => return (gv.unwrap_or(0), uv.unwrap_or(0)),
+                    Err(_) => {
+                        *self.redis_conn.lock().await = None;
+                        // Return unique non-cached stamp so local cache is bypassed on Redis error
+                        return (u64::MAX, u64::MAX);
+                    }
                 }
             }
+            return (u64::MAX, u64::MAX);
         }
         let _ = user_id;
         (0, 0)
@@ -154,34 +178,22 @@ impl DatabaseRbacStore {
 
     async fn bump_global_version(&self) {
         #[cfg(feature = "redis")]
-        if let Some(ref client) = self.redis_client {
-            match client.get_multiplexed_async_connection().await {
-                Ok(mut conn) => {
-                    let gkey = format!("{}:v:global", self.redis_prefix);
-                    if let Err(e) = redis::cmd("INCR").arg(&gkey).query_async::<u64>(&mut conn).await {
-                        tracing::warn!(error = %e, "Failed to bump global RBAC cache version in Redis");
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "Failed to connect to Redis for RBAC global version bump");
-                }
+        if let Some(mut conn) = self.get_redis_conn().await {
+            let gkey = format!("{}:v:global", self.redis_prefix);
+            if let Err(e) = redis::cmd("INCR").arg(&gkey).query_async::<u64>(&mut conn).await {
+                *self.redis_conn.lock().await = None;
+                tracing::warn!(error = %e, "Failed to bump global RBAC cache version in Redis");
             }
         }
     }
 
     async fn bump_user_version(&self, user_id: i64) {
         #[cfg(feature = "redis")]
-        if let Some(ref client) = self.redis_client {
-            match client.get_multiplexed_async_connection().await {
-                Ok(mut conn) => {
-                    let ukey = format!("{}:v:user:{user_id}", self.redis_prefix);
-                    if let Err(e) = redis::cmd("INCR").arg(&ukey).query_async::<u64>(&mut conn).await {
-                        tracing::warn!(user_id, error = %e, "Failed to bump user RBAC cache version in Redis");
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(user_id, error = %e, "Failed to connect to Redis for user RBAC version bump");
-                }
+        if let Some(mut conn) = self.get_redis_conn().await {
+            let ukey = format!("{}:v:user:{user_id}", self.redis_prefix);
+            if let Err(e) = redis::cmd("INCR").arg(&ukey).query_async::<u64>(&mut conn).await {
+                *self.redis_conn.lock().await = None;
+                tracing::warn!(user_id, error = %e, "Failed to bump user RBAC cache version in Redis");
             }
         }
         let _ = user_id;

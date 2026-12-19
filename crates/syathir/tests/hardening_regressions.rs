@@ -695,3 +695,109 @@ async fn services_database_limiter_and_search_fail_closed_and_outbox_lease() {
         "backoff/lease must prevent immediate duplicate dispatch"
     );
 }
+
+#[tokio::test]
+async fn auth_user_from_token_enforces_session_registry_revocation_via_derive_session_id() {
+    use syathir::auth::{Auth, Credentials, SessionRegistry};
+
+    let registry = SessionRegistry::new();
+    let auth = Auth::memory_user("alice@example.com", "Alice", "SecretPass123!")
+        .with_session_registry(registry.clone());
+
+    let creds = Credentials {
+        email: "alice@example.com".into(),
+        password: "SecretPass123!".into(),
+    };
+    let (token, _) = auth
+        .attempt_with_session(&creds, false, Some("127.0.0.1".to_string()), None)
+        .await
+        .expect("login should succeed");
+
+    // Before revocation, user_from_token succeeds.
+    let found = auth.user_from_token(&token).await.unwrap();
+    assert!(found.is_some());
+
+    // Revoke by derived session ID (as done by /auth/sessions/:id DELETE).
+    let sid = SessionRegistry::derive_session_id(&token);
+    assert!(registry.revoke_async(&sid).await.unwrap());
+
+    // After revocation, user_from_token MUST return None.
+    let after = auth.user_from_token(&token).await.unwrap();
+    assert!(
+        after.is_none(),
+        "user_from_token must reject tokens revoked via SessionRegistry::derive_session_id"
+    );
+}
+
+#[tokio::test]
+async fn orm_db_rule_scoped_enforces_tenant_isolation_and_fails_closed() {
+    use syathir::orm::DbRule;
+
+    let db = Db::memory().await.unwrap();
+    db.exec(
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, sku TEXT NOT NULL)",
+        (),
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO items (id, tenant_id, sku) VALUES (1, 10, 'SKU-A'), (2, 20, 'SKU-B')",
+        (),
+    )
+    .await
+    .unwrap();
+
+    // Unscoped Db must fail closed with Forbidden when scope_cols are required.
+    assert!(DbRule::exists_scoped(&db, "items", "sku", "SKU-A", &["tenant_id"]).await.is_err());
+
+    let t10 = db.scoped(&[("tenant_id", "10")]).unwrap();
+    assert!(DbRule::exists_scoped(&t10, "items", "sku", "SKU-A", &["tenant_id"]).await.unwrap());
+    assert!(!DbRule::exists_scoped(&t10, "items", "sku", "SKU-B", &["tenant_id"]).await.unwrap());
+    assert!(DbRule::unique_scoped(&t10, "items", "sku", "SKU-B", &["tenant_id"]).await.unwrap());
+}
+
+#[tokio::test]
+async fn workflow_signal_reload_and_duration_max_no_overflow() {
+    use syathir::workflow::{
+        MemoryWorkflowStore, SignalWaitResult, WorkflowContext, WorkflowOutcome, WorkflowRunner,
+    };
+
+    let store = Arc::new(MemoryWorkflowStore::new());
+    let runner = WorkflowRunner::new(store.clone());
+
+    // Duration::MAX must saturate to i64::MAX rather than wrap negative (which would immediately time out).
+    let out: WorkflowOutcome<String> = runner
+        .run("wf-timeout-max", "approval_flow", |ctx: WorkflowContext| async move {
+            match ctx
+                .wait_for_signal_with_timeout::<String>("approve", Duration::MAX)
+                .await?
+            {
+                SignalWaitResult::Received(v) => Ok(WorkflowOutcome::Completed(v)),
+                SignalWaitResult::Pending => Ok(ctx.suspended("approve").await),
+                SignalWaitResult::TimedOut => panic!("Duration::MAX must not immediately time out"),
+            }
+        })
+        .await
+        .unwrap();
+    assert!(matches!(out, WorkflowOutcome::Suspended { .. }));
+
+    // Deliver signal and verify resume receives it.
+    runner
+        .signal("wf-timeout-max", "approve", json!("approved"))
+        .await
+        .unwrap();
+    let resumed: WorkflowOutcome<String> = runner
+        .run("wf-timeout-max", "approval_flow", |ctx: WorkflowContext| async move {
+            match ctx
+                .wait_for_signal_with_timeout::<String>("approve", Duration::MAX)
+                .await?
+            {
+                SignalWaitResult::Received(v) => Ok(WorkflowOutcome::Completed(v)),
+                SignalWaitResult::Pending => Ok(ctx.suspended("approve").await),
+                SignalWaitResult::TimedOut => panic!("should receive signal, not time out"),
+            }
+        })
+        .await
+        .unwrap();
+    assert!(matches!(resumed, WorkflowOutcome::Completed(ref s) if s == "approved"));
+}

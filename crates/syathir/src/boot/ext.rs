@@ -139,9 +139,21 @@ impl AppAuthExt for App {
     }
 
     fn with_auth_without_routes(self, auth: Auth) -> Self {
-        self.set_service(auth.clone())
+        let fallback_auth = auth.clone();
+        self.set_service(auth)
             .layer(axum::middleware::from_fn(bearer_auth))
-            .layer(Extension(auth))
+            .layer(axum::middleware::from_fn(
+                move |mut req: axum::http::Request<axum::body::Body>,
+                      next: axum::middleware::Next| {
+                    let fallback = fallback_auth.clone();
+                    async move {
+                        if req.extensions().get::<Auth>().is_none() {
+                            req.extensions_mut().insert(fallback);
+                        }
+                        next.run(req).await
+                    }
+                },
+            ))
     }
 }
 
@@ -164,16 +176,14 @@ impl AppDatabaseExt for App {
 
     fn with_replicated_database(self, db: ReplicatedDb) -> Self {
         let primary = db.primary().clone();
-        let primary_for_close = primary.clone();
+        let db_for_close = db.clone();
         let db_for_probe = db.clone();
         let config_is_prod = self.app_config().server.env.is_production();
         self.set_service(primary.clone())
             .with_extension(primary)
             .with_extension(db)
             .on_shutdown(move || async move {
-                if let Err(err) = primary_for_close.conn.close().await {
-                    tracing::warn!(error = %err, "Failed to close primary database pool on shutdown");
-                }
+                db_for_close.close_all().await;
             })
             .with_named_readiness_probe("database", move || {
                 let db = db_for_probe.clone();

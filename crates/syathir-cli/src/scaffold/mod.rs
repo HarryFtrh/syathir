@@ -300,7 +300,7 @@ async fn status() -> ApiResult {
 "#,
     )?;
 
-    let crate_ident = name.replace('-', "_");
+    let crate_ident = crate_name.clone();
     fs::write(
         src.join("lib.rs"),
         "pub mod config;\npub mod modules;\npub mod routes;\n",
@@ -431,13 +431,13 @@ async fn main() -> Result<()> {{
             root.join("vite.config.js"),
             r#"import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
-import path from 'path';
+import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig({
   plugins: [svelte()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './web'),
+      '@': fileURLToPath(new URL('./web', import.meta.url)),
     },
   },
   publicDir: false,
@@ -499,13 +499,13 @@ export default {
             root.join("vite.config.js"),
             r#"import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import path from 'path';
+import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './web'),
+      '@': fileURLToPath(new URL('./web', import.meta.url)),
     },
   },
   publicDir: false,
@@ -563,13 +563,13 @@ export default {
             root.join("vite.config.js"),
             r#"import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
-import path from 'path';
+import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig({
   plugins: [vue()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './web'),
+      '@': fileURLToPath(new URL('./web', import.meta.url)),
     },
   },
   publicDir: false,

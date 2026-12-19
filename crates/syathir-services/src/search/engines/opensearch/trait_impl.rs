@@ -176,7 +176,15 @@ impl SearchEngine for OpenSearchEngine {
                 "bool": {
                     "filter": [
                         { "ids": { "values": ids } },
-                        { "term": { "_scopes.tenant.keyword": tid } }
+                        {
+                            "bool": {
+                                "should": [
+                                    { "term": { "_scopes.tenant.keyword": tid } },
+                                    { "term": { "_scopes.tenant_id.keyword": tid } }
+                                ],
+                                "minimum_should_match": 1
+                            }
+                        }
                     ]
                 }
             }

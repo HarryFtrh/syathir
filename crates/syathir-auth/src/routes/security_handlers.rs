@@ -271,9 +271,17 @@ pub async fn totp_disable(
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct VerifyEmailRequest {
     pub token: String,
+}
+
+impl std::fmt::Debug for VerifyEmailRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifyEmailRequest")
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 pub async fn verify_email(
@@ -331,9 +339,17 @@ pub async fn oauth_authorize(
             .into_response();
     };
     let url = provider.redirect_url_with_pkce(&state, &challenge);
+    let state_cookie = {
+        let secure = if syathir_core::is_production_like() {
+            "; Secure"
+        } else {
+            ""
+        };
+        format!("_syathir_oauth_state={state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600{secure}")
+    };
     if let Some(Extension(store)) = state_store {
         store.store(&state, &verifier, 600).await;
-        return (
+        let mut res = (
             StatusCode::OK,
             Json(json!({
                 "authorize_url": url,
@@ -341,8 +357,12 @@ pub async fn oauth_authorize(
             })),
         )
             .into_response();
+        if let Ok(hv) = HeaderValue::from_str(&state_cookie) {
+            res.headers_mut().append(header::SET_COOKIE, hv);
+        }
+        return res;
     }
-    (
+    let mut res = (
         StatusCode::OK,
         Json(json!({
             "authorize_url": url,
@@ -350,10 +370,14 @@ pub async fn oauth_authorize(
             "code_verifier": verifier,
         })),
     )
-        .into_response()
+        .into_response();
+    if let Ok(hv) = HeaderValue::from_str(&state_cookie) {
+        res.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    res
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct OAuthCallbackRequest {
     pub code: String,
     pub state: String,
@@ -363,7 +387,20 @@ pub struct OAuthCallbackRequest {
     pub totp_code: Option<String>,
 }
 
+impl std::fmt::Debug for OAuthCallbackRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthCallbackRequest")
+            .field("code", &"[REDACTED]")
+            .field("state", &"[REDACTED]")
+            .field("expected_state", &self.expected_state.as_ref().map(|_| "[REDACTED]"))
+            .field("code_verifier", &self.code_verifier.as_ref().map(|_| "[REDACTED]"))
+            .field("totp_code", &self.totp_code.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
 pub async fn oauth_callback(
+    headers: axum::http::HeaderMap,
     oauth: Option<Extension<crate::OAuth>>,
     state_store: Option<Extension<crate::OAuthStateStore>>,
     auth_ext: Option<Extension<Auth>>,
@@ -372,6 +409,28 @@ pub async fn oauth_callback(
 ) -> Response {
     #[cfg(not(feature = "oauth"))]
     let _ = &totp_store;
+    // OAuth Login-CSRF protection: bind `state` to the browser session cookie when present
+    // (and enforce it in production/staging unless explicitly disabled via OAUTH_REQUIRE_STATE_COOKIE=false).
+    let cookie_state = crate::session::extract_session_token_with_name(&headers, "_syathir_oauth_state");
+    let require_state_cookie = syathir_core::env_bool(
+        "OAUTH_REQUIRE_STATE_COOKIE",
+        syathir_core::is_production_like(),
+    );
+    if let Some(ref c_state) = cookie_state {
+        if !crate::provider::constant_time_compare(c_state, &body.state) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "OAuth state cookie mismatch (possible Login CSRF)" })),
+            )
+                .into_response();
+        }
+    } else if require_state_cookie {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Missing OAuth state binding cookie" })),
+        )
+            .into_response();
+    }
     let resolved_verifier = if let Some(Extension(store)) = state_store {
         let Some(verifier) = store.consume(&body.state).await else {
             return (

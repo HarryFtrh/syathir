@@ -410,11 +410,26 @@ fn field_to_json_schema(field: &Field) -> Value {
     Value::Object(obj)
 }
 
+fn is_sensitive_secret_field(name: &str) -> bool {
+    matches!(
+        name,
+        "password" | "password_hash" | "secret" | "token" | "api_key" | "refresh_token"
+    )
+}
+
+fn is_sensitive_mass_assign_field(name: &str) -> bool {
+    is_sensitive_secret_field(name)
+        || matches!(name, "role" | "roles" | "is_admin" | "is_superuser" | "permissions")
+}
+
 fn build_model_schema(model: &Model) -> Value {
     let mut props = Map::new();
     let mut required = Vec::new();
 
     for f in &model.fields {
+        if is_sensitive_secret_field(&f.name) {
+            continue;
+        }
         props.insert(f.name.clone(), field_to_json_schema(f));
         if !f.optional {
             required.push(json!(f.name));
@@ -435,6 +450,7 @@ fn build_create_request_schema(model: &Model) -> Value {
 
     for f in &model.fields {
         if f.is_primary
+            || is_sensitive_mass_assign_field(&f.name)
             || f.name == "created_at"
             || f.name == "updated_at"
             || f.name == "deleted_at"

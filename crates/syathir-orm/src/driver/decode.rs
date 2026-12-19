@@ -281,7 +281,16 @@ impl TryGetable for f64 {
             RowInner::MySql(r) => r
                 .try_get::<f64, _>(col)
                 .or_else(|_| r.try_get::<f32, _>(col).map(f64::from))
-                .map_err(DbErr::from),
+                .or_else(|_| r.try_get::<i64, _>(col).map(|v| v as f64))
+                .or_else(|_| r.try_get::<i32, _>(col).map(f64::from))
+                .map_err(DbErr::from)
+                .or_else(|_| {
+                    r.try_get::<String, _>(col)
+                        .map_err(DbErr::from)?
+                        .trim()
+                        .parse::<f64>()
+                        .map_err(|e| DbErr::custom(e.to_string()))
+                }),
             #[allow(unreachable_patterns)]
             _ => Err(DbErr::custom("No SQL backend feature enabled")),
         }
@@ -312,7 +321,16 @@ impl TryGetable for f64 {
             RowInner::MySql(r) => r
                 .try_get::<f64, _>(idx)
                 .or_else(|_| r.try_get::<f32, _>(idx).map(f64::from))
-                .map_err(DbErr::from),
+                .or_else(|_| r.try_get::<i64, _>(idx).map(|v| v as f64))
+                .or_else(|_| r.try_get::<i32, _>(idx).map(f64::from))
+                .map_err(DbErr::from)
+                .or_else(|_| {
+                    r.try_get::<String, _>(idx)
+                        .map_err(DbErr::from)?
+                        .trim()
+                        .parse::<f64>()
+                        .map_err(|e| DbErr::custom(e.to_string()))
+                }),
             #[allow(unreachable_patterns)]
             _ => Err(DbErr::custom("No SQL backend feature enabled")),
         }

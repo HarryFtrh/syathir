@@ -53,6 +53,23 @@ async fn run_graceful_server(
     router: Router,
     drain_state: Option<ConnectionDrainState>,
 ) -> Result<()> {
+    let req_timeout_secs = syathir_core::env_parse("HTTP_REQUEST_TIMEOUT_SECS", 60u64).unwrap_or(60);
+    let router = if req_timeout_secs > 0 {
+        let dur = Duration::from_secs(req_timeout_secs);
+        router.layer(axum::middleware::from_fn(
+            move |req: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| async move {
+                match tokio::time::timeout(dur, next.run(req)).await {
+                    Ok(resp) => resp,
+                    Err(_) => axum::response::IntoResponse::into_response((
+                        axum::http::StatusCode::REQUEST_TIMEOUT,
+                        "Request timed out",
+                    )),
+                }
+            },
+        ))
+    } else {
+        router
+    };
     let drain_secs = syathir_core::env_parse("HTTP_DRAIN_TIMEOUT_SECS", 15u64).unwrap_or(15);
     let drain_timeout = Duration::from_secs(drain_secs.max(1));
     let (tx_done, rx_done) = tokio::sync::oneshot::channel::<()>();

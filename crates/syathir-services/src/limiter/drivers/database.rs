@@ -108,8 +108,10 @@ impl LimiterDriver for DatabaseLimiter {
 
         // Serialize check+insert per key to prevent Read-Committed TOCTOU bypasses:
         // - PostgreSQL: transaction-scoped advisory lock across all nodes
-        // - SQLite/MySQL: in-process mutex guard
-        let _local_guard = if !pg {
+        // - MySQL: session-scoped named lock (`GET_LOCK`/`RELEASE_LOCK`) on the tx connection
+        // - SQLite: in-process mutex guard
+        let is_mysql = backend == syathir_orm::DatabaseBackend::MySql;
+        let _local_guard = if !pg && !is_mysql {
             Some(self.local_lock.lock().await)
         } else {
             None
@@ -121,6 +123,26 @@ impl LimiterDriver for DatabaseLimiter {
             .begin()
             .await
             .map_err(|e| SyathirError::Database(format!("Database limiter tx begin error: {e}")))?;
+
+        let mysql_lock_name = if is_mysql {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(format!("syathir_rl:{table}:{key}").as_bytes());
+            let mut hex = String::with_capacity(43);
+            hex.push_str("syathir_rl_");
+            for b in &digest[..16] {
+                hex.push_str(&format!("{b:02x}"));
+            }
+            txn.query_one(Statement::from_sql_and_values(
+                backend,
+                "SELECT GET_LOCK(?, 5) AS got",
+                [hex.clone().into()],
+            ))
+            .await
+            .map_err(|e| SyathirError::Database(format!("Database limiter MySQL lock error: {e}")))?;
+            Some(hex)
+        } else {
+            None
+        };
 
         if pg {
             txn.execute(Statement::from_sql_and_values(
@@ -154,6 +176,15 @@ impl LimiterDriver for DatabaseLimiter {
         let reset_after_secs = time_until_oldest_expires_ms.div_ceil(1000).max(1);
 
         if current_count >= limit {
+            if let Some(ref lock_name) = mysql_lock_name {
+                let _ = txn
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        "SELECT RELEASE_LOCK(?)",
+                        [lock_name.clone().into()],
+                    ))
+                    .await;
+            }
             let _ = txn.commit().await;
             Ok(RateLimitStatus {
                 allowed: false,
@@ -168,13 +199,24 @@ impl LimiterDriver for DatabaseLimiter {
                 format!("INSERT INTO {table} ({key_col}, timestamp_ms) VALUES (?, ?)")
             };
 
-            txn.execute(Statement::from_sql_and_values(
-                backend,
-                &ins_sql,
-                [key.to_string().into(), now.into()],
-            ))
-            .await
-            .map_err(|e| SyathirError::Database(format!("Database limiter insert error: {e}")))?;
+            let ins_res = txn
+                .execute(Statement::from_sql_and_values(
+                    backend,
+                    &ins_sql,
+                    [key.to_string().into(), now.into()],
+                ))
+                .await
+                .map_err(|e| SyathirError::Database(format!("Database limiter insert error: {e}")));
+            if let Some(ref lock_name) = mysql_lock_name {
+                let _ = txn
+                    .query_one(Statement::from_sql_and_values(
+                        backend,
+                        "SELECT RELEASE_LOCK(?)",
+                        [lock_name.clone().into()],
+                    ))
+                    .await;
+            }
+            ins_res?;
             txn.commit()
                 .await
                 .map_err(|e| SyathirError::Database(format!("Database limiter tx commit error: {e}")))?;

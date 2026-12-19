@@ -113,7 +113,8 @@ impl TokenStore for MemoryTokenStore {
 
         if map.len() > MAX_TOKEN_CACHE_SIZE {
             let now = Instant::now();
-            let should_prune = {
+            let hard_cap_hit = map.len() >= MAX_TOKEN_CACHE_SIZE * 2;
+            let should_prune = hard_cap_hit || {
                 let last = *self.last_pruned.read().await;
                 now.duration_since(last) >= Duration::from_secs(10)
             };
@@ -122,9 +123,12 @@ impl TokenStore for MemoryTokenStore {
                 map.retain(|_, entry| entry.expires_at.map(|exp| exp > now).unwrap_or(true));
                 if map.len() > MAX_TOKEN_CACHE_SIZE {
                     let evict_count = (map.len() - MAX_TOKEN_CACHE_SIZE).max(1_000).min(map.len());
-                    let keys_to_remove: Vec<String> =
-                        map.keys().take(evict_count).cloned().collect();
-                    for k in keys_to_remove {
+                    let mut by_exp: Vec<(String, Option<Instant>)> = map
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.expires_at))
+                        .collect();
+                    by_exp.sort_by_key(|(_, exp)| exp.unwrap_or_else(|| now + Duration::from_secs(86_400 * 3650)));
+                    for (k, _) in by_exp.into_iter().take(evict_count) {
                         map.remove(&k);
                     }
                 }
@@ -504,8 +508,8 @@ impl TokenStore for RedisTokenStore {
             Ok(()) => {}
             Err(e) if e.is_io_error() || e.is_connection_dropped() => {
                 self.reset_conn().await;
-                let mut fresh = self.conn().await?;
-                let _: () = fresh
+                conn = self.conn().await?;
+                let _: () = conn
                     .del(&tok_key)
                     .await
                     .map_err(|err| syathir_core::SyathirError::Database(err.to_string()))?;
@@ -703,6 +707,18 @@ impl RefreshTokenStore {
         db.execute_unprepared(&ddl)
             .await
             .map_err(|e| syathir_core::SyathirError::Database(e.to_string()))?;
+        if db.get_database_backend() != syathir_orm::DatabaseBackend::MySql {
+            let _ = db
+                .execute_unprepared(&format!(
+                    "CREATE INDEX IF NOT EXISTS idx_{tbl}_subject ON {tbl} (subject)"
+                ))
+                .await;
+            let _ = db
+                .execute_unprepared(&format!(
+                    "CREATE INDEX IF NOT EXISTS idx_{tbl}_family ON {tbl} (family_id)"
+                ))
+                .await;
+        }
         Ok(())
     }
 

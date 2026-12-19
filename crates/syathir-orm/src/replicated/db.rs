@@ -86,18 +86,39 @@ impl ReplicatedDb {
         replica_url: Option<&str>,
         opts: DbOptions,
     ) -> Result<Self> {
+        let replicas: Vec<&str> = replica_url.into_iter().collect();
+        Self::connect_many_with(primary_url, &replicas, opts).await
+    }
+
+    pub async fn connect_many_with(
+        primary_url: &str,
+        replica_urls: &[&str],
+        opts: DbOptions,
+    ) -> Result<Self> {
         let primary = Db::connect_with(primary_url, opts.clone()).await?;
-        let replica = if let Some(r_url) = replica_url {
+        let mut replicas = Vec::new();
+        for r_url in replica_urls {
             let trimmed = r_url.trim();
             if !trimmed.is_empty() && trimmed != primary_url {
-                Some(Db::connect_with(trimmed, opts).await?)
-            } else {
-                None
+                replicas.push(Db::connect_with(trimmed, opts.clone()).await?);
             }
-        } else {
-            None
-        };
-        Ok(Self::new(primary, replica))
+        }
+        Ok(Self::with_replicas(primary, replicas))
+    }
+
+    pub async fn close_all(&self) {
+        if let Err(err) = self.primary.conn.clone().close().await {
+            tracing::warn!(error = %err, "Failed to close primary database pool on shutdown");
+        }
+        for (idx, replica) in self.replicas.iter().enumerate() {
+            if let Err(err) = replica.conn.clone().close().await {
+                tracing::warn!(
+                    replica_index = idx,
+                    error = %err,
+                    "Failed to close read-replica database pool on shutdown"
+                );
+            }
+        }
     }
 
     pub fn scoped(&self) -> Self {

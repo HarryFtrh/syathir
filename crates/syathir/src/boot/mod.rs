@@ -233,12 +233,26 @@ impl AppBootExt for App {
                             .sqlite_journal_mode
                             .eq_ignore_ascii_case("delete"),
                     };
-                    let replicated = syathir_orm::ReplicatedDb::connect_with(
-                        db_url,
-                        config.database.read_replica_url.as_deref(),
-                        db_opts,
-                    )
-                    .await?;
+                    let multi_replicas: Vec<String> = std::env::var("DATABASE_REPLICA_URLS")
+                        .ok()
+                        .map(|raw| {
+                            raw.split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty() && s != db_url)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let replicated = if !multi_replicas.is_empty() {
+                        let refs: Vec<&str> = multi_replicas.iter().map(String::as_str).collect();
+                        syathir_orm::ReplicatedDb::connect_many_with(db_url, &refs, db_opts).await?
+                    } else {
+                        syathir_orm::ReplicatedDb::connect_with(
+                            db_url,
+                            config.database.read_replica_url.as_deref(),
+                            db_opts,
+                        )
+                        .await?
+                    };
                     let primary = replicated.primary().clone();
                     app = app.with_replicated_database(replicated);
                     Some(primary)
@@ -625,7 +639,7 @@ impl AppBootExt for App {
 
                 let mut auth_wired = false;
 
-                if !_mount_auth_routes || auth_driver == "none" || auth_driver == "custom" {
+                if auth_driver == "none" || auth_driver == "custom" {
                     auth_wired = true;
                 }
 
@@ -697,11 +711,22 @@ impl AppBootExt for App {
                             if let Some(rs) = from_redis {
                                 rs
                             } else {
-                                syathir_auth::RefreshTokenStore::database(std::sync::Arc::new(
+                                match syathir_auth::RefreshTokenStore::database(std::sync::Arc::new(
                                     db.conn.clone(),
                                 ))
                                 .await
-                                .unwrap_or_else(|_| syathir_auth::RefreshTokenStore::default())
+                                {
+                                    Ok(rs) => rs,
+                                    Err(err) if is_prod => {
+                                        return Err(syathir_core::SyathirError::Config(format!(
+                                            "Failed to initialize RefreshTokenStore::database in production: {err}"
+                                        )));
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(error = %err, "RefreshTokenStore::database failed; falling back to in-memory store (dev only)");
+                                        syathir_auth::RefreshTokenStore::default()
+                                    }
+                                }
                             }
                         };
                         let oauth_state_store = {
@@ -714,11 +739,22 @@ impl AppBootExt for App {
                             if let Some(os) = from_redis {
                                 os
                             } else {
-                                syathir_auth::OAuthStateStore::database(std::sync::Arc::new(
+                                match syathir_auth::OAuthStateStore::database(std::sync::Arc::new(
                                     db.conn.clone(),
                                 ))
                                 .await
-                                .unwrap_or_else(|_| syathir_auth::OAuthStateStore::default())
+                                {
+                                    Ok(os) => os,
+                                    Err(err) if is_prod => {
+                                        return Err(syathir_core::SyathirError::Config(format!(
+                                            "Failed to initialize OAuthStateStore::database in production: {err}"
+                                        )));
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(error = %err, "OAuthStateStore::database failed; falling back to in-memory store (dev only)");
+                                        syathir_auth::OAuthStateStore::default()
+                                    }
+                                }
                             }
                         };
                         app = app

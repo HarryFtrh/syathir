@@ -622,10 +622,21 @@ impl<'a> QueryBuilder<'a> {
                         groups.join(", ")
                     )
                 } else {
+                    let locked_scopes = self.locked_eq_scopes();
+                    let mut scope_guards = Vec::with_capacity(locked_scopes.len());
+                    for (sc, _) in &locked_scopes {
+                        let sc_ident = validate_ident(sc)?;
+                        scope_guards.push(format!("{sc_ident} = VALUES({sc_ident})"));
+                    }
+                    let guard_expr = scope_guards.join(" AND ");
                     let mut sets = Vec::with_capacity(update_cols.len());
                     for u in update_cols {
                         let uc = validate_ident(u)?;
-                        sets.push(format!("{uc} = VALUES({uc})"));
+                        if guard_expr.is_empty() {
+                            sets.push(format!("{uc} = VALUES({uc})"));
+                        } else {
+                            sets.push(format!("{uc} = IF({guard_expr}, VALUES({uc}), {uc})"));
+                        }
                     }
                     format!(
                         "INSERT INTO {table} ({}) VALUES {} ON DUPLICATE KEY UPDATE {}",
@@ -808,10 +819,21 @@ impl<'a> QueryBuilder<'a> {
                         phs.join(", ")
                     )
                 } else {
+                    let locked_scopes = self.locked_eq_scopes();
+                    let mut scope_guards = Vec::with_capacity(locked_scopes.len());
+                    for (sc, _) in &locked_scopes {
+                        let sc_ident = validate_ident(sc)?;
+                        scope_guards.push(format!("{sc_ident} = VALUES({sc_ident})"));
+                    }
+                    let guard_expr = scope_guards.join(" AND ");
                     let mut sets = Vec::with_capacity(update_cols.len());
                     for u in update_cols {
                         let uc = validate_ident(u)?;
-                        sets.push(format!("{uc} = VALUES({uc})"));
+                        if guard_expr.is_empty() {
+                            sets.push(format!("{uc} = VALUES({uc})"));
+                        } else {
+                            sets.push(format!("{uc} = IF({guard_expr}, VALUES({uc}), {uc})"));
+                        }
                     }
                     format!(
                         "INSERT INTO {table} ({}) VALUES ({}) ON DUPLICATE KEY UPDATE {}",
@@ -1024,6 +1046,7 @@ impl<'a> QueryBuilder<'a> {
             ccols.push(validate_ident(c)?);
         }
         if backend == DatabaseBackend::MySql {
+            let locked_scopes = self.locked_eq_scopes();
             let res = if update_cols.is_empty() {
                 let sql = format!(
                     "INSERT IGNORE INTO {table} ({}) VALUES ({})",
@@ -1039,10 +1062,20 @@ impl<'a> QueryBuilder<'a> {
                 }
                 res
             } else {
+                let mut scope_guards = Vec::with_capacity(locked_scopes.len());
+                for (sc, _) in &locked_scopes {
+                    let sc_ident = validate_ident(sc)?;
+                    scope_guards.push(format!("{sc_ident} = VALUES({sc_ident})"));
+                }
+                let guard_expr = scope_guards.join(" AND ");
                 let mut sets = Vec::with_capacity(update_cols.len());
                 for u in update_cols {
                     let uc = validate_ident(u)?;
-                    sets.push(format!("{uc} = VALUES({uc})"));
+                    if guard_expr.is_empty() {
+                        sets.push(format!("{uc} = VALUES({uc})"));
+                    } else {
+                        sets.push(format!("{uc} = IF({guard_expr}, VALUES({uc}), {uc})"));
+                    }
                 }
                 let sql = format!(
                     "INSERT INTO {table} ({}) VALUES ({}) ON DUPLICATE KEY UPDATE {}",
@@ -1068,6 +1101,11 @@ impl<'a> QueryBuilder<'a> {
                     }
                 }
             }
+            for (sc, sv) in &locked_scopes {
+                let sc_ident = validate_ident(sc)?;
+                conds.push(format!("{sc_ident} = ?"));
+                fetch_vals.push((*sv).clone());
+            }
             if !conds.is_empty() {
                 let fetch_sql = format!(
                     "SELECT * FROM {table} WHERE {} LIMIT 1",
@@ -1083,13 +1121,23 @@ impl<'a> QueryBuilder<'a> {
             }
             let last_id = res.last_insert_id();
             if last_id > 0 {
-                let fetch_sql = format!("SELECT * FROM {table} WHERE id = ? LIMIT 1");
+                let mut id_conds = vec!["id = ?".to_string()];
+                let mut id_vals = vec![(last_id as i64).into_param()];
+                for (sc, sv) in &locked_scopes {
+                    let sc_ident = validate_ident(sc)?;
+                    id_conds.push(format!("{sc_ident} = ?"));
+                    id_vals.push((*sv).clone());
+                }
+                let fetch_sql = format!(
+                    "SELECT * FROM {table} WHERE {} LIMIT 1",
+                    id_conds.join(" AND ")
+                );
                 return self
                     .conn
                     .query_one(Statement::from_sql_and_values(
                         backend,
                         fetch_sql,
-                        vec![(last_id as i64).into_param()],
+                        id_vals,
                     ))
                     .await;
             }

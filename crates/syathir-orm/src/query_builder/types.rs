@@ -73,7 +73,10 @@ fn is_reserved_sql_keyword(seg: &str) -> bool {
     )
 }
 
-pub(super) fn validate_ident(ident: &str) -> Result<String> {
+pub(super) fn validate_ident_for_backend(
+    ident: &str,
+    backend: DatabaseBackend,
+) -> Result<String> {
     let trimmed = ident.trim();
     if trimmed.is_empty()
         || !trimmed
@@ -84,11 +87,16 @@ pub(super) fn validate_ident(ident: &str) -> Result<String> {
             "Invalid SQL identifier: `{ident}`"
         )));
     }
+    let quote = if backend == DatabaseBackend::MySql {
+        '`'
+    } else {
+        '"'
+    };
     let quoted = trimmed
         .split('.')
         .map(|seg| {
             if is_reserved_sql_keyword(seg) {
-                format!("\"{seg}\"")
+                format!("{quote}{seg}{quote}")
             } else {
                 seg.to_string()
             }
@@ -96,6 +104,10 @@ pub(super) fn validate_ident(ident: &str) -> Result<String> {
         .collect::<Vec<_>>()
         .join(".");
     Ok(quoted)
+}
+
+pub(super) fn validate_ident(ident: &str) -> Result<String> {
+    validate_ident_for_backend(ident, DatabaseBackend::Postgres)
 }
 
 pub(super) fn validate_json_key(key: &str) -> Result<String> {
