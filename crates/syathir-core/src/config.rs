@@ -310,7 +310,7 @@ impl Default for ServerConfig {
 pub const DEFAULT_SQLITE_BUSY_TIMEOUT_SECS: u64 = 5;
 pub const DEFAULT_SQLITE_JOURNAL_MODE: &str = "wal";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DatabaseConfig {
     pub url: Option<String>,
     pub read_replica_url: Option<String>,
@@ -324,6 +324,28 @@ pub struct DatabaseConfig {
     pub sqlite_busy_timeout_secs: u64,
     pub sqlite_journal_mode: String,
     pub sqlite_filename: String,
+}
+
+impl std::fmt::Debug for DatabaseConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DatabaseConfig")
+            .field("url", &self.url.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "read_replica_url",
+                &self.read_replica_url.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("max_connections", &self.max_connections)
+            .field("min_connections", &self.min_connections)
+            .field("connect_timeout_secs", &self.connect_timeout_secs)
+            .field("idle_timeout_secs", &self.idle_timeout_secs)
+            .field("max_lifetime_secs", &self.max_lifetime_secs)
+            .field("sqlx_logging", &self.sqlx_logging)
+            .field("sqlite_foreign_keys", &self.sqlite_foreign_keys)
+            .field("sqlite_busy_timeout_secs", &self.sqlite_busy_timeout_secs)
+            .field("sqlite_journal_mode", &self.sqlite_journal_mode)
+            .field("sqlite_filename", &self.sqlite_filename)
+            .finish()
+    }
 }
 
 fn resolve_replica_url_from_env() -> Option<String> {

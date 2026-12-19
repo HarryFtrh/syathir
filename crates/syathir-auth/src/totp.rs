@@ -24,13 +24,23 @@ fn global_totp_steps() -> &'static std::sync::Mutex<std::collections::HashMap<St
     GLOBAL_TOTP_STEPS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Totp {
     secret_base32: String,
     secret_bytes: Vec<u8>,
     step_secs: u64,
     digits: u32,
     last_verified_step: std::sync::Arc<std::sync::Mutex<Option<u64>>>,
+}
+
+impl std::fmt::Debug for Totp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Totp")
+            .field("secret_base32", &"[REDACTED]")
+            .field("step_secs", &self.step_secs)
+            .field("digits", &self.digits)
+            .finish()
+    }
 }
 
 impl Totp {

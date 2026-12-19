@@ -77,6 +77,32 @@ pub fn validate_handshake_with_origins(
             tracing::warn!(origin = %origin, "Rejected WebSocket handshake: origin not in allowed list");
             return Err(StatusCode::FORBIDDEN);
         }
+    } else if allowed_origins.is_empty() {
+        // Default CSWSH guard: if a browser sends an `Origin` header, enforce same-host match
+        // against the `Host` header when no explicit allowlist was configured.
+        if let Some(origin) = headers
+            .get("origin")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let origin_host = origin
+                .strip_prefix("https://")
+                .or_else(|| origin.strip_prefix("http://"))
+                .unwrap_or(origin)
+                .split('/')
+                .next()
+                .unwrap_or("");
+            let host_matches = headers
+                .get("host")
+                .and_then(|v| v.to_str().ok())
+                .map(|h| h.trim().eq_ignore_ascii_case(origin_host))
+                .unwrap_or(false);
+            if !host_matches {
+                tracing::warn!(origin = %origin, "Rejected cross-origin WebSocket handshake (CSWSH guard)");
+                return Err(StatusCode::FORBIDDEN);
+            }
+        }
     }
 
     let connection = headers

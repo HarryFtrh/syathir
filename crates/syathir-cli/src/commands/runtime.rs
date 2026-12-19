@@ -691,14 +691,15 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
             for row in rows {
                 let name: String = row.try_get("", "name").map_err(|e| anyhow::anyhow!("{e}"))?;
                 let kind: String = row.try_get("", "type").map_err(|e| anyhow::anyhow!("{e}"))?;
+                let safe_name = name.replace('"', "\"\"");
                 if kind == "view" {
                     db.conn
-                        .execute_unprepared(&format!("DROP VIEW IF EXISTS \"{name}\";"))
+                        .execute_unprepared(&format!("DROP VIEW IF EXISTS \"{safe_name}\";"))
                         .await
                         .map_err(|e| anyhow::anyhow!("{e}"))?;
                 } else {
                     db.conn
-                        .execute_unprepared(&format!("DROP TABLE IF EXISTS \"{name}\";"))
+                        .execute_unprepared(&format!("DROP TABLE IF EXISTS \"{safe_name}\";"))
                         .await
                         .map_err(|e| anyhow::anyhow!("{e}"))?;
                 }
@@ -726,8 +727,9 @@ pub(crate) async fn db_wipe_cmd(path: PathBuf, force: bool) -> Result<()> {
 
             for row in rows {
                 let name: String = row.try_get("", "table_name").map_err(|e| anyhow::anyhow!("{e}"))?;
+                let safe_name = name.replace('`', "``");
                 db.conn
-                    .execute_unprepared(&format!("DROP TABLE IF EXISTS `{name}`;"))
+                    .execute_unprepared(&format!("DROP TABLE IF EXISTS `{safe_name}`;"))
                     .await
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 println!("Dropped table: {name}");

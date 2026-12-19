@@ -4,13 +4,33 @@ use axum::response::{IntoResponse, Response};
 use super::extractor::Inertia;
 use super::headers::{X_INERTIA, X_INERTIA_LOCATION};
 
+fn sanitize_redirect_target(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['\r', '\n', '\0'])
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/\\")
+    {
+        return "/";
+    }
+    if trimmed.starts_with('/')
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+    {
+        trimmed
+    } else {
+        "/"
+    }
+}
+
 impl Inertia {
 
     pub fn location(&self, url: impl Into<String>) -> Response {
-        let target = url.into();
+        let raw = url.into();
+        let target = sanitize_redirect_target(&raw);
 
         if self.is_inertia {
-            Self::hard_location(&target)
+            Self::hard_location(target)
         } else {
             let mut res = StatusCode::FOUND.into_response();
             if let Ok(val) = HeaderValue::try_from(target) {
@@ -21,6 +41,7 @@ impl Inertia {
     }
 
     pub fn hard_location(url: &str) -> Response {
+        let target = sanitize_redirect_target(url);
         let mut res = Response::builder()
             .status(StatusCode::CONFLICT)
             .header(header::VARY, "X-Inertia")
@@ -29,14 +50,15 @@ impl Inertia {
 
         res.headers_mut()
             .insert(&X_INERTIA, HeaderValue::from_static("true"));
-        if let Ok(val) = HeaderValue::try_from(url) {
+        if let Ok(val) = HeaderValue::try_from(target) {
             res.headers_mut().insert(&X_INERTIA_LOCATION, val);
         }
         res
     }
 
     pub fn redirect(&self, url: impl Into<String>) -> Response {
-        let target = url.into();
+        let raw = url.into();
+        let target = sanitize_redirect_target(&raw);
 
         let status = match self.method {
             Method::POST | Method::PUT | Method::PATCH | Method::DELETE => StatusCode::SEE_OTHER,

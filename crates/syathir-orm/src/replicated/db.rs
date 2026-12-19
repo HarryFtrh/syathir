@@ -110,6 +110,7 @@ impl ReplicatedDb {
     }
 
     pub fn write(&self) -> &Db {
+        self.mark_written();
         &self.primary
     }
 

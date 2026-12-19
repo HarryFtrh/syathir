@@ -572,10 +572,18 @@ impl UserProvider for DatabaseUserProvider {
         let email_col = syathir_orm::validate_sql_ident(&self.email_column)?;
         let pg = backend == syathir_orm::DatabaseBackend::Postgres;
 
+        let soft_del_clause = match self.soft_delete_column.as_deref() {
+            Some(col) => format!(" AND {} IS NULL", syathir_orm::validate_sql_ident(col)?),
+            None => String::new(),
+        };
         let sql = if pg {
-            format!("UPDATE {table} SET {password_col} = $1 WHERE LOWER({email_col}) = LOWER($2)")
+            format!(
+                "UPDATE {table} SET {password_col} = $1 WHERE LOWER({email_col}) = LOWER($2){soft_del_clause}"
+            )
         } else {
-            format!("UPDATE {table} SET {password_col} = ? WHERE LOWER({email_col}) = LOWER(?)")
+            format!(
+                "UPDATE {table} SET {password_col} = ? WHERE LOWER({email_col}) = LOWER(?){soft_del_clause}"
+            )
         };
 
         let res = self
