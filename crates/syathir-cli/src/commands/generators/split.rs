@@ -118,9 +118,10 @@ impl {pascal}Service for {pascal}GrpcServer {{
 
 #[tokio::main]
 async fn main() -> Result<()> {{
-    std::env::set_var("APP_NAME", "{slug}-service");
-
-    let grpc_port: u16 = syathir::env_parse("GRPC_PORT", 50051);
+    let grpc_port: u16 = std::env::var("GRPC_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50051);
     let grpc_addr: SocketAddr = format!("0.0.0.0:{{grpc_port}}")
         .parse()
         .map_err(|e| SyathirError::Config(format!("invalid GRPC_PORT: {{e}}")))?;
@@ -151,8 +152,6 @@ use syathir::prelude::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {{
-    std::env::set_var("APP_NAME", "{slug}-service");
-
     App::new()
         .route("/healthz", get(|| async {{ Json(serde_json::json!({{ "service": "{slug}", "ok": true }})) }}))
         .serve()

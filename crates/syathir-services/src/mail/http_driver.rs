@@ -64,6 +64,7 @@ impl HttpMailer {
         }
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| SyathirError::Internal(format!("HttpMailer client init failed: {e}")))?;
 
@@ -83,7 +84,11 @@ impl HttpMailer {
     }
 
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
-        if let Ok(client) = reqwest::Client::builder().timeout(timeout).build() {
+        if let Ok(client) = reqwest::Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+        {
             self.client = client;
         }
         self

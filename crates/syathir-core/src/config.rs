@@ -37,6 +37,14 @@ impl Env {
     pub fn is_production(self) -> bool {
         matches!(self, Self::Production)
     }
+
+    pub fn is_production_like(self) -> bool {
+        matches!(self, Self::Production | Self::Staging)
+    }
+}
+
+pub fn is_production_like() -> bool {
+    Env::from_env().is_production_like()
 }
 
 pub const DEFAULT_PROBLEM_BASE_URI: &str = "https://syathir.dev/problems";

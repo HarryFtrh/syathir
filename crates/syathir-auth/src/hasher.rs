@@ -23,7 +23,7 @@ impl Default for Argon2Hasher {
     fn default() -> Self {
         Self {
             params: argon2::Params::default(),
-            allow_plaintext_dev: !syathir_core::is_production(),
+            allow_plaintext_dev: !syathir_core::is_production_like(),
         }
     }
 }

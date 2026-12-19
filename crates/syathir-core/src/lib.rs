@@ -116,6 +116,10 @@ pub fn is_production() -> bool {
     Env::from_env().is_production()
 }
 
+pub fn is_production_like() -> bool {
+    Env::from_env().is_production_like()
+}
+
 #[derive(Clone, Default)]
 pub struct AppState {
     pub app_config: Arc<AppConfig>,

@@ -186,6 +186,28 @@ fn contains_pdf_name_token(haystack: &[u8], token: &[u8]) -> bool {
     false
 }
 
+fn decode_pdf_hex_escapes(bytes: &[u8]) -> Vec<u8> {
+    if !bytes.contains(&b'#') {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'#' && i + 2 < bytes.len() {
+            let h1 = (bytes[i + 1] as char).to_digit(16);
+            let h2 = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(a), Some(b)) = (h1, h2) {
+                out.push(((a << 4) | b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
 pub fn validate_pdf_structure(
     bytes: &[u8],
     opts: UploadScanOptions,
@@ -214,8 +236,10 @@ pub fn validate_pdf_structure(
             b"/ImportData",
             b"/XFA",
         ];
+        let decoded = decode_pdf_hex_escapes(bytes);
+        let scan_buf: &[u8] = if decoded.is_empty() { bytes } else { &decoded };
         for token in DANGEROUS_PDF_NAMES {
-            if contains_pdf_name_token(bytes, token) {
+            if contains_pdf_name_token(scan_buf, token) {
                 return Err("PDF contains disallowed active actions, scripts, or embedded files");
             }
         }
@@ -348,6 +372,12 @@ pub fn validate_zip_ooxml_structure(
             has_pptx_root = true;
         }
 
+        if comp_size == 0xFFFF_FFFF || uncomp_size == 0xFFFF_FFFF {
+            return Err("ZIP64 sentinel entries are not permitted in upload archive");
+        }
+        if comp_size == 0 && uncomp_size > 0 {
+            return Err("Suspicious zero-compressed-size ZIP entry rejected");
+        }
         if comp_size > 0 && uncomp_size / comp_size > opts.max_zip_compression_ratio {
             return Err("ZIP decompression ratio exceeds anti-zip-bomb limit");
         }

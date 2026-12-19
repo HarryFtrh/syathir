@@ -551,11 +551,12 @@ impl App {
                 let csp = csp_val.clone();
                 async move {
                     let mut resp = next.run(req).await;
-                    if let Ok(val) = axum::http::HeaderValue::from_str(&csp) {
-                        resp.headers_mut().insert(
-                            axum::http::header::HeaderName::from_static("content-security-policy"),
-                            val,
-                        );
+                    let csp_header =
+                        axum::http::header::HeaderName::from_static("content-security-policy");
+                    if !resp.headers().contains_key(&csp_header) {
+                        if let Ok(val) = axum::http::HeaderValue::from_str(&csp) {
+                            resp.headers_mut().insert(csp_header, val);
+                        }
                     }
                     resp
                 }

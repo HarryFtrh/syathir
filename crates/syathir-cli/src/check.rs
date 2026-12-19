@@ -466,7 +466,8 @@ pub(crate) fn enforce_module_boundaries(app_root: &Path) -> Result<()> {
 }
 
 fn validate_module_boundaries(app_root: &Path, report: &mut DiagnosticReport) {
-    validate_module_boundaries_with(app_root, &CheckConfig::default(), report);
+    let cfg = CheckConfig::load(app_root);
+    validate_module_boundaries_with(app_root, &cfg, report);
 }
 
 fn validate_module_boundaries_with(
@@ -523,6 +524,10 @@ fn validate_module_boundaries_with(
                         | "pub mod handlers;"
                         | "pub mod controllers;"
                         | "pub mod requests;"
+                        | "pub mod domain;"
+                        | "pub mod routes;"
+                        | "pub mod repositories;"
+                        | "pub mod services;"
                         | "pub mod resources;"
                 ) {
                     report.warnings.push(format!(

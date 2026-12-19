@@ -70,6 +70,7 @@ impl TelegramChannel {
 
     pub async fn send_message(&self, chat_id: &str, text: &str) -> Result<()> {
         let url = format!("{}/bot{}/sendMessage", self.api_base, self.bot_token);
+        syathir_core::proxy::parse_and_validate_outbound_host(&url)?;
         let resp = self
             .client
             .post(&url)
@@ -206,6 +207,7 @@ impl WhatsAppChannel {
 
     async fn post_payload(&self, payload: Value) -> Result<()> {
         let url = format!("{}/{}/messages", self.api_base, self.phone_number_id);
+        syathir_core::proxy::parse_and_validate_outbound_host(&url)?;
         let resp = self
             .client
             .post(&url)

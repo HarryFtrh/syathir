@@ -352,10 +352,16 @@ pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
             .get("forwarded")
             .and_then(|val| val.to_str().ok());
 
-        let x_forwarded_for = req
+        let xff_joined = req
             .headers()
-            .get("x-forwarded-for")
-            .and_then(|val| val.to_str().ok());
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|val| val.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let x_forwarded_for = (!xff_joined.is_empty()).then_some(xff_joined.as_str());
 
         let x_real_ip = req
             .headers()

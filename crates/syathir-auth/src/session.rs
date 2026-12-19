@@ -23,7 +23,9 @@ pub fn build_session_cookie_with_config(
         parts.push(format!("Max-Age={max_age}"));
     }
 
-    if secure || syathir_core::is_production() || config.cookie_same_site.eq_ignore_ascii_case("none")
+    if secure
+        || syathir_core::is_production_like()
+        || config.cookie_same_site.eq_ignore_ascii_case("none")
     {
         parts.push("Secure".to_string());
     }
@@ -87,7 +89,9 @@ pub fn build_session_hint_cookie_with_config(
     if let Some(max_age) = max_age_secs {
         parts.push(format!("Max-Age={max_age}"));
     }
-    if secure || syathir_core::is_production() || config.cookie_same_site.eq_ignore_ascii_case("none")
+    if secure
+        || syathir_core::is_production_like()
+        || config.cookie_same_site.eq_ignore_ascii_case("none")
     {
         parts.push("Secure".to_string());
     }
