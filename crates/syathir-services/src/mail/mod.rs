@@ -658,6 +658,12 @@ impl SmtpMailer {
                         transport_builder.credentials(Credentials::new(user.clone(), pass.clone()));
                 }
 
+                let timeout_secs = syathir_core::env_parse("MAIL_SMTP_TIMEOUT_SECS", 15u64)
+                    .unwrap_or(15)
+                    .max(1);
+                transport_builder =
+                    transport_builder.timeout(Some(std::time::Duration::from_secs(timeout_secs)));
+
                 Ok(transport_builder.build())
             })
             .await

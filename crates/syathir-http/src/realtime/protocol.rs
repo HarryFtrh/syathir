@@ -193,7 +193,7 @@ impl RealtimeSession {
                         let mut verified_user_id: Option<String> = None;
                         let mut verified_meta = json!({});
                         if let (Some(auth_sig), Some(ch_data_str)) = (
-                            cmd.data.get("auth").and_then(|v| v.as_str()),
+                            auth.as_deref(),
                             cmd.data.get("channel_data").and_then(|v| v.as_str()),
                         ) {
                             if let Some((sig_sock, sig_hex)) = auth_sig.split_once(':') {

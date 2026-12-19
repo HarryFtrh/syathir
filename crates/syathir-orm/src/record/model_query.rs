@@ -974,7 +974,13 @@ impl<'a, M: Record> ModelQuery<'a, M> {
             if let Some(ref lid) = last_id {
                 q = q.where_gt(pk_col, lid.clone());
             }
-            let batch_rows = q.reorder().order_asc(pk_col).limit(size).rows().await?;
+            let batch_rows = q
+                .reorder()
+                .clear_offset()
+                .order_asc(pk_col)
+                .limit(size)
+                .rows()
+                .await?;
             let count = batch_rows.len() as u64;
             if count == 0 {
                 break;

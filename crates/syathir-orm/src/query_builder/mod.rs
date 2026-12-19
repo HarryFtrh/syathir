@@ -1123,6 +1123,11 @@ impl<'a> QueryBuilder<'a> {
         self
     }
 
+    pub fn clear_offset(mut self) -> Self {
+        self.offset_val = None;
+        self
+    }
+
     pub fn order_asc(mut self, col: &str) -> Self {
         self.orders.push((col.to_string(), "ASC"));
         self

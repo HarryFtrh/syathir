@@ -741,10 +741,16 @@ pub fn sql_placeholder(backend: impl Into<Backend>, idx: usize) -> String {
 }
 
 /// Named multi-database connection pool registry (e.g. `"default"`, `"reporting"`, `"billing"`).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct DbManager {
     connections: std::sync::Arc<std::collections::HashMap<String, Db>>,
     default_name: String,
+}
+
+impl Default for DbManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DbManager {

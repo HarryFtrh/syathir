@@ -33,7 +33,10 @@ impl EmbeddedAssets {
         let mut map = HashMap::new();
         for (raw_path, bytes) in entries {
             let clean = normalize_asset_path(raw_path);
-            let ext = clean.rsplit('.').next().unwrap_or("");
+            let ext = std::path::Path::new(&clean)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("");
             let mime = static_mime_for_ext(ext);
             let digest = Sha256::digest(bytes);
             let etag = format!("\"{}\"", hex::encode(&digest[..12]));
