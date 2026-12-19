@@ -622,6 +622,18 @@ impl WorkflowRunner {
                     {
                         map.remove(&self.id);
                     }
+                } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    let map = self.map.clone();
+                    let id = self.id.clone();
+                    handle.spawn(async move {
+                        let mut guard = map.lock().await;
+                        if guard
+                            .get(&id)
+                            .is_some_and(|entry| Arc::strong_count(entry) <= 1)
+                        {
+                            guard.remove(&id);
+                        }
+                    });
                 }
             }
         }

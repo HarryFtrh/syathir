@@ -91,7 +91,15 @@ pub fn derive_domain_key(master_secret: &str, domain: KeyDomain) -> [u8; 32] {
     let ikm = decode_key_material(master_secret);
     let prk = hkdf_sha256_extract(HKDF_SALT, &ikm);
     let mut okm = [0u8; 32];
-    hkdf_sha256_expand(&prk, domain.info().as_bytes(), &mut okm);
+    match domain {
+        KeyDomain::Custom(label) => {
+            let scoped = format!("syathir:hkdf:v1:custom:{label}");
+            hkdf_sha256_expand(&prk, scoped.as_bytes(), &mut okm);
+        }
+        _ => {
+            hkdf_sha256_expand(&prk, domain.info().as_bytes(), &mut okm);
+        }
+    }
     okm
 }
 

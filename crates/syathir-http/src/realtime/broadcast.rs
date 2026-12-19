@@ -278,9 +278,20 @@ impl BroadcastHub {
     }
 
     pub async fn subscribe(&self, channel: &str) -> broadcast::Receiver<BroadcastMessage> {
+        const MAX_BROADCAST_CHANNELS: usize = 10_000;
         let mut guard = self.channels.write().await;
         if guard.len() >= 128 && !guard.contains_key(channel) {
             guard.retain(|_, tx| tx.receiver_count() > 0);
+        }
+        if !guard.contains_key(channel) && guard.len() >= MAX_BROADCAST_CHANNELS {
+            tracing::warn!(
+                channel,
+                max_channels = MAX_BROADCAST_CHANNELS,
+                "BroadcastHub channel cap reached; rejecting new channel subscription"
+            );
+            let (tx, rx) = broadcast::channel(1);
+            drop(tx);
+            return rx;
         }
         let tx = guard
             .entry(channel.to_string())

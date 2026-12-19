@@ -30,6 +30,9 @@ pub fn derive_cipher_key(raw_key: &str) -> [u8; 32] {
 }
 
 pub fn encrypt_string(plaintext: &str, key: &str) -> Result<String> {
+    if key.trim().len() < 16 {
+        bail!("Encryption key must be at least 16 characters (or base64:<32-byte-key>)");
+    }
     let cipher_key = derive_cipher_key(key);
     let cipher = Aes256Gcm::new_from_slice(&cipher_key)
         .map_err(|e| anyhow::anyhow!("Cipher init failed: {e}"))?;
@@ -51,6 +54,9 @@ pub fn encrypt_string(plaintext: &str, key: &str) -> Result<String> {
 }
 
 pub fn decrypt_string(encrypted_base64: &str, key: &str) -> Result<String> {
+    if key.trim().is_empty() {
+        bail!("Decryption key must not be empty");
+    }
     let raw = BASE64
         .decode(encrypted_base64.trim())
         .context("Invalid base64 encoding in encrypted environment file")?;
@@ -86,10 +92,21 @@ pub fn encrypt_env_file(input_path: &Path, output_path: &Path, key: &str) -> Res
 }
 
 pub fn decrypt_env_file(input_path: &Path, output_path: &Path, key: &str) -> Result<()> {
+    use std::io::Write;
     let content = fs::read_to_string(input_path)
         .with_context(|| format!("Failed to read encrypted file from {:?}", input_path))?;
     let decrypted = decrypt_string(&content, key)?;
-    fs::write(output_path, decrypted)
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(output_path)
+        .with_context(|| format!("Failed to open decrypted env file {:?}", output_path))?;
+    file.write_all(decrypted.as_bytes())
         .with_context(|| format!("Failed to write decrypted env file to {:?}", output_path))?;
     Ok(())
 }
@@ -113,9 +130,11 @@ mod tests {
     #[test]
     fn test_decrypt_with_wrong_key_fails() {
         let original = "SECRET=12345";
-        let encrypted = encrypt_string(original, "correct-key").unwrap();
+        assert!(encrypt_string(original, "").is_err());
+        assert!(encrypt_string(original, "short").is_err());
+        let encrypted = encrypt_string(original, "correct-production-key-01").unwrap();
 
-        let err = decrypt_string(&encrypted, "wrong-key");
+        let err = decrypt_string(&encrypted, "wrong-production-key-0001");
         assert!(err.is_err());
     }
 }

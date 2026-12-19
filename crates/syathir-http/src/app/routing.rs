@@ -287,10 +287,13 @@ impl App {
             .filter_map(|m| axum::http::Method::from_bytes(m.as_bytes()).ok())
             .collect();
 
-        let is_prod = self.state.app_config.server.env.is_production() || syathir_core::is_production();
+        let env_str = syathir_core::env_or("APP_ENV", "local").to_ascii_lowercase();
+        let is_prod = self.state.app_config.server.env.is_production()
+            || syathir_core::is_production()
+            || matches!(env_str.as_str(), "staging" | "stage");
         let allow_credentials = self.state.app_config.cors.allow_credentials;
 
-        let cors = if is_prod {
+        let cors = if is_prod || !self.state.app_config.cors.allowed_origins.is_empty() {
             let allowed = &self.state.app_config.cors.allowed_origins;
             if allowed.is_empty() {
                 tracing::warn!(

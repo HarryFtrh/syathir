@@ -141,10 +141,32 @@ impl UploadedFile {
     pub fn hash_filename(&self) -> String {
         let id = Uuid::new_v4();
         if let Some(ext) = self.extension() {
-            format!("{id}.{ext}")
-        } else {
-            id.to_string()
+            let safe_chars =
+                !ext.is_empty() && ext.len() <= 16 && ext.chars().all(|c| c.is_ascii_alphanumeric());
+            let active_web_ext = matches!(
+                ext.as_str(),
+                "html"
+                    | "htm"
+                    | "xhtml"
+                    | "svg"
+                    | "svgz"
+                    | "js"
+                    | "mjs"
+                    | "cjs"
+                    | "php"
+                    | "phtml"
+                    | "asp"
+                    | "aspx"
+                    | "jsp"
+                    | "xml"
+                    | "xsl"
+                    | "swf"
+            );
+            if safe_chars && !active_web_ext {
+                return format!("{id}.{ext}");
+            }
         }
+        id.to_string()
     }
 
     pub fn validate_max_size(&self, max_bytes: usize) -> Result<()> {

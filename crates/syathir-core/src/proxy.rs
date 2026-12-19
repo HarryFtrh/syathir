@@ -124,7 +124,10 @@ pub fn extract_client_ip_from_headers(
     let peer = match peer_ip {
         Some(p) => p,
         None => {
-            if crate::is_production() {
+            let env = crate::env_or("APP_ENV", "local").to_ascii_lowercase();
+            let is_prod_like =
+                crate::is_production() || matches!(env.as_str(), "staging" | "stage");
+            if is_prod_like {
                 IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
             } else {
                 IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
@@ -200,21 +203,21 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
             let octets = v4.octets();
 
             octets[0] == 0
+                || octets[0] >= 240
                 || v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
                 || v4.is_multicast()
-
                 || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
-
                 || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
-
+                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 2)
                 || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
+                || (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
+                || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113)
         }
         IpAddr::V6(v6) => {
-
             if let Some(mapped_v4) = v6.to_ipv4_mapped() {
                 return is_private_or_reserved_ip(&IpAddr::V4(mapped_v4));
             }
@@ -239,13 +242,26 @@ pub fn is_private_or_reserved_ip(ip: &IpAddr) -> bool {
                     return true;
                 }
             }
+            // 6to4 (2002::/16) embeds an IPv4 address in segments 1 and 2
+            if segs[0] == 0x2002 {
+                let embedded_v4 = std::net::Ipv4Addr::new(
+                    (segs[1] >> 8) as u8,
+                    (segs[1] & 0xff) as u8,
+                    (segs[2] >> 8) as u8,
+                    (segs[2] & 0xff) as u8,
+                );
+                if is_private_or_reserved_ip(&IpAddr::V4(embedded_v4)) {
+                    return true;
+                }
+            }
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-
                 || (segs[0] & 0xfe00) == 0xfc00
-
                 || (segs[0] & 0xffc0) == 0xfe80
+                || (segs[0] & 0xffc0) == 0xfec0
+                || (segs[0] == 0x2001 && segs[1] == 0x0db8)
+                || (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0)
         }
     }
 }

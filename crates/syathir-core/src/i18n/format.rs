@@ -42,6 +42,17 @@ pub fn format_int(locale: &str, value: i64) -> String {
 }
 
 pub fn format_number(locale: &str, value: f64, decimals: usize) -> String {
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-Infinity".to_string()
+        } else {
+            "Infinity".to_string()
+        };
+    }
+    let decimals = decimals.min(18);
     let (thousands, decimal) = locale_separators(locale);
     let neg = value.is_sign_negative() && value != 0.0;
     let formatted = format!("{:.*}", decimals, value.abs());

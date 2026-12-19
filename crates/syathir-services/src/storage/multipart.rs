@@ -221,7 +221,11 @@ where
                                 .join(format!("syathir_upload_{}.tmp", uuid::Uuid::new_v4()))
                         };
 
-                        let mut file = tokio::fs::File::create(&temp_path).await.map_err(|e| {
+                        let mut open_opts = tokio::fs::OpenOptions::new();
+                        open_opts.create_new(true).write(true);
+                        #[cfg(unix)]
+                        open_opts.mode(0o600);
+                        let mut file = open_opts.open(&temp_path).await.map_err(|e| {
                             (
                                 StatusCode::INTERNAL_SERVER_ERROR,
                                 axum::Json(json!({

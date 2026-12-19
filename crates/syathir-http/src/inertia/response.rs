@@ -284,7 +284,10 @@ impl IntoResponse for InertiaResponse {
         } else {
 
             if let Some(rendered) = self.ssr_rendered {
-                return Html(rendered).into_response();
+                let mut res = Html(rendered).into_response();
+                res.headers_mut()
+                    .insert(header::VARY, HeaderValue::from_static("X-Inertia"));
+                return res;
             }
 
             let app_element = format!(
@@ -304,7 +307,10 @@ impl IntoResponse for InertiaResponse {
                 format!("{}\n{}", html_content, app_element)
             };
 
-            Html(html_content).into_response()
+            let mut res = Html(html_content).into_response();
+            res.headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("X-Inertia"));
+            res
         }
     }
 }

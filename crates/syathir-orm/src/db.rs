@@ -680,8 +680,9 @@ impl Backend {
         } else if lower.starts_with("sqlite:") || lower == ":memory:" {
             Ok(Self::Sqlite)
         } else {
+            let scheme = lower.split("://").next().unwrap_or("<missing>");
             Err(SyathirError::Config(format!(
-                "Unsupported database URL scheme in '{url}'. Expected postgres://, mysql://, or sqlite:"
+                "Unsupported database URL scheme '{scheme}'. Expected postgres://, mysql://, or sqlite:"
             )))
         }
     }

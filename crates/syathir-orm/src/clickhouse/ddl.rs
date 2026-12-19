@@ -156,14 +156,22 @@ fn escape_sql_literal(s: &str) -> String {
 }
 
 fn validate_ch_expr(expr: &str) -> String {
-    expr.chars()
+    let mut cleaned: String = expr
+        .chars()
         .filter(|&c| c != ';' && c != '\0' && c != '\r' && c != '\n')
-        .collect::<String>()
-        .replace("--", "")
-        .replace("/*", "")
-        .replace("*/", "")
-        .trim()
-        .to_string()
+        .collect();
+    // Loop to a fixed point so nested/interleaved comment sequences like `/--*`
+    // or `*--/` cannot re-assemble into `/*` or `*/` after a single pass.
+    loop {
+        let next = cleaned
+            .replace("--", "")
+            .replace("/*", "")
+            .replace("*/", "");
+        if next.len() == cleaned.len() {
+            return next.trim().to_string();
+        }
+        cleaned = next;
+    }
 }
 
 #[derive(Debug, Clone)]

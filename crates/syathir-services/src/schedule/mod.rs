@@ -476,6 +476,8 @@ impl Task {
                                     traceparent: Some(hb_tp.clone()),
                                 });
                                 dispatch_alerts(&hb_sinks, &ev).await;
+                                let _ = lock_lost_tx.send(true);
+                                break;
                             }
                         }
                     }

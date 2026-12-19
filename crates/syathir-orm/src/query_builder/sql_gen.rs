@@ -577,11 +577,31 @@ impl<'a> QueryBuilder<'a> {
                     ));
                 }
             }
-            if let Some(lim) = self.limit_val {
-                sql.push_str(&format!(" LIMIT {lim}"));
-            }
-            if let Some(off) = self.offset_val {
-                sql.push_str(&format!(" OFFSET {off}"));
+            match (self.limit_val, self.offset_val) {
+                (Some(lim), Some(off)) => {
+                    let lim_c = lim.min(i64::MAX as u64);
+                    let off_c = off.min(i64::MAX as u64);
+                    sql.push_str(&format!(" LIMIT {lim_c} OFFSET {off_c}"));
+                }
+                (Some(lim), None) => {
+                    let lim_c = lim.min(i64::MAX as u64);
+                    sql.push_str(&format!(" LIMIT {lim_c}"));
+                }
+                (None, Some(off)) => {
+                    let off_c = off.min(i64::MAX as u64);
+                    match backend {
+                        DatabaseBackend::Postgres => {
+                            sql.push_str(&format!(" OFFSET {off_c}"));
+                        }
+                        DatabaseBackend::Sqlite => {
+                            sql.push_str(&format!(" LIMIT -1 OFFSET {off_c}"));
+                        }
+                        DatabaseBackend::MySql => {
+                            sql.push_str(&format!(" LIMIT 18446744073709551615 OFFSET {off_c}"));
+                        }
+                    }
+                }
+                (None, None) => {}
             }
             if let Some(lock) = self.lock_mode {
                 match (backend, lock) {

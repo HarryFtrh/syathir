@@ -276,8 +276,14 @@ impl Schedule {
                             }
                             let task_clone = task.clone();
                             in_flight.spawn(async move {
+                                struct DispatchedGuard(Arc<std::sync::atomic::AtomicBool>);
+                                impl Drop for DispatchedGuard {
+                                    fn drop(&mut self) {
+                                        self.0.store(false, Ordering::Release);
+                                    }
+                                }
+                                let _guard = DispatchedGuard(task_clone.dispatched.clone());
                                 let res = task_clone.fire().await;
-                                task_clone.dispatched.store(false, Ordering::Release);
                                 if let Err(err) = res {
                                     tracing::error!(task = %task_clone.name, error = %err, "Scheduled task execution failed");
                                 }

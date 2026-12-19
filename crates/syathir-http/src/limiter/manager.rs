@@ -339,8 +339,13 @@ pub fn make_ip_extractor(trusted_proxies: Vec<String>) -> KeyExtractor {
         let peer_ip = req
             .extensions()
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-            .map(|ci| ci.0.ip())
-            .or(trust_headers.then_some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)));
+            .map(|ci| ci.0.ip());
+
+        if !trust_headers {
+            return peer_ip
+                .map(|ip| ip.to_string())
+                .unwrap_or_else(|| DEFAULT_FALLBACK_CLIENT_KEY.to_string());
+        }
 
         let forwarded = req
             .headers()

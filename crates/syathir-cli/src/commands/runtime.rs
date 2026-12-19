@@ -843,8 +843,11 @@ pub(crate) fn to_snake(s: &str) -> String {
             out.push('_');
             continue;
         }
+        if !ch.is_ascii_alphanumeric() && ch != '_' {
+            continue;
+        }
         if ch.is_uppercase() {
-            if i > 0 {
+            if i > 0 && !out.ends_with('_') {
                 out.push('_');
             }
             out.extend(ch.to_lowercase());

@@ -196,9 +196,26 @@ prefix = "my_app"
         )
         .unwrap();
 
+        let prev_env = std::env::var("APP_ENV").ok();
+        let prev_port = std::env::var("APP_PORT").ok();
+        let prev_cache = std::env::var("CACHE_DRIVER").ok();
+
         let merged = load_layered_config_files(&dir);
         assert_eq!(merged.get("APP_PORT").map(String::as_str), Some("8080"));
         assert_eq!(merged.get("CACHE_DRIVER").map(String::as_str), Some("redis"));
+
+        match prev_env {
+            Some(v) => std::env::set_var("APP_ENV", v),
+            None => std::env::remove_var("APP_ENV"),
+        }
+        match prev_port {
+            Some(v) => std::env::set_var("APP_PORT", v),
+            None => std::env::remove_var("APP_PORT"),
+        }
+        match prev_cache {
+            Some(v) => std::env::set_var("CACHE_DRIVER", v),
+            None => std::env::remove_var("CACHE_DRIVER"),
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

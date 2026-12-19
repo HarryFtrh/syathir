@@ -266,7 +266,15 @@ pub(super) fn build_create_table_ddl(
             let on_del = fk
                 .on_delete
                 .as_deref()
-                .map(|a| format!(" ON DELETE {}", a.replace('_', " ").to_ascii_uppercase()))
+                .and_then(|a| {
+                    let norm = a.trim().replace('_', " ").to_ascii_uppercase();
+                    match norm.as_str() {
+                        "CASCADE" | "RESTRICT" | "SET NULL" | "SET DEFAULT" | "NO ACTION" => {
+                            Some(format!(" ON DELETE {norm}"))
+                        }
+                        _ => None,
+                    }
+                })
                 .unwrap_or_default();
             elements.push(format!(
                 "    FOREIGN KEY ({}) REFERENCES {}({}){on_del}",

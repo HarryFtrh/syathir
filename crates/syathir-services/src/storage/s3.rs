@@ -1,7 +1,7 @@
 #[cfg(feature = "s3")]
 use super::*;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct S3Config {
     pub bucket: String,
     pub region: String,
@@ -9,6 +9,19 @@ pub struct S3Config {
     pub access_key: String,
     pub secret_key: String,
     pub path_style: bool,
+}
+
+impl std::fmt::Debug for S3Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Config")
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("endpoint", &self.endpoint)
+            .field("access_key", &"[REDACTED]")
+            .field("secret_key", &"[REDACTED]")
+            .field("path_style", &self.path_style)
+            .finish()
+    }
 }
 
 impl S3Config {

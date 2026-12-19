@@ -197,7 +197,7 @@ impl SearchEngine for DatabaseEngine {
                     DatabaseBackend::MySql => "ESCAPE '\\\\'",
                     _ => "ESCAPE '\\'",
                 };
-                for token in term_clean.split_whitespace() {
+                for token in term_clean.split_whitespace().take(12) {
                     conditions.push(format!(
                         "LOWER(search_text) LIKE {} {escape_clause}",
                         Self::placeholder(backend, param_idx)
@@ -236,8 +236,8 @@ impl SearchEngine for DatabaseEngine {
                 .and_then(|row| row.try_get_by_index(0).ok())
                 .unwrap_or(0);
 
-            let offset = query.offset();
-            let limit = query.per_page;
+            let offset = query.offset().min(i64::MAX as u64);
+            let limit = query.per_page.min(i64::MAX as u64);
 
             let query_sql = format!(
                 "SELECT document_id, scopes_json, fields_json FROM {table} WHERE {where_clause} ORDER BY document_id ASC LIMIT {} OFFSET {}",
@@ -285,7 +285,11 @@ impl SearchEngine for DatabaseEngine {
             ));
         }
 
-        let candidate_limit = ((query.page + 5) * query.per_page).clamp(1000, self.max_candidates);
+        let candidate_limit = query
+            .page
+            .saturating_add(5)
+            .saturating_mul(query.per_page)
+            .clamp(1000, self.max_candidates);
         let query_sql = format!(
             "SELECT document_id, scopes_json, fields_json FROM {table} WHERE {where_clause} ORDER BY document_id ASC LIMIT {candidate_limit}"
         );
