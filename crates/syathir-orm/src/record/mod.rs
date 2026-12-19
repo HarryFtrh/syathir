@@ -833,14 +833,20 @@ fn enforce_write_scopes_with_resolved(
     pairs: &mut Vec<(&str, Value)>,
 ) -> Result<()> {
     for &(col_name, ref expected_val) in resolved {
-        if let Some(slot) = pairs.iter_mut().find(|(c, _)| *c == col_name) {
-            if is_empty_scope_placeholder(&slot.1) {
-                slot.1 = expected_val.clone();
-            } else if &slot.1 != expected_val {
-                tracing::warn!(table = %table, col = %col_name, "Cross-scope write rejected");
-                return Err(SyathirError::Forbidden);
+        let mut matched_any = false;
+        for (c, v) in pairs.iter_mut() {
+            let unqualified = c.rsplit('.').next().unwrap_or(c);
+            if unqualified.eq_ignore_ascii_case(col_name) {
+                matched_any = true;
+                if is_empty_scope_placeholder(v) {
+                    *v = expected_val.clone();
+                } else if v != expected_val {
+                    tracing::warn!(table = %table, col = %col_name, "Cross-scope write rejected");
+                    return Err(SyathirError::Forbidden);
+                }
             }
-        } else {
+        }
+        if !matched_any {
             pairs.push((col_name, expected_val.clone()));
         }
     }

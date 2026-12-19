@@ -129,7 +129,10 @@ pub fn collect_all_docs(project_root: &Path) -> Vec<DocItem> {
 }
 
 pub fn render_docs_shell(docs: &[DocItem], active_slug: &str) -> String {
-    let active_doc = docs.iter().find(|d| d.slug == active_slug).unwrap_or(&docs[0]);
+    let Some(first_doc) = docs.first() else {
+        return "<!DOCTYPE html><html><body><h1>Syathir Documentation</h1><p>No documentation files found.</p></body></html>".to_string();
+    };
+    let active_doc = docs.iter().find(|d| d.slug == active_slug).unwrap_or(first_doc);
 
     let mut categorized: BTreeMap<&str, Vec<&DocItem>> = BTreeMap::new();
     for doc in docs {

@@ -17,7 +17,7 @@ use crate::search::engine::SearchEngine;
 use crate::search::query::{RawSearchResult, SearchQuery};
 
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub enum ElasticsearchAuth {
     #[default]
     None,
@@ -27,6 +27,22 @@ pub enum ElasticsearchAuth {
         user: String,
         password: String,
     },
+}
+
+#[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
+impl std::fmt::Debug for ElasticsearchAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => write!(f, "ElasticsearchAuth::None"),
+            Self::ApiKey(_) => write!(f, "ElasticsearchAuth::ApiKey([REDACTED])"),
+            Self::Bearer(_) => write!(f, "ElasticsearchAuth::Bearer([REDACTED])"),
+            Self::Basic { user, .. } => f
+                .debug_struct("ElasticsearchAuth::Basic")
+                .field("user", user)
+                .field("password", &"[REDACTED]")
+                .finish(),
+        }
+    }
 }
 
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]

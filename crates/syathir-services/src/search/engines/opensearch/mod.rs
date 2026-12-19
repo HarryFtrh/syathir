@@ -18,7 +18,7 @@ type HmacSha256 = Hmac<Sha256>;
 pub const DEFAULT_OPENSEARCH_TIMEOUT_SECS: u64 = 15;
 pub const DEFAULT_OPENSEARCH_MAX_RETRIES: usize = 3;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub enum OpenSearchAuth {
     #[default]
     None,
@@ -37,6 +37,31 @@ pub enum OpenSearchAuth {
         region: String,
         service: String,
     },
+}
+
+impl std::fmt::Debug for OpenSearchAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => write!(f, "OpenSearchAuth::None"),
+            Self::ApiKey(_) => write!(f, "OpenSearchAuth::ApiKey([REDACTED])"),
+            Self::Bearer(_) => write!(f, "OpenSearchAuth::Bearer([REDACTED])"),
+            Self::Basic { user, .. } => f
+                .debug_struct("OpenSearchAuth::Basic")
+                .field("user", user)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::AwsSigV4 {
+                region, service, ..
+            } => f
+                .debug_struct("OpenSearchAuth::AwsSigV4")
+                .field("access_key", &"[REDACTED]")
+                .field("secret_key", &"[REDACTED]")
+                .field("session_token", &"[REDACTED]")
+                .field("region", region)
+                .field("service", service)
+                .finish(),
+        }
+    }
 }
 
 impl From<OpenSearchAuth> for ElasticsearchAuth {
