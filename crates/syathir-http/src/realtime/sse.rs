@@ -259,12 +259,11 @@ impl SseReplayBuffer {
     }
 
     pub async fn push(&self, channel: &str, mut event: SseEvent) -> SseEvent {
-        let id_num = self.seq.fetch_add(1, Ordering::Relaxed);
-        let id_str = id_num.to_string();
-        if event.id.is_none() {
-            event.id = Some(id_str);
-        }
         let mut map = self.channels.write().await;
+        let id_num = self.seq.fetch_add(1, Ordering::Relaxed);
+        if event.id.is_none() {
+            event.id = Some(id_num.to_string());
+        }
         if map.len() >= self.max_channels && !map.contains_key(channel) {
             if let Some(evict_key) = map.keys().next().cloned() {
                 map.remove(&evict_key);

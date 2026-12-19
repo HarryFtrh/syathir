@@ -1,8 +1,16 @@
 use super::*;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct TotpVerifyRequest {
     pub code: String,
+}
+
+impl std::fmt::Debug for TotpVerifyRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TotpVerifyRequest")
+            .field("code", &"[REDACTED]")
+            .finish()
+    }
 }
 
 pub async fn totp_setup(
@@ -220,20 +228,20 @@ pub async fn totp_disable(
                 .into_response();
         }
     };
-    if let Some(mut state) = loaded {
+    if let Some(state) = loaded {
         if state.enabled {
             let payload = body.map(|Json(b)| b).unwrap_or_default();
             let mut verified = false;
             if let Some(code) = payload.code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let totp_ok = crate::totp::Totp::new(&state.secret_base32)
-                    .ok()
-                    .map(|t| t.verify(code))
+                let totp_ok = store
+                    .verify_and_record_totp(user.id, code)
+                    .await
                     .unwrap_or(false);
                 verified = totp_ok
-                    || crate::totp::RecoveryCodeSet::verify_and_consume(
-                        &mut state.recovery_codes,
-                        code,
-                    );
+                    || store
+                        .consume_recovery_code(user.id, code)
+                        .await
+                        .unwrap_or(false);
             }
             if !verified {
                 if let Some(pw) = payload.password.as_deref().filter(|s| !s.is_empty()) {

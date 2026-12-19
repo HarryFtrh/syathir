@@ -264,12 +264,43 @@ fn is_production() -> bool {
     syathir_core::is_production()
 }
 
+fn strip_sql_comments_for_guard(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i < len {
+        if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            out.push(' ');
+            continue;
+        }
+        if bytes[i] == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        let ch = sql[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn is_read_only(sql: &str) -> bool {
     let body = sql.trim().trim_end_matches(';');
     if body.contains(';') {
         return false;
     }
-    let norm_upper = body
+    let stripped = strip_sql_comments_for_guard(body);
+    let norm_upper = stripped
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -277,7 +308,7 @@ fn is_read_only(sql: &str) -> bool {
     if norm_upper.contains(" INTO ") {
         return false;
     }
-    classify_statement(body) == QueryIntent::Read
+    classify_statement(&stripped) == QueryIntent::Read
 }
 
 fn returns_rows(sql: &str) -> bool {
