@@ -276,7 +276,11 @@ struct SpanFieldVisitor<'a> {
 
 impl Visit for SpanFieldVisitor<'_> {
     fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "trace_id" && value.len() == 32 && value.chars().all(|c| c.is_ascii_hexdigit()) {
+        if field.name() == "trace_id"
+            && value.len() == 32
+            && value.chars().all(|c| c.is_ascii_hexdigit())
+            && !value.bytes().all(|b| b == b'0')
+        {
             self.trace_id_override = Some(value.to_ascii_lowercase());
         }
         if field.name() == "error" || (field.name() == "otel.status_code" && value.eq_ignore_ascii_case("ERROR")) {

@@ -360,11 +360,21 @@ fn base32_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct UserTotpState {
     pub secret_base32: String,
     pub enabled: bool,
     pub recovery_codes: Vec<String>,
+}
+
+impl std::fmt::Debug for UserTotpState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserTotpState")
+            .field("secret_base32", &"[REDACTED]")
+            .field("enabled", &self.enabled)
+            .field("recovery_codes_count", &self.recovery_codes.len())
+            .finish()
+    }
 }
 
 #[async_trait::async_trait]

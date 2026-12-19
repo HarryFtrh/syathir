@@ -229,6 +229,34 @@ pub async fn pg_advisory_unlock(db: &Db, key: i64) -> Result<bool> {
     Ok(released)
 }
 
+/// Acquires a PostgreSQL session-level advisory lock on a single dedicated pooled
+/// connection, executes `fut`, and unconditionally unlocks on that exact same
+/// connection before returning it to the pool (preventing cross-connection lock leaks).
+#[cfg(feature = "postgres")]
+pub async fn with_pg_advisory_lock<T, Fut>(db: &Db, key: i64, fut: Fut) -> Result<T>
+where
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let pool = db.conn.as_pg_pool().ok_or_else(|| {
+        SyathirError::Config("with_pg_advisory_lock requires a PostgreSQL connection".into())
+    })?;
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| SyathirError::Database(e.to_string()))?;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(key)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| SyathirError::Database(e.to_string()))?;
+    let res = fut.await;
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(key)
+        .execute(&mut *conn)
+        .await;
+    res
+}
+
 #[cfg(feature = "postgres")]
 pub async fn pg_advisory_xact_lock(tx: &crate::Tx, key: i64) -> Result<()> {
     crate::SqlExt::exec(tx, "SELECT pg_advisory_xact_lock($1)", crate::params![key]).await?;

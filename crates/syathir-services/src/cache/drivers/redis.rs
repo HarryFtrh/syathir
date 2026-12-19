@@ -6,18 +6,36 @@ use syathir_core::{Result, SyathirError};
 
 use crate::cache::driver::CacheDriver;
 
-const UNLINK_PATTERN_SCRIPT: &str = r#"
-    local cursor = "0"
-    repeat
-        local res = redis.call("SCAN", cursor, "MATCH", ARGV[1], "COUNT", 100)
-        cursor = res[1]
-        local keys = res[2]
-        if #keys > 0 then
-            redis.call("UNLINK", unpack(keys))
-        end
-    until cursor == "0"
-    return true
-"#;
+async fn scan_and_unlink_pattern(
+    conn: &mut redis::aio::MultiplexedConnection,
+    pattern: &str,
+) -> std::result::Result<(), redis::RedisError> {
+    // Non-blocking client-side cursor SCAN + batched UNLINK so large keyspaces
+    // never stall the single-threaded Redis event loop inside a Lua script.
+    let mut cursor: u64 = 0;
+    loop {
+        let (next_cursor, keys): (u64, Vec<String>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg(pattern)
+            .arg("COUNT")
+            .arg(200)
+            .query_async(conn)
+            .await?;
+        if !keys.is_empty() {
+            let mut cmd = redis::cmd("UNLINK");
+            for k in &keys {
+                cmd.arg(k);
+            }
+            let _: i64 = cmd.query_async(conn).await?;
+        }
+        cursor = next_cursor;
+        if cursor == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub struct RedisDriver {
@@ -214,10 +232,7 @@ impl CacheDriver for RedisDriver {
 
         self.exec_with_retry("Redis scoped cache flush failed", |mut conn| {
             let match_pattern = match_pattern.clone();
-            async move {
-                let script = redis::Script::new(UNLINK_PATTERN_SCRIPT);
-                script.arg(&match_pattern).invoke_async::<()>(&mut conn).await
-            }
+            async move { scan_and_unlink_pattern(&mut conn, &match_pattern).await }
         })
         .await
     }
@@ -235,10 +250,7 @@ impl CacheDriver for RedisDriver {
 
         self.exec_with_retry("Redis flush_prefix failed", |mut conn| {
             let match_pattern = match_pattern.clone();
-            async move {
-                let script = redis::Script::new(UNLINK_PATTERN_SCRIPT);
-                script.arg(&match_pattern).invoke_async::<()>(&mut conn).await
-            }
+            async move { scan_and_unlink_pattern(&mut conn, &match_pattern).await }
         })
         .await
     }

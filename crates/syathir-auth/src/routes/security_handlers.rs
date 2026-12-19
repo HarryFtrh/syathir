@@ -615,6 +615,11 @@ fn validate_passkey_origin(client_json: &serde_json::Value, expected_rp_id: &str
         .filter(|s| !s.trim().is_empty())
         .or_else(|| std::env::var("APP_URL").ok().filter(|s| !s.trim().is_empty()));
     let origin = client_json.get("origin").and_then(|v| v.as_str()).map(str::trim);
+    if let Some(o) = origin {
+        if o.contains('@') || o.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+            return Err("clientDataJSON origin contains illegal characters");
+        }
+    }
     match (explicit_origin, origin) {
         (Some(expected), Some(actual)) => {
             if actual.trim_end_matches('/').eq_ignore_ascii_case(expected.trim_end_matches('/')) {
@@ -965,6 +970,13 @@ pub async fn passkey_login_finish(
         )
             .into_response();
     }
+    if syathir_core::env_bool("PASSKEY_REQUIRE_UV", false) && (auth_data[32] & 0x04) == 0 {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Authenticator did not perform User Verification (UV)" })),
+        )
+            .into_response();
+    }
     let Ok(client_json) = serde_json::from_slice::<serde_json::Value>(&client_data) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid clientDataJSON payload" }))).into_response();
     };
@@ -997,6 +1009,17 @@ pub async fn passkey_login_finish(
         )
             .into_response();
     };
+    let passkey_throttle_key = format!("passkey:login:{cred_id}");
+    if let Some(Extension(ref auth)) = auth_ext {
+        if let Err(retry_after) = auth.throttler().check(&passkey_throttle_key).await {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after.to_string())],
+                Json(json!({ "error": "Too many passkey login attempts", "retry_after": retry_after })),
+            )
+                .into_response();
+        }
+    }
     let expected_rp_id = match store.consume_challenge(challenge).await {
         Ok(Some(binding)) => match binding.strip_prefix("login:") {
             Some(rp) if !rp.is_empty() => rp.to_string(),
@@ -1052,7 +1075,13 @@ pub async fn passkey_login_finish(
         &client_data,
         &sig,
     ) {
+        if let Some(Extension(ref auth)) = auth_ext {
+            auth.throttler().record_failure(&passkey_throttle_key).await;
+        }
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
+    }
+    if let Some(Extension(ref auth)) = auth_ext {
+        auth.throttler().clear(&passkey_throttle_key).await;
     }
     if let Err(e) = store.update_counter(cred_id, record.credential.counter).await {
         return (
