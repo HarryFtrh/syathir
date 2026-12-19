@@ -568,6 +568,11 @@ impl Db {
             Box<dyn std::future::Future<Output = Result<T>> + Send + 'c>,
         >,
     {
+        if scopes.is_empty() {
+            return Err(SyathirError::Validation(
+                "with_scope_transaction requires at least one non-empty scope".into(),
+            ));
+        }
         let validated = validate_scope_pairs(scopes)?;
 
         let txn = self

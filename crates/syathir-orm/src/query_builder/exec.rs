@@ -1170,6 +1170,7 @@ impl<'a> QueryBuilder<'a> {
         fields: &[(&str, Value)],
     ) -> Result<u64> {
         self.enforce_locked_update_fields(fields)?;
+        self.enforce_not_locked_scope_col(version_col)?;
         if fields.is_empty() {
             return Err(SyathirError::Validation(
                 "update_versioned requires at least 1 field".into(),

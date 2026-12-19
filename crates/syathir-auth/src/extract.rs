@@ -412,6 +412,9 @@ pub fn require_permission(
             let Some(CurrentUser(Some(user))) = req.extensions().get::<CurrentUser>().cloned() else {
                 return unauthorized_response();
             };
+            if !user.is_active {
+                return forbidden_response();
+            }
 
             if check_permission_with_extensions(req.extensions(), &user, permission).await {
                 next.run(req).await

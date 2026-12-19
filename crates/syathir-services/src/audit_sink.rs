@@ -59,11 +59,11 @@ impl AuditFileSink {
                 }
             }
             let open_append = |p: PathBuf| async move {
-                tokio::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&p)
-                    .await
+                let mut opts = tokio::fs::OpenOptions::new();
+                opts.create(true).append(true);
+                #[cfg(unix)]
+                opts.mode(0o600);
+                opts.open(&p).await
             };
             let mut file = match open_append(path.clone()).await {
                 Ok(f) => f,

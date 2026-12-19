@@ -739,15 +739,29 @@ impl CircuitBreaker {
         F: std::future::Future<Output = std::result::Result<T, E>>,
         E: std::fmt::Display,
     {
+        struct CallGuard<'a> {
+            cb: &'a CircuitBreaker,
+            armed: bool,
+        }
+        impl Drop for CallGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.cb.record_failure();
+                }
+            }
+        }
         if !self.allow() {
             return Err("Circuit breaker is open".to_string());
         }
+        let mut guard = CallGuard { cb: self, armed: true };
         match fut.await {
             Ok(val) => {
+                guard.armed = false;
                 self.record_success();
                 Ok(val)
             }
             Err(err) => {
+                guard.armed = false;
                 self.record_failure();
                 Err(err.to_string())
             }
