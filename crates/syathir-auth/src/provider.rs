@@ -654,12 +654,16 @@ impl UserProvider for DatabaseUserProvider {
         let backend = self.db.get_database_backend();
         let table = syathir_orm::validate_sql_ident(&self.table_name)?;
         let email_col = syathir_orm::validate_sql_ident(&self.email_column)?;
+        let soft_del_clause = match self.soft_delete_column.as_deref() {
+            Some(col) => format!(" AND {} IS NULL", syathir_orm::validate_sql_ident(col)?),
+            None => String::new(),
+        };
         let sql = match backend {
             syathir_orm::DatabaseBackend::Postgres => format!(
-                "UPDATE {table} SET email_verified_at = CURRENT_TIMESTAMP WHERE LOWER({email_col}) = LOWER($1)"
+                "UPDATE {table} SET email_verified_at = CURRENT_TIMESTAMP WHERE LOWER({email_col}) = LOWER($1){soft_del_clause}"
             ),
             _ => format!(
-                "UPDATE {table} SET email_verified_at = CURRENT_TIMESTAMP WHERE LOWER({email_col}) = LOWER(?)"
+                "UPDATE {table} SET email_verified_at = CURRENT_TIMESTAMP WHERE LOWER({email_col}) = LOWER(?){soft_del_clause}"
             ),
         };
         match self

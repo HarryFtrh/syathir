@@ -656,7 +656,7 @@ impl<'a> QueryBuilder<'a> {
         for (scope_col, _) in self.locked_eq_scopes() {
             if update_cols
                 .iter()
-                .any(|c| c.rsplit('.').next().unwrap_or(c) == scope_col)
+                .any(|c| c.rsplit('.').next().unwrap_or(c).eq_ignore_ascii_case(scope_col))
             {
                 return Err(SyathirError::Forbidden);
             }

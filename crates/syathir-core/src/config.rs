@@ -557,12 +557,23 @@ impl Default for MailConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CacheConfig {
     pub driver: String,
     pub redis_url: Option<String>,
     pub prefix: String,
     pub default_ttl_secs: u64,
+}
+
+impl std::fmt::Debug for CacheConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CacheConfig")
+            .field("driver", &self.driver)
+            .field("redis_url", &self.redis_url.as_ref().map(|_| "[REDACTED]"))
+            .field("prefix", &self.prefix)
+            .field("default_ttl_secs", &self.default_ttl_secs)
+            .finish()
+    }
 }
 
 impl Default for CacheConfig {
@@ -711,7 +722,7 @@ impl CorsConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SearchConfig {
     pub driver: String,
     pub meilisearch_host: String,
@@ -725,6 +736,40 @@ pub struct SearchConfig {
     pub opensearch_user: Option<String>,
     pub opensearch_password: Option<String>,
     pub opensearch_tls_insecure: bool,
+}
+
+impl std::fmt::Debug for SearchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchConfig")
+            .field("driver", &self.driver)
+            .field("meilisearch_host", &self.meilisearch_host)
+            .field(
+                "meilisearch_api_key",
+                &self.meilisearch_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("elasticsearch_url", &self.elasticsearch_url)
+            .field(
+                "elasticsearch_api_key",
+                &self.elasticsearch_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("elasticsearch_user", &self.elasticsearch_user)
+            .field(
+                "elasticsearch_password",
+                &self.elasticsearch_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("opensearch_url", &self.opensearch_url)
+            .field(
+                "opensearch_api_key",
+                &self.opensearch_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("opensearch_user", &self.opensearch_user)
+            .field(
+                "opensearch_password",
+                &self.opensearch_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("opensearch_tls_insecure", &self.opensearch_tls_insecure)
+            .finish()
+    }
 }
 
 impl Default for SearchConfig {

@@ -171,5 +171,5 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
-syathir = { path = ".", features = ["testing"] }
+syathir = { path = ".", features = ["full", "testing"] }
 tower = { workspace = true }

@@ -416,11 +416,12 @@ impl DatabaseOutbox {
                     let backoff_ms = base.saturating_mul(exp).min(cap);
                     let next_avail = syathir_core::current_timestamp_ms().saturating_add(backoff_ms);
                     let fail_sql = format!(
-                        "UPDATE {table} SET attempts = {}, available_at_ms = {}, last_error = {} WHERE id = {}",
+                        "UPDATE {table} SET attempts = {}, available_at_ms = {}, last_error = {} WHERE id = {} AND available_at_ms = {}",
                         Self::ph(b, 1),
                         Self::ph(b, 2),
                         Self::ph(b, 3),
                         Self::ph(b, 4),
+                        Self::ph(b, 5),
                     );
                     self.db
                         .exec(
@@ -429,7 +430,8 @@ impl DatabaseOutbox {
                                 next_attempts,
                                 next_avail,
                                 err.to_string(),
-                                msg.id
+                                msg.id,
+                                lease_until_ms
                             ],
                         )
                         .await

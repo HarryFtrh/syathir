@@ -7,7 +7,7 @@ use super::headers::{X_INERTIA, X_INERTIA_LOCATION};
 fn sanitize_redirect_target(raw: &str) -> &str {
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || trimmed.contains(['\r', '\n', '\0'])
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
         || trimmed.starts_with("//")
         || trimmed.starts_with("/\\")
     {

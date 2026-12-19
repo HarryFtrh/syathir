@@ -267,7 +267,7 @@ impl SchemaStatement {
         let backend = match conn {
             QueryConn::Db(c) => c.get_database_backend(),
             QueryConn::Tx(t) => t.get_database_backend(),
-            QueryConn::Replicated(r) => r.write().conn.get_database_backend(),
+            QueryConn::Replicated(r) => r.primary().conn.get_database_backend(),
         };
         let statements = self.to_sql(backend)?;
         for sql in statements {
@@ -394,7 +394,7 @@ impl Schema {
         let backend = match conn {
             QueryConn::Db(c) => c.get_database_backend(),
             QueryConn::Tx(t) => t.get_database_backend(),
-            QueryConn::Replicated(r) => r.write().conn.get_database_backend(),
+            QueryConn::Replicated(r) => r.primary().conn.get_database_backend(),
         };
         let (sql, vals) = match backend {
             DatabaseBackend::Sqlite => (

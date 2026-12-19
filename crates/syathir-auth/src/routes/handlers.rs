@@ -829,7 +829,7 @@ pub async fn refresh_token(
                 auth.session_registry(),
                 subject_before_rotate.as_deref().and_then(|s| s.parse::<i64>().ok()),
             ) {
-                let sid = crate::token::hash_token(&pair.access_token);
+                let sid = crate::enterprise::SessionRegistry::derive_session_id(&pair.access_token);
                 let _ = reg
                     .register_async(
                         sid,

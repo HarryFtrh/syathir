@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publish all 24 Syathir workspace crates to crates.io in verified topological order
+# Publish all 8 Syathir v3 workspace crates to crates.io in verified topological order
 # (respecting both [dependencies] and [dev-dependencies] without cycles).
 #
 # Usage:

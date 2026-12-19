@@ -314,7 +314,7 @@ pub(super) fn validate_expr_or_alias(expr: &str) -> Result<String> {
     }
 
     // Support ANSI `CAST(col AS type)` and `CAST(col AS type) AS alias` (used by `#[cast(...)]` on SQLite/MySQL)
-    if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("CAST(") {
+    if trimmed.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("CAST(")) {
         if let Some(close_idx) = trimmed.find(')') {
             let inner = trimmed[5..close_idx].trim();
             let rest = trimmed[close_idx + 1..].trim();

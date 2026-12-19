@@ -80,12 +80,15 @@ pub fn validate_handshake_with_origins(
     } else if allowed_origins.is_empty() {
         // Default CSWSH guard: if a browser sends an `Origin` header, enforce same-host match
         // against the `Host` header when no explicit allowlist was configured.
-        if let Some(origin) = headers
-            .get("origin")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(raw_origin) = headers.get("origin") {
+            let Ok(origin_str) = raw_origin.to_str() else {
+                tracing::warn!("Rejected WebSocket handshake: non-UTF8 Origin header");
+                return Err(StatusCode::FORBIDDEN);
+            };
+            let origin = origin_str.trim();
+            if origin.is_empty() {
+                return Err(StatusCode::FORBIDDEN);
+            }
             let origin_host = origin
                 .strip_prefix("https://")
                 .or_else(|| origin.strip_prefix("http://"))

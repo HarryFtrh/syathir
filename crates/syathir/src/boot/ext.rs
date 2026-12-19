@@ -163,7 +163,7 @@ impl AppDatabaseExt for App {
     }
 
     fn with_replicated_database(self, db: ReplicatedDb) -> Self {
-        let primary = db.write().clone();
+        let primary = db.primary().clone();
         let primary_for_close = primary.clone();
         let db_for_probe = db.clone();
         let config_is_prod = self.app_config().server.env.is_production();

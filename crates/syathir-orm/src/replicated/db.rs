@@ -109,6 +109,11 @@ impl ReplicatedDb {
         }
     }
 
+    /// Non-mutating reference to the primary pool (does NOT set `sticky_primary`).
+    pub fn primary(&self) -> &Db {
+        &self.primary
+    }
+
     pub fn write(&self) -> &Db {
         self.mark_written();
         &self.primary

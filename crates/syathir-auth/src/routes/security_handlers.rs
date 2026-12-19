@@ -851,6 +851,44 @@ pub async fn passkey_register_finish(
         )
             .into_response();
     }
+    if syathir_core::env_bool("PASSKEY_REQUIRE_UV", false) && (auth_data[32] & 0x04) == 0 {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Authenticator did not perform User Verification (UV)" })),
+        )
+            .into_response();
+    }
+    // When full attested credential data is present (bytes 37..: 16B AAGUID + 2B credIdLen + credId),
+    // bind the submitted `credential_id` to the authenticated `authenticatorData` bytes.
+    if (auth_data[32] & 0x40) != 0 && auth_data.len() > 37 {
+        if auth_data.len() < 55 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Malformed attested credential data in authenticatorData" })),
+            )
+                .into_response();
+        }
+        let attested_cred_len = u16::from_be_bytes([auth_data[53], auth_data[54]]) as usize;
+        if attested_cred_len == 0 || auth_data.len() < 55 + attested_cred_len {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Truncated credential ID in authenticatorData" })),
+            )
+                .into_response();
+        }
+        let attested_cred_bytes = &auth_data[55..55 + attested_cred_len];
+        let cred_matches = attested_cred_bytes == cred_id.as_bytes()
+            || URL_SAFE_NO_PAD
+                .decode(cred_id)
+                .is_ok_and(|decoded| decoded.as_slice() == attested_cred_bytes);
+        if !cred_matches {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "credential_id does not match authenticatorData attested credential" })),
+            )
+                .into_response();
+        }
+    }
     let att_fmt = body.attestation_fmt.as_deref().unwrap_or("none");
     if let Err(msg) = crate::passkey::verify_attestation_statement(
         att_fmt,
@@ -1051,6 +1089,44 @@ pub async fn passkey_login_finish(
             Json(json!({ "error": "authenticatorData rpIdHash mismatch" })),
         )
             .into_response();
+    }
+    if syathir_core::env_bool("PASSKEY_REQUIRE_UV", false) && (auth_data[32] & 0x04) == 0 {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Authenticator did not perform User Verification (UV)" })),
+        )
+            .into_response();
+    }
+    // When full attested credential data is present (bytes 37..: 16B AAGUID + 2B credIdLen + credId),
+    // bind the submitted `credential_id` to the authenticated `authenticatorData` bytes.
+    if (auth_data[32] & 0x40) != 0 && auth_data.len() > 37 {
+        if auth_data.len() < 55 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Malformed attested credential data in authenticatorData" })),
+            )
+                .into_response();
+        }
+        let attested_cred_len = u16::from_be_bytes([auth_data[53], auth_data[54]]) as usize;
+        if attested_cred_len == 0 || auth_data.len() < 55 + attested_cred_len {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Truncated credential ID in authenticatorData" })),
+            )
+                .into_response();
+        }
+        let attested_cred_bytes = &auth_data[55..55 + attested_cred_len];
+        let cred_matches = attested_cred_bytes == cred_id.as_bytes()
+            || URL_SAFE_NO_PAD
+                .decode(cred_id)
+                .is_ok_and(|decoded| decoded.as_slice() == attested_cred_bytes);
+        if !cred_matches {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "credential_id does not match authenticatorData attested credential" })),
+            )
+                .into_response();
+        }
     }
     let Ok(Some(mut record)) = store.find_credential(cred_id).await else {
         return (

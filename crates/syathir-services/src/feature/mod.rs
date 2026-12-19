@@ -391,16 +391,16 @@ impl FeatureManager {
     pub async fn value_for<'a>(&self, feature: &str, scope: impl Into<Option<&'a str>>) -> Option<Value> {
         let sc = scope.into();
 
-        if let Some(stored) = self.driver.get(feature, sc).await {
-            return Some(stored);
-        }
-
         // Global kill-switch: explicit `deactivate(feature)` (`false` at global scope)
-        // takes precedence over dynamic resolvers so operators can kill a flag immediately.
+        // takes precedence over scoped overrides and dynamic resolvers so operators can kill a flag immediately.
         if sc.is_some() {
             if let Some(Value::Bool(false)) = self.driver.get(feature, None).await {
                 return Some(Value::Bool(false));
             }
+        }
+
+        if let Some(stored) = self.driver.get(feature, sc).await {
+            return Some(stored);
         }
 
         let resolver = {

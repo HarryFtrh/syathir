@@ -526,7 +526,7 @@ impl Auth {
 
     pub async fn user_from_token(&self, token: &str) -> Result<Option<User>> {
         if let Some(ref reg) = self.session_registry {
-            let sid = crate::token::hash_token(token);
+            let sid = crate::enterprise::SessionRegistry::derive_session_id(token);
             if reg.is_revoked_async(&sid).await? {
                 let _ = self.tokens.revoke(token).await;
                 return Ok(None);

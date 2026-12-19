@@ -37,7 +37,7 @@ impl<'a> QueryConn<'a> {
         match self {
             Self::Db(c) => c.get_database_backend(),
             Self::Tx(t) => t.get_database_backend(),
-            Self::Replicated(r) => r.write().conn.get_database_backend(),
+            Self::Replicated(r) => r.primary().conn.get_database_backend(),
         }
     }
 

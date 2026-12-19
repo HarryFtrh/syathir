@@ -220,7 +220,7 @@ MAIL_FROM_NAME="{slug}"
     fs::write(root.join(".env.example"), &env_example)?;
     fs::write(
         root.join(".gitignore"),
-        "/target\n.env\n.env.*\n!.env.example\nnode_modules/\npublic/build/\n*.sqlite\n*.sqlite-shm\n*.sqlite-wal\nstorage/logs/\nstorage/app/\n",
+        "/target\n.env\n.env.*\n!.env.example\n!.env.enc\nnode_modules/\npublic/build/\n*.sqlite\n*.sqlite-shm\n*.sqlite-wal\nstorage/logs/\nstorage/app/\n",
     )?;
 
     fs::create_dir_all(root.join("config"))?;

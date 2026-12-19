@@ -239,7 +239,7 @@ impl AppBootExt for App {
                         db_opts,
                     )
                     .await?;
-                    let primary = replicated.write().clone();
+                    let primary = replicated.primary().clone();
                     app = app.with_replicated_database(replicated);
                     Some(primary)
                 } else {
