@@ -288,8 +288,8 @@ impl App {
             .collect();
 
         let env_str = syathir_core::env_or("APP_ENV", "local").to_ascii_lowercase();
-        let is_prod = self.state.app_config.server.env.is_production()
-            || syathir_core::is_production()
+        let is_prod = self.state.app_config.server.env.is_production_like()
+            || syathir_core::is_production_like()
             || matches!(env_str.as_str(), "staging" | "stage");
         let allow_credentials = self.state.app_config.cors.allow_credentials;
 
@@ -391,7 +391,7 @@ impl App {
     }
 
     pub fn with_cors_permissive(mut self) -> Self {
-        if syathir_core::is_production() {
+        if syathir_core::is_production_like() {
             tracing::error!(
                 "SECURITY WARNING: with_cors_permissive() is enabled in production! Use with_cors_origins(...) instead."
             );
@@ -404,7 +404,7 @@ impl App {
         use tower_http::cors::CorsLayer;
 
         let has_wildcard = origins.iter().any(|o| o.trim() == "*");
-        if has_wildcard && syathir_core::is_production() {
+        if has_wildcard && syathir_core::is_production_like() {
             tracing::error!(
                 "SECURITY WARNING: with_cors_origins(&[\"*\"]) in production disables credentials; specify explicit origins instead."
             );

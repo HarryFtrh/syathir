@@ -686,7 +686,7 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
     fs::write(
         root.join("AGENTS.md"),
         format!(
-            r#"# {slug} — Syathir v3.0.0 Agent & Engineering Guide
+            r#"# {slug} — Syathir v3.0.1 Agent & Engineering Guide
 
 ## Architecture & Conventions
 - **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `routes.rs`, `api.rs`, `domain.rs`). Never import another module's private `domain` or `routes` — communicate only via `api.rs`, `Contract<T>`, or `EventBus`.
@@ -698,7 +698,7 @@ async fn http_health_and_csrf_cookie_middleware_smoke() {
   - SQL migrations live in `db/migrations/*.sql`; transactional SQL seeders live in `db/seeders/*.sql`.
   - Sync RBAC roles/permissions with typed `syathir::auth::RbacSeeder` (0 raw SQL) and provision admin accounts with `syathir auth create-admin` (Argon2id, zero plaintext credentials in repo).
 - **Security**:
-  - CSRF uses RFC 6648 header `csrf-token` and cookie `csrf_token`.
+  - CSRF uses RFC 6648 header `csrf-token` and cookie `_syathir_csrf`.
   - `DB_AUTO_ENSURE_TABLES` defaults to `false` in production; run `syathir db init-system && syathir db migrate`.
 - **CLI Commands** (space-separated): `syathir dev`, `syathir db setup|migrate|seed|init-system`, `syathir auth create-admin`, `syathir add <kind> <name> -m <module>`, `syathir schema generate|admin|diff|drift`, `syathir split module <name> [--grpc]`, `syathir doctor`.
 - **Testing**: Use `syathir::testing::TestClient` (with `.acting_as(User::new(id, email, name))`, `.with_csrf(...)`) and `syathir::testing::refresh_database("db/migrations")`.

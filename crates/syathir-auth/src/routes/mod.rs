@@ -81,7 +81,7 @@ pub async fn oauth_metadata(
             let server = syathir_core::ServerConfig::default();
             format!("http://{}:{}", server.host, server.port)
         }
-    } else if syathir_core::is_production() {
+    } else if syathir_core::is_production_like() {
         // Never trust raw Host header in production to prevent OIDC metadata cache poisoning.
         let server = syathir_core::ServerConfig::default();
         format!("https://{}:{}", server.host, server.port)

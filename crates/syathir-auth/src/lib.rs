@@ -201,7 +201,7 @@ impl Auth {
                     "APP_KEY (or AUTH_SECRET) is not configured. Ensure it is set to at least 32 bytes in the environment.".into(),
                 )
             })?;
-        validate_app_key(ring.raw_primary(), syathir_core::is_production())?;
+        validate_app_key(ring.raw_primary(), syathir_core::is_production_like())?;
         let secret = ring.primary_hex();
         let previous_secrets = auth_previous_secrets(&ring);
         let config = syathir_core::config::AuthConfig::default();

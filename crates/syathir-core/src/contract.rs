@@ -82,7 +82,7 @@ impl axum::response::IntoResponse for ContractRejection {
             "Contract extraction failed: service contract not bound in container: {}",
             self.message
         );
-        let client_message = if crate::is_production() {
+        let client_message = if crate::is_production_like() {
             "Required service contract is not bound".to_string()
         } else {
             self.message
