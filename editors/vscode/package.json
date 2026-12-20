@@ -1,0 +1,35 @@
+{
+  "name": "syathir-vscode",
+  "displayName": "Syathir Schema DSL Support",
+  "description": "Language support, syntax highlighting, and snippets for Syathir schema definition language (.syathir)",
+  "version": "0.1.0",
+  "publisher": "syathir",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "syathir",
+        "aliases": [
+          "Syathir",
+          "syathir"
+        ],
+        "extensions": [
+          ".syathir"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "syathir",
+        "scopeName": "source.syathir",
+        "path": "./syntaxes/syathir.tmLanguage.json"
+      }
+    ]
+  }
+}

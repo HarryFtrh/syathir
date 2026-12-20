@@ -1,0 +1,48 @@
+[package]
+name = "syathir-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+readme = "../../README.md"
+description = "Auth for Syathir — bearer tokens, extractors, Gate/Policy"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+oauth = ["dep:reqwest"]
+database = ["dep:syathir-orm"]
+redis = ["dep:redis"]
+
+[dependencies]
+argon2 = { version = "0.6.0", features = ["password-hash", "rand_core"] }
+async-trait = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+getrandom = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+reqwest = { workspace = true, optional = true }
+redis = { workspace = true, optional = true }
+ring = "0.17"
+syathir-orm = { workspace = true, default-features = false, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+syathir-core = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+urlencoding = "2"
+uuid = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true }
+syathir-orm = { workspace = true, features = ["sqlite", "postgres", "http"] }

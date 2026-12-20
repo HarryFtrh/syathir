@@ -1,0 +1,293 @@
+use super::*;
+
+#[derive(Clone)]
+pub struct SessionRegistry {
+    mem_fallback: Arc<MemorySessionRegistryStore>,
+    store: Arc<dyn SessionRegistryStore>,
+    external_store: bool,
+}
+
+impl Default for SessionRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SessionRegistry {
+    pub fn new() -> Self {
+        let mem = Arc::new(MemorySessionRegistryStore::new());
+        Self {
+            mem_fallback: mem.clone(),
+            store: mem,
+            external_store: false,
+        }
+    }
+
+    pub fn with_store(store: Arc<dyn SessionRegistryStore>) -> Self {
+        Self {
+            mem_fallback: Arc::new(MemorySessionRegistryStore::new()),
+            store,
+            external_store: true,
+        }
+    }
+
+    fn warn_if_external(&self, method: &str) {
+        if self.external_store {
+            tracing::warn!(
+                method,
+                "Sync SessionRegistry::{method}() only mutates the in-memory fallback and bypasses the configured database/redis store; use the *_async() method instead"
+            );
+        }
+    }
+
+    #[cfg(feature = "database")]
+    pub fn database(db: syathir_orm::Db) -> Self {
+        Self::with_store(Arc::new(DatabaseSessionRegistryStore::from_db(&db)))
+    }
+
+    #[cfg(feature = "database")]
+    pub async fn database_ready(db: &syathir_orm::Db) -> Result<Self> {
+        let store = DatabaseSessionRegistryStore::from_db(db);
+        store.ensure_table().await?;
+        Ok(Self::with_store(Arc::new(store)))
+    }
+
+    #[cfg(feature = "redis")]
+    pub fn redis(redis_url: &str) -> Result<Self> {
+        Ok(Self::with_store(Arc::new(RedisSessionRegistryStore::from_url(
+            redis_url,
+        )?)))
+    }
+
+    pub fn derive_session_id(raw_token: &str) -> String {
+        let digest = Sha256::digest(raw_token.as_bytes());
+        format!("sess_{}", hex::encode(&digest[..16]))
+    }
+
+    pub fn register(
+        &self,
+        session_id: impl Into<String>,
+        user_id: i64,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+        scopes: Vec<String>,
+    ) -> DeviceSession {
+        self.warn_if_external("register");
+        let now = chrono::Utc::now();
+        let rec = DeviceSession {
+            session_id: session_id.into(),
+            user_id,
+            ip_address,
+            user_agent,
+            scopes,
+            created_at: now,
+            last_used_at: now,
+            expires_at: None,
+        };
+        self.mem_fallback.register_sync(rec)
+    }
+
+    pub fn touch(&self, session_id: &str) -> bool {
+        self.warn_if_external("touch");
+        self.mem_fallback.touch_sync(session_id)
+    }
+
+    pub fn list_for_user(&self, user_id: i64) -> Vec<DeviceSession> {
+        self.warn_if_external("list_for_user");
+        self.mem_fallback.list_for_user_sync(user_id)
+    }
+
+    pub fn revoke(&self, session_id: &str) -> bool {
+        self.warn_if_external("revoke");
+        self.mem_fallback.revoke_sync(session_id)
+    }
+
+    pub fn revoke_others(&self, user_id: i64, keep_session_id: &str) -> usize {
+        self.warn_if_external("revoke_others");
+        self.mem_fallback.revoke_others_sync(user_id, keep_session_id)
+    }
+
+    pub async fn register_async(
+        &self,
+        session_id: impl Into<String>,
+        user_id: i64,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+        scopes: Vec<String>,
+        ttl: Option<std::time::Duration>,
+    ) -> Result<DeviceSession> {
+        let now = chrono::Utc::now();
+        let expires_at = ttl
+            .and_then(|d| chrono::Duration::from_std(d).ok())
+            .map(|d| now + d);
+        let rec = DeviceSession {
+            session_id: session_id.into(),
+            user_id,
+            ip_address,
+            user_agent,
+            scopes,
+            created_at: now,
+            last_used_at: now,
+            expires_at,
+        };
+        self.store.register_session(rec).await
+    }
+
+    pub async fn touch_async(&self, session_id: &str) -> Result<bool> {
+        self.store.touch_session(session_id).await
+    }
+
+    pub async fn list_for_user_async(&self, user_id: i64) -> Result<Vec<DeviceSession>> {
+        self.store.list_user_sessions(user_id).await
+    }
+
+    pub async fn revoke_async(&self, session_id: &str) -> Result<bool> {
+        self.store.revoke_session(session_id).await
+    }
+
+    pub async fn revoke_others_async(&self, user_id: i64, keep_session_id: &str) -> Result<usize> {
+        self.store.revoke_other_sessions(user_id, keep_session_id).await
+    }
+
+    pub async fn revoke_all_for_user_async(&self, user_id: i64) -> Result<usize> {
+        self.store.revoke_all_user_sessions(user_id).await
+    }
+
+    pub async fn is_revoked_async(&self, session_id: &str) -> Result<bool> {
+        self.store.is_session_revoked(session_id).await
+    }
+
+    pub async fn prune_expired_async(&self) -> Result<usize> {
+        self.store.prune_expired().await
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImpersonationContext {
+    pub actor_user_id: i64,
+    pub target_user_id: i64,
+    pub reason: String,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImpersonationAuditEvent {
+    pub action: String,
+    pub actor_user_id: i64,
+    pub target_user_id: i64,
+    pub reason: String,
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+}
+
+impl ImpersonationContext {
+    pub fn start(actor_user_id: i64, target_user_id: i64, reason: impl Into<String>) -> (Self, ImpersonationAuditEvent) {
+        let now = chrono::Utc::now();
+        let reason_str = reason.into();
+        let ctx = Self {
+            actor_user_id,
+            target_user_id,
+            reason: reason_str.clone(),
+            started_at: now,
+        };
+        let event = ImpersonationAuditEvent {
+            action: "impersonation.started".to_string(),
+            actor_user_id,
+            target_user_id,
+            reason: reason_str,
+            timestamp: now,
+        };
+        (ctx, event)
+    }
+
+    pub fn stop(&self) -> ImpersonationAuditEvent {
+        ImpersonationAuditEvent {
+            action: "impersonation.stopped".to_string(),
+            actor_user_id: self.actor_user_id,
+            target_user_id: self.target_user_id,
+            reason: self.reason.clone(),
+            timestamp: chrono::Utc::now(),
+        }
+    }
+}
+
+fn sign_purpose_token(purpose: &str, subject: &str, ttl_secs: u64, secret: &str) -> Result<String> {
+    if secret.len() < 16 {
+        return Err(SyathirError::Config(
+            "Signing secret must be at least 16 bytes".into(),
+        ));
+    }
+    let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
+    let exp = chrono::Utc::now().timestamp().saturating_add(ttl_i64);
+    let encoded_subject = URL_SAFE_NO_PAD.encode(subject.as_bytes());
+    let payload = format!("{purpose}|{encoded_subject}|{exp}");
+    let encoded_payload = URL_SAFE_NO_PAD.encode(payload.as_bytes());
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
+        .map_err(|_| SyathirError::Config("Invalid signing secret".into()))?;
+    mac.update(encoded_payload.as_bytes());
+    let sig = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+    Ok(format!("{encoded_payload}.{sig}"))
+}
+
+fn verify_purpose_token(purpose: &str, token: &str, secret: &str) -> Result<String> {
+    if secret.len() < 16 {
+        return Err(SyathirError::Config(
+            "Signing secret must be at least 16 bytes".into(),
+        ));
+    }
+    let (encoded_payload, encoded_sig) = token
+        .split_once('.')
+        .ok_or(SyathirError::Unauthorized)?;
+    let provided_sig = URL_SAFE_NO_PAD
+        .decode(encoded_sig)
+        .map_err(|_| SyathirError::Unauthorized)?;
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
+        .map_err(|_| SyathirError::Config("Invalid signing secret".into()))?;
+    mac.update(encoded_payload.as_bytes());
+    let expected_sig = mac.finalize().into_bytes();
+    if provided_sig.len() != expected_sig.len()
+        || !bool::from(provided_sig.ct_eq(expected_sig.as_slice()))
+    {
+        return Err(SyathirError::Unauthorized);
+    }
+
+    let raw = URL_SAFE_NO_PAD
+        .decode(encoded_payload)
+        .map_err(|_| SyathirError::Unauthorized)?;
+    let payload = String::from_utf8(raw).map_err(|_| SyathirError::Unauthorized)?;
+    let mut parts = payload.splitn(3, '|');
+    let tok_purpose = parts.next().ok_or(SyathirError::Unauthorized)?;
+    let encoded_subject = parts.next().ok_or(SyathirError::Unauthorized)?;
+    let exp: i64 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(SyathirError::Unauthorized)?;
+
+    if tok_purpose != purpose || chrono::Utc::now().timestamp() > exp {
+        return Err(SyathirError::Unauthorized);
+    }
+    let subject_bytes = URL_SAFE_NO_PAD
+        .decode(encoded_subject)
+        .map_err(|_| SyathirError::Unauthorized)?;
+    String::from_utf8(subject_bytes).map_err(|_| SyathirError::Unauthorized)
+}
+
+pub fn generate_magic_link_token(email: &str, ttl_secs: u64, secret: &str) -> Result<String> {
+    sign_purpose_token("magic_link", email, ttl_secs, secret)
+}
+
+pub fn verify_magic_link_token(token: &str, secret: &str) -> Result<String> {
+    verify_purpose_token("magic_link", token, secret)
+}
+
+pub fn generate_email_verification_token(
+    email: &str,
+    ttl_secs: u64,
+    secret: &str,
+) -> Result<String> {
+    sign_purpose_token("email_verify", email, ttl_secs, secret)
+}
+
+pub fn verify_email_verification_token(token: &str, secret: &str) -> Result<String> {
+    verify_purpose_token("email_verify", token, secret)
+}
+

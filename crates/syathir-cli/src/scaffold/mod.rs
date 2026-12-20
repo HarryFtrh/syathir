@@ -1,0 +1,783 @@
+mod frontend;
+mod ui_kit;
+mod vue_kit;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use anyhow::{bail, Context, Result};
+use crate::commands::runtime::to_snake;
+
+pub fn new_app(name: &str, parent: &Path, frontend: &str) -> Result<()> {
+    let input_path = Path::new(name);
+    let (effective_parent, base_name) = if name.contains('/') || name.contains('\\') {
+        let fname = input_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Invalid project path: `{name}`"))?;
+        let p = match input_path.parent() {
+            Some(par) if !par.as_os_str().is_empty() => {
+                if par.is_absolute() {
+                    par.to_path_buf()
+                } else {
+                    parent.join(par)
+                }
+            }
+            _ => parent.to_path_buf(),
+        };
+        (p, fname)
+    } else {
+        (parent.to_path_buf(), name)
+    };
+    let slug = to_snake(base_name);
+    let root = effective_parent.join(&slug);
+    if root.exists() {
+        bail!("path already exists: {}", root.display());
+    }
+
+    let src = root.join("src");
+    fs::create_dir_all(&src).with_context(|| format!("create {}", src.display()))?;
+
+    let is_api = frontend.eq_ignore_ascii_case("api") || frontend.eq_ignore_ascii_case("none");
+
+    let (syathir_dep, syathir_dev_dep) = {
+        let mut cur = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut found = None;
+        for _ in 0..5 {
+            let candidate = cur.join("crates/syathir");
+            if candidate.join("Cargo.toml").exists() {
+                found = Some(candidate);
+                break;
+            }
+            if !cur.pop() {
+                break;
+            }
+        }
+        if let Some(path) = found {
+            let abs = path.canonicalize().unwrap_or(path);
+            let s = abs.to_string_lossy();
+            let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
+            let main_dep = if is_api {
+                format!(
+                    r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
+syathir = {{ path = "{clean}", default-features = false, features = ["auth", "database-auth", "orm", "postgres", "validation", "module", "macros", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
+# Switch to full web stack when needed:
+# syathir = {{ path = "{clean}" }}"#
+                )
+            } else {
+                format!(
+                    r#"syathir = {{ path = "{clean}" }}
+# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, OAuth) when needed:
+# syathir = {{ path = "{clean}", features = ["full"] }}"#
+                )
+            };
+            let dev_dep = if is_api {
+                format!(
+                    r#"syathir = {{ path = "{clean}", default-features = false, features = ["testing", "orm", "sqlite", "macros"] }}"#
+                )
+            } else {
+                format!(r#"syathir = {{ path = "{clean}", features = ["testing", "sqlite"] }}"#)
+            };
+            (main_dep, dev_dep)
+        } else {
+            let ver = env!("CARGO_PKG_VERSION");
+            let main_dep = if is_api {
+                format!(
+                    r#"# Lean API-only preset (faster compile — excludes View/Inertia/Mail/Queue/Search/Storage)
+syathir = {{ version = "{ver}", default-features = false, features = ["auth", "database-auth", "orm", "postgres", "validation", "module", "macros", "cache", "database-cache", "limiter", "database-limiter", "telemetry"] }}
+# Switch to full web stack when needed:
+# syathir = "{ver}""#
+                )
+            } else {
+                format!(
+                    r#"syathir = "{ver}"
+# Opt-in external cloud drivers (S3, SMTP, Redis, Meilisearch, OAuth) when needed:
+# syathir = {{ version = "{ver}", features = ["full"] }}"#
+                )
+            };
+            let dev_dep = if is_api {
+                format!(
+                    r#"syathir = {{ version = "{ver}", default-features = false, features = ["testing", "orm", "sqlite", "macros"] }}"#
+                )
+            } else {
+                format!(r#"syathir = {{ version = "{ver}", features = ["testing", "sqlite"] }}"#)
+            };
+            (main_dep, dev_dep)
+        }
+    };
+
+    let crate_name = slug.replace('-', "_");
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "{crate_name}"
+version = "0.1.0"
+edition = "2021"
+default-run = "{crate_name}"
+
+[dependencies]
+{syathir_dep}
+async-trait = "0.1"
+chrono = {{ version = "0.4", features = ["serde"] }}
+serde = {{ version = "1", features = ["derive"] }}
+serde_json = "1"
+tokio = {{ version = "1", features = ["rt-multi-thread", "macros", "signal"] }}
+validator = {{ version = "0.21", features = ["derive"] }}
+
+[dev-dependencies]
+{syathir_dev_dep}
+
+# Keep target/ directory small and link times fast
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = false
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+"#
+        ),
+    )?;
+
+    let welcome_env = if is_api { "false" } else { "true" };
+    let pg_pass = generate_secret_hex(16)?;
+    let redis_pass = generate_secret_hex(16)?;
+    let mut app_key_bytes = [0u8; 32];
+    getrandom::fill(&mut app_key_bytes)
+        .map_err(|e| anyhow::anyhow!("CSPRNG failed: {e}"))?;
+    let app_key = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        app_key_bytes,
+    );
+    let env_content = format!(
+        r#"# Application & Runtime
+APP_NAME={slug}
+APP_ENV=local
+APP_DEBUG=true
+APP_WELCOME_PAGE={welcome_env}
+APP_KEY=base64:{app_key}
+APP_HOST=127.0.0.1
+APP_PORT=8000
+LOG_LEVEL=info,syathir=debug
+# Optional file logging (stdout is always enabled; set any path, e.g. /var/log/app/syathir.log or storage/logs/syathir.log)
+# LOG_FILE=storage/logs/syathir.log
+# LOG_ROTATE=daily
+
+# Security & CORS
+# TODO: Replace with your actual frontend origins before deploying to production.
+CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
+CSRF_COOKIE_NAME=_syathir_csrf
+CSRF_HEADER_NAME=csrf-token
+TRUST_PROXY_HEADERS=false
+LIMITER_DRIVER=memory
+RATE_LIMIT_MAX=60
+RATE_LIMIT_WINDOW_SECS=60
+
+# Database
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD={pg_pass}
+POSTGRES_DB={crate_name}
+DATABASE_URL=postgres://postgres:{pg_pass}@localhost:5432/{crate_name}
+# DATABASE_REPLICA_URL=postgres://postgres:{pg_pass}@localhost:5433/{crate_name}
+DB_MAX_CONNECTIONS=10
+DB_MIN_CONNECTIONS=1
+DB_CONNECT_TIMEOUT=8
+DB_LOGGING=false
+
+# ClickHouse Analytics (optional — only needed if using syathir-orm ClickHouse driver)
+# TODO: Replace with your actual ClickHouse URL before enabling.
+# CLICKHOUSE_URL=http://localhost:8123
+# CLICKHOUSE_DB=default
+# CLICKHOUSE_USER=default
+# CLICKHOUSE_PASSWORD=
+
+# Authentication & Throttle
+AUTH_TOKEN_TTL_SECS=2592000
+AUTH_THROTTLE_MAX_ATTEMPTS=5
+AUTH_THROTTLE_WINDOW_SECS=60
+AUTH_THROTTLE_LOCKOUT_SECS=900
+
+# Queue & Cache
+QUEUE_NAME=default
+QUEUE_MAX_RETRIES=3
+QUEUE_BACKOFF_MS=100
+CACHE_DRIVER=memory
+CACHE_PREFIX={slug}_cache
+REDIS_PASSWORD={redis_pass}
+# REDIS_URL=redis://:{redis_pass}@127.0.0.1:6379/0
+
+# Storage
+STORAGE_DISK=local
+STORAGE_ROOT=storage/app
+# AWS_ACCESS_KEY_ID=
+# AWS_SECRET_ACCESS_KEY=
+# AWS_REGION=us-east-1
+# AWS_BUCKET=
+
+# Mail
+MAIL_DRIVER=log
+# TODO: Set to a real address from your domain before enabling SMTP.
+MAIL_FROM_ADDRESS=no-reply@example.localhost
+MAIL_FROM_NAME="{slug}"
+"#
+    );
+
+    let env_example = env_content
+        .replace(&format!("base64:{app_key}"), "")
+        .replace(&pg_pass, "CHANGE_ME")
+        .replace(&redis_pass, "CHANGE_ME");
+
+    {
+        use std::io::Write;
+        let env_path = root.join(".env");
+        let mut opts = fs::OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&env_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600));
+        }
+        f.write_all(env_content.as_bytes())?;
+    }
+    fs::write(root.join(".env.example"), &env_example)?;
+    fs::write(
+        root.join(".gitignore"),
+        "/target\n.env\n.env.*\n!.env.example\n!.env.enc\nnode_modules/\npublic/build/\n*.sqlite\n*.sqlite-shm\n*.sqlite-wal\nstorage/logs/\nstorage/app/\n",
+    )?;
+
+    fs::create_dir_all(root.join("config"))?;
+    fs::write(
+        root.join("config/default.toml"),
+        format!(
+            r#"# Layered base configuration (overridden by config/{{APP_ENV}}.toml and .env / OS env).
+[server]
+name = "{slug}"
+host = "127.0.0.1"
+port = 8000
+log_level = "info,syathir=debug"
+
+[database]
+max_connections = 10
+min_connections = 1
+connect_timeout = 8
+
+[security]
+csrf_cookie_name = "_syathir_csrf"
+csrf_header_name = "csrf-token"
+
+[cache]
+driver = "memory"
+prefix = "{slug}_cache"
+"#
+        ),
+    )?;
+
+    fs::write(
+        src.join("config.rs"),
+        r#"//! Schema-validated application configuration.
+
+use serde::{Deserialize, Serialize};
+use syathir::prelude::*;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(flatten)]
+    pub app: AppConfig,
+
+}
+
+impl Config {
+    pub fn load() -> Result<Self> {
+        let app = AppConfig::from_env()?;
+
+        Ok(Self {
+            app,
+        })
+    }
+}
+"#,
+    )?;
+
+    let routes_dir = src.join("routes");
+    fs::create_dir_all(&routes_dir)?;
+    fs::write(routes_dir.join("mod.rs"), "pub mod api;\n")?;
+    fs::write(
+        routes_dir.join("api.rs"),
+        r#"//! Application API routes mounted under `/api/v1`.
+
+use syathir::prelude::*;
+
+pub fn routes() -> RouteGroup {
+    RouteGroup::prefix("/api/v1")
+        .get("/status", status)
+}
+
+async fn status() -> ApiResult {
+    ok(json!({
+        "framework": "Syathir",
+        "version": syathir::VERSION,
+        "status": "ok"
+    }))
+}
+"#,
+    )?;
+
+    let crate_ident = crate_name.clone();
+    fs::write(
+        src.join("lib.rs"),
+        "pub mod config;\npub mod modules;\npub mod routes;\n",
+    )?;
+
+    if is_api {
+        fs::write(
+            src.join("main.rs"),
+            format!(
+                r#"use {crate_ident}::{{config, routes}};
+
+use syathir::prelude::*;
+
+#[syathir::main]
+async fn main() -> Result<()> {{
+    let cfg = config::Config::load()?;
+    let app = syathir::boot_with_config(cfg.app).await?;
+
+    let app = app
+        .get("/", || async {{
+            ok(json!({{
+                "framework": "Syathir",
+                "mode": "api",
+                "status": "ok"
+            }}))
+        }})
+        .routes(routes::api::routes());
+
+    app.run_cli().await
+}}
+"#
+            ),
+        )?;
+    } else {
+        fs::write(
+            src.join("main.rs"),
+            format!(
+                r#"use {crate_ident}::{{config, routes}};
+
+use syathir::prelude::*;
+
+#[syathir::main]
+async fn main() -> Result<()> {{
+    let cfg = config::Config::load()?;
+    let app = syathir::boot_with_config(cfg.app).await?;
+
+    let app = app
+        .get("/login", |inertia: Inertia| async move {{
+            inertia.render("Auth/Login", json!({{ "canResetPassword": true }}))
+        }})
+        .get("/dashboard", |AuthUser(user): AuthUser, inertia: Inertia| async move {{
+            inertia.render(
+                "Dashboard",
+                json!({{
+                    "user": {{
+                        "id": user.id,
+                        "name": user.name,
+                        "email": user.email,
+                        "role": user.role,
+                    }}
+                }}),
+            )
+        }})
+        .routes(routes::api::routes());
+
+    app.run_cli().await
+}}
+"#
+            ),
+        )?;
+    }
+
+    if !is_api {
+        let public_dir = root.join("public");
+        fs::create_dir_all(&public_dir)?;
+        fs::write(
+            public_dir.join("favicon.svg"),
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <defs>
+    <linearGradient id="syathir-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#818cf8" />
+    </linearGradient>
+  </defs>
+  <rect width="32" height="32" rx="8" fill="#090d16"/>
+  <path d="M8 22L16 6L24 22L16 18L8 22Z" fill="url(#syathir-grad)"/>
+  <circle cx="16" cy="14" r="2.5" fill="#ffffff" />
+</svg>
+"##,
+        )?;
+        fs::write(
+            public_dir.join("robots.txt"),
+            "User-agent: *\nAllow: /\n",
+        )?;
+    }
+
+    let is_svelte = !is_api && frontend.eq_ignore_ascii_case("svelte");
+    let is_react = !is_api && frontend.eq_ignore_ascii_case("react");
+
+    if is_api {
+
+    } else if is_svelte {
+        fs::write(
+            root.join("package.json"),
+            format!(
+                r#"{{
+  "name": "{name}",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "vite build"
+  }},
+  "devDependencies": {{
+    "@inertiajs/svelte": "^2.0.0",
+    "@sveltejs/vite-plugin-svelte": "^4.0.0",
+    "autoprefixer": "^10.4.19",
+    "svelte": "^5.0.0",
+    "tailwindcss": "^3.4.4",
+    "vite": "^5.3.0"
+  }}
+}}
+"#
+            ),
+        )?;
+
+        fs::write(
+            root.join("vite.config.js"),
+            r#"import { defineConfig } from 'vite';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { fileURLToPath, URL } from 'node:url';
+
+export default defineConfig({
+  plugins: [svelte()],
+  resolve: {
+    alias: {
+      '@': fileURLToPath(new URL('./web', import.meta.url)),
+    },
+  },
+  publicDir: false,
+  build: {
+    outDir: 'public/build',
+    manifest: true,
+    rollupOptions: {
+      input: 'web/app.js',
+    },
+  },
+});
+"#,
+        )?;
+
+        fs::write(
+            root.join("tailwind.config.js"),
+            r#"/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    './web/**/*.{svelte,js,ts}',
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"#,
+        )?;
+    } else if is_react {
+        fs::write(
+            root.join("package.json"),
+            format!(
+                r#"{{
+  "name": "{name}",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "vite build"
+  }},
+  "devDependencies": {{
+    "@inertiajs/react": "^2.0.0",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "autoprefixer": "^10.4.19",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tailwindcss": "^3.4.4",
+    "typescript": "^5.5.0",
+    "vite": "^5.3.0"
+  }}
+}}
+"#
+            ),
+        )?;
+
+        fs::write(
+            root.join("vite.config.js"),
+            r#"import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import { fileURLToPath, URL } from 'node:url';
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: {
+      '@': fileURLToPath(new URL('./web', import.meta.url)),
+    },
+  },
+  publicDir: false,
+  build: {
+    outDir: 'public/build',
+    manifest: true,
+    rollupOptions: {
+      input: 'web/app.tsx',
+    },
+  },
+});
+"#,
+        )?;
+
+        fs::write(
+            root.join("tailwind.config.js"),
+            r#"/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    './web/**/*.{js,ts,jsx,tsx}',
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"#,
+        )?;
+    } else {
+        fs::write(
+            root.join("package.json"),
+            format!(
+                r#"{{
+  "name": "{name}",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "vite build"
+  }},
+  "devDependencies": {{
+    "@inertiajs/vue3": "^2.0.0",
+    "@vitejs/plugin-vue": "^5.0.0",
+    "autoprefixer": "^10.4.19",
+    "tailwindcss": "^3.4.4",
+    "vite": "^5.3.0",
+    "vue": "^3.4.30"
+  }}
+}}
+"#
+            ),
+        )?;
+
+        fs::write(
+            root.join("vite.config.js"),
+            r#"import { defineConfig } from 'vite';
+import vue from '@vitejs/plugin-vue';
+import { fileURLToPath, URL } from 'node:url';
+
+export default defineConfig({
+  plugins: [vue()],
+  resolve: {
+    alias: {
+      '@': fileURLToPath(new URL('./web', import.meta.url)),
+    },
+  },
+  publicDir: false,
+  build: {
+    outDir: 'public/build',
+    manifest: true,
+    rollupOptions: {
+      input: 'web/app.js',
+    },
+  },
+});
+"#,
+        )?;
+
+        fs::write(
+            root.join("tailwind.config.js"),
+            r#"/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    './web/**/*.{vue,js,ts,jsx,tsx}',
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"#,
+        )?;
+    }
+
+    if !is_api {
+        frontend::scaffold_frontend_pages(&root, is_svelte, is_react)?;
+    }
+
+    fs::create_dir_all(src.join("modules"))?;
+    fs::write(
+        src.join("modules/mod.rs"),
+        "// Bounded contexts — `syathir schema generate` or `syathir add module <name>`\n// Cross-module imports: only `crate::modules::<name>::api`.\n",
+    )?;
+
+    fs::create_dir_all(root.join("db/migrations"))?;
+    fs::write(root.join("db/migrations/.gitkeep"), "")?;
+    fs::create_dir_all(root.join("db/seeders"))?;
+    fs::write(root.join("db/seeders/.gitkeep"), "")?;
+    fs::create_dir_all(root.join("tests"))?;
+    fs::write(
+        root.join("tests/integration_test.rs"),
+        r#"use syathir::prelude::*;
+use syathir::testing::TestClient;
+
+#[tokio::test]
+async fn http_health_and_csrf_cookie_middleware_smoke() {
+    let mut cfg = AppConfig::default();
+    cfg.database.url = Some("sqlite::memory:".to_string());
+
+    let app = App::boot_with_config(cfg)
+        .await
+        .expect("app boots with in-memory sqlite")
+        .get("/api/v1/smoke", || async { ok(json!({ "status": "ok" })) });
+
+    let client = TestClient::new(app.into_router());
+    client
+        .get("/api/v1/smoke")
+        .await
+        .assert_ok()
+        .assert_json_path("data.status", &json!("ok"));
+}
+"#,
+    )?;
+    if !is_api {
+        fs::create_dir_all(root.join("public"))?;
+        fs::write(root.join("public/.gitkeep"), "")?;
+    }
+
+
+    fs::write(
+        root.join("AGENTS.md"),
+        format!(
+            r#"# {slug} — Syathir v3.0.0 Agent & Engineering Guide
+
+## Architecture & Conventions
+- **Modular Monolith**: Organize domain slices under `src/modules/<domain>/` (`mod.rs`, `routes.rs`, `api.rs`, `domain.rs`). Never import another module's private `domain` or `routes` — communicate only via `api.rs`, `Contract<T>`, or `EventBus`.
+- **Zero Unsafe**: Keep `#![forbid(unsafe_code)]`.
+- **Layered Config**: Defaults live in `config/default.toml`, overridden by `config/{{APP_ENV}}.toml` and `.env` / OS environment variables (`AppConfig::load_layered(".")`).
+- **Database & Seeding**:
+  - Default database is PostgreSQL (`sqlx 0.9`).
+  - Query API passes `&db` first: `Model::query(&db).where_eq(...).paginate(1, 20).await?`.
+  - SQL migrations live in `db/migrations/*.sql`; transactional SQL seeders live in `db/seeders/*.sql`.
+  - Sync RBAC roles/permissions with typed `syathir::auth::RbacSeeder` (0 raw SQL) and provision admin accounts with `syathir auth create-admin` (Argon2id, zero plaintext credentials in repo).
+- **Security**:
+  - CSRF uses RFC 6648 header `csrf-token` and cookie `csrf_token`.
+  - `DB_AUTO_ENSURE_TABLES` defaults to `false` in production; run `syathir db init-system && syathir db migrate`.
+- **CLI Commands** (space-separated): `syathir dev`, `syathir db setup|migrate|seed|init-system`, `syathir auth create-admin`, `syathir add <kind> <name> -m <module>`, `syathir schema generate|admin|diff|drift`, `syathir split module <name> [--grpc]`, `syathir doctor`.
+- **Testing**: Use `syathir::testing::TestClient` (with `.acting_as(User::new(id, email, name))`, `.with_csrf(...)`) and `syathir::testing::refresh_database("db/migrations")`.
+"#
+        ),
+    )?;
+
+    fs::write(
+        root.join("schema.syathir"),
+        r#"// Syathir Schema DSL — Single Source of Truth
+
+enum Role {
+    Admin,
+    User,
+    Auditor
+}
+
+model User {
+    id
+    @tenant
+    email     string @unique @email
+    name      string(100)
+    password  string
+    role      Role   @default("User")
+    is_active bool   @default(true)
+
+    @timestamps
+    @soft_deletes
+}
+"#,
+    )?;
+
+    // Initialize a clean git repository if git is installed (best-effort, never fails scaffold)
+    let _ = std::process::Command::new("git")
+        .arg("init")
+        .current_dir(&root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+
+    println!(
+        r#"
+  ███████╗██╗   ██╗ █████╗ ████████╗██╗  ██╗██╗██████╗
+  ██╔════╝╚██╗ ██╔╝██╔══██╗╚══██╔══╝██║  ██║██║██╔══██╗
+  ███████╗ ╚████╔╝ ███████║   ██║   ███████║██║██████╔╝
+  ╚════██║  ╚██╔╝  ██╔══██║   ██║   ██╔══██║██║██╔══██╗
+  ███████║   ██║   ██║  ██║   ██║   ██║  ██║██║██║  ██║
+  ╚══════╝   ╚═╝   ╚═╝  ╚═╝   ╚═╝   ╚═╝  ╚═╝╚═╝╚═╝  ╚═╝
+  Precision in Motion — Modular Web Framework for Rust
+"#
+    );
+    println!(
+        " [✓] Created Syathir modular monolith `{}` at {}",
+        slug,
+        root.display()
+    );
+    println!(" [✓] Initialized `config/default.toml`, `src/config.rs`, `src/modules/`, and `schema.syathir`\n");
+    println!("Next steps:");
+    println!("  1. cd {}", slug);
+    println!("  2. syathir db init-system             # Generate PostgreSQL system tables migration");
+    println!("  3. syathir db setup                   # Apply SQL migrations & seeders");
+    println!("  4. syathir auth create-admin          # Create first admin account (Argon2id)");
+    if !is_api {
+        println!("  5. npm install && npm run build       # Build frontend assets into public/build/");
+        println!("  6. cargo run                          # Launch HTTP server");
+    } else {
+        println!("  5. cargo run                          # Launch HTTP server");
+    }
+    println!("  * Security check: run `syathir doctor` (checks .env git hygiene & cargo-audit CVEs).\n");
+    Ok(())
+}
+
+pub(crate) fn generate_secret_hex(num_bytes: usize) -> Result<String> {
+    let mut buf = vec![0u8; num_bytes];
+    getrandom::fill(&mut buf).map_err(|e| anyhow::anyhow!("CSPRNG failed: {e}"))?;
+    let mut hex = String::with_capacity(num_bytes * 2);
+    for b in buf {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}

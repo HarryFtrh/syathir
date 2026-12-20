@@ -1,0 +1,187 @@
+#![forbid(unsafe_code)]
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub const PROBLEM_BASE_URI: &str = config::DEFAULT_PROBLEM_BASE_URI;
+
+pub fn problem_base_uri() -> String {
+    env_or("PROBLEM_BASE_URI", PROBLEM_BASE_URI)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+pub fn problem_type_uri(slug: &str) -> String {
+    let base = problem_base_uri();
+    let clean_slug = slug.trim_start_matches('/');
+    format!("{base}/{clean_slug}")
+}
+
+pub mod config;
+pub mod config_loader;
+pub mod container;
+pub mod contract;
+pub mod correlation;
+pub mod crypto;
+pub mod error;
+pub mod proxy;
+pub mod scope;
+pub mod upload;
+pub mod uuid_v7;
+pub mod w3c;
+
+#[cfg(feature = "i18n")]
+pub mod i18n;
+#[cfg(feature = "validation")]
+pub mod validation;
+
+pub use config_loader::{load_layered_config_files, parse_layered_toml};
+pub use contract::{Contract, ContractRejection, DomainEvent, ServiceContract};
+pub use correlation::{
+    current_request_correlation, notify_sql_observers, record_request_sql_trace,
+    register_sql_observer, scope_request_correlation, set_correlation_tenant_scope,
+    set_correlation_user, take_request_sql_trace, RequestCorrelation, SqlObservation, SqlObserver,
+};
+pub use proxy::{
+    default_trusted_proxies, extract_client_ip_from_headers, is_trusted_proxy,
+    parse_rfc7239_forwarded, DEFAULT_TRUSTED_PROXIES,
+};
+pub use uuid_v7::UuidV7;
+pub use w3c::{
+    current_trace_context, current_trace_headers, with_trace_context, ActiveTrace, W3cBaggage,
+    W3cTraceContext, HEADER_BAGGAGE, HEADER_REQUEST_ID, HEADER_TRACEPARENT, HEADER_TRACESTATE,
+};
+
+pub use config::{
+    env_bool, env_or, env_parse, env_required, resolve_app_secret, resolve_app_secret_with,
+    AppConfig, AuthConfig, CacheConfig,
+    CorsConfig, DatabaseConfig, Env, I18nConfig, LimiterConfig, MailConfig, NotificationsConfig,
+    QueueConfig, SearchConfig, SecurityConfig, ServerConfig, StorageConfig, DEFAULT_APP_NAME,
+    DEFAULT_AUTH_COOKIE_PATH, DEFAULT_AUTH_COOKIE_SAME_SITE,
+    DEFAULT_AUTH_THROTTLE_LOCKOUT_SECS, DEFAULT_AUTH_THROTTLE_MAX_ATTEMPTS,
+    DEFAULT_AUTH_THROTTLE_WINDOW_SECS, DEFAULT_BODY_LIMIT_BYTES, DEFAULT_CACHE_DRIVER,
+    DEFAULT_CACHE_PREFIX, DEFAULT_CACHE_TTL_SECS, DEFAULT_CORS_ALLOWED_METHODS,
+    DEFAULT_CSRF_COOKIE_NAME, DEFAULT_CSRF_COOKIE_PATH, DEFAULT_CSRF_HEADER_NAME,
+    DEFAULT_DATABASE_DIR, DEFAULT_DB_CONNECT_TIMEOUT_SECS, DEFAULT_DB_IDLE_TIMEOUT_SECS,
+    DEFAULT_DB_MAX_CONNECTIONS, DEFAULT_DB_MAX_LIFETIME_SECS, DEFAULT_DB_MIN_CONNECTIONS,
+    DEFAULT_ELASTICSEARCH_URL, DEFAULT_FALLBACK_LOCALE, DEFAULT_FRAME_OPTIONS, DEFAULT_HOST, DEFAULT_HSTS_MAX_AGE_SECS,
+    DEFAULT_IDEMPOTENCY_TTL_SECS, DEFAULT_INERTIA_VERSION, DEFAULT_LOCALE, DEFAULT_LOG_LEVEL,
+    DEFAULT_MAIL_DRIVER, DEFAULT_MAIL_FROM_ADDRESS, DEFAULT_MEILISEARCH_HOST,
+    DEFAULT_NOTIFICATIONS_TABLE_NAME, DEFAULT_OPENSEARCH_URL, DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS,
+    DEFAULT_PERMISSIONS_POLICY, DEFAULT_ALT_SVC, DEFAULT_COOP, DEFAULT_CORP, DEFAULT_PORT, DEFAULT_QUEUE_BACKOFF_MS,
+    DEFAULT_QUEUE_MAX_RETRIES, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PREFIX,
+    DEFAULT_QUEUE_TABLE_NAME, DEFAULT_RATE_LIMIT_FALLBACK_KEY, DEFAULT_RATE_LIMIT_MAX,
+    DEFAULT_RATE_LIMIT_WINDOW_SECS, DEFAULT_REFERRER_POLICY, DEFAULT_REMEMBER_ME_MAX_AGE_SECS,
+    DEFAULT_REQUEST_ID_HEADER, DEFAULT_SEARCH_DRIVER, DEFAULT_SESSION_COOKIE_NAME,
+    DEFAULT_SESSION_TTL_SECS, DEFAULT_SIGNED_URL_EXPIRES_PARAM,
+    DEFAULT_SIGNED_URL_SIGNATURE_PARAM, DEFAULT_SQLITE_FILENAME, DEFAULT_STORAGE_DIR,
+    DEFAULT_STORAGE_DISK, DEFAULT_STORAGE_ROOT, DEFAULT_TOKEN_TTL_SECS,
+};
+pub use container::ServiceContainer;
+pub use crypto::{
+    decode_key_material, derive_domain_key, derive_domain_key_hex, hkdf_sha256_expand,
+    hkdf_sha256_extract, resolve_domain_secret_hex, DomainKeyRing, KeyDomain,
+};
+pub use error::{Result, SyathirError};
+pub use scope::{AuthEvaluated, IsolationScopes, VerifiedIdentity};
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tracing_subscriber::EnvFilter;
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn current_timestamp_ms() -> i64 {
+    now_ms() as i64
+}
+
+pub fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+pub fn is_production() -> bool {
+    Env::from_env().is_production()
+}
+
+pub fn is_production_like() -> bool {
+    Env::from_env().is_production_like()
+}
+
+#[derive(Clone, Default)]
+pub struct AppState {
+    pub app_config: Arc<AppConfig>,
+    pub services: ServiceContainer,
+}
+
+impl AppState {
+    pub fn new(app_config: AppConfig) -> Self {
+        Self::with_app_config(app_config)
+    }
+
+    pub fn with_app_config(app_config: AppConfig) -> Self {
+        let services = ServiceContainer::new();
+        services.set(app_config.clone());
+        services.set(app_config.server.clone());
+        services.set(app_config.database.clone());
+        services.set(app_config.auth.clone());
+        services.set(app_config.queue.clone());
+        services.set(app_config.storage.clone());
+        services.set(app_config.mail.clone());
+        services.set(app_config.cache.clone());
+        services.set(app_config.limiter.clone());
+        services.set(app_config.i18n.clone());
+        services.set(app_config.cors.clone());
+        services.set(app_config.search.clone());
+        services.set(app_config.security.clone());
+        services.set(app_config.notifications.clone());
+        Self {
+            app_config: Arc::new(app_config),
+            services,
+        }
+    }
+
+    pub fn boot_logging(&self) {
+        // Defer subscriber initialization when an OTLP endpoint is configured so
+        // `syathir_http::telemetry::init_subscriber` can attach `OtlpLayer`.
+        let otlp_configured = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+        if otlp_configured {
+            return;
+        }
+        let filter = EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| EnvFilter::new(&self.app_config.server.log_level));
+        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_app_state_new_syncs_app_config_and_services() {
+        let mut cfg = AppConfig::default();
+        cfg.server.name = "CustomApp".to_string();
+        cfg.server.port = 9090;
+        let state = AppState::with_app_config(cfg);
+        assert_eq!(state.app_config.server.name, "CustomApp");
+        assert_eq!(state.app_config.server.port, 9090);
+        let server_cfg = state.services.get::<ServerConfig>().expect("ServerConfig in services");
+        assert_eq!(server_cfg.name, "CustomApp");
+        assert_eq!(server_cfg.port, 9090);
+    }
+}

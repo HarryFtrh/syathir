@@ -1,0 +1,296 @@
+use super::super::codegen::migration::generate_diff_migration_sql;
+use super::super::codegen::sql::{MySqlDialect, PostgresDialect, SqliteDialect};
+use super::super::diff::diff_schemas;
+use super::super::parser::parse_str;
+use super::super::validate::validate_schema;
+
+#[test]
+fn test_diff_empty_to_initial_schema() {
+    let source = r#"
+        model User {
+            id id @primary
+            email string @unique @email
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let new_schema = validate_schema(&ast).unwrap();
+    let old_schema = super::super::ir::Schema::default();
+
+    let diff = diff_schemas(&old_schema, &new_schema);
+    assert_eq!(diff.created_models.len(), 1);
+    assert_eq!(diff.dropped_models.len(), 0);
+    assert_eq!(diff.altered_models.len(), 0);
+
+    let sql = generate_diff_migration_sql(&diff, "create_users", &SqliteDialect);
+    assert!(sql.contains("-- migrate:up"));
+    assert!(sql.contains("CREATE TABLE users"));
+    assert!(sql.contains("-- migrate:down"));
+    assert!(sql.contains("DROP TABLE IF EXISTS users;"));
+}
+
+#[test]
+fn test_diff_add_column_alter_table() {
+    let v1_source = r#"
+        model Product {
+            id id @primary
+            name string
+        }
+    "#;
+    let v2_source = r#"
+        model Product {
+            id id @primary
+            name string
+            sku string(50) @unique
+            stock int @default(0)
+        }
+    "#;
+
+    let v1_ast = parse_str(v1_source).unwrap();
+    let v1_schema = validate_schema(&v1_ast).unwrap();
+
+    let v2_ast = parse_str(v2_source).unwrap();
+    let v2_schema = validate_schema(&v2_ast).unwrap();
+
+    let diff = diff_schemas(&v1_schema, &v2_schema);
+    assert_eq!(diff.created_models.len(), 0);
+    assert_eq!(diff.altered_models.len(), 1);
+
+    let p_diff = &diff.altered_models[0];
+    assert_eq!(p_diff.model_name, "Product");
+    assert_eq!(p_diff.added_fields.len(), 2);
+    assert_eq!(p_diff.added_fields[0].name, "sku");
+    assert_eq!(p_diff.added_fields[1].name, "stock");
+
+    let sqlite_sql =
+        generate_diff_migration_sql(&diff, "add_sku_and_stock_to_products", &SqliteDialect);
+    assert!(sqlite_sql.contains("ALTER TABLE products ADD COLUMN sku VARCHAR(50) NOT NULL;"));
+    assert!(sqlite_sql.contains("CREATE UNIQUE INDEX idx_products_sku ON products (sku);"));
+    assert!(
+        sqlite_sql.contains("ALTER TABLE products ADD COLUMN stock INTEGER NOT NULL DEFAULT 0;")
+    );
+    assert!(sqlite_sql.contains("ALTER TABLE products DROP COLUMN sku;"));
+    assert!(sqlite_sql.contains("ALTER TABLE products DROP COLUMN stock;"));
+
+    let pg_sql =
+        generate_diff_migration_sql(&diff, "add_sku_and_stock_to_products", &PostgresDialect);
+    assert!(pg_sql.contains("ALTER TABLE products ADD COLUMN sku VARCHAR(50) NOT NULL UNIQUE;"));
+    assert!(pg_sql.contains("ALTER TABLE products ADD COLUMN stock BIGINT NOT NULL DEFAULT 0;"));
+}
+
+#[test]
+fn test_diff_drop_model() {
+    let v1_source = "model Obsolete { id id @primary }";
+    let v1_ast = parse_str(v1_source).unwrap();
+    let v1_schema = validate_schema(&v1_ast).unwrap();
+
+    let v2_schema = super::super::ir::Schema::default();
+
+    let diff = diff_schemas(&v1_schema, &v2_schema);
+    assert_eq!(diff.dropped_models.len(), 1);
+    assert_eq!(diff.dropped_models[0].name, "Obsolete");
+
+    let sql = generate_diff_migration_sql(&diff, "drop_obsolete", &PostgresDialect);
+    assert!(sql.contains("DROP TABLE IF EXISTS obsoletes;"));
+
+    assert!(sql.contains("CREATE TABLE obsoletes ("));
+}
+
+#[test]
+fn test_diff_altered_field_type_and_dropped_index() {
+    let v1_source = r#"
+        model Item {
+            id id @primary
+            description string(100) @unique
+            notes string?
+        }
+    "#;
+    let v2_source = r#"
+        model Item {
+            id id @primary
+            description text
+            notes text
+        }
+    "#;
+
+    let v1_ast = parse_str(v1_source).unwrap();
+    let v1_schema = validate_schema(&v1_ast).unwrap();
+
+    let v2_ast = parse_str(v2_source).unwrap();
+    let v2_schema = validate_schema(&v2_ast).unwrap();
+
+    let diff = diff_schemas(&v1_schema, &v2_schema);
+    assert_eq!(diff.altered_models.len(), 1);
+    let m_diff = &diff.altered_models[0];
+    assert_eq!(m_diff.altered_fields.len(), 2);
+    assert_eq!(m_diff.dropped_indexes.len(), 1);
+
+    let pg_sql = generate_diff_migration_sql(&diff, "alter_item_fields", &PostgresDialect);
+
+    assert!(pg_sql.contains("ALTER TABLE items ALTER COLUMN description TYPE TEXT;"));
+    assert!(pg_sql.contains("DROP INDEX IF EXISTS idx_items_description;"));
+
+    assert!(pg_sql.contains("ALTER TABLE items ALTER COLUMN description TYPE VARCHAR(100);"));
+    assert!(pg_sql.contains("CREATE UNIQUE INDEX idx_items_description ON items (description);"));
+}
+
+#[test]
+fn test_diff_tenant_model_generates_postgres_rls() {
+    let source = r#"
+        model TenantProduct {
+            @tenant
+            id id @primary
+            name string
+        }
+    "#;
+    let ast = parse_str(source).unwrap();
+    let new_schema = validate_schema(&ast).unwrap();
+    let old_schema = super::super::ir::Schema::default();
+
+    let diff = diff_schemas(&old_schema, &new_schema);
+    assert_eq!(diff.created_models.len(), 1);
+
+    let sql = generate_diff_migration_sql(&diff, "create_tenant_products", &PostgresDialect);
+    assert!(sql.contains("CREATE TABLE tenant_products"));
+    assert!(sql.contains("ALTER TABLE tenant_products ENABLE ROW LEVEL SECURITY;"));
+    assert!(sql.contains("ALTER TABLE tenant_products FORCE ROW LEVEL SECURITY;"));
+    assert!(
+        sql.contains("CREATE POLICY tenant_products_tenant_isolation_policy ON tenant_products")
+    );
+    assert!(sql.contains(
+        "tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::bigint);"
+    ));
+    assert!(!sql.contains("app.current_location_id"));
+}
+
+#[test]
+fn test_diff_altered_default_value_in_postgres() {
+    let v1_source = r#"
+        model Setting {
+            id id @primary
+            active boolean @default(false)
+            count int
+        }
+    "#;
+    let v2_source = r#"
+        model Setting {
+            id id @primary
+            active boolean @default(true)
+            count int @default(10)
+        }
+    "#;
+
+    let v1_ast = parse_str(v1_source).unwrap();
+    let v1_schema = validate_schema(&v1_ast).unwrap();
+
+    let v2_ast = parse_str(v2_source).unwrap();
+    let v2_schema = validate_schema(&v2_ast).unwrap();
+
+    let diff = diff_schemas(&v1_schema, &v2_schema);
+    let sql = generate_diff_migration_sql(&diff, "alter_setting_defaults", &PostgresDialect);
+
+    assert!(sql.contains("ALTER TABLE settings ALTER COLUMN active SET DEFAULT TRUE;"));
+    assert!(sql.contains("ALTER TABLE settings ALTER COLUMN count SET DEFAULT 10;"));
+
+    assert!(sql.contains("ALTER TABLE settings ALTER COLUMN active SET DEFAULT FALSE;"));
+    assert!(sql.contains("ALTER TABLE settings ALTER COLUMN count DROP DEFAULT;"));
+}
+
+#[test]
+fn test_diff_altered_field_sqlite_table_rebuild() {
+    let v1_source = r#"
+        model Profile {
+            id id @primary
+            bio string(100)
+        }
+    "#;
+    let v2_source = r#"
+        model Profile {
+            id id @primary
+            bio text
+        }
+    "#;
+
+    let v1_ast = parse_str(v1_source).unwrap();
+    let v1_schema = validate_schema(&v1_ast).unwrap();
+
+    let v2_ast = parse_str(v2_source).unwrap();
+    let v2_schema = validate_schema(&v2_ast).unwrap();
+
+    let diff = diff_schemas(&v1_schema, &v2_schema);
+    let sql = generate_diff_migration_sql(&diff, "alter_profile_bio", &SqliteDialect);
+
+    assert!(sql.contains("CREATE TABLE profiles_dg_tmp ("));
+    assert!(sql.contains("INSERT INTO profiles_dg_tmp (id, bio) SELECT id, bio FROM profiles;"));
+    assert!(sql.contains("DROP TABLE profiles;"));
+    assert!(sql.contains("ALTER TABLE profiles_dg_tmp RENAME TO profiles;"));
+
+    assert!(sql.contains("-- migrate:down"));
+    assert!(sql.contains("CREATE TABLE profiles_dg_tmp ("));
+}
+
+#[test]
+fn test_diff_altered_field_and_dropped_index_mysql() {
+    let v1_source = r#"
+        model Item {
+            id id @primary
+            description string(100) @unique
+            notes string?
+        }
+    "#;
+    let v2_source = r#"
+        model Item {
+            id id @primary
+            description text
+            notes text
+        }
+    "#;
+
+    let v1_ast = parse_str(v1_source).unwrap();
+    let v1_schema = validate_schema(&v1_ast).unwrap();
+    let v2_ast = parse_str(v2_source).unwrap();
+    let v2_schema = validate_schema(&v2_ast).unwrap();
+
+    let diff = diff_schemas(&v1_schema, &v2_schema);
+    let mysql_sql = generate_diff_migration_sql(&diff, "alter_item_fields_mysql", &MySqlDialect);
+
+    assert!(mysql_sql.contains("ALTER TABLE items MODIFY COLUMN description TEXT NOT NULL;"));
+    assert!(mysql_sql.contains("ALTER TABLE items MODIFY COLUMN notes TEXT NOT NULL;"));
+    assert!(mysql_sql.contains("DROP INDEX idx_items_description ON items;"));
+    assert!(!mysql_sql.contains("PRAGMA"));
+    assert!(!mysql_sql.contains("DROP INDEX IF EXISTS"));
+    assert!(mysql_sql.contains("ALTER TABLE items MODIFY COLUMN description VARCHAR(100) NOT NULL;"));
+    assert!(mysql_sql.contains("ALTER TABLE items MODIFY COLUMN notes VARCHAR(255) NULL;"));
+    assert!(mysql_sql.contains("CREATE UNIQUE INDEX idx_items_description ON items (description);"));
+}
+
+#[test]
+fn test_diff_sqlite_rebuild_with_added_field_avoids_down_drop_conflict() {
+    let v1_source = r#"
+        model Entry {
+            a int
+            b int
+            slug string(50) @index
+            @primary(a, b)
+        }
+    "#;
+    let v2_source = r#"
+        model Entry {
+            a int
+            b int
+            slug text @index
+            extra string(20)?
+            @primary(a, b)
+        }
+    "#;
+    let v1 = validate_schema(&parse_str(v1_source).unwrap()).unwrap();
+    let v2 = validate_schema(&parse_str(v2_source).unwrap()).unwrap();
+    let diff = diff_schemas(&v1, &v2);
+    let sql = generate_diff_migration_sql(&diff, "rebuild_entry", &SqliteDialect);
+
+    let (up, down) = sql.split_once("-- migrate:down").unwrap();
+    assert!(up.contains("CREATE TABLE entries_dg_tmp ("));
+    assert!(up.contains("PRIMARY KEY (a, b)"));
+    assert!(up.contains("CREATE INDEX IF NOT EXISTS idx_entries_slug ON entries (slug);"));
+    assert!(!down.contains("DROP COLUMN extra;"));
+    assert!(down.contains("PRIMARY KEY (a, b)"));
+}

@@ -1,0 +1,176 @@
+[package]
+name = "syathir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+documentation.workspace = true
+keywords = ["web-framework", "axum", "orm", "fullstack", "modular-monolith"]
+categories = ["web-programming::http-server", "asynchronous"]
+rust-version.workspace = true
+readme = "../../README.md"
+description = "Syathir — opinionated fullstack app kit for Rust on Axum"
+
+[lints]
+workspace = true
+
+[features]
+# Lean PostgreSQL-first default stack for fast builds.
+# Opt-in extra subsystems per app: features = ["queue", "mail", "storage", "search", "clickhouse", "sqlite", "full"]
+default = [
+    "orm",
+    "postgres",
+    "auth",
+    "database-auth",
+    "validation",
+    "module",
+    "view",
+    "inertia",
+    "cache",
+    "limiter",
+    "telemetry",
+    "macros",
+]
+full = [
+    "default",
+    "http-client",
+    "sqlite",
+    "clickhouse",
+    "mail",
+    "notify",
+    "queue",
+    "schedule",
+    "storage",
+    "search",
+    "event",
+    "seeder",
+    "i18n",
+    "feature",
+    "audit-sink",
+    "database-queue",
+    "database-notification",
+    "database-feature",
+    "database-schedule",
+    "database-cache",
+    "database-limiter",
+    "production-drivers",
+    "oauth",
+    "redis-schedule",
+    "redis-feature",
+    "testing",
+]
+
+minimal = ["orm", "sqlite", "postgres", "macros", "validation", "module"]
+api-slim = [
+    "minimal",
+    "auth",
+    "database-auth",
+    "storage",
+    "cache",
+    "database-cache",
+    "queue",
+    "database-queue",
+    "schedule",
+    "database-schedule",
+    "event",
+    "search",
+    "seeder",
+    "audit-sink",
+]
+api-full = [
+    "api-slim",
+    "http-client",
+    "clickhouse",
+    "redis-cache",
+    "limiter",
+    "database-limiter",
+    "mail",
+    "notify",
+    "database-notification",
+    "feature",
+    "database-feature",
+    "i18n",
+    "telemetry",
+    "otlp",
+]
+fullstack = ["api-full", "view", "inertia", "ssr"]
+
+http-client = ["syathir-http/client", "syathir-services?/http-client"]
+module = ["syathir-http/module"]
+view = ["syathir-http/view"]
+inertia = ["syathir-http/inertia", "view"]
+ssr = ["inertia", "http-client", "syathir-http/ssr"]
+telemetry = ["syathir-http/telemetry"]
+otlp = ["telemetry", "http-client", "syathir-http/otlp"]
+
+i18n = ["syathir-core/i18n", "syathir-http/i18n"]
+validation = ["syathir-core/validation"]
+
+orm = ["dep:syathir-orm"]
+clickhouse = ["orm", "syathir-orm/clickhouse"]
+sqlite = ["orm", "syathir-orm/sqlite"]
+postgres = ["orm", "syathir-orm/postgres"]
+mysql = ["orm", "syathir-orm/mysql"]
+seeder = ["orm"]
+
+auth = ["dep:syathir-auth"]
+database-auth = ["auth", "syathir-auth/database", "orm"]
+oauth = ["auth", "syathir-auth/oauth"]
+
+macros = ["dep:syathir-macros"]
+testing = ["auth", "dep:tower"]
+
+audit-sink = ["dep:syathir-services", "syathir-services/audit-sink"]
+storage = ["dep:syathir-services", "syathir-services/storage"]
+cache = ["dep:syathir-services", "syathir-services/cache"]
+queue = ["dep:syathir-services", "dep:async-trait", "syathir-services/queue"]
+schedule = ["dep:syathir-services", "syathir-services/schedule"]
+mail = ["dep:syathir-services", "syathir-services/mail", "syathir-services/mail-queue"]
+notify = ["dep:syathir-services", "mail", "syathir-services/notify"]
+search = ["dep:syathir-services", "syathir-services/search", "syathir-services/database-search", "syathir-services/search-queue"]
+feature = ["dep:syathir-services", "syathir-services/feature"]
+limiter = ["dep:syathir-services", "syathir-services/limiter"]
+event = ["dep:syathir-services", "queue", "syathir-services/event"]
+
+database-cache = ["cache", "orm", "syathir-services/database-cache"]
+database-limiter = ["limiter", "orm", "syathir-services/database-limiter"]
+database-feature = ["feature", "orm", "syathir-services/database-feature"]
+database-schedule = ["schedule", "orm", "syathir-services/database-schedule"]
+database-queue = ["queue", "orm", "syathir-services/database-queue"]
+database-notification = ["notify", "orm", "syathir-services/database-notification"]
+
+production-drivers = ["smtp", "s3", "redis", "meilisearch", "opensearch", "elasticsearch", "database-queue", "database-notification"]
+smtp = ["mail", "syathir-services/smtp"]
+s3 = ["storage", "syathir-services/s3"]
+redis = ["redis-auth", "redis-queue", "redis-cache", "redis-limiter", "redis-schedule", "redis-feature", "syathir-http/redis"]
+redis-auth = ["auth", "syathir-auth/redis"]
+redis-queue = ["queue", "syathir-services/redis-queue"]
+redis-cache = ["cache", "syathir-services/redis-cache"]
+redis-limiter = ["limiter", "syathir-services/redis-limiter"]
+redis-schedule = ["schedule", "syathir-services/redis-schedule"]
+redis-feature = ["feature", "syathir-services/redis-feature"]
+meilisearch = ["search", "syathir-services/meilisearch"]
+elasticsearch = ["search", "syathir-services/elasticsearch"]
+opensearch = ["search", "syathir-services/opensearch"]
+
+[dependencies]
+syathir-core = { workspace = true, features = ["http"] }
+syathir-http = { workspace = true, default-features = false }
+syathir-orm = { workspace = true, default-features = false, features = ["http"], optional = true }
+syathir-auth = { workspace = true, optional = true }
+syathir-services = { workspace = true, default-features = false, features = ["http"], optional = true }
+syathir-macros = { workspace = true, optional = true }
+
+async-trait = { workspace = true, optional = true }
+axum = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tower = { workspace = true, optional = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+syathir = { path = ".", features = ["full", "testing"] }
+tower = { workspace = true }

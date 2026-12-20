@@ -1,0 +1,19 @@
+// Syathir Schema DSL — Single Source of Truth
+// Run `syathir schema generate` or `syathir migrate:diff` to compile.
+
+enum Role {
+    Admin,
+    User,
+    Auditor
+}
+
+model User {
+    id
+    @tenant
+    email string @unique @email
+    name  string(100)
+    role  Role   @default("User")
+
+    @timestamps
+    @soft_deletes
+}

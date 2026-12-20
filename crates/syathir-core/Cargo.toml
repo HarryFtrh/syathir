@@ -1,0 +1,38 @@
+[package]
+name = "syathir-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+readme = "../../README.md"
+description = "Core runtime, config, and application builder for syathir"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+http = ["dep:axum", "dep:tracing"]
+i18n = []
+validation = ["dep:validator", "dep:regex"]
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true, optional = true }
+dotenvy = { workspace = true }
+regex = { version = "1", optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+validator = { workspace = true, optional = true }
+
+[dev-dependencies]
+tower = { workspace = true }

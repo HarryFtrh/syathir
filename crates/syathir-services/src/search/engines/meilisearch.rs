@@ -1,0 +1,501 @@
+#[cfg(feature = "meilisearch")]
+use async_trait::async_trait;
+#[cfg(feature = "meilisearch")]
+use serde_json::json;
+#[cfg(feature = "meilisearch")]
+use syathir_core::{Result, SyathirError};
+
+#[cfg(feature = "meilisearch")]
+use crate::search::document::SearchDocument;
+#[cfg(feature = "meilisearch")]
+use crate::search::engine::SearchEngine;
+#[cfg(feature = "meilisearch")]
+use crate::search::query::{RawSearchResult, SearchQuery};
+
+#[cfg(feature = "meilisearch")]
+#[derive(Clone)]
+pub struct MeilisearchEngine {
+    client: reqwest::Client,
+    host: String,
+    api_key: Option<String>,
+    scope_fields: Vec<String>,
+}
+
+#[cfg(feature = "meilisearch")]
+impl MeilisearchEngine {
+
+    pub fn new(host: impl Into<String>, api_key: Option<String>) -> Self {
+        let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .pool_max_idle_per_host(pool_idle)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            client,
+            host: host.into().trim_end_matches('/').to_string(),
+            api_key: api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
+            scope_fields: vec!["tenant".to_string(), "tenant_id".to_string()],
+        }
+    }
+
+    pub fn with_scope_fields<I, S>(mut self, fields: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let parsed: Vec<String> = fields.into_iter().map(Into::into).filter(|s| !s.is_empty()).collect();
+        if !parsed.is_empty() {
+            self.scope_fields = parsed;
+        }
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
+        if let Ok(client) = reqwest::Client::builder()
+            .timeout(timeout)
+            .pool_max_idle_per_host(pool_idle)
+            .build()
+        {
+            self.client = client;
+        }
+        self
+    }
+
+    pub fn with_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
+        self
+    }
+
+    fn request_builder(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let url = format!("{}{}", self.host, path);
+        let mut builder = self.client.request(method, url);
+        if let Some(ref key) = self.api_key {
+            let auth_header = if key.starts_with("Bearer ") {
+                key.clone()
+            } else {
+                format!("Bearer {key}")
+            };
+            builder = builder.header("Authorization", auth_header);
+        }
+        builder
+    }
+
+    /// Update Meilisearch index settings (e.g. `filterableAttributes`, `sortableAttributes`,
+    /// `searchableAttributes`) and return the enqueued `taskUid`.
+    pub async fn update_settings(&self, index: &str, settings: serde_json::Value) -> Result<u64> {
+        let idx = validate_index_name(index)?;
+        let resp = self
+            .request_builder(reqwest::Method::PATCH, &format!("/indexes/{idx}/settings"))
+            .json(&settings)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Meilisearch update_settings failed: {e}")))?;
+        let status = resp.status();
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Meilisearch update_settings decode: {e}")))?;
+        if !status.is_success() {
+            return Err(SyathirError::Internal(format!(
+                "Meilisearch update_settings HTTP {}: {body}",
+                status.as_u16()
+            )));
+        }
+        Ok(body.get("taskUid").and_then(|v| v.as_u64()).unwrap_or(0))
+    }
+
+    /// Convenience helper to configure `filterableAttributes` (automatically including `_scopes.tenant`)
+    /// and `sortableAttributes` on an index, waiting until the Meilisearch task finishes.
+    pub async fn configure_filterable_and_sortable(
+        &self,
+        index: &str,
+        filterable: &[&str],
+        sortable: &[&str],
+    ) -> Result<()> {
+        let mut filter_list: Vec<String> = filterable.iter().map(|s| s.to_string()).collect();
+        if !filter_list.iter().any(|f| f == "_scopes.tenant") {
+            filter_list.push("_scopes.tenant".to_string());
+        }
+        let uid = self
+            .update_settings(
+                index,
+                json!({
+                    "filterableAttributes": filter_list,
+                    "sortableAttributes": sortable,
+                }),
+            )
+            .await?;
+        self.wait_for_task(uid, std::time::Duration::from_secs(15)).await
+    }
+
+    /// Poll `/tasks/{task_uid}` until the task succeeds, fails, or times out.
+    pub async fn wait_for_task(&self, task_uid: u64, timeout: std::time::Duration) -> Result<()> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let resp = self
+                .request_builder(reqwest::Method::GET, &format!("/tasks/{task_uid}"))
+                .send()
+                .await
+                .map_err(|e| SyathirError::Internal(format!("Meilisearch wait_for_task failed: {e}")))?;
+            let body: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| SyathirError::Internal(format!("Meilisearch task decode: {e}")))?;
+            match body.get("status").and_then(|v| v.as_str()) {
+                Some("succeeded") => return Ok(()),
+                Some("failed") | Some("canceled") => {
+                    return Err(SyathirError::Internal(format!(
+                        "Meilisearch task {task_uid} failed: {body}"
+                    )));
+                }
+                _ => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(SyathirError::Internal(format!(
+                            "Meilisearch task {task_uid} timed out after {}s",
+                            timeout.as_secs()
+                        )));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "meilisearch")]
+fn validate_index_name(index: &str) -> Result<&str> {
+    let trimmed = index.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(SyathirError::Validation(format!(
+            "Invalid Meilisearch index name '{index}': must be non-empty ASCII alphanumeric, '-', or '_'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[cfg(feature = "meilisearch")]
+fn validate_meili_scope_key(key: &str) -> Result<&str> {
+    let trimmed = key.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(SyathirError::Validation(format!(
+            "Invalid Meilisearch scope key '{key}'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[cfg(feature = "meilisearch")]
+fn validate_meili_field(field: &str) -> Result<&str> {
+    let trimmed = field.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.starts_with('_')
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+    {
+        return Err(SyathirError::Validation(format!(
+            "Invalid Meilisearch field name '{field}'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[cfg(feature = "meilisearch")]
+#[async_trait]
+impl SearchEngine for MeilisearchEngine {
+    fn name(&self) -> &'static str {
+        "meilisearch"
+    }
+
+    async fn search(&self, query: &SearchQuery) -> Result<RawSearchResult> {
+        let index = validate_index_name(&query.index)?;
+        let path = format!("/indexes/{index}/search");
+
+        let mut filter_parts = Vec::new();
+        for (k, v) in &query.scopes {
+            let clean_k = validate_meili_scope_key(k)?;
+            let escaped_v = v.replace('\\', "\\\\").replace('\'', "\\'");
+            filter_parts.push(format!("_scopes.{} = '{}'", clean_k, escaped_v));
+        }
+        for (k, v) in &query.filters {
+            let clean_k = validate_meili_field(k)?;
+            if let Some(s) = v.as_str() {
+                let escaped_s = s.replace('\\', "\\\\").replace('\'', "\\'");
+                filter_parts.push(format!("{} = '{}'", clean_k, escaped_s));
+            } else if v.is_number() || v.is_boolean() {
+                filter_parts.push(format!("{} = {}", clean_k, v));
+            } else {
+                return Err(SyathirError::Validation(format!(
+                    "Unsupported Meilisearch filter value for '{k}': expected string, number, or boolean"
+                )));
+            }
+        }
+
+        let mut body = json!({
+            "q": query.term,
+            "offset": query.offset(),
+            "limit": query.per_page,
+        });
+
+        if !filter_parts.is_empty() {
+            body["filter"] = json!(filter_parts.join(" AND "));
+        }
+
+        if let Some(ref sort_col) = query.sort_field {
+            let safe_sort = validate_meili_field(sort_col)?;
+            let dir = if query.sort_ascending { "asc" } else { "desc" };
+            body["sort"] = json!([format!("{}:{}", safe_sort, dir)]);
+        }
+
+        let resp = self
+            .request_builder(reqwest::Method::POST, &path)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Meilisearch request failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
+            return Err(SyathirError::Internal(format!(
+                "Meilisearch error ({status}): {err_text}"
+            )));
+        }
+
+        let resp_json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Invalid Meilisearch JSON: {e}")))?;
+
+        let empty_hits = Vec::new();
+        let hits_arr = resp_json["hits"].as_array().unwrap_or(&empty_hits);
+        let total = resp_json["totalHits"]
+            .as_u64()
+            .or_else(|| resp_json["estimatedTotalHits"].as_u64())
+            .unwrap_or(hits_arr.len() as u64);
+
+        let mut documents = Vec::new();
+        for hit in hits_arr {
+            if let Some(obj) = hit.as_object() {
+                let id = obj
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let scopes_val = obj.get("_scopes").cloned().unwrap_or(json!({}));
+                let scopes = serde_json::from_value(scopes_val).unwrap_or_default();
+
+                let mut fields = obj.clone();
+                fields.remove("_scopes");
+
+                documents.push(SearchDocument { id, scopes, fields });
+            }
+        }
+
+        Ok(RawSearchResult::new(
+            documents,
+            total,
+            query.page,
+            query.per_page,
+        ))
+    }
+
+    async fn index_documents(&self, index: &str, docs: &[SearchDocument]) -> Result<()> {
+        let index = validate_index_name(index)?;
+        let path = format!("/indexes/{index}/documents");
+
+        let mut payload = Vec::new();
+        for doc in docs {
+            let mut item = doc.fields.clone();
+            item.insert("id".to_string(), json!(doc.id));
+            item.insert("_scopes".to_string(), json!(doc.scopes));
+            payload.push(item);
+        }
+
+        let resp = self
+            .request_builder(reqwest::Method::POST, &path)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Meilisearch indexing failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
+            return Err(SyathirError::Internal(format!(
+                "Meilisearch indexing error ({status}): {err_text}"
+            )));
+        }
+
+        Ok(())
+    }
+
+    async fn delete_documents(&self, index: &str, ids: &[String]) -> Result<()> {
+        let index = validate_index_name(index)?;
+        let path = format!("/indexes/{index}/documents/delete-batch");
+
+        let resp = self
+            .request_builder(reqwest::Method::POST, &path)
+            .json(ids)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Meilisearch delete failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
+            return Err(SyathirError::Internal(format!(
+                "Meilisearch delete error ({status}): {err_text}"
+            )));
+        }
+
+        Ok(())
+    }
+
+    async fn delete_documents_scoped(
+        &self,
+        index: &str,
+        ids: &[String],
+        tenant_id: Option<&str>,
+    ) -> Result<()> {
+        let Some(tid) = tenant_id else {
+            return self.delete_documents(index, ids).await;
+        };
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let index = validate_index_name(index)?;
+        let path = format!("/indexes/{index}/documents/delete");
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let id_list = ids
+            .iter()
+            .map(|id| format!("\"{}\"", esc(id)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let scope_clauses = self
+            .scope_fields
+            .iter()
+            .map(|f| format!("_scopes.{} = \"{}\"", esc(f), esc(tid)))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let filter = format!("({scope_clauses}) AND id IN [{id_list}]");
+        let body = json!({ "filter": filter });
+
+        let resp = self
+            .request_builder(reqwest::Method::POST, &path)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Meilisearch scoped delete failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
+            return Err(SyathirError::Internal(format!(
+                "Meilisearch scoped delete error ({status}): {err_text}"
+            )));
+        }
+
+        Ok(())
+    }
+
+    async fn flush_index(&self, index: &str) -> Result<()> {
+        let index = validate_index_name(index)?;
+        let path = format!("/indexes/{index}/documents");
+
+        let resp = self
+            .request_builder(reqwest::Method::DELETE, &path)
+            .send()
+            .await
+            .map_err(|e| SyathirError::Internal(format!("Meilisearch flush failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read error body: {e}>"));
+            return Err(SyathirError::Internal(format!(
+                "Meilisearch flush error ({status}): {err_text}"
+            )));
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "meilisearch"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_meilisearch_request_builder_authorization_header() {
+
+        let engine = MeilisearchEngine::new(
+            "http://localhost:7700",
+            Some("my-super-secret-api-key-999".into()),
+        );
+        let req = engine
+            .request_builder(reqwest::Method::GET, "/indexes")
+            .build()
+            .unwrap();
+        let auth = req.headers().get("Authorization").unwrap().to_str().unwrap();
+        assert_eq!(auth, "Bearer my-super-secret-api-key-999");
+        assert!(!auth.contains("******"));
+
+        let engine_bearer = MeilisearchEngine::new(
+            "http://localhost:7700",
+            Some("Bearer custom-master-token".into()),
+        );
+        let req_bearer = engine_bearer
+            .request_builder(reqwest::Method::GET, "/indexes")
+            .build()
+            .unwrap();
+        let auth_bearer = req_bearer
+            .headers()
+            .get("Authorization")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(auth_bearer, "Bearer custom-master-token");
+
+        let engine_none = MeilisearchEngine::new("http://localhost:7700", None);
+        let req_none = engine_none
+            .request_builder(reqwest::Method::GET, "/indexes")
+            .build()
+            .unwrap();
+        assert!(req_none.headers().get("Authorization").is_none());
+
+        let engine_blank = MeilisearchEngine::new("http://localhost:7700", Some("   ".into()));
+        let req_blank = engine_blank
+            .request_builder(reqwest::Method::GET, "/indexes")
+            .build()
+            .unwrap();
+        assert!(req_blank.headers().get("Authorization").is_none());
+    }
+}

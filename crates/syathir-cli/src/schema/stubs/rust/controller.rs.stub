@@ -1,0 +1,79 @@
+//! `{{ ControllerName }}` RESTful CRUD endpoints generated from `schema.syathir`.
+//!
+//! Backed by `{{ RepositoryName }}`, `PathId`, and `FormReq` with zero manual raw SQL.
+
+use syathir::prelude::*;
+{{ CreateRequestImport }}
+{{ UpdateRequestImport }}
+{{ RepositoryImport }}
+{{ ResourceImport }}
+
+pub struct {{ ControllerName }};
+
+impl {{ ControllerName }} {
+    /// `GET /` — Paginated list via typed repository (`?page=&per_page=`).
+    pub async fn index(
+        db: {{ DbExtractorType }},
+        Query(pagination): Query<PaginationParams>,
+    ) -> ApiResult {
+        let page = {{ RepositoryName }}::paginate(&db, pagination.page, pagination.per_page).await?;
+        ok(json!({
+            "data": {{ ResourceName }}::collection(&page.items),
+            "meta": {
+                "page": page.page,
+                "per_page": page.per_page,
+                "total": page.total,
+                "last_page": page.last_page,
+            }
+        }))
+    }
+
+    /// `GET /{id}` — Show a single record by primary key.
+    pub async fn show(db: {{ DbExtractorType }}, {{ PathIdParam }}) -> ApiResult {
+        let item = {{ RepositoryName }}::find(&db, id).await?;
+        ok({{ ResourceName }}::one(&item))
+    }
+
+    /// `POST /` — Create a new record with validated input.
+    pub async fn store(
+        db: {{ DbExtractorType }},
+        FormReq(payload): FormReq<Create{{ ModelName }}Request>,
+    ) -> CreatedResult {
+        let item = {{ RepositoryName }}::create(&db, payload).await?;
+        created({{ ResourceName }}::one(&item))
+    }
+
+    /// `PUT /{id}` / `PATCH /{id}` — Update an existing record.
+    pub async fn update(
+        db: {{ DbExtractorType }},
+        {{ PathIdParam }},
+        FormReq(payload): FormReq<Update{{ ModelName }}Request>,
+    ) -> ApiResult {
+        let item = {{ RepositoryName }}::update(&db, id, payload).await?;
+        ok({{ ResourceName }}::one(&item))
+    }
+
+    /// `DELETE /{id}` — Remove (or soft-delete) a record by primary key.
+    pub async fn destroy(db: {{ DbExtractorType }}, {{ PathIdParam }}) -> HttpResult<StatusCode> {
+        if {{ RepositoryName }}::delete(&db, id).await? == 0 {
+            return Err(ApiError::not_found("{{ ModelName }} not found"));
+        }
+        no_content()
+    }
+
+    /// Pre-wired Axum Router for this model's RESTful resource.
+    pub fn router<S>() -> Router<S>
+    where
+        S: Clone + Send + Sync + 'static,
+    {
+        Router::new()
+            .route("/", get(Self::index).post(Self::store))
+            .route(
+                "/{id}",
+                get(Self::show)
+                    .put(Self::update)
+                    .patch(Self::update)
+                    .delete(Self::destroy),
+            )
+    }
+}

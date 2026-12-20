@@ -1,0 +1,56 @@
+[package]
+name = "syathir-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+readme = "../../README.md"
+description = "HTTP layer for syathir — routing, middleware, responses (Axum-powered)"
+
+[lints]
+workspace = true
+
+[features]
+default = ["module"]
+i18n = ["syathir-core/i18n"]
+client = ["dep:reqwest"]
+redis = ["dep:redis"]
+module = []
+ssr = ["inertia", "client"]
+inertia = []
+view = ["inertia"]
+otlp = ["telemetry", "client"]
+telemetry = ["dep:tracing-subscriber", "dep:chrono"]
+
+[dependencies]
+syathir-core = { workspace = true, features = ["http"] }
+redis = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, features = ["env-filter", "json"], optional = true }
+
+async-trait = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+futures-util = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+urlencoding = "2"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tower = { workspace = true, features = ["util"] }

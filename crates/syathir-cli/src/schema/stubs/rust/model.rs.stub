@@ -1,0 +1,20 @@
+//! `{{ ModelName }}` domain model generated from `schema.syathir`.
+
+use serde::{Deserialize, Serialize};
+use syathir::orm::Model;
+use syathir::Record;
+
+#[derive(Clone, Debug, Serialize, Deserialize, Record)]
+#[table("{{ TableName }}")]
+{{ ExtraModelAttrs }}pub struct {{ ModelName }} {
+{{ ModelFields }}
+}
+
+impl Model for {{ ModelName }} {
+    type Key = {{ PkType }};
+
+    fn key(&self) -> Self::Key {
+        self.{{ PrimaryKeyField }}
+    }
+}
+{{ RelationsImpl }}

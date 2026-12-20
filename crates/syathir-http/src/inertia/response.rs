@@ -1,0 +1,353 @@
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use serde::Serialize;
+
+use super::error::InertiaError;
+use super::extractor::Inertia;
+use super::headers::{X_INERTIA, X_INERTIA_LOCATION, X_INERTIA_VERSION};
+use super::page::InertiaPage;
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct SsrResponse {
+    #[serde(default)]
+    pub head: Vec<String>,
+    pub body: String,
+}
+
+#[cfg(feature = "ssr")]
+fn ssr_http_client() -> &'static reqwest::Client {
+    static SSR_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    SSR_CLIENT.get_or_init(|| {
+        let timeout_ms = syathir_core::env_parse("INERTIA_SSR_TIMEOUT_MS", 2000u64)
+            .unwrap_or(2000)
+            .max(50);
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(timeout_ms))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct InertiaResponse {
+    pub page: InertiaPage,
+    pub is_inertia: bool,
+    pub is_partial: bool,
+    pub is_version_mismatch: bool,
+    pub root_template: String,
+    pub ssr_rendered: Option<String>,
+    pub partial_data: Vec<String>,
+    pub partial_except: Vec<String>,
+    pub reset_props: Vec<String>,
+}
+
+impl InertiaResponse {
+
+    pub fn version_mismatch(url: &str, version: &str) -> Self {
+        Self {
+            page: InertiaPage::new("", serde_json::Value::Null, url, version),
+            is_inertia: true,
+            is_partial: false,
+            is_version_mismatch: true,
+            root_template: String::new(),
+            ssr_rendered: None,
+            partial_data: Vec::new(),
+            partial_except: Vec::new(),
+            reset_props: Vec::new(),
+        }
+    }
+
+    pub fn with_template(mut self, template: impl Into<String>) -> Self {
+        self.root_template = template.into();
+        self
+    }
+
+    pub fn with_ssr_rendered(mut self, rendered_html: impl Into<String>) -> Self {
+        self.ssr_rendered = Some(rendered_html.into());
+        self
+    }
+
+    pub fn build_ssr_html(&self, head: &[String], body: &str) -> String {
+        let head_content = head.join("\n    ");
+        let mut html = self.root_template.clone();
+
+        if html.contains("@vite") {
+            let vite_tags = crate::inertia::config::resolve_vite_assets();
+            html = html.replace("@vite", &vite_tags);
+        }
+
+        if html.contains("@inertiaHead") {
+            html = html.replace("@inertiaHead", &head_content);
+        } else if let Some(pos) = html.find("</head>") {
+            html.insert_str(pos, &format!("    {}\n", head_content));
+        }
+
+        if html.contains("@inertia") {
+            html.replace("@inertia", body)
+        } else {
+            format!("{}\n{}", html, body)
+        }
+    }
+
+    pub fn with_clear_history(mut self, clear: bool) -> Self {
+        self.page = self.page.with_clear_history(clear);
+        self
+    }
+
+    pub fn with_encrypt_history(mut self, encrypt: bool) -> Self {
+        self.page = self.page.with_encrypt_history(encrypt);
+        self
+    }
+
+    pub fn with_defer(self, prop: &str) -> Self {
+        self.with_deferred_group("default", prop)
+    }
+
+    pub fn with_deferred_group(mut self, group: &str, prop: &str) -> Self {
+        if self.is_partial {
+            if let serde_json::Value::Object(ref mut map) = self.page.props {
+                if !self.partial_data.is_empty() && !self.partial_data.iter().any(|d| d == prop) {
+                    map.remove(prop);
+                }
+                if !self.partial_except.is_empty() && self.partial_except.iter().any(|e| e == prop) {
+                    map.remove(prop);
+                }
+            }
+        } else {
+            let prop_name = prop.to_string();
+            if let serde_json::Value::Object(ref mut map) = self.page.props {
+                map.remove(&prop_name);
+            }
+            self.page = self.page.with_deferred_prop(group, prop_name);
+        }
+        self
+    }
+
+    pub fn with_merge(mut self, prop: impl Into<String>) -> Self {
+        let prop_name = prop.into();
+        if !self.reset_props.iter().any(|r| r == &prop_name) {
+            self.page = self.page.with_merge_prop(prop_name);
+        }
+        self
+    }
+}
+
+impl Inertia {
+
+    pub fn render<T: Serialize>(
+        &self,
+        component: &str,
+        props: T,
+    ) -> Result<InertiaResponse, InertiaError> {
+        if self.is_version_mismatch() {
+            return Ok(InertiaResponse::version_mismatch(
+                &self.url,
+                &self.config.version,
+            ));
+        }
+
+        let mut props_val = serde_json::to_value(props).map_err(InertiaError::SerializeProps)?;
+        if let serde_json::Value::Object(ref mut map) = props_val {
+            for (k, v) in &self.shared_props {
+                if !map.contains_key(k) {
+                    map.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        let is_partial = self.is_inertia
+            && self.partial_component.as_deref() == Some(component)
+            && (!self.partial_data.is_empty() || !self.partial_except.is_empty());
+        if is_partial {
+            if let serde_json::Value::Object(ref mut map) = props_val {
+
+                if !self.partial_data.is_empty() {
+                    map.retain(|k, _| self.partial_data.iter().any(|d| d == k));
+                }
+                if !self.partial_except.is_empty() {
+                    map.retain(|k, _| !self.partial_except.iter().any(|e| e == k));
+                }
+            }
+        }
+
+        let page = InertiaPage::new(component, props_val, &self.url, &self.config.version);
+
+        Ok(InertiaResponse {
+            page,
+            is_inertia: self.is_inertia,
+            is_partial,
+            is_version_mismatch: false,
+            root_template: self.config.root_template.clone(),
+            ssr_rendered: None,
+            partial_data: self.partial_data.clone(),
+            partial_except: self.partial_except.clone(),
+            reset_props: self.reset_props.clone(),
+        })
+    }
+
+    pub async fn render_ssr<T: Serialize>(
+        &self,
+        component: &str,
+        props: T,
+    ) -> Result<InertiaResponse, InertiaError> {
+        #[cfg_attr(not(feature = "ssr"), allow(unused_mut))]
+        let mut res = self.render(component, props)?;
+        if !res.is_inertia && self.config.ssr_enabled {
+            #[cfg(feature = "ssr")]
+            {
+                let client = ssr_http_client();
+                match client
+                    .post(&self.config.ssr_url)
+                    .json(&res.page)
+                    .send()
+                    .await
+                {
+                    Ok(mut resp) => {
+                        if resp.status().is_success() {
+                            let max_bytes = syathir_core::env_parse(
+                                "INERTIA_SSR_MAX_BODY_BYTES",
+                                16 * 1024 * 1024usize,
+                            )
+                            .unwrap_or(16 * 1024 * 1024);
+                            let mut buf = Vec::new();
+                            let mut exceeded = false;
+                            let mut read_err = None;
+                            loop {
+                                match resp.chunk().await {
+                                    Ok(Some(chunk)) => {
+                                        if buf.len().saturating_add(chunk.len()) > max_bytes {
+                                            exceeded = true;
+                                            break;
+                                        }
+                                        buf.extend_from_slice(&chunk);
+                                    }
+                                    Ok(None) => break,
+                                    Err(err) => {
+                                        read_err = Some(err);
+                                        break;
+                                    }
+                                }
+                            }
+                            if exceeded {
+                                tracing::warn!(
+                                    "Inertia SSR response exceeded {} bytes for component '{}'; falling back to client-side rendering",
+                                    max_bytes, component
+                                );
+                            } else if let Some(err) = read_err {
+                                tracing::warn!(
+                                    "Failed to read Inertia SSR response body for component '{}' from '{}': {}",
+                                    component, self.config.ssr_url, err
+                                );
+                            } else {
+                                match serde_json::from_slice::<SsrResponse>(&buf) {
+                                    Ok(ssr_data) => {
+                                        let html = res.build_ssr_html(&ssr_data.head, &ssr_data.body);
+                                        res = res.with_ssr_rendered(html);
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            "Failed to deserialize Inertia SSR response for component '{}' from '{}': {}",
+                                            component, self.config.ssr_url, err
+                                        );
+                                    }
+                                }
+                            }
+                        } else {
+                            tracing::warn!(
+                                "Inertia SSR server returned status {} for component '{}' at '{}'; falling back to client-side rendering",
+                                resp.status(), component, self.config.ssr_url
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            "Inertia SSR server request failed for component '{}' at '{}': {}",
+                            component, self.config.ssr_url, err
+                        );
+                    }
+                }
+            }
+        }
+        Ok(res)
+    }
+}
+
+impl IntoResponse for InertiaResponse {
+    fn into_response(self) -> Response {
+
+        if self.is_version_mismatch {
+            let mut res = Response::builder()
+                .status(StatusCode::CONFLICT)
+                .header(header::VARY, "X-Inertia")
+                .body(axum::body::Body::empty())
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+
+            res.headers_mut()
+                .insert(&X_INERTIA, HeaderValue::from_static("true"));
+            // Guard against protocol-relative open redirects (`//evil.com/path` or `/\evil.com`).
+            let safe_loc = if self.page.url.starts_with("//")
+                || self.page.url.starts_with("/\\")
+                || !self.page.url.starts_with('/')
+            {
+                "/"
+            } else {
+                self.page.url.as_str()
+            };
+            if let Ok(loc_val) = HeaderValue::try_from(safe_loc) {
+                res.headers_mut().insert(&X_INERTIA_LOCATION, loc_val);
+            }
+            return res;
+        }
+
+        let json_str = match serde_json::to_string(&self.page) {
+            Ok(s) => s,
+            Err(e) => return InertiaError::SerializePage(e).into_response(),
+        };
+
+        if self.is_inertia {
+            let mut res = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::VARY, "X-Inertia")
+                .body(axum::body::Body::from(json_str))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+
+            res.headers_mut()
+                .insert(&X_INERTIA, HeaderValue::from_static("true"));
+            if let Ok(ver_val) = HeaderValue::try_from(&self.page.version) {
+                res.headers_mut().insert(&X_INERTIA_VERSION, ver_val);
+            }
+            res
+        } else {
+
+            if let Some(rendered) = self.ssr_rendered {
+                let mut res = Html(rendered).into_response();
+                res.headers_mut()
+                    .insert(header::VARY, HeaderValue::from_static("X-Inertia"));
+                return res;
+            }
+
+            let app_element = format!(
+                r#"<div id="app" data-page='{}'></div>"#,
+                crate::security::escape_html(&json_str)
+            );
+            let mut html_content = if self.root_template.contains("@vite") {
+                self.root_template
+                    .replace("@vite", &super::config::resolve_vite_assets())
+            } else {
+                self.root_template.clone()
+            };
+            html_content = html_content.replace("@inertiaHead", "");
+            html_content = if html_content.contains("@inertia") {
+                html_content.replace("@inertia", &app_element)
+            } else {
+                format!("{}\n{}", html_content, app_element)
+            };
+
+            let mut res = Html(html_content).into_response();
+            res.headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("X-Inertia"));
+            res
+        }
+    }
+}
