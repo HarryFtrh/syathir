@@ -586,11 +586,7 @@ pub fn render_queue_dashboard_html_full(
 }
 
 fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+    syathir_core::escape_html(s)
 }
 
 #[cfg(test)]

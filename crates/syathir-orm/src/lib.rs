@@ -3,6 +3,7 @@
 pub mod audit;
 #[cfg(feature = "clickhouse")]
 pub mod clickhouse;
+#[cfg(feature = "column-encryption")]
 pub mod crypto;
 pub mod cursor;
 mod db;
@@ -26,8 +27,10 @@ pub mod soft_delete;
 pub mod sql;
 
 pub use audit::{AuditEntry, AuditLog, AuditLogger, Auditable};
+#[cfg(feature = "column-encryption")]
 pub use crypto::{
-    blind_index, decrypt_field, encrypt_field, is_encrypted_field, EncryptionKeyring,
+    blind_index, decrypt_field, decrypt_field_with_aad, encrypt_field, encrypt_field_with_aad,
+    is_encrypted_field, EncryptionKeyring,
 };
 pub use cursor::{
     build_materialized_prefix_ids_sql, build_prefix_ids_sql_for_backend, CursorDirection,
@@ -80,6 +83,7 @@ pub use ddl_ext::{
     refresh_materialized_view_sql, MigrationWarning,
 };
 pub use decimal::Decimal;
+#[allow(deprecated)]
 pub use outbox::{Outbox, OutboxMessage, OutboxRelayReport};
 #[cfg(feature = "postgres")]
 pub use pg_ext::{

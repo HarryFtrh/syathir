@@ -20,7 +20,8 @@ impl TelegramChannel {
                 "TelegramChannel bot_token cannot be empty".into(),
             ));
         }
-        let client = HttpWebhookChannel::build_client(std::time::Duration::from_secs(10), false);
+        let client = HttpWebhookChannel::build_client(std::time::Duration::from_secs(10), false)
+            .map_err(SyathirError::Config)?;
         Ok(Self {
             bot_token: token,
             default_chat_id: None,
@@ -48,7 +49,9 @@ impl TelegramChannel {
     }
 
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
-        self.client = HttpWebhookChannel::build_client(timeout, false);
+        if let Ok(client) = HttpWebhookChannel::build_client(timeout, false) {
+            self.client = client;
+        }
         self
     }
 
@@ -132,7 +135,8 @@ impl WhatsAppChannel {
                 "WhatsAppChannel requires non-empty phone_number_id and access_token".into(),
             ));
         }
-        let client = HttpWebhookChannel::build_client(std::time::Duration::from_secs(15), false);
+        let client = HttpWebhookChannel::build_client(std::time::Duration::from_secs(15), false)
+            .map_err(SyathirError::Config)?;
         Ok(Self {
             phone_number_id: pid,
             access_token: tok,
@@ -155,7 +159,9 @@ impl WhatsAppChannel {
     }
 
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
-        self.client = HttpWebhookChannel::build_client(timeout, false);
+        if let Ok(client) = HttpWebhookChannel::build_client(timeout, false) {
+            self.client = client;
+        }
         self
     }
 
@@ -303,7 +309,8 @@ impl SlackChannel {
                 "SlackChannel requires a valid http(s):// webhook_url".into(),
             ));
         }
-        let client = HttpWebhookChannel::build_client(std::time::Duration::from_secs(15), false);
+        let client = HttpWebhookChannel::build_client(std::time::Duration::from_secs(15), false)
+            .map_err(SyathirError::Config)?;
         Ok(Self {
             webhook_url: url,
             default_channel: None,
@@ -345,7 +352,9 @@ impl SlackChannel {
     }
 
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
-        self.client = HttpWebhookChannel::build_client(timeout, false);
+        if let Ok(client) = HttpWebhookChannel::build_client(timeout, false) {
+            self.client = client;
+        }
         self
     }
 

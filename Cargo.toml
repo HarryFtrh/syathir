@@ -48,7 +48,7 @@ syathir-macros = { version = "3.0.1", path = "crates/syathir-macros" }
 aes-gcm = "0.11"
 anyhow = "1"
 async-trait = "0.1"
-axum = { version = "0.8", features = ["multipart"] }
+axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.23"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -64,8 +64,7 @@ sha2 = "0.11"
 subtle = "2.6"
 lettre = { version = "0.11.26", default-features = false, features = ["tokio1-rustls-tls", "builder", "smtp-transport"] }
 redis = { version = "1", default-features = false, features = ["tokio-comp", "aio", "script"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls"] }
-rust-s3 = { version = "0.39", default-features = false, features = ["tokio-rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls", "stream"] }
 sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls-ring",
@@ -92,6 +91,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 validator = { version = "0.21", features = ["derive"] }
+zeroize = "1"
 tempfile = "3"
 
 [profile.dev]

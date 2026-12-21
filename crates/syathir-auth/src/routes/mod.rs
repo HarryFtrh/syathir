@@ -17,7 +17,7 @@ use crate::session::{
 use crate::{Auth, AuthUser, Credentials, User};
 
 pub fn router() -> Router {
-    Router::new()
+    let r = Router::new()
         .route("/login", post(login))
         .route("/register", post(register))
         .route("/change-password", post(change_password))
@@ -28,10 +28,6 @@ pub fn router() -> Router {
         .route("/2fa/disable", post(totp_disable))
         .route("/oauth/authorize", get(oauth_authorize))
         .route("/oauth/callback", post(oauth_callback))
-        .route("/passkeys/register/start", post(passkey_register_start))
-        .route("/passkeys/register/finish", post(passkey_register_finish))
-        .route("/passkeys/login/start", post(passkey_login_start))
-        .route("/passkeys/login/finish", post(passkey_login_finish))
         .route("/me", get(me))
         .route("/sessions", get(list_sessions))
         .route("/sessions/{session_id}", delete(revoke_session))
@@ -45,7 +41,16 @@ pub fn router() -> Router {
         .route("/.well-known/openid-configuration", get(oauth_metadata))
         .route("/oauth-authorization-server", get(oauth_metadata))
         .route("/.well-known/jwks.json", get(jwks_handler))
-        .route("/jwks.json", get(jwks_handler))
+        .route("/jwks.json", get(jwks_handler));
+
+    #[cfg(feature = "passkey")]
+    let r = r
+        .route("/passkeys/register/start", post(passkey_register_start))
+        .route("/passkeys/register/finish", post(passkey_register_finish))
+        .route("/passkeys/login/start", post(passkey_login_start))
+        .route("/passkeys/login/finish", post(passkey_login_finish));
+
+    r
 }
 
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]

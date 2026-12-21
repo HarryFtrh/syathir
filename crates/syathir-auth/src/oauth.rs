@@ -50,8 +50,7 @@ enum OAuthStateBackend {
     },
     #[cfg(feature = "redis")]
     Redis {
-        client: redis::Client,
-        conn: std::sync::Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
+        conn: crate::redis_conn::SharedRedisConn,
         prefix: String,
     },
 }
@@ -100,8 +99,7 @@ impl OAuthStateStore {
         let prefix = syathir_core::env_or("AUTH_OAUTH_STATE_REDIS_PREFIX", "syathir:auth:oauth_state");
         Ok(Self {
             backend: OAuthStateBackend::Redis {
-                client,
-                conn: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+                conn: crate::redis_conn::SharedRedisConn::new(client),
                 prefix,
             },
         })
@@ -134,23 +132,6 @@ impl OAuthStateStore {
             .await
             .map_err(|e| SyathirError::Database(e.to_string()))?;
         Ok(())
-    }
-
-    #[cfg(feature = "redis")]
-    async fn redis_conn(
-        client: &redis::Client,
-        conn: &std::sync::Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
-    ) -> Result<redis::aio::MultiplexedConnection> {
-        let mut guard = conn.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            return Ok(existing.clone());
-        }
-        let fresh = client
-            .get_multiplexed_async_connection()
-            .await
-            .map_err(|e| SyathirError::Internal(format!("Redis OAuth state error: {e}")))?;
-        *guard = Some(fresh.clone());
-        Ok(fresh)
     }
 
     pub async fn store(&self, state: &str, code_verifier: &str, ttl_secs: u64) {
@@ -214,11 +195,15 @@ impl OAuthStateStore {
                     .await;
             }
             #[cfg(feature = "redis")]
-            OAuthStateBackend::Redis { client, conn, prefix } => {
+            OAuthStateBackend::Redis { conn, prefix } => {
                 use redis::AsyncCommands;
-                if let Ok(mut c) = Self::redis_conn(client, conn).await {
+                if let Ok(mut c) = conn.get().await {
                     let key = format!("{prefix}:{state}");
-                    let _: std::result::Result<(), _> = c.set_ex(key, code_verifier, ttl).await;
+                    if let Err(e) = c.set_ex::<_, _, ()>(key, code_verifier, ttl).await {
+                        if e.is_io_error() || e.is_connection_dropped() {
+                            conn.invalidate().await;
+                        }
+                    }
                 }
             }
         }
@@ -238,11 +223,8 @@ impl OAuthStateStore {
                 let tbl = syathir_orm::validate_sql_ident(table_name).ok()?;
                 let backend = db.get_database_backend();
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                let (p1, p2) = if backend == syathir_orm::DatabaseBackend::Postgres {
-                    ("$1", "$2")
-                } else {
-                    ("?", "?")
-                };
+                let p1 = backend.placeholder(1);
+                let p2 = backend.placeholder(2);
                 let sel_sql = format!(
                     "SELECT code_verifier FROM {tbl} WHERE state_key = {p1} AND expires_at_ms > {p2}"
                 );
@@ -270,15 +252,22 @@ impl OAuthStateStore {
                 Some(verifier)
             }
             #[cfg(feature = "redis")]
-            OAuthStateBackend::Redis { client, conn, prefix } => {
-                let mut c = Self::redis_conn(client, conn).await.ok()?;
+            OAuthStateBackend::Redis { conn, prefix } => {
+                let mut c = conn.get().await.ok()?;
                 let key = format!("{prefix}:{state}");
-                redis::cmd("GETDEL")
+                match redis::cmd("GETDEL")
                     .arg(&key)
                     .query_async::<Option<String>>(&mut c)
                     .await
-                    .ok()
-                    .flatten()
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if e.is_io_error() || e.is_connection_dropped() {
+                            conn.invalidate().await;
+                        }
+                        None
+                    }
+                }
             }
         }
     }

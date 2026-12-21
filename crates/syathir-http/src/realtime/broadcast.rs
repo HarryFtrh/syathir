@@ -56,8 +56,7 @@ pub trait BroadcastClusterDriver: Send + Sync {
 
 #[cfg(feature = "redis")]
 pub struct RedisBroadcastClusterDriver {
-    client: redis::Client,
-    conn: Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
+    conn: crate::redis_conn::SharedRedisConn,
     prefix: String,
     node_id: String,
 }
@@ -75,8 +74,7 @@ impl RedisBroadcastClusterDriver {
         let client = redis::Client::open(redis_url)
             .map_err(|e| format!("Failed to open Redis client for broadcasting: {e}"))?;
         Ok(Self {
-            client,
-            conn: Arc::new(tokio::sync::Mutex::new(None)),
+            conn: crate::redis_conn::SharedRedisConn::new(client),
             prefix: syathir_core::env_or("BROADCAST_REDIS_PREFIX", "syathir:broadcast"),
             node_id: node_id.into(),
         })
@@ -88,21 +86,14 @@ impl RedisBroadcastClusterDriver {
     }
 
     async fn get_conn(&self) -> std::result::Result<redis::aio::MultiplexedConnection, String> {
-        let mut guard = self.conn.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            return Ok(existing.clone());
-        }
-        let fresh = self
-            .client
-            .get_multiplexed_async_connection()
+        self.conn
+            .get()
             .await
-            .map_err(|e| format!("Redis connection error: {e}"))?;
-        *guard = Some(fresh.clone());
-        Ok(fresh)
+            .map_err(|e| format!("Redis connection error: {e}"))
     }
 
     async fn reset_conn(&self) {
-        *self.conn.lock().await = None;
+        self.conn.invalidate().await;
     }
 }
 

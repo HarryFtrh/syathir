@@ -89,7 +89,9 @@ pub async fn rate_limit_middleware(
     }
 
     let mut res = next.run(req).await;
-    insert_rate_limit_headers(res.headers_mut(), &status, status.remaining, false);
+    if !res.headers().contains_key("ratelimit-limit") {
+        insert_rate_limit_headers(res.headers_mut(), &status, status.remaining, false);
+    }
     res
 }
 
@@ -112,6 +114,8 @@ pub async fn tiered_rate_limit_middleware(
     }
 
     let mut res = next.run(req).await;
-    insert_rate_limit_headers(res.headers_mut(), &status, status.remaining, false);
+    if !res.headers().contains_key("ratelimit-limit") {
+        insert_rate_limit_headers(res.headers_mut(), &status, status.remaining, false);
+    }
     res
 }

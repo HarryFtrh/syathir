@@ -8,6 +8,7 @@ pub mod extract;
 pub mod gate;
 pub mod hasher;
 pub mod jwks;
+#[cfg(feature = "passkey")]
 pub mod passkey;
 pub mod provider;
 pub mod rbac;
@@ -40,6 +41,7 @@ pub use extract::{
 pub use syathir_core::IsolationScopes;
 pub use hasher::{hash_password, verify_password, Argon2Hasher, Hasher};
 pub use jwks::{JwksKey, JwksSet};
+#[cfg(feature = "passkey")]
 pub use passkey::{
     verify_webauthn_assertion, AllowedCredential, AuthenticatorSelection, CredParam,
     MemoryPasskeyStore, PasskeyAuthenticationChallenge, PasskeyRecord,

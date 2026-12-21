@@ -236,7 +236,7 @@ impl reqwest::dns::Resolve for SafeAlertDnsResolver {
 #[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct WebhookAlertSink {
-    client: reqwest::Client,
+    client: std::result::Result<reqwest::Client, String>,
     url: String,
     bearer_token: Option<String>,
 }
@@ -249,7 +249,7 @@ impl WebhookAlertSink {
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(Arc::new(SafeAlertDnsResolver))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .map_err(|e| format!("Failed to build SSRF-hardened WebhookAlertSink client: {e}"));
         Self {
             client,
             url: url.into(),
@@ -263,19 +263,17 @@ impl WebhookAlertSink {
     }
 
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
-        if let Ok(client) = reqwest::Client::builder()
+        self.client = reqwest::Client::builder()
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(Arc::new(SafeAlertDnsResolver))
             .build()
-        {
-            self.client = client;
-        }
+            .map_err(|e| format!("Failed to build SSRF-hardened WebhookAlertSink client: {e}"));
         self
     }
 
     pub fn with_client(mut self, client: reqwest::Client) -> Self {
-        self.client = client;
+        self.client = Ok(client);
         self
     }
 }
@@ -285,7 +283,11 @@ impl WebhookAlertSink {
 impl ScheduleAlertSink for WebhookAlertSink {
     async fn notify(&self, event: &AlertEvent) -> Result<()> {
         syathir_core::proxy::parse_and_validate_outbound_host(&self.url)?;
-        let mut req = self.client.post(&self.url).json(event);
+        let client = self
+            .client
+            .as_ref()
+            .map_err(|e| syathir_core::SyathirError::Config(e.clone()))?;
+        let mut req = client.post(&self.url).json(event);
         if let Some(ref token) = self.bearer_token {
             req = req.bearer_auth(token);
         }

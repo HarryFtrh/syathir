@@ -376,7 +376,7 @@ impl OpenSearchEngine {
         for attempt in 0..max_attempts {
             let mut req = if matches!(self.auth, OpenSearchAuth::AwsSigV4 { .. }) {
                 let url = format!("{}{}", self.inner.host(), path);
-                let mut r = self.inner.client().request(method.clone(), url);
+                let mut r = self.inner.client()?.request(method.clone(), url);
                 if let OpenSearchAuth::AwsSigV4 {
                     ref access_key,
                     ref secret_key,
@@ -407,7 +407,7 @@ impl OpenSearchEngine {
                 }
                 r
             } else {
-                self.inner.request(method.clone(), path)
+                self.inner.request(method.clone(), path)?
             };
 
             if let Some(ct) = content_type {

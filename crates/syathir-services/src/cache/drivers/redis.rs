@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use redis::AsyncCommands;
-use std::sync::Arc;
 use std::time::Duration;
 use syathir_core::{Result, SyathirError};
 
@@ -39,8 +38,7 @@ async fn scan_and_unlink_pattern(
 
 #[derive(Clone)]
 pub struct RedisDriver {
-    client: redis::Client,
-    conn: Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
+    conn: crate::redis_conn::SharedRedisConn,
     prefix: String,
 }
 
@@ -50,8 +48,7 @@ impl RedisDriver {
         let client = redis::Client::open(url)
             .map_err(|e| SyathirError::Config(format!("Invalid Redis URL '{url}': {e}")))?;
         Ok(Self {
-            client,
-            conn: Arc::new(tokio::sync::Mutex::new(None)),
+            conn: crate::redis_conn::SharedRedisConn::new(client),
             prefix: "syathir:cache".to_string(),
         })
     }
@@ -71,21 +68,14 @@ impl RedisDriver {
     }
 
     async fn get_conn(&self) -> Result<redis::aio::MultiplexedConnection> {
-        let mut guard = self.conn.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            return Ok(existing.clone());
-        }
-        let fresh = self
-            .client
-            .get_multiplexed_async_connection()
+        self.conn
+            .get()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
-        *guard = Some(fresh.clone());
-        Ok(fresh)
+            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))
     }
 
     async fn reset_conn(&self) {
-        *self.conn.lock().await = None;
+        self.conn.invalidate().await;
     }
 
     async fn exec_with_retry<T, F, Fut>(&self, context: &str, op: F) -> Result<T>

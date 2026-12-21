@@ -15,7 +15,7 @@ use crate::search::query::{RawSearchResult, SearchQuery};
 #[cfg(feature = "meilisearch")]
 #[derive(Clone)]
 pub struct MeilisearchEngine {
-    client: reqwest::Client,
+    client: std::result::Result<reqwest::Client, String>,
     host: String,
     api_key: Option<String>,
     scope_fields: Vec<String>,
@@ -30,7 +30,7 @@ impl MeilisearchEngine {
             .timeout(std::time::Duration::from_secs(15))
             .pool_max_idle_per_host(pool_idle)
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .map_err(|e| format!("Failed to build Meilisearch HTTP client: {e}"));
         Self {
             client,
             host: host.into().trim_end_matches('/').to_string(),
@@ -53,24 +53,26 @@ impl MeilisearchEngine {
 
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
         let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
-        if let Ok(client) = reqwest::Client::builder()
+        self.client = reqwest::Client::builder()
             .timeout(timeout)
             .pool_max_idle_per_host(pool_idle)
             .build()
-        {
-            self.client = client;
-        }
+            .map_err(|e| format!("Failed to build Meilisearch HTTP client: {e}"));
         self
     }
 
     pub fn with_client(mut self, client: reqwest::Client) -> Self {
-        self.client = client;
+        self.client = Ok(client);
         self
     }
 
-    fn request_builder(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    fn request_builder(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder> {
+        let client = self
+            .client
+            .as_ref()
+            .map_err(|e| SyathirError::Config(e.clone()))?;
         let url = format!("{}{}", self.host, path);
-        let mut builder = self.client.request(method, url);
+        let mut builder = client.request(method, url);
         if let Some(ref key) = self.api_key {
             let auth_header = if key.starts_with("Bearer ") {
                 key.clone()
@@ -79,7 +81,7 @@ impl MeilisearchEngine {
             };
             builder = builder.header("Authorization", auth_header);
         }
-        builder
+        Ok(builder)
     }
 
     /// Update Meilisearch index settings (e.g. `filterableAttributes`, `sortableAttributes`,
@@ -87,7 +89,7 @@ impl MeilisearchEngine {
     pub async fn update_settings(&self, index: &str, settings: serde_json::Value) -> Result<u64> {
         let idx = validate_index_name(index)?;
         let resp = self
-            .request_builder(reqwest::Method::PATCH, &format!("/indexes/{idx}/settings"))
+            .request_builder(reqwest::Method::PATCH, &format!("/indexes/{idx}/settings"))?
             .json(&settings)
             .send()
             .await
@@ -135,7 +137,7 @@ impl MeilisearchEngine {
         let deadline = std::time::Instant::now() + timeout;
         loop {
             let resp = self
-                .request_builder(reqwest::Method::GET, &format!("/tasks/{task_uid}"))
+                .request_builder(reqwest::Method::GET, &format!("/tasks/{task_uid}"))?
                 .send()
                 .await
                 .map_err(|e| SyathirError::Internal(format!("Meilisearch wait_for_task failed: {e}")))?;
@@ -261,7 +263,7 @@ impl SearchEngine for MeilisearchEngine {
         }
 
         let resp = self
-            .request_builder(reqwest::Method::POST, &path)
+            .request_builder(reqwest::Method::POST, &path)?
             .json(&body)
             .send()
             .await
@@ -329,7 +331,7 @@ impl SearchEngine for MeilisearchEngine {
         }
 
         let resp = self
-            .request_builder(reqwest::Method::POST, &path)
+            .request_builder(reqwest::Method::POST, &path)?
             .json(&payload)
             .send()
             .await
@@ -354,7 +356,7 @@ impl SearchEngine for MeilisearchEngine {
         let path = format!("/indexes/{index}/documents/delete-batch");
 
         let resp = self
-            .request_builder(reqwest::Method::POST, &path)
+            .request_builder(reqwest::Method::POST, &path)?
             .json(ids)
             .send()
             .await
@@ -404,7 +406,7 @@ impl SearchEngine for MeilisearchEngine {
         let body = json!({ "filter": filter });
 
         let resp = self
-            .request_builder(reqwest::Method::POST, &path)
+            .request_builder(reqwest::Method::POST, &path)?
             .json(&body)
             .send()
             .await
@@ -429,7 +431,7 @@ impl SearchEngine for MeilisearchEngine {
         let path = format!("/indexes/{index}/documents");
 
         let resp = self
-            .request_builder(reqwest::Method::DELETE, &path)
+            .request_builder(reqwest::Method::DELETE, &path)?
             .send()
             .await
             .map_err(|e| SyathirError::Internal(format!("Meilisearch flush failed: {e}")))?;
@@ -462,6 +464,7 @@ mod tests {
         );
         let req = engine
             .request_builder(reqwest::Method::GET, "/indexes")
+            .unwrap()
             .build()
             .unwrap();
         let auth = req.headers().get("Authorization").unwrap().to_str().unwrap();
@@ -474,6 +477,7 @@ mod tests {
         );
         let req_bearer = engine_bearer
             .request_builder(reqwest::Method::GET, "/indexes")
+            .unwrap()
             .build()
             .unwrap();
         let auth_bearer = req_bearer
@@ -487,6 +491,7 @@ mod tests {
         let engine_none = MeilisearchEngine::new("http://localhost:7700", None);
         let req_none = engine_none
             .request_builder(reqwest::Method::GET, "/indexes")
+            .unwrap()
             .build()
             .unwrap();
         assert!(req_none.headers().get("Authorization").is_none());
@@ -494,6 +499,7 @@ mod tests {
         let engine_blank = MeilisearchEngine::new("http://localhost:7700", Some("   ".into()));
         let req_blank = engine_blank
             .request_builder(reqwest::Method::GET, "/indexes")
+            .unwrap()
             .build()
             .unwrap();
         assert!(req_blank.headers().get("Authorization").is_none());

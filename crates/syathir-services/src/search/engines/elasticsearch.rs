@@ -48,7 +48,7 @@ impl std::fmt::Debug for ElasticsearchAuth {
 #[cfg(any(feature = "elasticsearch", feature = "opensearch"))]
 #[derive(Clone)]
 pub struct ElasticsearchEngine {
-    client: reqwest::Client,
+    client: std::result::Result<reqwest::Client, String>,
     host: String,
     auth: ElasticsearchAuth,
     scope_fields: Vec<String>,
@@ -138,7 +138,9 @@ impl ElasticsearchEngine {
         if is_loopback {
             builder = builder.no_proxy();
         }
-        let client = builder.build().unwrap_or_else(|_| reqwest::Client::new());
+        let client = builder
+            .build()
+            .map_err(|e| format!("Failed to build Elasticsearch HTTP client: {e}"));
         Self {
             client,
             host: host_str,
@@ -174,18 +176,16 @@ impl ElasticsearchEngine {
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         let pool_idle: usize = syathir_core::env_parse("SEARCH_HTTP_POOL_IDLE", 16).unwrap_or(16);
-        if let Ok(client) = reqwest::Client::builder()
+        self.client = reqwest::Client::builder()
             .timeout(timeout)
             .pool_max_idle_per_host(pool_idle)
             .build()
-        {
-            self.client = client;
-        }
+            .map_err(|e| format!("Failed to build Elasticsearch HTTP client: {e}"));
         self
     }
 
     pub fn with_client(mut self, client: reqwest::Client) -> Self {
-        self.client = client;
+        self.client = Ok(client);
         self
     }
 
@@ -234,14 +234,16 @@ impl ElasticsearchEngine {
         &self.host
     }
 
-    pub(crate) fn client(&self) -> &reqwest::Client {
-        &self.client
+    pub(crate) fn client(&self) -> Result<&reqwest::Client> {
+        self.client
+            .as_ref()
+            .map_err(|e| SyathirError::Config(e.clone()))
     }
 
-    pub(crate) fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn request(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder> {
         let url = format!("{}{}", self.host, path);
-        let req = self.client.request(method, url);
-        match &self.auth {
+        let req = self.client()?.request(method, url);
+        let req = match &self.auth {
             ElasticsearchAuth::None => req,
             ElasticsearchAuth::ApiKey(key) => {
                 let header = if key.starts_with("ApiKey ") {
@@ -253,13 +255,14 @@ impl ElasticsearchEngine {
             }
             ElasticsearchAuth::Bearer(token) => req.header("Authorization", format!("Bearer {token}")),
             ElasticsearchAuth::Basic { user, password } => req.basic_auth(user, Some(password)),
-        }
+        };
+        Ok(req)
     }
 
     #[cfg(feature = "elasticsearch")]
     pub async fn ping(&self) -> Result<()> {
         let resp = self
-            .request(reqwest::Method::GET, "/")
+            .request(reqwest::Method::GET, "/")?
             .send()
             .await
             .map_err(|e| SyathirError::Internal(format!("Elasticsearch ping failed: {}", redact_err(&e))))?;
@@ -277,7 +280,7 @@ impl ElasticsearchEngine {
     pub async fn create_index(&self, index: &str, body: Value) -> Result<()> {
         let idx = validate_es_index(index)?;
         let resp = self
-            .request(reqwest::Method::PUT, &format!("/{idx}"))
+            .request(reqwest::Method::PUT, &format!("/{idx}"))?
             .json(&body)
             .send()
             .await
@@ -302,7 +305,7 @@ impl ElasticsearchEngine {
     pub async fn delete_index(&self, index: &str) -> Result<()> {
         let idx = validate_es_index(index)?;
         let resp = self
-            .request(reqwest::Method::DELETE, &format!("/{idx}"))
+            .request(reqwest::Method::DELETE, &format!("/{idx}"))?
             .send()
             .await
             .map_err(|e| SyathirError::Internal(format!("Elasticsearch delete_index failed: {e}")))?;
@@ -321,7 +324,7 @@ impl ElasticsearchEngine {
     pub async fn search_raw(&self, index: &str, dsl: Value) -> Result<Value> {
         let idx = validate_es_index(index)?;
         let resp = self
-            .request(reqwest::Method::POST, &format!("/{idx}/_search"))
+            .request(reqwest::Method::POST, &format!("/{idx}/_search"))?
             .json(&dsl)
             .send()
             .await
@@ -409,7 +412,7 @@ impl SearchEngine for ElasticsearchEngine {
         }
 
         let resp = self
-            .request(reqwest::Method::POST, &format!("/{idx}/_search"))
+            .request(reqwest::Method::POST, &format!("/{idx}/_search"))?
             .json(&Value::Object(body))
             .send()
             .await
@@ -509,7 +512,7 @@ impl SearchEngine for ElasticsearchEngine {
 
         let bulk_path = format!("/_bulk?refresh={}", self.refresh);
         let resp = self
-            .request(reqwest::Method::POST, &bulk_path)
+            .request(reqwest::Method::POST, &bulk_path)?
             .header("Content-Type", "application/x-ndjson")
             .body(ndjson)
             .send()
@@ -566,7 +569,7 @@ impl SearchEngine for ElasticsearchEngine {
 
         let bulk_path = format!("/_bulk?refresh={}", self.refresh);
         let resp = self
-            .request(reqwest::Method::POST, &bulk_path)
+            .request(reqwest::Method::POST, &bulk_path)?
             .header("Content-Type", "application/x-ndjson")
             .body(ndjson)
             .send()
@@ -623,7 +626,7 @@ impl SearchEngine for ElasticsearchEngine {
             .request(
                 reqwest::Method::POST,
                 &format!("/{idx}/_delete_by_query?refresh={query_refresh}"),
-            )
+            )?
             .json(&body)
             .send()
             .await
@@ -647,7 +650,7 @@ impl SearchEngine for ElasticsearchEngine {
             .request(
                 reqwest::Method::POST,
                 &format!("/{idx}/_delete_by_query?refresh=true"),
-            )
+            )?
             .json(&json!({ "query": { "match_all": {} } }))
             .send()
             .await

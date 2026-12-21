@@ -1,20 +1,27 @@
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "redis")]
+pub(crate) mod redis_conn;
+
 pub mod acme;
 pub mod app;
 pub mod cache_control;
+#[cfg(feature = "rfc-extras")]
 pub mod cache_status;
 #[cfg(feature = "client")]
 pub mod client;
 pub mod client_cert;
+#[cfg(feature = "rfc-extras")]
 pub mod client_hints;
 pub mod csrf;
 pub mod drain;
+#[cfg(feature = "rfc-extras")]
 pub mod early_data;
 pub mod embedded;
 pub mod etag;
 pub mod export;
 pub mod health;
+#[cfg(feature = "rfc-extras")]
 pub mod http_signatures;
 #[cfg(feature = "i18n")]
 pub mod i18n;
@@ -26,9 +33,11 @@ pub mod openapi_ui;
 pub mod ops;
 pub mod pagination;
 pub mod problem;
+#[cfg(feature = "rfc-extras")]
 pub mod proxy_status;
 pub mod range;
 pub mod realtime;
+#[cfg(feature = "rfc-extras")]
 pub mod reporting;
 pub mod resource;
 pub mod response;
@@ -39,6 +48,7 @@ pub mod security;
 pub mod security_txt;
 pub mod server_timing;
 pub mod sign;
+#[cfg(feature = "rfc-extras")]
 pub mod structured_fields;
 pub mod telemetry;
 pub mod versioning;
@@ -48,10 +58,10 @@ pub use realtime::{broadcast, sse, ws};
 
 #[cfg(feature = "module")]
 pub mod module;
+#[cfg(feature = "view")]
+pub mod view;
 #[cfg(feature = "inertia")]
 pub mod inertia;
-#[cfg(feature = "view")]
-pub use inertia::view;
 
 pub use acme::{acme_challenge_router, AcmeChallengeStore, AcmeConfig};
 pub use app::{serve_router, serve_router_on, static_mime_for_ext, App};
@@ -65,6 +75,7 @@ pub use realtime::protocol::{
     serve_realtime_ws_stream, RealtimeCommand, RealtimeServerFrame, RealtimeSession,
 };
 pub use cache_control::{CacheControl, WithCacheControl};
+#[cfg(feature = "rfc-extras")]
 pub use cache_status::{CacheStatus, WithCacheStatus, HEADER_CACHE_STATUS};
 #[cfg(feature = "client")]
 pub use client::{
@@ -74,6 +85,7 @@ pub use client::{
 pub use client_cert::{
     ClientCert, MaybeClientCert, RequireClientCert, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
 };
+#[cfg(feature = "rfc-extras")]
 pub use client_hints::{
     client_hints_middleware, ClientHints, HEADER_ACCEPT_CH, HEADER_SEC_CH_DPR,
     HEADER_SEC_CH_UA, HEADER_SEC_CH_UA_MOBILE, HEADER_SEC_CH_UA_PLATFORM,
@@ -82,18 +94,22 @@ pub use client_hints::{
 pub use export::csv::{csv_response, CsvBuilder};
 pub use export::document::{xlsx_response, PageSize, PrintDocument, XlsxBuilder, XlsxCell};
 pub use drain::{connection_drain_middleware, ConnectionDrainState};
+#[cfg(feature = "rfc-extras")]
 pub use early_data::{early_data_middleware, EarlyData, HEADER_EARLY_DATA};
 pub use embedded::EmbeddedAssets;
 pub use ops::{is_sensitive_env_key, ops_router, OpsConfig};
+#[cfg(feature = "rfc-extras")]
 pub use http_signatures::{
     HttpMessageSigner, DEFAULT_SIGNATURE_TOLERANCE_SECS, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
 };
 pub use export::ndjson::{JSONLINES_MIME, NDJSON_MIME, Ndjson, NdjsonStream};
+#[cfg(feature = "rfc-extras")]
 pub use proxy_status::{ProxyStatus, ProxyStatusError, WithProxyStatus, HEADER_PROXY_STATUS};
 pub use range::{
     serve_file_with_range, ByteRange, ContentDisposition, DispositionType, FileResponse,
     ACCEPT_RANGES_BYTES, HEADER_RANGE,
 };
+#[cfg(feature = "rfc-extras")]
 pub use reporting::{
     browser_reports_handler, BrowserReport, BrowserReportSink, HEADER_REPORTING_ENDPOINTS,
     REPORTS_JSON_MIME,
@@ -107,6 +123,7 @@ pub use security_txt::{security_txt_router, SecurityTxtConfig};
 pub use realtime::sse::{
     sse_with_replay, LastEventId, SseEvent, SseReplayBuffer, SseStream, HEADER_LAST_EVENT_ID,
 };
+#[cfg(feature = "rfc-extras")]
 pub use structured_fields::{
     SfDictionary, SfItem, SfList, SfParser, SfValue,
 };

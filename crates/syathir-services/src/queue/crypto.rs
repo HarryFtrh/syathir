@@ -1,10 +1,12 @@
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use syathir_core::{Result, SyathirError};
+use zeroize::Zeroizing;
 
 pub const ENCRYPTED_PAYLOAD_PREFIX: &str = "SYQENC1:";
+pub const ENCRYPTED_PAYLOAD_V2_PREFIX: &str = "SYQENC2:";
 
 pub fn resolve_queue_ring() -> Result<syathir_core::DomainKeyRing> {
     syathir_core::DomainKeyRing::resolve(
@@ -17,24 +19,95 @@ pub fn resolve_queue_secret() -> Result<String> {
     Ok(resolve_queue_ring()?.primary_hex())
 }
 
-fn derive_key(secret: &str) -> [u8; 32] {
-    syathir_core::derive_domain_key(secret, syathir_core::KeyDomain::Queue)
+fn derive_key(secret: &str) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(syathir_core::derive_domain_key(
+        secret,
+        syathir_core::KeyDomain::Queue,
+    ))
 }
 
-fn derive_legacy_key(secret: &str) -> [u8; 32] {
+fn derive_legacy_key(secret: &str) -> Zeroizing<[u8; 32]> {
     let mut hasher = Sha256::new();
     hasher.update(b"syathir-queue-payload-v1:");
     hasher.update(secret.as_bytes());
-    hasher.finalize().into()
+    Zeroizing::new(hasher.finalize().into())
 }
 
 pub fn is_encrypted_payload(payload: &str) -> bool {
     payload.starts_with(ENCRYPTED_PAYLOAD_PREFIX)
+        || payload.starts_with(ENCRYPTED_PAYLOAD_V2_PREFIX)
+}
+
+/// Encrypt a queue payload with AES-256-GCM binding Associated Authenticated Data (AAD),
+/// e.g. `"{queue}:{job_name}"`, preventing cross-queue or cross-job ciphertext swapping (`SYQENC2:`).
+pub fn encrypt_payload_with_aad(plaintext: &str, aad: &str, secret: &str) -> Result<String> {
+    let key = derive_key(secret);
+    let cipher = Aes256Gcm::new_from_slice(&*key)
+        .map_err(|e| SyathirError::Internal(format!("queue cipher init failed: {e}")))?;
+    let mut nonce_bytes = [0u8; 12];
+    getrandom::fill(&mut nonce_bytes)
+        .map_err(|e| SyathirError::Internal(format!("queue nonce generation failed: {e}")))?;
+    let nonce = Nonce::from(nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: aad.as_bytes(),
+            },
+        )
+        .map_err(|e| SyathirError::Internal(format!("queue payload encryption failed: {e}")))?;
+
+    let mut wire = Vec::with_capacity(12 + ciphertext.len());
+    wire.extend_from_slice(&nonce_bytes);
+    wire.extend_from_slice(&ciphertext);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(wire);
+    Ok(format!("{ENCRYPTED_PAYLOAD_V2_PREFIX}{encoded}"))
+}
+
+/// Decrypt a `SYQENC2:` payload enforcing matching AAD, with backward-compatible fallback for `SYQENC1:`.
+pub fn decrypt_payload_with_aad(payload: &str, aad: &str, secret: &str) -> Result<String> {
+    if let Some(b64) = payload.strip_prefix(ENCRYPTED_PAYLOAD_V2_PREFIX) {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| {
+                SyathirError::Validation(format!("Invalid encrypted queue payload base64: {e}"))
+            })?;
+        if raw.len() < 12 + 16 {
+            return Err(SyathirError::Validation(
+                "Truncated encrypted queue payload".into(),
+            ));
+        }
+        let (nonce_bytes, ciphertext) = raw.split_at(12);
+        let key = derive_key(secret);
+        let cipher = Aes256Gcm::new_from_slice(&*key)
+            .map_err(|e| SyathirError::Internal(format!("queue cipher init failed: {e}")))?;
+        let nonce = Nonce::try_from(nonce_bytes)
+            .map_err(|_| SyathirError::Validation("Invalid queue payload nonce".into()))?;
+        let plaintext = cipher
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: ciphertext,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .map_err(|_| {
+                SyathirError::Validation(
+                    "Queue payload decryption failed (wrong key, mismatched AAD, or tampered payload)"
+                        .into(),
+                )
+            })?;
+        return String::from_utf8(plaintext).map_err(|e| {
+            SyathirError::Validation(format!("Decrypted queue payload is not UTF-8: {e}"))
+        });
+    }
+    decrypt_payload_with_secret(payload, secret)
 }
 
 pub fn encrypt_payload_with_secret(plaintext: &str, secret: &str) -> Result<String> {
     let key = derive_key(secret);
-    let cipher = Aes256Gcm::new_from_slice(&key)
+    let cipher = Aes256Gcm::new_from_slice(&*key)
         .map_err(|e| SyathirError::Internal(format!("queue cipher init failed: {e}")))?;
     let mut nonce_bytes = [0u8; 12];
     getrandom::fill(&mut nonce_bytes)
@@ -168,5 +241,22 @@ mod tests {
         let last = tampered.pop().unwrap();
         tampered.push(if last == 'A' { 'B' } else { 'A' });
         assert!(decrypt_payload_with_secret(&tampered, secret).is_err());
+    }
+
+    #[test]
+    fn queue_payload_aad_rejects_cross_queue_swap() {
+        let secret = "super-secret-queue-key-32-bytes!";
+        let plain = r#"{"amount":50000}"#;
+        let enc = encrypt_payload_with_aad(plain, "billing:charge", secret).unwrap();
+        assert!(enc.starts_with(ENCRYPTED_PAYLOAD_V2_PREFIX));
+        assert!(is_encrypted_payload(&enc));
+        assert_eq!(
+            decrypt_payload_with_aad(&enc, "billing:charge", secret).unwrap(),
+            plain
+        );
+        assert!(
+            decrypt_payload_with_aad(&enc, "emails:send", secret).is_err(),
+            "swapping encrypted job payload to another queue/job AAD must fail"
+        );
     }
 }

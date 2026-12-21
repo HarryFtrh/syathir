@@ -13,8 +13,7 @@ use crate::queue::traits::{FailedJob, Job, Queue, QueueStats};
 #[cfg(feature = "redis-queue")]
 #[derive(Clone)]
 pub struct RedisQueue {
-    client: redis::Client,
-    conn: Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
+    conn: crate::redis_conn::SharedRedisConn,
     queue_name: String,
     prefix: String,
     registry: Arc<JobRegistry>,
@@ -38,8 +37,7 @@ impl RedisQueue {
         let client = redis::Client::open(url)
             .map_err(|e| SyathirError::Config(format!("Invalid Redis connection URL: {e}")))?;
         Ok(Self {
-            client,
-            conn: Arc::new(tokio::sync::Mutex::new(None)),
+            conn: crate::redis_conn::SharedRedisConn::new(client),
             queue_name: syathir_core::config::DEFAULT_QUEUE_NAME.into(),
             prefix: syathir_core::config::DEFAULT_QUEUE_PREFIX.into(),
             registry: Arc::new(JobRegistry::new()),
@@ -48,21 +46,14 @@ impl RedisQueue {
     }
 
     async fn get_conn(&self) -> Result<redis::aio::MultiplexedConnection> {
-        let mut guard = self.conn.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            return Ok(existing.clone());
-        }
-        let fresh = self
-            .client
-            .get_multiplexed_async_connection()
+        self.conn
+            .get()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))?;
-        *guard = Some(fresh.clone());
-        Ok(fresh)
+            .map_err(|e| SyathirError::Internal(format!("Redis connection error: {e}")))
     }
 
     async fn reset_conn(&self) {
-        *self.conn.lock().await = None;
+        self.conn.invalidate().await;
     }
 
     pub fn try_from_env() -> Result<Self> {
@@ -121,19 +112,27 @@ impl RedisQueue {
     }
 
     fn redis_key(&self) -> String {
-        format!("{}:{}", self.prefix, self.queue_name)
+        format!("{}:{{{}}}", self.prefix, self.queue_name)
+    }
+
+    fn delayed_key(&self) -> String {
+        format!("{}:{{{}}}:delayed", self.prefix, self.queue_name)
     }
 
     fn inflight_key(&self) -> String {
-        format!("{}:{}:inflight", self.prefix, self.queue_name)
+        format!("{}:{{{}}}:inflight", self.prefix, self.queue_name)
+    }
+
+    fn inflight_zset_key(&self) -> String {
+        format!("{}:{{{}}}:inflight_ts", self.prefix, self.queue_name)
     }
 
     fn failed_key(&self) -> String {
-        format!("{}:{}:failed", self.prefix, self.queue_name)
+        format!("{}:{{{}}}:failed", self.prefix, self.queue_name)
     }
 
     fn unique_key(&self, unique_id: &str) -> String {
-        format!("{}:{}:unique:{unique_id}", self.prefix, self.queue_name)
+        format!("{}:{{{}}}:unique:{unique_id}", self.prefix, self.queue_name)
     }
 
     pub async fn push_payload(&self, name: &str, payload: &str, max_retries: u32) -> Result<String> {
@@ -183,18 +182,35 @@ impl RedisQueue {
         let json = serde_json::to_string(&job)
             .map_err(|e| SyathirError::Internal(format!("Failed to serialize job: {e}")))?;
 
-        let key = self.redis_key();
-        match conn.rpush::<_, _, ()>(&key, &json).await {
-            Ok(()) => {}
-            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
-                self.reset_conn().await;
-                let mut fresh = self.get_conn().await?;
-                let _: () = fresh
-                    .rpush(&key, &json)
-                    .await
-                    .map_err(|err| SyathirError::Internal(format!("Redis RPUSH error: {err}")))?;
+        if delay_ms > 0 {
+            let dkey = self.delayed_key();
+            let score = job.available_at_ms as f64;
+            match conn.zadd::<_, _, _, ()>(&dkey, &json, score).await {
+                Ok(()) => {}
+                Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                    self.reset_conn().await;
+                    let mut fresh = self.get_conn().await?;
+                    let _: () = fresh
+                        .zadd(&dkey, &json, score)
+                        .await
+                        .map_err(|err| SyathirError::Internal(format!("Redis ZADD error: {err}")))?;
+                }
+                Err(e) => return Err(SyathirError::Internal(format!("Redis ZADD error: {e}"))),
             }
-            Err(e) => return Err(SyathirError::Internal(format!("Redis RPUSH error: {e}"))),
+        } else {
+            let key = self.redis_key();
+            match conn.rpush::<_, _, ()>(&key, &json).await {
+                Ok(()) => {}
+                Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                    self.reset_conn().await;
+                    let mut fresh = self.get_conn().await?;
+                    let _: () = fresh
+                        .rpush(&key, &json)
+                        .await
+                        .map_err(|err| SyathirError::Internal(format!("Redis RPUSH error: {err}")))?;
+                }
+                Err(e) => return Err(SyathirError::Internal(format!("Redis RPUSH error: {e}"))),
+            }
         }
 
         Ok(id)
@@ -210,24 +226,25 @@ impl RedisQueue {
         let script = redis::Script::new(
             r#"
             local queue_key = KEYS[1]
-            local inflight_key = KEYS[2]
-            local failed_key = KEYS[3]
+            local delayed_key = KEYS[2]
+            local inflight_key = KEYS[3]
+            local inflight_zset = KEYS[4]
+            local failed_key = KEYS[5]
             local now_ms = tonumber(ARGV[1])
             local lease_cutoff_ms = tonumber(ARGV[2])
 
-            local inflight = redis.call('HGETALL', inflight_key)
-            for i = 1, #inflight, 2 do
-                local job_id = inflight[i]
-                local raw_json = inflight[i + 1]
-                local ok, decoded = pcall(cjson.decode, raw_json)
-                if ok and type(decoded) == 'table' then
-                    local leased_at = tonumber(decoded.leased_at_ms) or 0
-                    if leased_at <= lease_cutoff_ms then
-                        redis.call('HDEL', inflight_key, job_id)
+            -- 1. O(log N) lease reclamation (bounded batch of 32 per pop)
+            local expired_ids = redis.call('ZRANGEBYSCORE', inflight_zset, '-inf', lease_cutoff_ms, 'LIMIT', 0, 32)
+            for _, job_id in ipairs(expired_ids) do
+                redis.call('ZREM', inflight_zset, job_id)
+                local raw_json = redis.call('HGET', inflight_key, job_id)
+                if raw_json then
+                    redis.call('HDEL', inflight_key, job_id)
+                    local ok, decoded = pcall(cjson.decode, raw_json)
+                    if ok and type(decoded) == 'table' then
                         local attempts = tonumber(decoded.attempts) or 0
                         local max_attempts = tonumber(decoded.max_attempts) or 1
                         if attempts >= max_attempts then
-                            -- Job exhausted maximum allowed attempts; route to DLQ using exact FailedJob schema
                             local err_msg = "Visibility timeout expired after max attempts"
                             local failed_entry = {
                                 job_name = decoded.name or "",
@@ -265,20 +282,33 @@ impl RedisQueue {
                 end
             end
 
-            local items = redis.call('LRANGE', queue_key, 0, -1)
-            for idx = 1, #items do
-                local raw = items[idx]
+            -- 2. O(log N) promote due delayed jobs to ready list (bounded batch of 32)
+            local due = redis.call('ZRANGEBYSCORE', delayed_key, '-inf', now_ms, 'LIMIT', 0, 32)
+            for _, raw_due in ipairs(due) do
+                if redis.call('ZREM', delayed_key, raw_due) == 1 then
+                    redis.call('RPUSH', queue_key, raw_due)
+                end
+            end
+
+            -- 3. O(1) pop ready job
+            for _ = 1, 32 do
+                local raw = redis.call('LPOP', queue_key)
+                if not raw then
+                    return nil
+                end
                 local ok, job = pcall(cjson.decode, raw)
                 if ok and type(job) == 'table' then
                     local avail = tonumber(job.available_at_ms) or 0
                     local attempts = tonumber(job.attempts) or 0
                     local max_attempts = tonumber(job.max_attempts) or 1
-                    if avail <= now_ms and attempts < max_attempts then
-                        redis.call('LREM', queue_key, 1, raw)
+                    if avail > now_ms then
+                        redis.call('ZADD', delayed_key, avail, raw)
+                    elseif attempts < max_attempts then
                         job.attempts = attempts + 1
                         job.leased_at_ms = now_ms
                         local updated_json = cjson.encode(job)
                         redis.call('HSET', inflight_key, job.id, updated_json)
+                        redis.call('ZADD', inflight_zset, now_ms, job.id)
                         return updated_json
                     end
                 end
@@ -290,7 +320,9 @@ impl RedisQueue {
 
         let val: Option<String> = script
             .key(self.redis_key())
+            .key(self.delayed_key())
             .key(self.inflight_key())
+            .key(self.inflight_zset_key())
             .key(self.failed_key())
             .arg(now_ms)
             .arg(lease_cutoff_ms)
@@ -310,12 +342,19 @@ impl RedisQueue {
     }
 
     pub async fn ack(&self, id: &str) -> Result<()> {
-        use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
-        let _: () = conn
-            .hdel(self.inflight_key(), id)
+        let script = redis::Script::new(
+            "redis.call('HDEL', KEYS[1], ARGV[1]); \
+             redis.call('ZREM', KEYS[2], ARGV[1]); \
+             return 1;",
+        );
+        let _: i32 = script
+            .key(self.inflight_key())
+            .key(self.inflight_zset_key())
+            .arg(id)
+            .invoke_async(&mut conn)
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis HDEL ack error: {e}")))?;
+            .map_err(|e| SyathirError::Internal(format!("Redis ack error: {e}")))?;
         Ok(())
     }
 
@@ -323,6 +362,7 @@ impl RedisQueue {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
         let inflight_key = self.inflight_key();
+        let inflight_zset = self.inflight_zset_key();
 
         let raw: Option<String> = conn
             .hget(&inflight_key, id)
@@ -335,34 +375,67 @@ impl RedisQueue {
         let mut job: JobPayload = serde_json::from_str(&json)
             .map_err(|e| SyathirError::Internal(format!("Invalid job JSON in inflight: {e}")))?;
 
-        let script = redis::Script::new(
-            "if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then \
-               redis.call('RPUSH', KEYS[2], ARGV[2]); \
-               redis.call('HDEL', KEYS[1], ARGV[1]); \
-               return 1; \
-             end \
-             return 0;",
-        );
-
         if job.attempts < job.max_attempts {
             let backoff = delay_ms
                 .unwrap_or_else(|| calculate_backoff_ms(job.attempts, job.base_backoff_ms));
-            job.available_at_ms = current_timestamp_ms() + backoff;
+            job.available_at_ms = current_timestamp_ms().saturating_add(backoff);
             job.leased_at_ms = None;
             let retry_json = serde_json::to_string(&job)
                 .map_err(|e| SyathirError::Internal(format!("Failed to serialize retry job: {e}")))?;
-            let _: i32 = script
-                .key(&inflight_key)
-                .key(self.redis_key())
-                .arg(id)
-                .arg(retry_json)
-                .invoke_async(&mut conn)
-                .await
-                .map_err(|e| SyathirError::Internal(format!("Redis atomic retry move error: {e}")))?;
+            if backoff > 0 {
+                let script = redis::Script::new(
+                    "if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then \
+                       redis.call('ZADD', KEYS[3], tonumber(ARGV[3]), ARGV[2]); \
+                       redis.call('HDEL', KEYS[1], ARGV[1]); \
+                       redis.call('ZREM', KEYS[2], ARGV[1]); \
+                       return 1; \
+                     end \
+                     return 0;",
+                );
+                let _: i32 = script
+                    .key(&inflight_key)
+                    .key(&inflight_zset)
+                    .key(self.delayed_key())
+                    .arg(id)
+                    .arg(retry_json)
+                    .arg(job.available_at_ms)
+                    .invoke_async(&mut conn)
+                    .await
+                    .map_err(|e| SyathirError::Internal(format!("Redis atomic delayed retry move error: {e}")))?;
+            } else {
+                let script = redis::Script::new(
+                    "if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then \
+                       redis.call('RPUSH', KEYS[3], ARGV[2]); \
+                       redis.call('HDEL', KEYS[1], ARGV[1]); \
+                       redis.call('ZREM', KEYS[2], ARGV[1]); \
+                       return 1; \
+                     end \
+                     return 0;",
+                );
+                let _: i32 = script
+                    .key(&inflight_key)
+                    .key(&inflight_zset)
+                    .key(self.redis_key())
+                    .arg(id)
+                    .arg(retry_json)
+                    .invoke_async(&mut conn)
+                    .await
+                    .map_err(|e| SyathirError::Internal(format!("Redis atomic retry move error: {e}")))?;
+            }
         } else {
             let failed_json = Self::serialize_failed_job(job, error)?;
+            let script = redis::Script::new(
+                "if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then \
+                   redis.call('RPUSH', KEYS[3], ARGV[2]); \
+                   redis.call('HDEL', KEYS[1], ARGV[1]); \
+                   redis.call('ZREM', KEYS[2], ARGV[1]); \
+                   return 1; \
+                 end \
+                 return 0;",
+            );
             let _: i32 = script
                 .key(&inflight_key)
+                .key(&inflight_zset)
                 .key(self.failed_key())
                 .arg(id)
                 .arg(failed_json)
@@ -377,6 +450,7 @@ impl RedisQueue {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
         let inflight_key = self.inflight_key();
+        let inflight_zset = self.inflight_zset_key();
 
         let raw: Option<String> = conn
             .hget(&inflight_key, id)
@@ -391,14 +465,16 @@ impl RedisQueue {
         let failed_json = Self::serialize_failed_job(job, error)?;
         let script = redis::Script::new(
             "if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[3] then \
-               redis.call('RPUSH', KEYS[2], ARGV[2]); \
+               redis.call('RPUSH', KEYS[3], ARGV[2]); \
                redis.call('HDEL', KEYS[1], ARGV[1]); \
+               redis.call('ZREM', KEYS[2], ARGV[1]); \
                return 1; \
              end \
              return 0;",
         );
         let _: i32 = script
             .key(&inflight_key)
+            .key(&inflight_zset)
             .key(self.failed_key())
             .arg(id)
             .arg(failed_json)
@@ -413,27 +489,32 @@ impl RedisQueue {
         use redis::AsyncCommands;
         let mut conn = self.get_conn().await?;
         let inflight_key = self.inflight_key();
+        let inflight_zset = self.inflight_zset_key();
         let raw: Option<String> = conn
             .hget(&inflight_key, id)
             .await
             .map_err(|e| SyathirError::Internal(format!("Redis HGET extend_lease error: {e}")))?;
         if let Some(json) = raw {
             if let Ok(mut job) = serde_json::from_str::<JobPayload>(&json) {
-                job.leased_at_ms = Some(current_timestamp_ms());
+                let now_ms = current_timestamp_ms();
+                job.leased_at_ms = Some(now_ms);
                 if let Ok(updated) = serde_json::to_string(&job) {
-                    // Atomic CAS HSET: never resurrect a job that was acked or reclaimed by another worker.
+                    // Atomic CAS HSET + ZADD: never resurrect a job that was acked or reclaimed by another worker.
                     let script = redis::Script::new(
                         "if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[3] then \
                            redis.call('HSET', KEYS[1], ARGV[1], ARGV[2]); \
+                           redis.call('ZADD', KEYS[2], tonumber(ARGV[4]), ARGV[1]); \
                            return 1; \
                          end \
                          return 0;",
                     );
                     let _: i32 = script
                         .key(&inflight_key)
+                        .key(&inflight_zset)
                         .arg(id)
                         .arg(updated)
                         .arg(&json)
+                        .arg(now_ms)
                         .invoke_async(&mut conn)
                         .await
                         .map_err(|e| {
@@ -749,5 +830,32 @@ impl Queue for RedisQueue {
 
     async fn retry_failed(&self, job_id: &str) -> Result<bool> {
         RedisQueue::retry_failed(self, job_id).await
+    }
+}
+
+#[cfg(all(test, feature = "redis-queue"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redis_queue_keys_share_cluster_hash_tag() {
+        let q = RedisQueue::connect("redis://127.0.0.1:6379")
+            .unwrap()
+            .with_prefix("app_q")
+            .with_queue("emails");
+        let keys = [
+            q.redis_key(),
+            q.delayed_key(),
+            q.inflight_key(),
+            q.inflight_zset_key(),
+            q.failed_key(),
+            q.unique_key("dedup-1"),
+        ];
+        for key in &keys {
+            assert!(
+                key.contains("{emails}"),
+                "key `{key}` must include Redis Cluster hash tag `{{emails}}`"
+            );
+        }
     }
 }

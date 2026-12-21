@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::net::SocketAddr;
 
@@ -925,6 +926,56 @@ pub struct AppConfig {
     pub notifications: NotificationsConfig,
 }
 
+struct MapLookup<'a>(&'a BTreeMap<String, String>);
+
+impl<'a> MapLookup<'a> {
+    fn var(&self, key: &str) -> Option<&'a str> {
+        self.0.get(key).map(String::as_str)
+    }
+
+    fn var_non_empty(&self, key: &str) -> Option<String> {
+        self.var(key)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    }
+
+    fn or(&self, key: &str, default: &str) -> String {
+        self.var(key).unwrap_or(default).to_string()
+    }
+
+    fn parse<T>(&self, key: &str, default: T) -> Result<T>
+    where
+        T: std::str::FromStr,
+        T::Err: std::fmt::Display,
+    {
+        match self.var(key) {
+            Some(v) => v.parse::<T>().map_err(|e| {
+                SyathirError::Config(format!("Invalid environment variable `{key}={v}`: {e}"))
+            }),
+            None => Ok(default),
+        }
+    }
+
+    fn bool(&self, key: &str, default: bool) -> bool {
+        match self.var(key) {
+            Some(v) => parse_bool(v),
+            None => default,
+        }
+    }
+
+    fn csv_or(&self, key: &str, default_fn: fn() -> Vec<String>) -> Vec<String> {
+        match self.var(key) {
+            Some(raw) => raw
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            None => default_fn(),
+        }
+    }
+}
+
 impl AppConfig {
     pub fn try_listen_addr(&self) -> Result<SocketAddr> {
         self.server.try_listen_addr()
@@ -935,113 +986,268 @@ impl AppConfig {
     }
 
     pub fn from_env() -> Result<Self> {
-        let _ = dotenvy::dotenv();
-        Self::from_process_env()
+        let mut map = BTreeMap::new();
+        if let Ok(iter) = dotenvy::dotenv_iter() {
+            for item in iter.flatten() {
+                map.insert(item.0, item.1);
+            }
+        }
+        for (k, v) in env::vars() {
+            map.insert(k, v);
+        }
+        Self::from_map(&map)
     }
 
     pub fn from_process_env() -> Result<Self> {
-        let env_type = Env::from_env();
+        let map: BTreeMap<String, String> = env::vars().collect();
+        Self::from_map(&map)
+    }
+
+    /// Build an [`AppConfig`] purely from a key-value map without reading or mutating
+    /// global process environment variables.
+    pub fn from_map(map: &BTreeMap<String, String>) -> Result<Self> {
+        let m = MapLookup(map);
+
+        let env_type = m
+            .var("APP_ENV")
+            .map(Env::parse)
+            .unwrap_or(Env::Local);
+
+        let trusted_proxies = m
+            .var("TRUSTED_PROXIES")
+            .or_else(|| m.var("APP_TRUSTED_PROXIES"))
+            .map(|raw| {
+                raw.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|list| !list.is_empty())
+            .unwrap_or_else(crate::proxy::default_trusted_proxies);
 
         let server = ServerConfig {
-            name: env_or("APP_NAME", DEFAULT_APP_NAME),
+            name: m.or("APP_NAME", DEFAULT_APP_NAME),
             env: env_type,
-            debug: resolve_server_debug(env_type),
-            host: env_or("APP_HOST", DEFAULT_HOST),
-            port: env_parse("APP_PORT", DEFAULT_PORT)?,
-            log_level: env_or("LOG_LEVEL", DEFAULT_LOG_LEVEL),
-            trusted_proxies: parse_trusted_proxies_from_env(),
+            debug: if env_type.is_production() {
+                false
+            } else {
+                m.bool("APP_DEBUG", true)
+            },
+            host: m.or("APP_HOST", DEFAULT_HOST),
+            port: m.parse("APP_PORT", DEFAULT_PORT)?,
+            log_level: m.or("LOG_LEVEL", DEFAULT_LOG_LEVEL),
+            trusted_proxies,
         };
 
         let database = DatabaseConfig {
-            url: env::var("DATABASE_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty()),
-            read_replica_url: resolve_replica_url_from_env(),
-            max_connections: env_parse("DB_MAX_CONNECTIONS", DEFAULT_DB_MAX_CONNECTIONS)?,
-            min_connections: env_parse("DB_MIN_CONNECTIONS", DEFAULT_DB_MIN_CONNECTIONS)?,
-            connect_timeout_secs: env_parse("DB_CONNECT_TIMEOUT", DEFAULT_DB_CONNECT_TIMEOUT_SECS)?,
-            idle_timeout_secs: env_parse("DB_IDLE_TIMEOUT_SECS", DEFAULT_DB_IDLE_TIMEOUT_SECS)?,
-            max_lifetime_secs: env_parse("DB_MAX_LIFETIME_SECS", DEFAULT_DB_MAX_LIFETIME_SECS)?,
-            sqlx_logging: env_bool("DB_LOGGING", false),
-            sqlite_foreign_keys: env_bool("DB_SQLITE_FOREIGN_KEYS", true),
-            sqlite_busy_timeout_secs: env_parse(
+            url: m.var_non_empty("DATABASE_URL"),
+            read_replica_url: m
+                .var_non_empty("DATABASE_REPLICA_URL")
+                .or_else(|| m.var_non_empty("DATABASE_READ_URL")),
+            max_connections: m.parse("DB_MAX_CONNECTIONS", DEFAULT_DB_MAX_CONNECTIONS)?,
+            min_connections: m.parse("DB_MIN_CONNECTIONS", DEFAULT_DB_MIN_CONNECTIONS)?,
+            connect_timeout_secs: m.parse("DB_CONNECT_TIMEOUT", DEFAULT_DB_CONNECT_TIMEOUT_SECS)?,
+            idle_timeout_secs: m.parse("DB_IDLE_TIMEOUT_SECS", DEFAULT_DB_IDLE_TIMEOUT_SECS)?,
+            max_lifetime_secs: m.parse("DB_MAX_LIFETIME_SECS", DEFAULT_DB_MAX_LIFETIME_SECS)?,
+            sqlx_logging: m.bool("DB_LOGGING", false),
+            sqlite_foreign_keys: m.bool("DB_SQLITE_FOREIGN_KEYS", true),
+            sqlite_busy_timeout_secs: m.parse(
                 "DB_SQLITE_BUSY_TIMEOUT_SECS",
                 DEFAULT_SQLITE_BUSY_TIMEOUT_SECS,
             )?,
-            sqlite_journal_mode: env_or("DB_SQLITE_JOURNAL_MODE", DEFAULT_SQLITE_JOURNAL_MODE),
-            sqlite_filename: env_or("SQLITE_FILENAME", DEFAULT_SQLITE_FILENAME),
+            sqlite_journal_mode: m.or("DB_SQLITE_JOURNAL_MODE", DEFAULT_SQLITE_JOURNAL_MODE),
+            sqlite_filename: m.or("SQLITE_FILENAME", DEFAULT_SQLITE_FILENAME),
         };
 
         let auth = AuthConfig {
-            token_ttl_secs: Some(env_parse("AUTH_TOKEN_TTL_SECS", DEFAULT_TOKEN_TTL_SECS)?),
-            session_max_age_secs: env_parse("AUTH_SESSION_MAX_AGE_SECS", DEFAULT_SESSION_TTL_SECS)?,
-            remember_me_max_age_secs: env_parse(
+            token_ttl_secs: Some(m.parse("AUTH_TOKEN_TTL_SECS", DEFAULT_TOKEN_TTL_SECS)?),
+            session_max_age_secs: m.parse("AUTH_SESSION_MAX_AGE_SECS", DEFAULT_SESSION_TTL_SECS)?,
+            remember_me_max_age_secs: m.parse(
                 "AUTH_REMEMBER_ME_MAX_AGE_SECS",
                 DEFAULT_REMEMBER_ME_MAX_AGE_SECS,
             )?,
-            reset_token_ttl_secs: env_parse(
+            reset_token_ttl_secs: m.parse(
                 "AUTH_RESET_TOKEN_TTL_SECS",
                 DEFAULT_PASSWORD_RESET_TOKEN_TTL_SECS,
             )?,
-            cookie_name: env_or("AUTH_COOKIE_NAME", DEFAULT_SESSION_COOKIE_NAME),
-            cookie_path: env_or("AUTH_COOKIE_PATH", DEFAULT_AUTH_COOKIE_PATH),
-            cookie_same_site: env_or("AUTH_COOKIE_SAME_SITE", DEFAULT_AUTH_COOKIE_SAME_SITE),
-            cookie_domain: env::var("AUTH_COOKIE_DOMAIN")
-                .ok()
-                .filter(|d| !d.trim().is_empty()),
-            min_password_length: env_parse(
-                "AUTH_MIN_PASSWORD_LENGTH",
-                DEFAULT_AUTH_MIN_PASSWORD_LENGTH,
-            )?
-            .max(1),
-            introspect_roles: parse_csv_env_or("AUTH_INTROSPECT_ROLES", default_introspect_roles),
-            introspect_permissions: parse_csv_env_or(
+            cookie_name: m.or("AUTH_COOKIE_NAME", DEFAULT_SESSION_COOKIE_NAME),
+            cookie_path: m.or("AUTH_COOKIE_PATH", DEFAULT_AUTH_COOKIE_PATH),
+            cookie_same_site: m.or("AUTH_COOKIE_SAME_SITE", DEFAULT_AUTH_COOKIE_SAME_SITE),
+            cookie_domain: m.var_non_empty("AUTH_COOKIE_DOMAIN"),
+            min_password_length: m
+                .parse("AUTH_MIN_PASSWORD_LENGTH", DEFAULT_AUTH_MIN_PASSWORD_LENGTH)?
+                .max(1),
+            introspect_roles: m.csv_or("AUTH_INTROSPECT_ROLES", default_introspect_roles),
+            introspect_permissions: m.csv_or(
                 "AUTH_INTROSPECT_PERMISSIONS",
                 default_introspect_permissions,
             ),
-            introspect_scope: env_or("AUTH_INTROSPECT_SCOPE", DEFAULT_AUTH_INTROSPECT_SCOPE),
-            mount_prefix: env_or("AUTH_MOUNT_PREFIX", DEFAULT_AUTH_MOUNT_PREFIX),
+            introspect_scope: m.or("AUTH_INTROSPECT_SCOPE", DEFAULT_AUTH_INTROSPECT_SCOPE),
+            mount_prefix: m.or("AUTH_MOUNT_PREFIX", DEFAULT_AUTH_MOUNT_PREFIX),
         };
 
         let queue = QueueConfig {
-            driver: resolve_queue_driver_from_env(),
-            default_queue: resolve_queue_name_from_env(),
-            table_name: env_or("QUEUE_TABLE", DEFAULT_QUEUE_TABLE_NAME),
-            prefix: env_or("QUEUE_PREFIX", DEFAULT_QUEUE_PREFIX),
-            max_retries: env_parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)?,
-            base_backoff_ms: env_parse("QUEUE_BACKOFF_MS", DEFAULT_QUEUE_BACKOFF_MS)?,
+            driver: m
+                .var_non_empty("QUEUE_DRIVER")
+                .or_else(|| m.var_non_empty("QUEUE_CONNECTION"))
+                .unwrap_or_else(|| DEFAULT_QUEUE_DRIVER.to_string()),
+            default_queue: m
+                .var_non_empty("QUEUE_NAME")
+                .or_else(|| m.var_non_empty("QUEUE_DEFAULT"))
+                .unwrap_or_else(|| DEFAULT_QUEUE_NAME.to_string()),
+            table_name: m.or("QUEUE_TABLE", DEFAULT_QUEUE_TABLE_NAME),
+            prefix: m.or("QUEUE_PREFIX", DEFAULT_QUEUE_PREFIX),
+            max_retries: m.parse("QUEUE_MAX_RETRIES", DEFAULT_QUEUE_MAX_RETRIES)?,
+            base_backoff_ms: m.parse("QUEUE_BACKOFF_MS", DEFAULT_QUEUE_BACKOFF_MS)?,
         };
 
         let storage = StorageConfig {
-            default_disk: env_or("STORAGE_DISK", DEFAULT_STORAGE_DISK),
-            local_root: env_or("STORAGE_ROOT", DEFAULT_STORAGE_ROOT),
+            default_disk: m.or("STORAGE_DISK", DEFAULT_STORAGE_DISK),
+            local_root: m.or("STORAGE_ROOT", DEFAULT_STORAGE_ROOT),
         };
 
         let mail = MailConfig {
-            driver: env_or("MAIL_DRIVER", DEFAULT_MAIL_DRIVER),
-            from_address: env_or("MAIL_FROM_ADDRESS", DEFAULT_MAIL_FROM_ADDRESS),
-            from_name: env_or("MAIL_FROM_NAME", &server.name),
+            driver: m.or("MAIL_DRIVER", DEFAULT_MAIL_DRIVER),
+            from_address: m.or("MAIL_FROM_ADDRESS", DEFAULT_MAIL_FROM_ADDRESS),
+            from_name: m.or("MAIL_FROM_NAME", &server.name),
         };
 
         let cache = CacheConfig {
-            driver: env_or("CACHE_DRIVER", DEFAULT_CACHE_DRIVER),
-            redis_url: env::var("REDIS_URL").ok().filter(|s| !s.trim().is_empty()),
-            prefix: env_or("CACHE_PREFIX", DEFAULT_CACHE_PREFIX),
-            default_ttl_secs: env_parse("CACHE_TTL_SECS", DEFAULT_CACHE_TTL_SECS)?,
+            driver: m.or("CACHE_DRIVER", DEFAULT_CACHE_DRIVER),
+            redis_url: m.var_non_empty("REDIS_URL"),
+            prefix: m.or("CACHE_PREFIX", DEFAULT_CACHE_PREFIX),
+            default_ttl_secs: m.parse("CACHE_TTL_SECS", DEFAULT_CACHE_TTL_SECS)?,
         };
+
+        let limiter_max = if m.var("LIMITER_MAX").is_some() {
+            m.parse("LIMITER_MAX", DEFAULT_RATE_LIMIT_MAX)?
+        } else {
+            m.parse("RATE_LIMIT_MAX", DEFAULT_RATE_LIMIT_MAX)?
+        };
+        let limiter_window = if m.var("LIMITER_WINDOW_SECS").is_some() {
+            m.parse("LIMITER_WINDOW_SECS", DEFAULT_RATE_LIMIT_WINDOW_SECS)?
+        } else {
+            m.parse("RATE_LIMIT_WINDOW_SECS", DEFAULT_RATE_LIMIT_WINDOW_SECS)?
+        };
+        let limiter_key_by = m
+            .var_non_empty("LIMITER_KEY")
+            .or_else(|| m.var_non_empty("RATE_LIMIT_KEY"))
+            .unwrap_or_else(default_limiter_key_by);
         let limiter = LimiterConfig {
-            max: resolve_limiter_max_from_env()?,
-            window_secs: resolve_limiter_window_from_env()?,
-            key_by: resolve_limiter_key_by_from_env(),
+            max: limiter_max,
+            window_secs: limiter_window,
+            key_by: limiter_key_by,
         };
-        let i18n = I18nConfig::default();
-        let cors = CorsConfig::from_env();
-        let search = SearchConfig::default();
-        let notifications = NotificationsConfig::default();
+
+        let i18n = I18nConfig {
+            default_locale: m.or("APP_LOCALE", DEFAULT_LOCALE),
+            fallback_locale: m.or("APP_FALLBACK_LOCALE", DEFAULT_FALLBACK_LOCALE),
+        };
+
+        let cors = CorsConfig {
+            allowed_origins: m
+                .var("CORS_ALLOWED_ORIGINS")
+                .map(|s| {
+                    s.split(',')
+                        .map(|o| o.trim().to_string())
+                        .filter(|o| !o.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            allowed_methods: m
+                .var("CORS_ALLOWED_METHODS")
+                .map(|s| {
+                    s.split(',')
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty())
+                        .collect()
+                })
+                .unwrap_or_else(|| {
+                    DEFAULT_CORS_ALLOWED_METHODS
+                        .split(',')
+                        .map(|v| v.trim().to_string())
+                        .collect()
+                }),
+            allowed_headers: m
+                .var("CORS_ALLOWED_HEADERS")
+                .map(|s| {
+                    s.split(',')
+                        .map(|h| h.trim().to_string())
+                        .filter(|h| !h.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            allow_credentials: m.bool("CORS_ALLOW_CREDENTIALS", true),
+        };
+
+        let search = SearchConfig {
+            driver: m.or("SEARCH_DRIVER", DEFAULT_SEARCH_DRIVER),
+            meilisearch_host: m
+                .var("MEILISEARCH_HOST")
+                .or_else(|| m.var("MEILISEARCH_URL"))
+                .unwrap_or(DEFAULT_MEILISEARCH_HOST)
+                .to_string(),
+            meilisearch_api_key: m
+                .var_non_empty("MEILISEARCH_KEY")
+                .or_else(|| m.var_non_empty("MEILISEARCH_API_KEY")),
+            elasticsearch_url: m
+                .var("ELASTICSEARCH_URL")
+                .or_else(|| m.var("ELASTICSEARCH_HOST"))
+                .unwrap_or(DEFAULT_ELASTICSEARCH_URL)
+                .to_string(),
+            elasticsearch_api_key: m.var_non_empty("ELASTICSEARCH_API_KEY"),
+            elasticsearch_user: m.var_non_empty("ELASTICSEARCH_USER"),
+            elasticsearch_password: m.var_non_empty("ELASTICSEARCH_PASSWORD"),
+            opensearch_url: m
+                .var("OPENSEARCH_URL")
+                .or_else(|| m.var("OPENSEARCH_HOST"))
+                .unwrap_or(DEFAULT_OPENSEARCH_URL)
+                .to_string(),
+            opensearch_api_key: m.var_non_empty("OPENSEARCH_API_KEY"),
+            opensearch_user: m.var_non_empty("OPENSEARCH_USER"),
+            opensearch_password: m
+                .var_non_empty("OPENSEARCH_PASSWORD")
+                .or_else(|| m.var_non_empty("OPENSEARCH_INITIAL_ADMIN_PASSWORD")),
+            opensearch_tls_insecure: m
+                .var("OPENSEARCH_TLS_INSECURE")
+                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false),
+        };
+
+        let notifications = NotificationsConfig {
+            table_name: m.or("NOTIFICATIONS_TABLE", DEFAULT_NOTIFICATIONS_TABLE_NAME),
+        };
+
         let security = SecurityConfig {
-            body_limit_bytes: env_parse("APP_BODY_LIMIT_BYTES", DEFAULT_BODY_LIMIT_BYTES)?,
-            hsts_max_age_secs: env_parse("SECURITY_HSTS_MAX_AGE", DEFAULT_HSTS_MAX_AGE_SECS)?,
-            ..SecurityConfig::default()
+            body_limit_bytes: m.parse("APP_BODY_LIMIT_BYTES", DEFAULT_BODY_LIMIT_BYTES)?,
+            hsts_max_age_secs: m.parse("SECURITY_HSTS_MAX_AGE", DEFAULT_HSTS_MAX_AGE_SECS)?,
+            hsts_include_subdomains: m.bool("SECURITY_HSTS_SUBDOMAINS", true),
+            frame_options: m.or("SECURITY_FRAME_OPTIONS", DEFAULT_FRAME_OPTIONS),
+            referrer_policy: m.or("SECURITY_REFERRER_POLICY", DEFAULT_REFERRER_POLICY),
+            permissions_policy: m.or("SECURITY_PERMISSIONS_POLICY", DEFAULT_PERMISSIONS_POLICY),
+            coop: match m.var("SECURITY_COOP") {
+                Some(v) => {
+                    let t = v.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                }
+                None => Some(DEFAULT_COOP.to_string()),
+            },
+            coep: m.var_non_empty("SECURITY_COEP"),
+            corp: match m.var("SECURITY_CORP") {
+                Some(v) => {
+                    let t = v.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                }
+                None => Some(DEFAULT_CORP.to_string()),
+            },
+            alt_svc: match m.var("SECURITY_ALT_SVC") {
+                Some(v) => {
+                    let t = v.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                }
+                None => Some(DEFAULT_ALT_SVC.to_string()),
+            },
+            csp: m.var_non_empty("SECURITY_CSP"),
         };
 
         Ok(Self {

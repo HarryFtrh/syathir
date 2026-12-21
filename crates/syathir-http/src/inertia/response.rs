@@ -15,18 +15,26 @@ pub struct SsrResponse {
 }
 
 #[cfg(feature = "ssr")]
-fn ssr_http_client() -> &'static reqwest::Client {
-    static SSR_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    SSR_CLIENT.get_or_init(|| {
-        let timeout_ms = syathir_core::env_parse("INERTIA_SSR_TIMEOUT_MS", 2000u64)
-            .unwrap_or(2000)
-            .max(50);
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(timeout_ms))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    })
+fn ssr_http_client() -> Option<&'static reqwest::Client> {
+    static SSR_CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    SSR_CLIENT
+        .get_or_init(|| {
+            let timeout_ms = syathir_core::env_parse("INERTIA_SSR_TIMEOUT_MS", 2000u64)
+                .unwrap_or(2000)
+                .max(50);
+            match reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(timeout_ms))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+            {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    tracing::error!(error = %e, "Failed to initialize Inertia SSR HTTP client");
+                    None
+                }
+            }
+        })
+        .as_ref()
 }
 
 #[derive(Debug, Clone)]
@@ -195,7 +203,9 @@ impl Inertia {
         if !res.is_inertia && self.config.ssr_enabled {
             #[cfg(feature = "ssr")]
             {
-                let client = ssr_http_client();
+                let Some(client) = ssr_http_client() else {
+                    return Ok(res);
+                };
                 match client
                     .post(&self.config.ssr_url)
                     .json(&res.page)

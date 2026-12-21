@@ -84,6 +84,22 @@ pub use crypto::{
 pub use error::{Result, SyathirError};
 pub use scope::{AuthEvaluated, IsolationScopes, VerifiedIdentity};
 
+/// Escape HTML special characters (`&`, `<`, `>`, `"`, `'`) to prevent XSS in server-rendered HTML.
+pub fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 

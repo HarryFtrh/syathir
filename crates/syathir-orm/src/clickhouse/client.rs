@@ -11,7 +11,7 @@ use crate::clickhouse::config::ClickHouseConfig;
 #[derive(Clone)]
 pub struct ClickHouseClient {
     pub config: ClickHouseConfig,
-    http: reqwest::Client,
+    http: std::result::Result<reqwest::Client, String>,
     buffer: Arc<Mutex<Vec<(String, Value)>>>,
 }
 
@@ -64,7 +64,9 @@ impl ClickHouseClient {
         if is_loopback {
             builder = builder.no_proxy();
         }
-        let http = builder.build().unwrap_or_else(|_| reqwest::Client::new());
+        let http = builder
+            .build()
+            .map_err(|e| format!("Failed to build ClickHouse HTTP client: {e}"));
         Self {
             config,
             http,
@@ -146,11 +148,15 @@ impl ClickHouseClient {
         body: Option<String>,
         content_type: Option<&str>,
     ) -> syathir_core::Result<String> {
+        let http = self
+            .http
+            .as_ref()
+            .map_err(|e| syathir_core::SyathirError::Config(e.clone()))?;
         let max_attempts = self.config.max_retries.max(1);
         let mut last_err = String::new();
 
         for attempt in 0..max_attempts {
-            let mut req = self.http.request(method.clone(), url);
+            let mut req = http.request(method.clone(), url);
             req = self.apply_auth(req);
             if let Some(ct) = content_type {
                 req = req.header("Content-Type", ct);

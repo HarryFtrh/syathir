@@ -33,6 +33,30 @@ pub enum Message {
     Close,
 }
 
+impl From<axum::extract::ws::Message> for Message {
+    fn from(msg: axum::extract::ws::Message) -> Self {
+        match msg {
+            axum::extract::ws::Message::Text(t) => Self::Text(t.to_string()),
+            axum::extract::ws::Message::Binary(b) => Self::Binary(b.to_vec()),
+            axum::extract::ws::Message::Ping(p) => Self::Ping(p.to_vec()),
+            axum::extract::ws::Message::Pong(p) => Self::Pong(p.to_vec()),
+            axum::extract::ws::Message::Close(_) => Self::Close,
+        }
+    }
+}
+
+impl From<Message> for axum::extract::ws::Message {
+    fn from(msg: Message) -> Self {
+        match msg {
+            Message::Text(t) => Self::Text(t.into()),
+            Message::Binary(b) => Self::Binary(b.into()),
+            Message::Ping(p) => Self::Ping(p.into()),
+            Message::Pong(p) => Self::Pong(p.into()),
+            Message::Close => Self::Close(None),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WsError {
     #[error("I/O error: {0}")]
@@ -58,10 +82,11 @@ pub fn validate_handshake(headers: &HeaderMap) -> Result<String, StatusCode> {
     validate_handshake_with_origins(headers, &[])
 }
 
-pub fn validate_handshake_with_origins(
+/// Validate WebSocket `Origin` header against an optional allowlist (or default CSWSH same-host guard).
+pub fn validate_origin_with_allowlist(
     headers: &HeaderMap,
     allowed_origins: &[String],
-) -> Result<String, StatusCode> {
+) -> Result<(), StatusCode> {
     if !allowed_origins.is_empty() && !allowed_origins.iter().any(|allowed| allowed == "*") {
         let origin = headers
             .get("origin")
@@ -107,6 +132,14 @@ pub fn validate_handshake_with_origins(
             }
         }
     }
+    Ok(())
+}
+
+pub fn validate_handshake_with_origins(
+    headers: &HeaderMap,
+    allowed_origins: &[String],
+) -> Result<String, StatusCode> {
+    validate_origin_with_allowlist(headers, allowed_origins)?;
 
     let connection = headers
         .get("connection")
@@ -798,6 +831,46 @@ impl WebSocketHub {
     pub async fn active_rooms(&self) -> Vec<String> {
         let rooms = self.rooms.read().await;
         rooms.keys().cloned().collect()
+    }
+
+    /// Drive a connected [`axum::extract::ws::WebSocket`] backed by `tokio-tungstenite`,
+    /// forwarding hub broadcasts to the client and passing incoming messages to `on_message`.
+    pub async fn serve_axum_socket<F, Fut>(
+        &self,
+        mut socket: axum::extract::ws::WebSocket,
+        client_id: impl Into<String>,
+        mut on_message: F,
+    ) where
+        F: FnMut(String, Message) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let client_id = client_id.into();
+        let (tx, mut rx) = mpsc::channel(256);
+        self.connect(&client_id, tx).await;
+
+        loop {
+            tokio::select! {
+                Some(outbound) = rx.recv() => {
+                    if socket.send(outbound.into()).await.is_err() {
+                        break;
+                    }
+                }
+                incoming = socket.recv() => {
+                    match incoming {
+                        Some(Ok(axum_msg)) => {
+                            let msg: Message = axum_msg.into();
+                            if matches!(msg, Message::Close) {
+                                break;
+                            }
+                            on_message(client_id.clone(), msg).await;
+                        }
+                        Some(Err(_)) | None => break,
+                    }
+                }
+            }
+        }
+
+        self.disconnect(&client_id).await;
     }
 }
 

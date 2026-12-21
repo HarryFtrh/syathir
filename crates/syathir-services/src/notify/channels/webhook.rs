@@ -109,7 +109,7 @@ pub(super) fn sign_outgoing_standard_webhook(
 #[cfg(feature = "http-client")]
 #[derive(Clone)]
 pub struct HttpWebhookChannel {
-    client: reqwest::Client,
+    client: std::result::Result<reqwest::Client, String>,
     timeout: std::time::Duration,
     allow_private_ips: bool,
     signing_secrets: Vec<String>,
@@ -119,7 +119,10 @@ pub struct HttpWebhookChannel {
 
 #[cfg(feature = "http-client")]
 impl HttpWebhookChannel {
-    pub(super) fn build_client(timeout: std::time::Duration, allow_private_ips: bool) -> reqwest::Client {
+    pub(super) fn build_client(
+        timeout: std::time::Duration,
+        allow_private_ips: bool,
+    ) -> std::result::Result<reqwest::Client, String> {
         let mut builder = reqwest::Client::builder().timeout(timeout);
         if !allow_private_ips {
             builder = builder
@@ -134,7 +137,9 @@ impl HttpWebhookChannel {
                     attempt.follow()
                 }));
         }
-        builder.build().expect("failed to build SSRF-hardened HttpWebhookChannel reqwest::Client")
+        builder
+            .build()
+            .map_err(|e| format!("failed to build SSRF-hardened HttpWebhookChannel client: {e}"))
     }
 
     pub fn new() -> Self {
@@ -151,7 +156,7 @@ impl HttpWebhookChannel {
 
     pub fn with_client(client: reqwest::Client) -> Self {
         Self {
-            client,
+            client: Ok(client),
             timeout: std::time::Duration::from_secs(10),
             allow_private_ips: false,
             signing_secrets: Vec::new(),
@@ -235,13 +240,17 @@ impl HttpWebhookChannel {
             None
         };
 
+        let client = self
+            .client
+            .as_ref()
+            .map_err(|e| SyathirError::Config(e.clone()))?;
+
         let started = std::time::Instant::now();
         let max_attempts = self.max_retries.max(1);
         let mut last_err = String::new();
 
         for attempt in 1..=max_attempts {
-            let mut req = self
-                .client
+            let mut req = client
                 .post(webhook_url)
                 .header("Content-Type", "application/json")
                 .header("webhook-id", &webhook_id)

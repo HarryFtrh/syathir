@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use syathir_core::{Result, SyathirError};
 
 /// A single domain/integration event stored atomically in `syathir_outbox`.
+#[deprecated(
+    since = "3.1.0",
+    note = "Use `syathir_services::event::outbox` (`OutboxEvent` / `DatabaseOutbox`) instead."
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboxMessage {
     pub id: i64,
@@ -20,6 +24,10 @@ pub struct OutboxMessage {
 }
 
 /// Summary returned by [`Outbox::relay_once`].
+#[deprecated(
+    since = "3.1.0",
+    note = "Use `syathir_services::event::outbox` instead."
+)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OutboxRelayReport {
     pub published: u64,
@@ -30,8 +38,13 @@ pub struct OutboxRelayReport {
 ///
 /// Write business rows AND outbox events inside the **same** database transaction (`&Tx`),
 /// eliminating dual-write bugs between your database and message brokers / gRPC / webhooks.
+#[deprecated(
+    since = "3.1.0",
+    note = "Use `syathir_services::event::outbox::DatabaseOutbox` instead."
+)]
 pub struct Outbox;
 
+#[allow(deprecated)]
 impl Outbox {
     /// Ensure the `syathir_outbox` table and pending index exist (idempotent).
     pub async fn ensure_table(db: &Db) -> Result<()> {
@@ -245,6 +258,7 @@ impl Outbox {
 }
 
 #[cfg(all(test, feature = "sqlite"))]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use serde_json::json;

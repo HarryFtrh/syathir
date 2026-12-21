@@ -1,40 +1,64 @@
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use syathir_core::{Result, SyathirError};
+use zeroize::{Zeroize, Zeroizing};
 
 const FIELD_ENC_V1_PREFIX: &str = "enc:v1:";
 const FIELD_ENC_V2_PREFIX: &str = "enc:v2:";
+const FIELD_ENC_V3_PREFIX: &str = "enc:v3:";
 type HmacSha256 = Hmac<Sha256>;
 
-fn derive_aes_key(secret: &str) -> Result<[u8; 32]> {
-    if secret.trim().len() < 16 {
-        return Err(SyathirError::Config(
-            "Column encryption key must be at least 16 characters".into(),
-        ));
+fn validate_secret_material(secret: &str, label: &str) -> Result<()> {
+    let trimmed = secret.trim();
+    if let Some(b64) = trimmed.strip_prefix("base64:") {
+        let decoded = STANDARD
+            .decode(b64.trim())
+            .map_err(|_| SyathirError::Config(format!("Invalid base64 in {label}")))?;
+        if decoded.len() < 16 {
+            return Err(SyathirError::Config(format!(
+                "{label} must decode to at least 16 bytes"
+            )));
+        }
+        return Ok(());
     }
-    Ok(syathir_core::derive_domain_key(
-        secret,
-        syathir_core::KeyDomain::Orm,
-    ))
+    if trimmed.len() < 16 {
+        return Err(SyathirError::Config(format!(
+            "{label} must be at least 16 characters"
+        )));
+    }
+    Ok(())
 }
 
-fn derive_legacy_aes_key(secret: &str) -> [u8; 32] {
+fn derive_aes_key(secret: &str) -> Result<Zeroizing<[u8; 32]>> {
+    validate_secret_material(secret, "Column encryption key")?;
+    Ok(Zeroizing::new(syathir_core::derive_domain_key(
+        secret,
+        syathir_core::KeyDomain::Orm,
+    )))
+}
+
+fn derive_legacy_aes_key(secret: &str) -> Zeroizing<[u8; 32]> {
     let mut hasher = Sha256::new();
     hasher.update(b"syathir-orm-field-enc-v1:");
     hasher.update(secret.as_bytes());
     let digest = hasher.finalize();
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(&digest);
     key
 }
 
-fn encrypt_with_prefix(plaintext: &str, secret: &str, prefix: &str) -> Result<String> {
+fn encrypt_with_prefix_and_aad(
+    plaintext: &str,
+    aad: Option<&[u8]>,
+    secret: &str,
+    prefix: &str,
+) -> Result<String> {
     let key = derive_aes_key(secret)?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
+    let cipher = Aes256Gcm::new_from_slice(&*key)
         .map_err(|_| SyathirError::Internal("Failed to initialize AES-256-GCM cipher".into()))?;
 
     let mut nonce_bytes = [0u8; 12];
@@ -42,9 +66,17 @@ fn encrypt_with_prefix(plaintext: &str, secret: &str, prefix: &str) -> Result<St
         .map_err(|e| SyathirError::Internal(format!("OS CSPRNG error: {e}")))?;
     let nonce = Nonce::from(nonce_bytes);
 
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext.as_bytes())
-        .map_err(|_| SyathirError::Internal("Column encryption failed".into()))?;
+    let ciphertext = match aad {
+        Some(aad_bytes) => cipher.encrypt(
+            &nonce,
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: aad_bytes,
+            },
+        ),
+        None => cipher.encrypt(&nonce, plaintext.as_bytes()),
+    }
+    .map_err(|_| SyathirError::Internal("Column encryption failed".into()))?;
 
     let mut buf = Vec::with_capacity(12 + ciphertext.len());
     buf.extend_from_slice(&nonce_bytes);
@@ -52,7 +84,11 @@ fn encrypt_with_prefix(plaintext: &str, secret: &str, prefix: &str) -> Result<St
     Ok(format!("{prefix}{}", STANDARD.encode(buf)))
 }
 
-fn decrypt_payload_b64(b64: &str, secret: &str) -> Result<String> {
+fn encrypt_with_prefix(plaintext: &str, secret: &str, prefix: &str) -> Result<String> {
+    encrypt_with_prefix_and_aad(plaintext, None, secret, prefix)
+}
+
+fn decrypt_payload_b64_with_aad(b64: &str, aad: Option<&[u8]>, secret: &str) -> Result<String> {
     let raw = STANDARD
         .decode(b64)
         .map_err(|_| SyathirError::Validation("Invalid base64 in encrypted column".into()))?;
@@ -62,26 +98,48 @@ fn decrypt_payload_b64(b64: &str, secret: &str) -> Result<String> {
     let nonce = Nonce::try_from(&raw[..12])
         .map_err(|_| SyathirError::Validation("Invalid encrypted column nonce".into()))?;
     let key = derive_aes_key(secret)?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
+    let cipher = Aes256Gcm::new_from_slice(&*key)
         .map_err(|_| SyathirError::Internal("Failed to initialize AES-256-GCM cipher".into()))?;
-    let plaintext = match cipher.decrypt(&nonce, &raw[12..]) {
+    let decrypt_res = match aad {
+        Some(aad_bytes) => cipher.decrypt(
+            &nonce,
+            Payload {
+                msg: &raw[12..],
+                aad: aad_bytes,
+            },
+        ),
+        None => cipher.decrypt(&nonce, &raw[12..]),
+    };
+    let plaintext = match decrypt_res {
         Ok(pt) => pt,
-        Err(_) => {
+        Err(_) if aad.is_none() => {
             let legacy_key = derive_legacy_aes_key(secret);
-            let legacy_cipher = Aes256Gcm::new_from_slice(&legacy_key).map_err(|_| {
+            let legacy_cipher = Aes256Gcm::new_from_slice(&*legacy_key).map_err(|_| {
                 SyathirError::Internal("Failed to initialize AES-256-GCM cipher".into())
             })?;
             legacy_cipher
                 .decrypt(&nonce, &raw[12..])
                 .map_err(|_| SyathirError::Unauthorized)?
         }
+        Err(_) => return Err(SyathirError::Unauthorized),
     };
     String::from_utf8(plaintext)
         .map_err(|_| SyathirError::Internal("Decrypted column is not valid UTF-8".into()))
 }
 
+fn decrypt_payload_b64(b64: &str, secret: &str) -> Result<String> {
+    decrypt_payload_b64_with_aad(b64, None, secret)
+}
+
 pub fn encrypt_field(plaintext: &str, secret: &str) -> Result<String> {
     encrypt_with_prefix(plaintext, secret, FIELD_ENC_V1_PREFIX)
+}
+
+/// Encrypt a database column value using AES-256-GCM with Associated Authenticated Data (AAD),
+/// binding the ciphertext to a specific context (e.g. `"users.national_id"`) to prevent
+/// cross-column or cross-row ciphertext swapping (`enc:v3:` format).
+pub fn encrypt_field_with_aad(plaintext: &str, aad: &str, secret: &str) -> Result<String> {
+    encrypt_with_prefix_and_aad(plaintext, Some(aad.as_bytes()), secret, FIELD_ENC_V3_PREFIX)
 }
 
 pub fn decrypt_field(encoded: &str, secret: &str) -> Result<String> {
@@ -96,6 +154,15 @@ pub fn decrypt_field(encoded: &str, secret: &str) -> Result<String> {
     ))
 }
 
+/// Decrypt a column value with expected AAD (`enc:v3:` enforces AAD match; legacy `enc:v1:` / `enc:v2:`
+/// remain readable for zero-downtime migration).
+pub fn decrypt_field_with_aad(encoded: &str, aad: &str, secret: &str) -> Result<String> {
+    if let Some(b64) = encoded.strip_prefix(FIELD_ENC_V3_PREFIX) {
+        return decrypt_payload_b64_with_aad(b64, Some(aad.as_bytes()), secret);
+    }
+    decrypt_field(encoded, secret)
+}
+
 fn strip_versioned_prefix(encoded: &str) -> Option<(u32, &str)> {
     let rest = encoded.strip_prefix("enc:v")?;
     let (ver_str, b64) = rest.split_once(':')?;
@@ -108,6 +175,15 @@ pub struct EncryptionKeyring {
     current_version: u32,
     current_secret: String,
     previous_secrets: Vec<(Option<u32>, String)>,
+}
+
+impl Drop for EncryptionKeyring {
+    fn drop(&mut self) {
+        self.current_secret.zeroize();
+        for (_, sec) in &mut self.previous_secrets {
+            sec.zeroize();
+        }
+    }
 }
 
 impl EncryptionKeyring {
@@ -217,6 +293,34 @@ impl EncryptionKeyring {
         let plain = self.decrypt(encoded)?;
         self.encrypt(&plain)
     }
+
+    pub fn encrypt_with_aad(&self, plaintext: &str, aad: &str) -> Result<String> {
+        encrypt_with_prefix_and_aad(
+            plaintext,
+            Some(aad.as_bytes()),
+            &self.current_secret,
+            FIELD_ENC_V3_PREFIX,
+        )
+    }
+
+    pub fn decrypt_with_aad(&self, encoded: &str, aad: &str) -> Result<String> {
+        if let Some(b64) = encoded.strip_prefix(FIELD_ENC_V3_PREFIX) {
+            if let Ok(plain) =
+                decrypt_payload_b64_with_aad(b64, Some(aad.as_bytes()), &self.current_secret)
+            {
+                return Ok(plain);
+            }
+            for (_, prev_secret) in &self.previous_secrets {
+                if let Ok(plain) =
+                    decrypt_payload_b64_with_aad(b64, Some(aad.as_bytes()), prev_secret)
+                {
+                    return Ok(plain);
+                }
+            }
+            return Err(SyathirError::Unauthorized);
+        }
+        self.decrypt(encoded)
+    }
 }
 
 pub fn is_encrypted_field(val: &str) -> bool {
@@ -289,7 +393,7 @@ mod tests {
     fn hkdf_decrypt_falls_back_to_legacy_sha256_ciphertext() {
         let secret = "legacy-compat-master-key-32-bytes";
         let legacy_key = derive_legacy_aes_key(secret);
-        let cipher = Aes256Gcm::new_from_slice(&legacy_key).unwrap();
+        let cipher = Aes256Gcm::new_from_slice(&*legacy_key).unwrap();
         let nonce_bytes = [7u8; 12];
         let ct = cipher
             .encrypt(&Nonce::try_from(nonce_bytes.as_slice()).unwrap(), b"legacy-ssn-999".as_slice())
@@ -300,5 +404,21 @@ mod tests {
         let legacy_encoded = format!("enc:v1:{}", STANDARD.encode(raw));
 
         assert_eq!(decrypt_field(&legacy_encoded, secret).unwrap(), "legacy-ssn-999");
+    }
+
+    #[test]
+    fn aad_bound_column_encryption_rejects_cross_column_swap() {
+        let key = "enterprise-pii-master-key-32-bytes-long";
+        let ct = encrypt_field_with_aad("123-45-6789", "employees.ssn", key).unwrap();
+        assert!(ct.starts_with("enc:v3:"));
+        assert!(is_encrypted_field(&ct));
+        assert_eq!(
+            decrypt_field_with_aad(&ct, "employees.ssn", key).unwrap(),
+            "123-45-6789"
+        );
+        assert!(
+            decrypt_field_with_aad(&ct, "customers.tax_id", key).is_err(),
+            "swapping ciphertext to a different column AAD must fail authentication"
+        );
     }
 }

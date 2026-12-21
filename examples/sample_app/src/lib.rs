@@ -136,10 +136,20 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
         mailer: mailer.clone(),
     });
 
-    let app = App::with_app_config(app_config)
-        .with_health_checks()
-        .with_telemetry(Arc::new(MetricsRegistry::new()))
-        .with_inspector(Arc::new(Inspector::default()))
+    let base_app = App::boot_with_options(
+        app_config.clone(),
+        syathir::BootOptions::default().without_auth_routes(),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        App::with_app_config(app_config)
+            .with_health_checks()
+            .with_telemetry(Arc::new(MetricsRegistry::new()))
+            .with_inspector(Arc::new(Inspector::default()))
+            .with_public_dir()
+    });
+
+    let app = base_app
         .with_w3c_trace()
         .with_server_timing()
         .with_etag()
@@ -161,7 +171,6 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 .with_policy("https://syathir.dev/security-policy")
                 .with_preferred_languages("en, id"),
         )
-        .with_public_dir()
 
         .route(
             "/",
@@ -388,18 +397,6 @@ pub async fn build_app(app_config: AppConfig) -> (App, Arc<AppStateContext>) {
                 .layer(Extension(IdempotencyStore::new())),
         )
 
-        .route(
-            "/docs",
-            get(|| async {
-                Html(render_scalar_html("/docs/openapi.json", "Syathir API Reference"))
-            }),
-        )
-        .route(
-            "/docs/swagger",
-            get(|| async {
-                Html(render_swagger_html("/docs/openapi.json", "Syathir Swagger UI"))
-            }),
-        )
         .route(
             "/docs/openapi.json",
             get(|| async {

@@ -27,10 +27,11 @@ pub use syathir_macros::{
 pub use syathir_auth as auth;
 #[cfg(feature = "auth")]
 pub use syathir_auth::{
-    define_policy, try_generate_secure_token, Authorized, Gate, MemoryPasskeyStore,
-    MemoryTotpStore, OAuthStateStore, PasskeyRecord, PasskeyStore, Policy, PolicyRule, RbacPolicy,
-    TotpStore, UserTotpState,
+    define_policy, try_generate_secure_token, Authorized, Gate, MemoryTotpStore, OAuthStateStore,
+    Policy, PolicyRule, RbacPolicy, TotpStore, UserTotpState,
 };
+#[cfg(feature = "passkey")]
+pub use syathir_auth::{MemoryPasskeyStore, PasskeyRecord, PasskeyStore};
 #[cfg(feature = "database-auth")]
 pub use syathir_auth::{RbacSeedReport, RbacSeeder};
 pub use syathir_core as core;
@@ -70,18 +71,25 @@ pub use syathir_services::notify as notify;
 #[cfg(feature = "orm")]
 pub use syathir_orm as orm;
 #[cfg(feature = "orm")]
+#[allow(deprecated)]
+pub use syathir_orm::{Outbox, OutboxRelayReport};
+#[cfg(feature = "orm")]
 pub use syathir_orm::{
-    blind_index, create_materialized_view_sql, create_range_partition, create_range_partition_sql,
-    create_range_partition_table_sql, decrypt_field, drop_materialized_view_sql, drop_partition,
-    drop_partition_sql, encrypt_field, fields, is_encrypted_field, lint_migration_sql, params,
+    create_materialized_view_sql, create_range_partition, create_range_partition_sql,
+    create_range_partition_table_sql, drop_materialized_view_sql, drop_partition,
+    drop_partition_sql, fields, lint_migration_sql, params,
     preload_belongs_to, preload_has_many, preload_many_to_many, refresh_materialized_view,
-    refresh_materialized_view_sql, Blueprint, Column, ColumnDef, MigrationWarning, Outbox,
-    OutboxRelayReport,
+    refresh_materialized_view_sql, Blueprint, Column, ColumnDef, MigrationWarning,
     CompatibleParam, CursorPage, CursorPoint, CursorQuery, DbExec,
     FromRow as FromRowTrait, FromRowValue, GlobalScope, IntoParam, IntoParams, KeysetPage,
     Migration, ModelQuery, NPlusOneAlert, Page, ProfilerReport, QueryBuilder, QueryProfiler,
     QueryRecord, Record as RecordTrait, Row, RowExt, RustMigrator, Schema, SchemaStatement,
     ScopedDb, ScopedTx, SimplePage, SqlExt, Tx, WhereGroup, MAX_PER_PAGE,
+};
+#[cfg(all(feature = "orm", feature = "column-encryption"))]
+pub use syathir_orm::{
+    blind_index, decrypt_field, decrypt_field_with_aad, encrypt_field, encrypt_field_with_aad,
+    is_encrypted_field, EncryptionKeyring,
 };
 #[cfg(all(feature = "orm", feature = "postgres"))]
 pub use syathir_orm::{
@@ -190,18 +198,23 @@ pub use syathir_http::{
     any, delete, get, head, options, patch, post, put, serve_router, serve_router_on,
     static_mime_for_ext, trace, AcmeChallengeStore, AcmeConfig, App, Body, Bytes, ClientCert,
     ConnectInfo, EmbeddedAssets, Extension, Form, FromRequest, FromRequestParts, HeaderMap, HeaderName,
-    HeaderValue, Html, HttpMessageSigner, HttpResult, Inject, IntoResponse, Json, MatchedPath, MaybeClientCert, Method, MethodFilter,
+    HeaderValue, Html, HttpResult, Inject, IntoResponse, Json, MatchedPath, MaybeClientCert, Method, MethodFilter,
     MethodRouter, Next, OptionApiExt, OriginalUri, PaginationParams, Path, Query,
     RawQuery, Redirect, Request, RequestParts, RequireClientCert, Response,
     ResultApiExt, Route, RouteGroup, Router,
-    SecurityTxtConfig, SfDictionary, SfItem, SfList, SfParser, SfValue, SortDirection, State,
+    SecurityTxtConfig, SortDirection, State,
     StatusCode, Uri, HEADER_CLIENT_CERT, HEADER_CLIENT_CERT_CHAIN,
-    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, JSONLINES_MIME, NDJSON_MIME, ndjson, Ndjson,
+    JSONLINES_MIME, NDJSON_MIME, ndjson, Ndjson,
     NdjsonStream, serve_file_with_range, ByteRange, ContentDisposition, DispositionType, FileResponse, ACCEPT_RANGES_BYTES,
     HEADER_RANGE, render_sitemap_xml, robots_txt_router, sitemap_xml_router, RobotsConfig,
     RobotsGroup, SitemapUrl, Resource, ResourceObject, signed_middleware,
     verify_standard_webhook_middleware, is_sensitive_env_key, ops_router, OpsConfig, StandardWebhookConfig, UrlSigner, ValidSignature,
     WebhookReplayGuard, WebhookVerifier,
+};
+#[cfg(feature = "rfc-extras")]
+pub use syathir_http::{
+    HttpMessageSigner, SfDictionary, SfItem, SfList, SfParser, SfValue, HEADER_SIGNATURE,
+    HEADER_SIGNATURE_INPUT,
 };
 #[cfg(feature = "module")]
 pub use syathir_http::define_module;
@@ -266,6 +279,22 @@ pub use syathir_core::i18n::{
 pub use syathir_http::i18n::locale_middleware;
 
 pub mod prelude {
+    /// Lean prelude with only core, low-collision symbols (`App`, `AppConfig`, `AppState`,
+    /// `Result`, `SyathirError`, Axum HTTP primitives, and core ORM types).
+    pub mod minimal {
+        pub use axum::{
+            extract::{Extension, Path, Query, State},
+            http::{HeaderMap, StatusCode},
+            response::{IntoResponse, Response},
+            routing::{delete, get, patch, post, put},
+            Json, Router,
+        };
+        pub use syathir_core::{AppConfig, AppState, Env, Result, SyathirError};
+        pub use syathir_http::App;
+        #[cfg(feature = "orm")]
+        pub use syathir_orm::{Db, DbExec, GlobalScope, QueryBuilder, Record, ScopedDb, ScopedTx, Tx};
+    }
+
     #[cfg(all(feature = "queue", feature = "schedule"))]
     pub use crate::enqueue;
     #[cfg(feature = "auth")]
@@ -309,6 +338,15 @@ pub mod prelude {
     };
     pub use crate::AppCoreExt;
 
+    #[cfg(feature = "rfc-extras")]
+    pub use syathir_http::{
+        browser_reports_handler, client_hints_middleware, early_data_middleware, BrowserReport,
+        CacheStatus, ClientHints, EarlyData, HttpMessageSigner, ProxyStatus, ProxyStatusError,
+        SfDictionary, SfItem, SfList, SfParser, SfValue, WithCacheStatus, WithProxyStatus,
+        HEADER_ACCEPT_CH, HEADER_CACHE_STATUS, HEADER_EARLY_DATA, HEADER_PROXY_STATUS,
+        HEADER_REPORTING_ENDPOINTS, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, REPORTS_JSON_MIME,
+    };
+
     #[cfg(feature = "module")]
     pub use crate::{
         define_module, AppContracts, AppModules, Contract, ContractRejection, DomainEvent, Module,
@@ -333,8 +371,11 @@ pub mod prelude {
     pub use syathir_auth::{OAuth, SocialProvider, SocialUser};
     #[cfg(feature = "auth")]
     pub use syathir_auth::{
-        require_permission, verify_webauthn_assertion, AbacContext, AbacRule,
-        RecoveryCodeSet, RefreshTokenStore, TokenPair,
+        require_permission, AbacContext, AbacRule, RecoveryCodeSet, RefreshTokenStore, TokenPair,
+    };
+    #[cfg(feature = "passkey")]
+    pub use syathir_auth::{
+        verify_webauthn_assertion, MemoryPasskeyStore, PasskeyRecord, PasskeyStore,
     };
     #[cfg(all(feature = "auth", feature = "redis"))]
     pub use syathir_auth::RedisTokenStore;
@@ -417,45 +458,20 @@ pub mod prelude {
         Bytes,
         CacheControl,
         WithCacheControl,
-        CacheStatus,
-        WithCacheStatus,
         ClientCert,
-        ClientHints,
-        client_hints_middleware,
         ConnectionDrainState,
         connection_drain_middleware,
-        EarlyData,
-        early_data_middleware,
         HEALTH_JSON_MIME,
-        HEADER_ACCEPT_CH,
-        HEADER_CACHE_STATUS,
         HEADER_CLIENT_CERT,
         HEADER_CLIENT_CERT_CHAIN,
-        HEADER_EARLY_DATA,
         HEADER_LAST_EVENT_ID,
-        HEADER_PROXY_STATUS,
-        HEADER_REPORTING_ENDPOINTS,
-        HEADER_SIGNATURE,
-        HEADER_SIGNATURE_INPUT,
         HEADER_WEBHOOK_ID,
         HEADER_WEBHOOK_TIMESTAMP,
         HEADER_WEBHOOK_SIGNATURE,
-        HttpMessageSigner,
         LastEventId,
         MaybeClientCert,
-        ProxyStatus,
-        ProxyStatusError,
-        WithProxyStatus,
-        BrowserReport,
-        browser_reports_handler,
-        REPORTS_JSON_MIME,
         RequireClientCert,
         SecurityTxtConfig,
-        SfDictionary,
-        SfItem,
-        SfList,
-        SfParser,
-        SfValue,
 
         ComponentHealth,
         ConnectInfo,
@@ -607,12 +623,8 @@ pub mod prelude {
         migration_status,
         rollback,
 
-        blind_index,
         chrono,
-        decrypt_field,
-        encrypt_field,
         fields,
-        is_encrypted_field,
         params,
         preload_belongs_to,
         preload_has_many,
@@ -645,7 +657,6 @@ pub mod prelude {
         TxOptions,
         DbRule,
         EagerSchema,
-        EncryptionKeyring,
         ExecResult,
         FromQueryResult,
         FromRow,
@@ -662,8 +673,6 @@ pub mod prelude {
         Model,
         ModelQuery,
         NPlusOneAlert,
-        Outbox,
-        OutboxRelayReport,
         Page,
         create_range_partition,
         drop_partition,
@@ -702,6 +711,15 @@ pub mod prelude {
         ClickHouseClient, ClickHouseConfig, ClickHouseDdl, ClickHouseEngine, ClickHouseMigration,
         ClickHouseMigrator, ClickHouseQuery, ClickHouseTableBuilder,
     };
+    #[cfg(feature = "orm")]
+    #[allow(deprecated)]
+    pub use syathir_orm::{Outbox, OutboxRelayReport};
+
+    #[cfg(all(feature = "orm", feature = "column-encryption"))]
+    pub use syathir_orm::{
+        blind_index, decrypt_field, encrypt_field, is_encrypted_field, EncryptionKeyring,
+    };
+
     #[cfg(all(feature = "orm", feature = "postgres"))]
     pub use syathir_orm::{
         build_copy_from_stdin_sql, pg_copy_csv_in, pg_notify, PgEventListener, PgNotification,

@@ -392,8 +392,7 @@ impl TokenStore for DatabaseTokenStore {
 #[cfg(feature = "redis")]
 #[derive(Clone)]
 pub struct RedisTokenStore {
-    client: redis::Client,
-    conn: Arc<tokio::sync::Mutex<Option<redis::aio::MultiplexedConnection>>>,
+    conn: crate::redis_conn::SharedRedisConn,
     prefix: String,
     ttl: Duration,
 }
@@ -408,8 +407,7 @@ impl RedisTokenStore {
         let client = redis::Client::open(redis_url)
             .map_err(|e| syathir_core::SyathirError::Config(format!("Invalid Redis URL: {e}")))?;
         Ok(Self {
-            client,
-            conn: Arc::new(tokio::sync::Mutex::new(None)),
+            conn: crate::redis_conn::SharedRedisConn::new(client),
             prefix: "syathir:auth:tok".to_string(),
             ttl: DEFAULT_TOKEN_LIFETIME,
         })
@@ -426,23 +424,13 @@ impl RedisTokenStore {
     }
 
     async fn conn(&self) -> Result<redis::aio::MultiplexedConnection> {
-        let mut guard = self.conn.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            return Ok(existing.clone());
-        }
-        let fresh = self
-            .client
-            .get_multiplexed_async_connection()
-            .await
-            .map_err(|e| {
-                syathir_core::SyathirError::Database(format!("Redis token connection error: {e}"))
-            })?;
-        *guard = Some(fresh.clone());
-        Ok(fresh)
+        self.conn.get().await.map_err(|e| {
+            syathir_core::SyathirError::Database(format!("Redis token connection error: {e}"))
+        })
     }
 
     async fn reset_conn(&self) {
-        *self.conn.lock().await = None;
+        self.conn.invalidate().await;
     }
 }
 

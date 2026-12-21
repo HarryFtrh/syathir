@@ -14,14 +14,15 @@ description = "HTTP layer for syathir — routing, middleware, responses (Axum-p
 workspace = true
 
 [features]
-default = ["module"]
+default = ["module", "rfc-extras"]
 i18n = ["syathir-core/i18n"]
 client = ["dep:reqwest"]
 redis = ["dep:redis"]
 module = []
+rfc-extras = []
+view = []
+inertia = ["view"]
 ssr = ["inertia", "client"]
-inertia = []
-view = ["inertia"]
 otlp = ["telemetry", "client"]
 telemetry = ["dep:tracing-subscriber", "dep:chrono"]
 

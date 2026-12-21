@@ -256,28 +256,31 @@ async fn live_postgres_orm_transactions_locking_outbox_queue_and_auth() {
     assert!(t1_rows.iter().all(|r| r.tenant_id == 1));
 
     // 8. Transactional Outbox on Postgres (rollback discards, commit persists & claim_batch with SKIP LOCKED)
-    syathir::orm::Outbox::ensure_table(&db)
-        .await
-        .expect("outbox ensure_table");
-    let tx_rb = db.begin().await.expect("begin rollback tx");
-    syathir::orm::Outbox::enqueue(&tx_rb, "pg.rolled.back", "agg-1", &json!({ "ok": false }))
-        .await
-        .expect("enqueue in tx");
-    tx_rb.rollback().await.expect("rollback tx");
+    #[allow(deprecated)]
+    {
+        syathir::orm::Outbox::ensure_table(&db)
+            .await
+            .expect("outbox ensure_table");
+        let tx_rb = db.begin().await.expect("begin rollback tx");
+        syathir::orm::Outbox::enqueue(&tx_rb, "pg.rolled.back", "agg-1", &json!({ "ok": false }))
+            .await
+            .expect("enqueue in tx");
+        tx_rb.rollback().await.expect("rollback tx");
 
-    let tx_ok = db.begin().await.expect("begin commit tx");
-    syathir::orm::Outbox::enqueue(&tx_ok, "pg.committed", "agg-2", &json!({ "ok": true }))
-        .await
-        .expect("enqueue committed");
-    tx_ok.commit().await.expect("commit tx");
+        let tx_ok = db.begin().await.expect("begin commit tx");
+        syathir::orm::Outbox::enqueue(&tx_ok, "pg.committed", "agg-2", &json!({ "ok": true }))
+            .await
+            .expect("enqueue committed");
+        tx_ok.commit().await.expect("commit tx");
 
-    let claim_tx = db.begin().await.expect("begin claim tx");
-    let claimed = syathir::orm::Outbox::claim_batch(&claim_tx, 50)
-        .await
-        .expect("claim_batch FOR UPDATE SKIP LOCKED");
-    claim_tx.commit().await.expect("commit claim tx");
-    assert!(claimed.iter().any(|m| m.topic == "pg.committed"));
-    assert!(!claimed.iter().any(|m| m.topic == "pg.rolled.back"));
+        let claim_tx = db.begin().await.expect("begin claim tx");
+        let claimed = syathir::orm::Outbox::claim_batch(&claim_tx, 50)
+            .await
+            .expect("claim_batch FOR UPDATE SKIP LOCKED");
+        claim_tx.commit().await.expect("commit claim tx");
+        assert!(claimed.iter().any(|m| m.topic == "pg.committed"));
+        assert!(!claimed.iter().any(|m| m.topic == "pg.rolled.back"));
+    }
 
     // 9. DatabaseTokenStore on Postgres
     let tok_store = syathir::auth::DatabaseTokenStore::new(Arc::new(db.conn.clone()));

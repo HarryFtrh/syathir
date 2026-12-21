@@ -1,3 +1,9 @@
+//! ACME HTTP-01 challenge endpoint (`/.well-known/acme-challenge/{token}`) and
+//! configuration descriptor for reverse-proxy / external ACME agents (e.g. Certbot, Caddy, Traefik).
+//!
+//! Note: This module does **not** implement an automatic ACME TLS certificate issuance or renewal
+//! client; it provides the HTTP-01 challenge responder and domain/contact configuration metadata.
+
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
@@ -53,6 +59,10 @@ impl AcmeConfig {
         })
     }
 
+    #[deprecated(
+        since = "3.1.0",
+        note = "Use `AcmeConfig::try_new()` instead to avoid panicking on invalid input."
+    )]
     pub fn new(domain: impl Into<String>, contact_email: impl Into<String>) -> Self {
         Self::try_new(domain, contact_email).unwrap_or_else(|e| panic!("Invalid AcmeConfig: {e}"))
     }
@@ -214,7 +224,8 @@ mod tests {
 
     #[test]
     fn test_acme_config_builder() {
-        let config = AcmeConfig::new("example.com", "dev@example.com")
+        let config = AcmeConfig::try_new("example.com", "dev@example.com")
+            .unwrap()
             .with_alt_domain("api.example.com")
             .staging();
 

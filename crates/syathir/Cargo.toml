@@ -21,10 +21,12 @@ workspace = true
 default = [
     "orm",
     "postgres",
+    "column-encryption",
     "auth",
     "database-auth",
     "validation",
     "module",
+    "rfc-extras",
     "view",
     "inertia",
     "cache",
@@ -56,12 +58,13 @@ full = [
     "database-limiter",
     "production-drivers",
     "oauth",
+    "passkey",
     "redis-schedule",
     "redis-feature",
     "testing",
 ]
 
-minimal = ["orm", "sqlite", "postgres", "macros", "validation", "module"]
+minimal = ["orm", "postgres", "macros", "validation", "module"]
 api-slim = [
     "minimal",
     "auth",
@@ -80,6 +83,8 @@ api-slim = [
 ]
 api-full = [
     "api-slim",
+    "column-encryption",
+    "rfc-extras",
     "http-client",
     "clickhouse",
     "redis-cache",
@@ -98,6 +103,7 @@ fullstack = ["api-full", "view", "inertia", "ssr"]
 
 http-client = ["syathir-http/client", "syathir-services?/http-client"]
 module = ["syathir-http/module"]
+rfc-extras = ["syathir-http/rfc-extras"]
 view = ["syathir-http/view"]
 inertia = ["syathir-http/inertia", "view"]
 ssr = ["inertia", "http-client", "syathir-http/ssr"]
@@ -108,6 +114,7 @@ i18n = ["syathir-core/i18n", "syathir-http/i18n"]
 validation = ["syathir-core/validation"]
 
 orm = ["dep:syathir-orm"]
+column-encryption = ["orm", "syathir-orm/column-encryption"]
 clickhouse = ["orm", "syathir-orm/clickhouse"]
 sqlite = ["orm", "syathir-orm/sqlite"]
 postgres = ["orm", "syathir-orm/postgres"]
@@ -117,6 +124,7 @@ seeder = ["orm"]
 auth = ["dep:syathir-auth"]
 database-auth = ["auth", "syathir-auth/database", "orm"]
 oauth = ["auth", "syathir-auth/oauth"]
+passkey = ["auth", "syathir-auth/passkey"]
 
 macros = ["dep:syathir-macros"]
 testing = ["auth", "dep:tower"]

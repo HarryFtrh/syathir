@@ -15,8 +15,7 @@ fn now_millis() -> u64 {
 
 #[derive(Clone)]
 pub struct RedisLimiter {
-    client: redis::Client,
-    conn: std::sync::Arc<tokio::sync::Mutex<Option<MultiplexedConnection>>>,
+    conn: crate::redis_conn::SharedRedisConn,
     prefix: String,
 }
 
@@ -33,8 +32,7 @@ impl RedisLimiter {
             .map_err(|e| SyathirError::Internal(format!("Redis limiter connection error: {e}")))?;
         let prefix = syathir_core::env_or("RATE_LIMIT_REDIS_PREFIX", DEFAULT_REDIS_LIMITER_PREFIX);
         Ok(Self {
-            client,
-            conn: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            conn: crate::redis_conn::SharedRedisConn::new(client),
             prefix,
         })
     }
@@ -45,21 +43,14 @@ impl RedisLimiter {
     }
 
     async fn get_conn(&self) -> Result<MultiplexedConnection> {
-        let mut guard = self.conn.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            return Ok(existing.clone());
-        }
-        let fresh = self
-            .client
-            .get_multiplexed_async_connection()
+        self.conn
+            .get()
             .await
-            .map_err(|e| SyathirError::Internal(format!("Redis connection failed: {e}")))?;
-        *guard = Some(fresh.clone());
-        Ok(fresh)
+            .map_err(|e| SyathirError::Internal(format!("Redis connection failed: {e}")))
     }
 
     async fn reset_conn(&self) {
-        *self.conn.lock().await = None;
+        self.conn.invalidate().await;
     }
 }
 

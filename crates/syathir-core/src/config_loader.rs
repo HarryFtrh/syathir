@@ -98,11 +98,18 @@ fn canonical_env_key(section: &str, key: &str) -> String {
     }
 }
 
-/// Load `config/default.toml`, then `config/{APP_ENV}.toml`, merging into process env
-/// ONLY for keys not already set in OS environment or `.env` (env vars always win).
+/// Load `config/default.toml`, then `config/{APP_ENV}.toml`, `.env`, and OS environment
+/// variables into a merged key-value map (OS env > `.env` > `config/{APP_ENV}.toml` > `config/default.toml`)
+/// without mutating global process environment variables.
 pub fn load_layered_config_files(root: impl AsRef<Path>) -> BTreeMap<String, String> {
     let root = root.as_ref();
-    let _ = dotenvy::from_path(root.join(".env"));
+
+    let mut dotenv_entries = BTreeMap::new();
+    if let Ok(iter) = dotenvy::from_path_iter(root.join(".env")) {
+        for item in iter.flatten() {
+            dotenv_entries.insert(item.0, item.1);
+        }
+    }
 
     let mut merged = BTreeMap::new();
     let default_path = root.join("config/default.toml");
@@ -113,6 +120,12 @@ pub fn load_layered_config_files(root: impl AsRef<Path>) -> BTreeMap<String, Str
     let env_name = std::env::var("APP_ENV")
         .ok()
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            dotenv_entries
+                .get("APP_ENV")
+                .filter(|s| !s.trim().is_empty())
+                .cloned()
+        })
         .or_else(|| merged.get("APP_ENV").cloned())
         .unwrap_or_else(|| "local".to_string())
         .trim()
@@ -123,10 +136,9 @@ pub fn load_layered_config_files(root: impl AsRef<Path>) -> BTreeMap<String, Str
         merged.extend(parse_layered_toml(&text));
     }
 
-    for (k, v) in &merged {
-        if std::env::var(k).is_err() {
-            std::env::set_var(k, v);
-        }
+    merged.extend(dotenv_entries);
+    for (k, v) in std::env::vars() {
+        merged.insert(k, v);
     }
 
     merged
@@ -134,10 +146,11 @@ pub fn load_layered_config_files(root: impl AsRef<Path>) -> BTreeMap<String, Str
 
 impl AppConfig {
     /// Load configuration using layered files (`config/default.toml` -> `config/{APP_ENV}.toml`)
-    /// with `.env` and OS environment variables taking highest precedence.
+    /// with `.env` and OS environment variables taking highest precedence, without mutating
+    /// process-wide environment variables.
     pub fn load_layered(root: impl AsRef<Path>) -> Result<Self> {
-        let _ = load_layered_config_files(root);
-        Self::from_env()
+        let merged = load_layered_config_files(root);
+        Self::from_map(&merged)
     }
 }
 
@@ -196,26 +209,31 @@ prefix = "my_app"
         )
         .unwrap();
 
-        let prev_env = std::env::var("APP_ENV").ok();
-        let prev_port = std::env::var("APP_PORT").ok();
-        let prev_cache = std::env::var("CACHE_DRIVER").ok();
-
         let merged = load_layered_config_files(&dir);
         assert_eq!(merged.get("APP_PORT").map(String::as_str), Some("8080"));
         assert_eq!(merged.get("CACHE_DRIVER").map(String::as_str), Some("redis"));
 
-        match prev_env {
-            Some(v) => std::env::set_var("APP_ENV", v),
-            None => std::env::remove_var("APP_ENV"),
-        }
-        match prev_port {
-            Some(v) => std::env::set_var("APP_PORT", v),
-            None => std::env::remove_var("APP_PORT"),
-        }
-        match prev_cache {
-            Some(v) => std::env::set_var("CACHE_DRIVER", v),
-            None => std::env::remove_var("CACHE_DRIVER"),
-        }
+        let cfg = AppConfig::load_layered(&dir).unwrap();
+        assert_eq!(cfg.server.port, 8080);
+        assert_eq!(cfg.cache.driver, "redis");
+
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn from_map_is_pure_and_isolated() {
+        let mut map = BTreeMap::new();
+        map.insert("APP_NAME".to_string(), "PureApp".to_string());
+        map.insert("APP_ENV".to_string(), "production".to_string());
+        map.insert("APP_DEBUG".to_string(), "true".to_string());
+        map.insert("APP_PORT".to_string(), "9191".to_string());
+        map.insert("CACHE_DRIVER".to_string(), "redis".to_string());
+
+        let cfg = AppConfig::from_map(&map).unwrap();
+        assert_eq!(cfg.server.name, "PureApp");
+        assert_eq!(cfg.server.env, crate::config::Env::Production);
+        assert!(!cfg.server.debug);
+        assert_eq!(cfg.server.port, 9191);
+        assert_eq!(cfg.cache.driver, "redis");
     }
 }

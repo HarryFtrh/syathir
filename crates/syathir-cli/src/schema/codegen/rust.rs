@@ -673,18 +673,7 @@ fn is_field_copy(f: &Field) -> bool {
 }
 
 pub fn to_snake(s: &str) -> String {
-    let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if ch.is_uppercase() {
-            if i > 0 {
-                out.push('_');
-            }
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
+    crate::commands::runtime::to_snake(s)
 }
 
 fn field_to_rust_type(f: &Field, modular: bool) -> String {

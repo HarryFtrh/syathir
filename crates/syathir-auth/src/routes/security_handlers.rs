@@ -481,6 +481,10 @@ pub async fn oauth_callback(
     }
 }
 
+#[cfg(feature = "passkey")]
+mod passkey_impl {
+use super::*;
+
 #[derive(Debug, Deserialize)]
 pub struct PasskeyRegisterStartRequest {
     pub rp_id: String,
@@ -971,4 +975,8 @@ pub async fn passkey_login_finish(
     )
         .into_response()
 }
+}
+
+#[cfg(feature = "passkey")]
+pub use passkey_impl::*;
 

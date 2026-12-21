@@ -337,6 +337,83 @@ impl Drop for RealtimeSession {
     }
 }
 
+/// Drive a [`RealtimeSession`] over a battle-tested [`axum::extract::ws::WebSocket`]
+/// (`tokio-tungstenite`), handling RFC 6455 framing, masking, fragmentation, and Ping/Pong natively.
+pub async fn serve_realtime_axum_ws(
+    mut socket: axum::extract::ws::WebSocket,
+    hub: Arc<BroadcastHub>,
+) {
+    let (mut session, mut out_rx) = RealtimeSession::new(hub);
+
+    if let Ok(text) = serde_json::to_string(&session.handshake_frame()) {
+        if socket
+            .send(axum::extract::ws::Message::Text(text.into()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+
+    loop {
+        tokio::select! {
+            Some(frame) = out_rx.recv() => {
+                if let Ok(text) = serde_json::to_string(&frame) {
+                    if socket
+                        .send(axum::extract::ws::Message::Text(text.into()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(axum::extract::ws::Message::Text(txt))) => {
+                        if let Ok(cmd) = serde_json::from_str::<RealtimeCommand>(&txt) {
+                            if let Some(reply) = session.handle_command(cmd).await {
+                                if let Ok(out_txt) = serde_json::to_string(&reply) {
+                                    if socket
+                                        .send(axum::extract::ws::Message::Text(out_txt.into()))
+                                        .await
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(Ok(axum::extract::ws::Message::Ping(p))) => {
+                        let _ = socket.send(axum::extract::ws::Message::Pong(p)).await;
+                    }
+                    Some(Ok(axum::extract::ws::Message::Close(_))) | Some(Err(_)) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// Ready-to-mount Axum WebSocket upgrade handler for [`RealtimeSession`] with built-in
+/// CSWSH origin validation and [`crate::realtime::ws::max_ws_frame_bytes`] enforcement.
+pub async fn realtime_ws_upgrade(
+    ws: axum::extract::ws::WebSocketUpgrade,
+    headers: axum::http::HeaderMap,
+    axum::Extension(hub): axum::Extension<Arc<BroadcastHub>>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if let Err(status) = crate::realtime::ws::validate_origin_with_allowlist(&headers, &[]) {
+        return status.into_response();
+    }
+    let max_bytes = crate::realtime::ws::max_ws_frame_bytes();
+    ws.max_message_size(max_bytes)
+        .max_frame_size(max_bytes)
+        .on_upgrade(move |socket| serve_realtime_axum_ws(socket, hub))
+        .into_response()
+}
+
 pub async fn serve_realtime_ws_stream<S>(stream: S, hub: Arc<BroadcastHub>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,

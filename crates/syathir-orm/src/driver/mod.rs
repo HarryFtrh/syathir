@@ -19,6 +19,37 @@ pub enum DatabaseBackend {
     MySql,
 }
 
+impl DatabaseBackend {
+    /// Return the 1-based SQL bind placeholder for this backend (`$1` for Postgres, `?` for SQLite/MySQL).
+    pub fn placeholder(self, one_based_index: usize) -> String {
+        match self {
+            Self::Postgres => format!("${one_based_index}"),
+            Self::Sqlite | Self::MySql => "?".to_string(),
+        }
+    }
+
+    /// Return a comma-separated list of `count` placeholders starting at `start_index` (1-based).
+    pub fn placeholders_from(self, start_index: usize, count: usize) -> String {
+        if count == 0 {
+            return String::new();
+        }
+        match self {
+            Self::Postgres => (start_index..start_index + count)
+                .map(|i| format!("${i}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            Self::Sqlite | Self::MySql => std::iter::repeat_n("?", count)
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    }
+
+    /// Return a comma-separated list of `count` placeholders starting at `$1` / `?`.
+    pub fn placeholders(self, count: usize) -> String {
+        self.placeholders_from(1, count)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbErr(pub String);
 

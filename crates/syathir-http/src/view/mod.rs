@@ -7,7 +7,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use syathir_core::{Result, SyathirError};
 
-pub use super::{
+#[cfg(feature = "inertia")]
+pub use crate::inertia::{
     Inertia, InertiaConfig, InertiaError, InertiaPage, InertiaResponse, InertiaSharedProps,
     X_INERTIA, X_INERTIA_LOCATION, X_INERTIA_PARTIAL_COMPONENT, X_INERTIA_PARTIAL_DATA,
     X_INERTIA_PARTIAL_EXCEPT, X_INERTIA_RESET, X_INERTIA_VERSION,
@@ -102,7 +103,7 @@ pub struct ViewEngine {
 impl Default for ViewEngine {
     fn default() -> Self {
         let engine = Self::new();
-        engine.register("app", include_str!("../templates/app.html"));
+        engine.register("app", include_str!("../inertia/templates/app.html"));
         if let Ok(raw) = std::env::var("VIEW_DIRS") {
             for dir in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 engine.load_directory(dir);

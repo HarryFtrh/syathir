@@ -5,7 +5,7 @@ pub mod headers;
 pub mod page;
 pub mod redirect;
 pub mod response;
-pub mod view;
+pub use crate::view;
 
 pub use config::InertiaConfig;
 pub use error::InertiaError;
@@ -13,7 +13,7 @@ pub use extractor::{Inertia, InertiaSharedProps};
 pub use headers::*;
 pub use page::InertiaPage;
 pub use response::InertiaResponse;
-pub use view::{escape_html, render, render_template, view, View, ViewEngine};
+pub use crate::view::{escape_html, render, render_template, view, View, ViewEngine};
 
 #[cfg(test)]
 mod tests {

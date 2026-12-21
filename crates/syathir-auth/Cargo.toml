@@ -16,6 +16,7 @@ workspace = true
 [features]
 default = []
 oauth = ["dep:reqwest"]
+passkey = ["dep:ring"]
 database = ["dep:syathir-orm"]
 redis = ["dep:redis"]
 
@@ -30,7 +31,7 @@ hex = { workspace = true }
 hmac = { workspace = true }
 reqwest = { workspace = true, optional = true }
 redis = { workspace = true, optional = true }
-ring = "0.17"
+ring = { version = "0.17", optional = true }
 syathir-orm = { workspace = true, default-features = false, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
